@@ -367,9 +367,12 @@ async function runScenario(mutate, withScreenshots) {
     && dash.consText.indexOf('140') < 0,
     dash.consText ? dash.consText.slice(0, 240) : '');
   const allocOf = (name) => dash.alloc.find((r) => r[0] === name) || [];
+  /* v7.25：表变成 成员 / 出纸张数 / 出纸页数 / 分摊比例 / 应摊采购 ⇒ 页数在 [2]、金额在 [4]。
+     本夹具是单面（页 = 张），所以金额仍是 −¥50.00 / −¥20.00。 */
   chk('⑨ 按用量分摊：成员A 100 页 → −¥50.00、成员B 40 页 → −¥20.00',
-    allocOf('成员A')[1] === '100 页' && allocOf('成员A')[3] === '−¥50.00'
-    && allocOf('成员B')[1] === '40 页' && allocOf('成员B')[3] === '−¥20.00',
+    allocOf('成员A')[2] === '100 页' && allocOf('成员A')[4] === '−¥50.00'
+    && allocOf('成员B')[2] === '40 页' && allocOf('成员B')[4] === '−¥20.00',
+    allocOf('成员A').length ? 'zhang=' + allocOf('成员A')[1] : 'no row',
     JSON.stringify(dash.alloc.map((r) => r.slice(0, 4))) + ' / ident=' + JSON.stringify(dash.ident) + ' / probe=' + JSON.stringify(dash.probe));
   chk('⑩ 三条恒等式仍成立：ΣN ≡ 0、ΣB ≡ ΣC ≡ Π = I − E − D',
     dash.ident && Math.abs(dash.ident.net) <= 1 && dash.ident.book === dash.ident.actual
