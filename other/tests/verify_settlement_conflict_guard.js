@@ -17,6 +17,9 @@
  *      暂存不比云端新时直接重放；
  *   ⑥ _applyImportedData：取消则账本不动、不留备份；确认则先备份原账本再替换，
  *      并把「会被跳过的流水条数」写进确认框。
+ *   ⑦ 加载基线（2026-11-30）：_loadFromServer 带回 server_version、_adoptServerVersion 用它
+ *      覆盖正文里滞后的 meta.version；对齐后单设备第一次保存不再误判冲突；真冲突时弹窗
+ *      两个数字不同（服务器版本 / 本机基于的版本）。
  *
  * 用法：node other/tests/verify_settlement_conflict_guard.js [settlement.html 路径]
  * exit 0 = 全部通过。
@@ -322,6 +325,82 @@ function expense(id, payer, date) {
     return c.records === 4 && c.months === 3;
   })());
 
+  /* ---------------- ⑦ 加载基线：GET 的 server_version 才是权威（2026-11-30） ---------------- */
+  // 现场：云里 rev=100、正文 meta.version=98。页面只认正文那枚 ⇒ 重开页面后的第一次保存
+  // client_version=98 / sv=100 ⇒ 100 > 98+1 成立 ⇒ 假冲突框刷屏；而且弹窗把两个数字都印成改写后的值。
+  sandbox.fetch = () => Promise.resolve({
+    json: () => Promise.resolve({ success: true, server_version: 99, data: { meta: { version: 98 } } }),
+    ok: true
+  });
+  const lr = await sandbox._loadFromServer();
+  chk('_loadFromServer 带回 server_version（以前它被丢掉，基线只能用正文里滞后那枚）',
+      lr.ok === true && lr.server_version === 99, lr);
+
+  setStore(baseStore());
+  getStore().meta.version = 98;
+  chk('_adoptServerVersion 用 GET 的修订号当基线（覆盖正文里滞后那枚）',
+      sandbox._adoptServerVersion(getStore(), lr.server_version) === true
+      && getStore().meta.version === 99, getStore().meta.version);
+  chk('_adoptServerVersion 对缺失/非数字修订号不动账本（老后端兼容）',
+      sandbox._adoptServerVersion(getStore(), null) === false && getStore().meta.version === 99,
+      getStore().meta.version);
+
+  const basePosts = [];
+  sandbox.fetch = (url, opts) => {
+    basePosts.push(opts && opts.body ? JSON.parse(opts.body) : {});
+    return Promise.resolve({ json: () => Promise.resolve({ success: true, server_version: 100 }), ok: true });
+  };
+  r = await sandbox._saveToServer(getStore(), false);
+  chk('基线对齐后第一次保存 → 不再误判冲突（sv=100、基线 99，就是自己那次）',
+      r.ok === true && r.conflict === false, r);
+  chk('请求里带出去的 client_version 就是对齐后的基线 99',
+      basePosts[0].client_version === 99, basePosts[0].client_version);
+  chk('_saveToServer 带回本次请求的 client_version（弹窗印数字要用它，不能用改写后的 meta.version）',
+      r.client_version === 99, r);
+
+  // 真撞上：弹窗两个数字必须不同 —— 服务器版本 & 本机这次基于的版本
+  setStore(baseStore());
+  getStore().meta.version = 99;
+  captured.length = 0;
+  sandbox.openChoice = function (title, body) {
+    captured.push({ title: title, body: body });
+    return Promise.resolve(null);
+  };
+  sandbox.fetch = () => Promise.resolve({
+    json: () => Promise.resolve({ success: true, server_version: 102 }), ok: true
+  });
+  sandbox._doSave(false);
+  await tick(); await tick(); await tick();
+  const dlgBody = captured[0] ? captured[0].body : '';
+  chk('真撞上时弹框写「服务器现在是 v102」', dlgBody.indexOf('v102') >= 0, dlgBody);
+  chk('真撞上时弹框写「本机这次是基于 v99」——两个数字不再印成同一个',
+      dlgBody.indexOf('v99') >= 0, dlgBody);
+
+  // 单飞：连发两次保存只能有一条在飞（先发那条带旧基线，响应乱序会把它改回小值 ⇒ 又假冲突）
+  captured.length = 0;
+  setStore(baseStore());
+  getStore().meta.version = 99;
+  const seq = [];
+  sandbox.openChoice = function (title, body) { captured.push({ title: title, body: body }); return Promise.resolve(null); };
+  sandbox.fetch = (url, opts) => {
+    seq.push(JSON.parse(opts.body).client_version);
+    return new Promise((resolve) => {
+      setTimeout(() => resolve({
+        json: () => Promise.resolve({ success: true, server_version: 99 + seq.length }), ok: true
+      }), 10);
+    });
+  };
+  sandbox._doSave(false);
+  sandbox._doSave(false);
+  await tick();
+  chk('连发两次保存 → 同一时刻只有一条在飞（第二次排队，不并发）', seq.length === 1, seq);
+  await new Promise((r2) => setTimeout(r2, 80));
+  chk('第一条回来后自动补发第二次', seq.length === 2, seq);
+  chk('补发那条带的是第一条返回的修订号（100），不是旧基线 99', seq[1] === 100, seq);
+  chk('两次都不弹冲突框（自己连发不算别的设备）',
+      captured.filter((x) => String(x.title).indexOf('其他设备') >= 0).length === 0,
+      captured.map((x) => x.title));
+
   /* ---------------- 源码层：三条路径都走新函数 ---------------- */
   const code = js;
   chk('★ _doSave 撞冲突走 _handleSaveConflict（不再只有「覆盖」一个按钮）',
@@ -331,6 +410,9 @@ function expense(id, payer, date) {
   chk('★ importData 走 _applyImportedData（确认 + 备份），不再直接 STORE = sanitize(data)',
       /function importData\(e\)[\s\S]{0,700}_applyImportedData\(data\)/.test(code)
       && code.indexOf('STORE = migrateConfig(sanitizeStore(data));   // 导入即净化 name/id/color') < 0);
+  chk('★ loadConfig 用 GET 的 server_version 对齐基线（含合并 / 首次迁移两条支路）',
+      /_adoptServerVersion\(STORE, res\.server_version\)/.test(code)
+      && /_queueMergePrompt\(localData, cloudData, res\.server_version\)/.test(code));
 
   console.log('\n' + (bad ? '❌ 有失败（' + bad + ' 条）' : '✅ 全部通过（0 条失败）'));
   process.exit(bad ? 1 : 0);

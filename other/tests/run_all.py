@@ -157,7 +157,15 @@ NOT_A_TEST = {"_pick_js_rounding.py"}
 #   md5 cbda30e806b9f3b80f4d0a9c3abaf5c7）已按 build-release-apk.ps1 重打并发布（日志含
 #   「Copying web assets from www」），verify_apk_release.py / verify_apk_version_manifest.py /
 #   verify_apk_published.py 三件套全绿 ⇒ 按约定删除本条。
-EXPECTED_RED: dict[str, str] = {}
+EXPECTED_RED: dict[str, str] = {
+    # 2026-11-30（云端字体库 P2 移动端只读页）：新增 www/fonts.js，并改了
+    #   www/{app.js,index.html,styles.css} ⇒ APK 内 web 资源与 www/ 不再逐字节一致
+    #   （fonts.js 缺失、app.js/index.html/styles.css 不一致）。用户已明确「暂不打包」。
+    #   解除条件：按 build-release-apk.ps1 重打 APK（日志须含「Copying web assets from www」）
+    #   并通过 verify_apk_release.py 后删除本条。
+    "verify_apk_release.py": "P2 移动端只读页改了 www/ 与新增 fonts.js，APK 未重打（暂不打包）；"
+                             "重打 APK 且本脚本转绿后删除本条",
+}
 
 PY_EXTS = {".py"}
 JS_EXTS = {".js", ".mjs"}

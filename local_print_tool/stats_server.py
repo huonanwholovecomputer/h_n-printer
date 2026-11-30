@@ -580,6 +580,11 @@ _PROXY_ALLOWED_TARGETS = frozenset({
     "/api/admin/statistics/months",
     "/api/admin/statistics/revenue",
     "/api/finance/config",
+    "/api/fonts/admin/bind",
+    "/api/fonts/admin/delete",
+    "/api/fonts/admin/list",
+    "/api/fonts/admin/stats",
+    "/api/fonts/admin/update",
     "/api/pricing",
     "/api/printer/bind_owner",
     "/api/printer/capability",
@@ -1607,6 +1612,15 @@ def _extract_proxy_body(resp) -> dict:
     # v7.32 云端配置修订号（/api/finance/config 的保存 / 读取回执）—— 前端靠它判并发冲突
     if "server_version" in data:
         out["server_version"] = data["server_version"]
+    # 云端字体库管理页（/api/fonts/admin/*）：列表是顶层 fonts/wants/counts，
+    # 删除回执是 id/deleted/wants_reopened，改状态回执是 font，统计回执是 downloads/library；
+    # 别名绑定还要 key/aliases/wants_updated —— 不补这些页面拿到空对象。
+    for _k in ("fonts", "wants", "counts", "generated_at", "font",
+               "id", "deleted", "wants_reopened", "recorded",
+               "days", "since", "downloads", "library",
+               "key", "aliases", "wants_updated"):
+        if _k in data:
+            out[_k] = data[_k]
     return out
 
 

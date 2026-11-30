@@ -3,8 +3,8 @@
 # HN 云打印 — 数据库备份（S2-06 重构版，2026-10-23）
 #
 # 用法：
-#   bash backup.sh                 # 备份 orders.db + users.db
-#   bash backup.sh --restore-check # 备份后立刻把两个库恢复到临时目录并核对（恢复演练）
+#   bash backup.sh                 # 备份 orders.db + users.db + fonts/fonts.db
+#   bash backup.sh --restore-check # 备份后立刻把各库恢复到临时目录并核对（恢复演练）
 #
 # 可用环境变量覆盖（验收脚本靠它在临时目录里跑）：
 #   PROJECT_DIR          默认 /opt/printer-backend
@@ -28,7 +28,9 @@ set -euo pipefail
 PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 BACKUP_DIR="${BACKUP_DIR:-$PROJECT_DIR/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
-DB_FILES=(orders.db users.db)
+# 字体库是独立 fonts.db（P0，2026-11-29）：与订单库分开是为了互不牵连，但**要一起备份**
+# —— 丢了它，已上传的字体文件还在、引用关系却没了，设备会重新把缺字上报一遍。
+DB_FILES=(orders.db users.db fonts/fonts.db)
 TS=$(date +"%Y%m%d_%H%M%S")
 LOG_TS() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -49,7 +51,7 @@ for db in "${DB_FILES[@]}"; do
     echo "[$(LOG_TS)] 跳过（不存在）：$db"
     continue
   fi
-  OUT="$BACKUP_DIR/${db%.db}_${TS}.db"
+  OUT="$BACKUP_DIR/$(basename "${db%.db}")_${TS}.db"
   # SQLite 在线备份 API：一致性快照，WAL 里未 checkpoint 的写入也会包含
   "$PYTHON" - "$SRC" "$OUT" <<'PY'
 import sqlite3, sys
@@ -105,7 +107,7 @@ fi
 # 一个库都没备到 ⇒ 直接失败。绝不能"什么都没做却 exit 0"：
 # 生产上首次跑就撞到过（PROJECT_DIR 指错 ⇒ 跳过两个库 ⇒ 恢复演练空跑还报 ok）。
 if [[ ${#PRODUCED[@]} -eq 0 ]]; then
-  echo "[$(LOG_TS)] 备份失败：在 $PROJECT_DIR 下没有找到任何数据库文件（orders.db/users.db）" >&2
+  echo "[$(LOG_TS)] 备份失败：在 $PROJECT_DIR 下没有找到任何数据库文件（orders.db/users.db/fonts/fonts.db）" >&2
   exit 3
 fi
 
@@ -121,10 +123,11 @@ if [[ -n "${BACKUP_REMOTE:-}" ]]; then
   done
 fi
 
-# 清理过期备份（orders_/users_ 两类、明文与加密两种后缀都算；config_ 也一起清）
+# 清理过期备份（orders_/users_/fonts_ 三类、明文与加密两种后缀都算；config_ 也一起清）
 DELETED=$(find "$BACKUP_DIR" -maxdepth 1 -type f \
             \( -name 'orders_*.db.gz' -o -name 'orders_*.db.gz.gpg' \
                -o -name 'users_*.db.gz'  -o -name 'users_*.db.gz.gpg' \
+               -o -name 'fonts_*.db.gz'  -o -name 'fonts_*.db.gz.gpg' \
                -o -name 'config_*.py.gz' \) \
             -mtime +"$RETENTION_DAYS" -print -delete | wc -l)
 echo "[$(LOG_TS)] 清理超过 ${RETENTION_DAYS} 天的旧备份：$DELETED 个"
@@ -163,11 +166,16 @@ if [[ "${1:-}" == "--restore-check" ]]; then
 import os, sqlite3, sys
 restore_dir, project_dir = sys.argv[1], sys.argv[2]
 problems = []
-for name in ("orders.db", "users.db"):
+DB_SPECS = (
+    # (相对 PROJECT_DIR 的源库, 备份文件名前缀, 要核对行数的表)
+    ("orders.db", "orders_", ("orders", "order_files", "files", "users")),
+    ("users.db", "users_", ("users",)),
+    (os.path.join("fonts", "fonts.db"), "fonts_", ("fonts", "font_wants", "font_want_devices")),
+)
+for name, prefix, tables in DB_SPECS:
     src_path = os.path.join(project_dir, name)
     if not os.path.exists(src_path):
         continue
-    prefix = name[:-3] + "_"          # orders_ / users_
     cands = [f for f in os.listdir(restore_dir) if f.startswith(prefix) and f.endswith(".db")]
     if not cands:
         problems.append(f"{name}: 恢复目录里没有对应的备份文件")
@@ -177,7 +185,7 @@ for name in ("orders.db", "users.db"):
     dst = sqlite3.connect(rp)
     if dst.execute("pragma integrity_check").fetchone()[0] != "ok":
         problems.append(f"{name}: 恢复后 integrity_check 失败")
-    for table in ("orders", "order_files", "files", "users"):
+    for table in tables:
         try:
             a = src.execute(f"select count(*) from {table}").fetchone()[0]
             b = dst.execute(f"select count(*) from {table}").fetchone()[0]

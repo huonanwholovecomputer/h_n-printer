@@ -321,6 +321,14 @@
               <text class="myfiles-entry-arrow">›</text>
             </view>
 
+            <!-- P2：云端字体库（只读清单；字体文件仍只走桌面端 token 接口，故无下载入口） -->
+            <view class="myfiles-entry" onclick="openFontsPage()">
+              <text class="myfiles-entry-icon">☁</text>
+              <text class="myfiles-entry-text">云端字体库</text>
+              <text class="myfiles-entry-desc">查看可安装/子集/名字对不上的字体</text>
+              <text class="myfiles-entry-arrow">›</text>
+            </view>
+
             <view class="orders-pagination-bar" id="ordersPager" style="display:none">
               <view class="page-size-selector" id="ordersPageSize">
                 <text class="page-size-text" id="ordersPageSizeText">10条/页</text>
@@ -1041,6 +1049,38 @@
     </view>
   </view>
 
+  <!-- ===== 子视图：云端字体库（P2 只读清单，2026-11） ===== -->
+  <div class="page-root view" id="fontsPage" style="display:none">
+    <div class="scroller" id="scroller-fonts">
+      <div class="scroll-content" id="scrollContentFonts">
+        <div class="container">
+          <view class="fonts-toolbar">
+            <view class="fonts-search">
+              <text class="fonts-search-icon">🔍</text>
+              <input class="fonts-search-input" id="fontsSearch" type="text" placeholder="搜索族名 / 全名 / 别名" autocomplete="off" />
+              <text class="fonts-search-clear" id="fontsSearchClear" style="display:none">✕</text>
+            </view>
+            <view class="fonts-filters" id="fontsFilters">
+              <view class="fonts-chip chip-active" data-key="all">全部</view>
+              <view class="fonts-chip" data-key="ok">可安装</view>
+              <view class="fonts-chip" data-key="subset">仅子集</view>
+              <view class="fonts-chip" data-key="mismatch">名字对不上</view>
+            </view>
+          </view>
+          <view class="fonts-stats">
+            <text class="fonts-stats-text" id="fontsStats">正在读取云端字体库…</text>
+            <view class="fonts-refresh" id="fontsRefresh">↻ 刷新</view>
+          </view>
+          <text class="fonts-filter-note" id="fontsFilterNote" style="display:none"></text>
+          <view id="fontsList"></view>
+          <view class="fonts-readonly-hint">
+            <text class="fonts-hint-text">本页只读：字体安装与下载请到桌面端字体库操作。</text>
+          </view>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ===== Toast ===== -->
   <view class="toast" id="toast"></view>
 
@@ -1054,6 +1094,8 @@
 <script src="avatar_crop.js"></script>
 <script src="me.js"></script>
 <script src="recent-orders.js"></script>
+<!-- 云端字体库只读页（P2）：提供 openFontsPage / initFontsPage，见 www/fonts.js -->
+<script src="fonts.js"></script>
 
 <!-- 头像裁剪（2026-10-27 用户要求）：选图后先裁剪再上传；见 www/me.js / avatar_crop.js -->
 <view class="modal-mask crop-mask" id="cropMask" style="display:none">

@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import zipfile
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,14 @@ _ANON = re.compile(r"^[A-Za-z]{1,3}\d{0,3}(_[0-9]+)?$")
 # （本机实测整页变成宋体）；装「黑体」也救不了，因为文件里写的不是「黑体」。
 # 所以这类名字要拆开看、单独说，绝不能混进「本机没装（装上就能救）」。
 _FAMILY_SEP = re.compile(r"[;；]")
+
+# 同一类「坏名字」的另一种写法：网页/HTML 转 docx 的工具把 CSS 自定义属性原样抄进
+# `w:rFonts` 的字体名属性，得到 `var(--typography-fontFamily-heading)` 这种值；有的
+# 生成器还会按字节截断成 31 个字符（2026-11-30 现场《长安七坐标-西安红色地标打卡导览手册.docx》：
+# 1628 处字体名属性里 1588 处是 `var(--typography-fontFamily-hea` / `...-bod`）。
+# Word 把它当成一个字体名去匹配，永远不命中 ⇒ 静默回落默认字体；世上不存在这种字体，
+# 装任何字体都救不了，也不能上报成云端需求。
+_CSS_FAMILY = re.compile(r"^(?:var\s*\(|--|fontfamily-)", re.I)
 
 # 中英文名互认（字号/样式后缀刻意**不**剥：等线 Light 与 等线 是两个不同字族）
 _ALIAS = {
@@ -136,6 +145,22 @@ def split_family_list(name: str) -> list[str]:
 def is_broken_family_name(name: str) -> bool:
     """这个字体名是不是被生成器写成了列表（`黑体;黑体` 这种 Word 不认的名字）。"""
     return bool(_FAMILY_SEP.search(_clean(name)))
+
+
+def is_css_var_family_name(name: str) -> bool:
+    """这个「字体名」其实是网页样式里的 CSS 变量（`var(--…)` / `--token` / `fontFamily-…`）？
+
+    2026-11-30 现场：网页转出来的 docx 把 CSS 变量原样写进 `w:rFonts`，还被截成 31 个字符
+    （`var(--typography-fontFamily-hea`）。Word 拿它当字体名匹配 ⇒ 永远回落默认字体；
+    它不是字体，装不上，也**不该**当成「本机没装」或上报成云端需求。
+
+    只认明确的 CSS 变量形态，避免误伤真字体：纯 `--` 开头（Design Token）、`var(` 开头
+    （含被截断、没有右括号的）、以及 `fontFamily-xxx` 这种被截掉了 `--` 的残片。
+    """
+    s = _clean(name).strip().lower()
+    if not s or len(s) > 200:
+        return False
+    return bool(_CSS_FAMILY.match(s)) or "var(--" in s
 
 
 def primary_family_name(name: str) -> str:
@@ -477,6 +502,37 @@ def _ps_variants(key: str) -> list[str]:
     return res
 
 
+def wants_of(names) -> list[dict]:
+    """「这些缺字体里，哪些值得上报云端」→ [{raw, key}]（2026-11-29 云端字体库）。
+
+    过滤口径与设计稿 4.1 一致，全部复用本文件已有判据，**不新增第二套算法**：
+      · 空名/占位名/主题引用/匿名资源名 → 跳过（_is_real_font）；
+      · `黑体;黑体` 这种写坏的名字 → 跳过（装「黑体;黑体」救不了，只会在需求表里刷噪声）；
+      · `var(--typography-fontFamily-…)` 这种网页 CSS 变量 → 跳过（根本不是字体名，
+        2026-11-30 现场一份 docx 有 1588 处，上报后云端会多出一批永远补不上的需求）；
+      · Aptos 等 Word 云字体 → 跳过（系统字体表看不见但 Word 拿得到，永远不需求）。
+    key 仍走 _norm()，但先 NFKC 折叠全角：`ＳＴＨｕｐｏ` → `sthupo`，否则与云端
+    aliases（同样 NFKC 派生）永远对不上。**nonembedded 不在这里**：那类装字体也救不了，
+    调用方只把 check_file()['missing'] 传进来。
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    for n in (names or []):
+        s = _clean(str(n or ""))
+        if not s or not _is_real_font(s):
+            continue
+        if is_css_var_family_name(s):
+            continue
+        if is_broken_family_name(s):
+            continue
+        key = _norm(unicodedata.normalize("NFKC", s))
+        if not key or key in seen or _is_word_cloud(key):
+            continue
+        seen.add(key)
+        out.append({"raw": s, "key": key})
+    return out
+
+
 def _known(key: str) -> bool:
     """归一 key 是否指向一个「本机能用」的字族（已装 / 标准字体 / Word 云字体）。"""
     return bool(key) and (key in _installed_norm() or key in _ALWAYS_OK
@@ -744,7 +800,11 @@ def _fonts_in_docx_detail(path: str) -> tuple[list[str], list[str], bool]:
             if not _is_real_font(n):
                 continue
             name = _clean(n)
-            if is_broken_family_name(name):
+            if is_css_var_family_name(name):
+                # CSS 变量不是字体名：装哪一个都救不了，也没有「修好后的族名」可用
+                # （`primary_family_name` 只会把整串原样返回，拿去报缺就是继续骗人）。
+                broken.append(name)
+            elif is_broken_family_name(name):
                 broken.append(name)
                 first = primary_family_name(name)
                 if first and _is_real_font(first):
@@ -879,10 +939,10 @@ def check_file(path: str) -> dict:
 
     ok=False 只表示"这个文件没法静态检查"（.doc/.txt/图片/损坏），**不代表有缺字体**。
     `nonembedded` 只对 PDF 有意义：这些字体在文件里没有字形数据（打印时必然被替换）。
-    `bad_font_names` 是文件里被写成列表的字体名（`黑体;黑体`）：Word 认不出、会回落默认
-    字体；装「黑体;黑体」这个名字的字体救不了（不存在这个名字），但转换前 converter 会在
-    副本上把它修成 `黑体`，所以修好后的族名会照常出现在 fonts/missing 里 —— 那个缺了才该装。
-    写坏的原值只用于提示，既不算"缺"、也不该拦打印。
+    `bad_font_names` 是文件里写坏的字体名：被写成列表的（`黑体;黑体`），或网页转 docx
+    时把 CSS 变量抄进来的（`var(--typography-fontFamily-hea`）。Word 都认不出、会回落默认
+    字体；前者转换前 converter 会在副本上把它修成 `黑体`（修好后的族名照常进 fonts/missing），
+    后者没有任何可修的族名、也不该上报云端需求。写坏的原值只用于提示，既不算"缺"、也不该拦打印。
     """
     ext = os.path.splitext(str(path or ""))[1].lower()
     out = {"ok": False, "fonts": [], "missing": [], "nonembedded": [], "bad_font_names": [],

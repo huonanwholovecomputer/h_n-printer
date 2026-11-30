@@ -53,7 +53,8 @@ print("=== A. 静态 ===")
 H.chk("用 SQLite 在线 backup API（src.backup(dst)）", "src.backup(dst)" in script_src)
 H.chk("★ 不再用 cp 备份活动库（注释里说明原因也不算代码）",
       'cp "$SRC" "$OUT"' not in script_src)
-H.chk("备 orders.db **和** users.db", 'DB_FILES=(orders.db users.db)' in script_src)
+H.chk("备 orders.db、users.db 与字体库 fonts/fonts.db",
+      'DB_FILES=(orders.db users.db fonts/fonts.db)' in script_src)
 H.chk("备份后立刻 integrity_check", "pragma integrity_check" in script_src)
 H.chk("gzip 压缩 + 保留期清理", "gzip -f" in script_src and "RETENTION_DAYS" in script_src)
 H.chk("支持 --restore-check 恢复演练（行数 + 最新订单 + WAL 缺失检查）",
@@ -103,6 +104,17 @@ def _seed(project_dir):
     _mk_db(os.path.join(project_dir, "users.db"), [
         "CREATE TABLE IF NOT EXISTS users (openid TEXT PRIMARY KEY, role TEXT)",
     ], [("INSERT INTO users (openid, role) VALUES (?,?)", ("u1", "admin"))])
+    # 字体库（P0）：独立 fonts/fonts.db，备份时必须跟着走 —— 只备份文件不备份引用关系，
+    # 恢复后设备会重新把缺字上报一遍。
+    fdir = os.path.join(project_dir, "fonts")
+    os.makedirs(fdir, exist_ok=True)
+    _mk_db(os.path.join(fdir, "fonts.db"), [
+        "CREATE TABLE IF NOT EXISTS fonts (id TEXT PRIMARY KEY, family TEXT, status TEXT)",
+        "CREATE TABLE IF NOT EXISTS font_wants (key TEXT PRIMARY KEY, status TEXT)",
+        "CREATE TABLE IF NOT EXISTS font_want_devices (key TEXT, client_id TEXT,"
+        " PRIMARY KEY (key, client_id))",
+    ], [("INSERT INTO fonts (id, family, status) VALUES (?,?,?)", ("f_abc", "华文行楷", "ok")),
+        ("INSERT INTO font_wants (key, status) VALUES (?,?)", ("华文行楷", "available"))])
 
 
 def _run_script(env_extra, args=()):
@@ -194,6 +206,20 @@ if users_bk:
     got = c.execute("select openid, role from users").fetchall()
     c.close(); os.remove(tmp)
     H.chk("users 备份内容一致", got == [("u1", "admin")], got)
+
+fonts_bk = _latest_backup(bdir, "fonts_")
+H.chk("字体库 fonts/fonts.db 也被备份", fonts_bk is not None)
+if fonts_bk:
+    import gzip
+    tmp = fonts_bk + ".tmpfonts"
+    with gzip.open(fonts_bk, "rb") as f, open(tmp, "wb") as out:
+        out.write(f.read())
+    c = sqlite3.connect(tmp)
+    got_fonts = c.execute("select id, family, status from fonts").fetchall()
+    got_wants = c.execute("select key, status from font_wants").fetchall()
+    c.close(); os.remove(tmp)
+    H.chk("字体备份内容一致", got_fonts == [("f_abc", "华文行楷", "ok")], got_fonts)
+    H.chk("字体需求表也在备份里", got_wants == [("华文行楷", "available")], got_wants)
 
 wal_conn.close()          # 放掉连接，后续 restore-check 不再有未 checkpoint 的写入
 

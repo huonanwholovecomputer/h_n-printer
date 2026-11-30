@@ -1616,6 +1616,10 @@ class PrinterConfig:
     # v5.23：本设备所有者（收支清算「授权」页绑定的成员姓名，由后端 printer_state 推送同步缓存）。
     # 新建标签页时作为默认订单归属者；未绑定/离线时为空串，回退现有「落到第一个成员」逻辑。
     cloud_owner_name: str = ""
+    # 云端字体库（2026-11-29，默认关）：自动把「云端缺的、本机装着的用户字体」在后台补传；
+    # 缺字体时自动从云端装。两项都默认关 —— 上传涉及字体授权，自动安装可能装到商业字体。
+    cloud_font_auto_upload: bool = False
+    cloud_font_auto_install: bool = False
     # ---- 标签页任务（v6+）----
     # 每个标签页独立存储任务列表，key 为 "1", "2", "3" ...
     # 兼容旧格式：如果 JSON 中没有 "tabs" 键但有 "jobs"，自动迁移为 {"1": jobs}
@@ -1765,6 +1769,8 @@ class PrinterConfig:
             "cloud_auto_accept": self.cloud_auto_accept,
             "cloud_take_orders": self.cloud_take_orders,
             "cloud_owner_name": self.cloud_owner_name,
+            "cloud_font_auto_upload": self.cloud_font_auto_upload,
+            "cloud_font_auto_install": self.cloud_font_auto_install,
             # 标签页任务（每标签含独立附加服务设置）
             "tabs": {k: v.to_dict() for k, v in self.tabs.items()},
             "active_tab": self.active_tab,
@@ -1846,6 +1852,8 @@ class PrinterConfig:
             cloud_auto_accept=bool(data.get("cloud_auto_accept", False)),
             cloud_take_orders=bool(data.get("cloud_take_orders", False)),
             cloud_owner_name=(data.get("cloud_owner_name") or "").strip(),
+            cloud_font_auto_upload=bool(data.get("cloud_font_auto_upload", False)),
+            cloud_font_auto_install=bool(data.get("cloud_font_auto_install", False)),
             # 标签页任务
             tabs=tabs,
             active_tab=data.get("active_tab", "1"),

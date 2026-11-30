@@ -323,6 +323,25 @@ input[type=range]:focus, input[type=range]:focus-visible { outline: none; box-sh
    所以单独收一点字号与左右 padding，让它在「来源」列里整块显示、不压到「用户」列。 */
 .tag.ext { background: rgba(13,148,136,.14); color: #0d9488; padding: 2px 6px; font-size: .70rem; }
 [data-theme="dark"] .tag.ext { background: rgba(45,212,191,.16); color: #2dd4bf; }
+/* 字体库：字体状态（ok 绿 / subset 黄 / mismatch 橙）与需求状态（wanted 灰 / available 绿 /
+   unfixable 黄 / exempt 蓝）。与既有 .tag.g/.y/.b 同一套色值，只多一个橙色。 */
+.tag.st-font-ok, .tag.st-font-available { background: rgba(22,163,74,.13); color: var(--pos); }
+.tag.st-font-subset, .tag.st-font-unfixable { background: rgba(245,158,11,.16); color: #b45309; }
+[data-theme="dark"] .tag.st-font-subset, [data-theme="dark"] .tag.st-font-unfixable { color: #fbbf24; }
+.tag.st-font-mismatch { background: rgba(249,115,22,.16); color: #c2410c; }
+[data-theme="dark"] .tag.st-font-mismatch { color: #fb923c; }
+.tag.st-font-wanted { background: rgba(107,114,128,.14); color: #4b5563; }
+[data-theme="dark"] .tag.st-font-wanted { background: rgba(156,163,175,.18); color: #9ca3af; }
+.tag.st-font-exempt { background: rgba(79,110,247,.13); color: var(--primary); }
+/* 字体库 P2（统计报表）：纯 div 柱状图 —— 不引第三方图表库。
+   页面其它图表走 Chart.js，但这里最多 90 根柱子，画布与库体积都不值得。
+   高度由 JS 按「当天次数 / 窗口内最大次数」算成内联百分比，零值柱高 0（不画假数据）。 */
+.fonts-bars { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding: 4px 0 0; border-bottom: 1px solid var(--border-strong); }
+.fonts-bar-col { flex: 1 1 0; min-width: 2px; height: 100%; display: flex; align-items: flex-end; justify-content: center; cursor: default; }
+.fonts-bar { width: 100%; max-width: 26px; background: var(--primary); border-radius: 3px 3px 0 0; transition: height .3s ease; }
+.fonts-bar-col:hover .fonts-bar { filter: brightness(1.18); }
+.fonts-bar-lbl { display: flex; gap: 2px; margin-top: 4px; font-size: .64rem; color: var(--muted); }
+.fonts-bar-lbl span { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; }
 /* 订单类型固定槽位网格（v5.23）：相同/同类标签在不同订单间竖直对齐——
    槽序：自打/接单 | 自动 | 预约 | 免费 | 派送 | 加急 | 封面。
    每个槽位固定宽度，无标签时留空占位，保证跨行对齐。
@@ -947,6 +966,7 @@ img, button { -webkit-user-drag: none; }
     <button data-tab="entry"><span class="ico">📝</span>手动记账</button>
     <button data-tab="cloud"><span class="ico">📡</span>云端数据</button>
     <button data-tab="printers"><span class="ico">🖨️</span>打印机折旧</button>
+    <button data-tab="fonts" id="tabBtnFonts" style="display:none"><span class="ico">☁</span>字体库</button>
     <button data-tab="history"><span class="ico">📅</span>历史记录</button>
     <button data-tab="settings"><span class="ico">⚙️</span>设置</button>
     <button data-tab="auth"><span class="ico">🔐</span>授权</button>
@@ -959,6 +979,7 @@ img, button { -webkit-user-drag: none; }
   <div class="tab" id="tab-entry"></div>
   <div class="tab" id="tab-cloud"></div>
   <div class="tab" id="tab-printers"></div>
+  <div class="tab" id="tab-fonts"></div>
   <div class="tab" id="tab-history"></div>
   <div class="tab" id="tab-settings"></div>
   <div class="tab" id="tab-auth"></div>
@@ -973,11 +994,11 @@ img, button { -webkit-user-drag: none; }
 (function () {
   var tab = null;
   try { tab = new URLSearchParams(location.search).get('tab'); } catch (e) {}
-  var fromUrl = tab === 'settings' || tab === 'auth';
+  var fromUrl = tab === 'settings' || tab === 'auth' || tab === 'fonts';
   if (!fromUrl) {
     try { tab = sessionStorage.getItem('finance_last_tab'); } catch (e2) {}
   }
-  var valid = ['dash', 'entry', 'cloud', 'printers', 'history', 'settings', 'auth', 'about'];
+  var valid = ['dash', 'entry', 'cloud', 'printers', 'fonts', 'history', 'settings', 'auth', 'about'];
   if (!tab || valid.indexOf(tab) === -1) tab = 'dash';
   // FINANCE_MODE 此时还没赋值，这里按同样规则解析一次（仅用于本地模式隐藏授权入口的判定）
   var mode = '__FINANCE_MODE__';
@@ -1115,7 +1136,10 @@ function _saveToServer(data, force) {
       } else {
         data.meta.version = clientVersion + 1;  // 后端暂未实现：本地自增
       }
-      return { ok: true, conflict: conflict, server_version: sv };
+      /* client_version：这次请求实际带出去的基线。弹冲突框时必须印这个数，
+         不能印 STORE.meta.version —— 那枚在上一行已被改写成服务器版本，
+         两边一定相同（现场截图就是 v100 / v100，看不出差在哪）。 */
+      return { ok: true, conflict: conflict, server_version: sv, client_version: clientVersion };
     })
     .catch(function (e) { return { ok: false, message: String(e) }; });
 }
@@ -1123,21 +1147,41 @@ function _saveToServer(data, force) {
    返回 Promise<'force'|'reload'|null>；null = 用户关掉弹框，本机改动留在页面上、不保存。 */
 function _handleSaveConflict(r) {
   var sv = (r && typeof r.server_version === 'number') ? r.server_version : 0;
-  var cv = (STORE && STORE.meta && typeof STORE.meta.version === 'number') ? STORE.meta.version : 0;
+  var cv = (r && typeof r.client_version === 'number') ? r.client_version
+         : (STORE && STORE.meta && typeof STORE.meta.version === 'number') ? STORE.meta.version : 0;
   return openChoice('⚠ 云端账本已被其他设备改过',
     '<p style="margin:0 0 10px">服务器现在是 <b>v' + sv + '</b>，本机这次是基于 <b>v' + cv + '</b> 改的 —— 中间有别的设备（或另一个标签页）保存过。</p>'
-    + '<p style="margin:0;color:var(--muted)">「以云端为准」会放弃本机这次未保存的改动并重新加载；'
-    + '「强制覆盖」会把本机这份整本写上去，别台设备刚才的改动随之丢失。拿不准就先点「先不保存」。</p>',
+    + '<p style="margin:0;color:var(--muted)">注意：上面这次保存<b>已经写进云端</b>了。'
+    + '「以云端为准」重新加载云端那份（放弃本页尚未保存的后续改动）；'
+    + '「强制覆盖」再把本机这份整本写一遍，确保以本机为准。拿不准就先点「先不保存」。</p>',
     [
       { text: '以云端为准（重新加载）', value: 'reload', cls: 'pri' },
       { text: '强制覆盖云端', value: 'force', cls: 'danger' },
       { text: '先不保存', value: null, cls: 'ghost' }
     ]);
 }
+/* 把服务端的修订号当作本机基线（2026-11-30）。
+   落库用 data.meta.version 曾经是「保存前的基线」，比 rev 少 1；只认它 ⇒ 每次打开
+   页面后的第一次保存，sv 恰好比基线大 2，`sv > clientVersion + 1` 成立 ⇒ 弹一次假冲突。
+   现在 GET 带回的 server_version 才是权威基线（后端也把 rev 写进了正文，两头对得上）。
+   返回 true 表示已采用。 */
+function _adoptServerVersion(store, serverVersion) {
+  if (!store || typeof serverVersion !== 'number' || !isFinite(serverVersion)) return false;
+  if (!store.meta || typeof store.meta !== 'object') store.meta = {};
+  store.meta.version = serverVersion;
+  return true;
+}
 function _loadFromServer() {
   return fetch('/api/proxy/finance/config', { headers: apiHeaders() })
     .then(function (r) { return r.json(); })
-    .then(function (res) { return (res && res.success) ? { ok: true, data: res.data } : { ok: false, message: (res && res.message) || '获取配置失败' }; })
+    .then(function (res) {
+      if (!(res && res.success)) return { ok: false, message: (res && res.message) || '获取配置失败' };
+      return {
+        ok: true,
+        data: res.data,
+        server_version: (typeof res.server_version === 'number') ? res.server_version : null
+      };
+    })
     .catch(function (e) { return { ok: false, message: String(e) }; });
 }
 function _loadFromLocalFile() {
@@ -1317,7 +1361,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.35';
+var APP_VER = 'v7.37';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -3082,6 +3126,15 @@ function calcMonth(m, opts) {
 /* ==================== 保存 ==================== */
 var _saveTimer = null;
 var _saveDirty = false;          /* 有改动还没落盘（🟡1） */
+/* v7.36：同一时刻只允许一条云端保存在飞。两条并发时，先发那条带的是旧基线，响应若乱序
+   回来会把 meta.version 改回小值 ⇒ 下一次保存又被判成「别的设备改过」（就是那个假弹框）。 */
+var _saveInFlight = false;
+var _saveQueued = false;
+function _drainSaveQueue() {
+  if (!_saveQueued) return;
+  _saveQueued = false;
+  _doSave(false);
+}
 var _tabTouchKey = 'finance_tab_touch';
 function save() {
   _saveDirty = true;
@@ -3153,11 +3206,15 @@ function _doSave(force) {
     });
     return;
   }
+  if (_saveInFlight) { _saveQueued = true; return; }   // 只发一条，回来再补下一次（见 _saveInFlight 注释）
+  _saveInFlight = true;
   _saveToServer(STORE, force).then(function (r) {
     if (!r.ok) {
       // 云端不可达：暂存本地，联网后启动时自动重放
+      _saveInFlight = false;
       try { localStorage.setItem('finance_offline_pending', JSON.stringify(STORE)); } catch (e2) {}
       toast('⚠️ 云端保存失败，已暂存本地，联网后自动同步', 'error');
+      _drainSaveQueue();
       return;
     }
     var ind = $('#storageFilePath');
@@ -3168,13 +3225,21 @@ function _doSave(force) {
       /* 体检 🔴8：revision 冲突不能只有一个「覆盖」按钮 —— 那等于把别台设备刚记的账
          整份抹掉。这里给两个明确选择：以云端为准（重载）或强制覆盖本机这份。 */
       _handleSaveConflict(r).then(function (act) {
-        if (act === 'force') _doSave(true);
-        else if (act === 'reload') {
-          toast('🔄 已改为以云端版本为准，本机这次未保存的改动被放弃', 'error');
+        if (act === 'force') { _saveInFlight = false; _doSave(true); return; }
+        if (act === 'reload') {
+          _saveInFlight = false;
+          _saveQueued = false;   // 反正要整页重载，排队的那次不再补发（也别把闸门卡死）
+          toast('🔄 已重新加载云端版本（本页尚未保存的后续改动会丢弃）', 'error');
           setTimeout(function () { location.reload(); }, 500);
+          return;
         }
+        _saveInFlight = false;
+        _drainSaveQueue();
       });
+      return;
     }
+    _saveInFlight = false;
+    _drainSaveQueue();
   });
 }
 
@@ -3597,6 +3662,7 @@ function switchTab(name) {
   else if (name === 'entry') renderEntry();
   else if (name === 'cloud') { if (FINANCE_MODE === 'local') renderCloud(); else { renderCloud(); ensureCloudMonths(); } }
   else if (name === 'printers') { renderPrinters(); if (FINANCE_MODE !== 'local') ensureCloudMonths(); }
+  else if (name === 'fonts') { renderFonts(); _fontsEnterStats(); }
   else if (name === 'history') renderHistory();
   else if (name === 'settings') renderSettings();
   else if (name === 'auth') renderAuth();
@@ -3608,6 +3674,7 @@ function renderCurrent() {
   else if (currentTab === 'entry') renderEntry();
   else if (currentTab === 'cloud') renderCloud();
   else if (currentTab === 'printers') renderPrinters();
+  else if (currentTab === 'fonts') renderFonts();
   else if (currentTab === 'history') renderHistory();
   else if (currentTab === 'settings') renderSettings();
   else if (currentTab === 'auth') renderAuth();
@@ -4982,9 +5049,14 @@ function _orderTypeTags(o, money, used) {
   var n = _typeSlotsCount(used);
   return '<span class="type-grid" style="grid-template-columns:repeat(' + n + ',' + TYPE_SLOT_W + 'px);gap:' + TYPE_SLOT_GAP + 'px">' + cells + '</span>';
 }
+/* v7.29：派送地址只在**真的勾了派送**时才展示。
+   两端提交时无条件带 delivery_location（小程序默认「1号楼北楼」、本地工具默认同一地点），
+   开关关着时 enabled=0 但字段仍有值 ⇒ 旧写法把自取单也写成「派送：1号楼北楼」
+   （现场 HN20261130-0031：delivery_enabled=0、金额里一分派送费都没有）。
+   判据必须与类型列 🚚派送 标签同源（_typeSlotTag 的 o.delivery_enabled）。 */
 function _orderAddr(o) {
   var parts = [];
-  if (o.delivery_location) parts.push('派送：' + o.delivery_location);
+  if (o.delivery_enabled && o.delivery_location) parts.push('派送：' + o.delivery_location);
   if (o.pickup_address) parts.push('取件：' + o.pickup_address);
   return parts.join(' ／ ');
 }
@@ -11705,6 +11777,684 @@ function openPrinterSettle(id) {
   });
 }
 
+/* ==================== 字体库（P1，仅 admin / super_admin） ====================
+   页面里没有现成的角色变量（「授权」页的角色判断也全靠接口返回），所以这里不编造登录态：
+   权限只由 /api/fonts/admin/list 的结果决定 —— 403 / success:false ⇒ denied（导航按钮隐藏、
+   手动 switchTab 也只显示「仅管理员可见」）；网络或解析失败 ⇒ error（保留按钮并给重试）。
+   接口按后端管理端路径直接调用，与页面其它 /api/proxy/... 不同，部署侧需要的代理/鉴权桥接
+   不在本文件内解决。 */
+/* 云端字体库管理（P1）：接口都在本机 stats_server 的 /api/proxy/fonts/admin/* 后面，
+   由它带 printer token 转发到云端 /api/fonts/admin/*（管理员权限在云端判）。 */
+var FONTS_STATUS = {
+  ok: { text: '正常', cls: 'st-font-ok' },
+  subset: { text: '子集', cls: 'st-font-subset' },
+  mismatch: { text: '冒充', cls: 'st-font-mismatch' }
+};
+var FONTS_WANT_STATUS = {
+  wanted: { text: '待补', cls: 'st-font-wanted' },
+  available: { text: '已有', cls: 'st-font-available' },
+  unfixable: { text: '无法修复', cls: 'st-font-unfixable' },
+  exempt: { text: '豁免', cls: 'st-font-exempt' }
+};
+var _fontsState = {
+  perm: 'unknown', loading: false, error: '', deniedMsg: '', data: null, fetchedAt: 0, q: '', status: 'all',
+  /* P2 统计区：与字体表分开存（stats 失败不影响表格；窗口切换只丢 stats，不动 data） */
+  statsDays: 30, stats: null, statsFetchedAt: 0, statsLoading: false, statsError: '', statsPending: false
+};
+
+/* 字体 ID 白名单：与后端 _FONTS_ID_RE 同口径（字母/数字/下划线/点/连字符）。
+   不复用 safeId() —— 它不允许点号，字体 ID 可能带扩展名。 */
+function _fontsId(v) {
+  var s = String(v == null ? '' : v);
+  if (/^[A-Za-z0-9_.-]{1,80}$/.test(s)) return s;
+  console.warn('非法字体 ID 已忽略:', s);
+  return '';
+}
+function fmtBytes(n) {
+  n = +n || 0;
+  if (n < 1024) return n + ' B';
+  var units = ['KB', 'MB', 'GB', 'TB'], i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  return n.toFixed(n >= 100 ? 0 : (n >= 10 ? 1 : 2)) + ' ' + units[i];
+}
+function _fontsSetVisible(show) {
+  var b = document.querySelector('#tabNav button[data-tab="fonts"]');
+  if (b) b.style.display = show ? '' : 'none';
+}
+/* 统一 fetch：带页面现有凭据（launch token / finance session / same-origin cookie），
+   并把 HTTP 状态与 body 一起交回，便于区分「无权限」与「网络/代理故障」。
+   路径写全量字面量（不走变量拼接）：本机 stats_server 的代理白名单是硬编码的，
+   verify_local_service_hardening 也从页面里抓字面量反查，拼出来的路径会漏判。 */
+function fontsFetch(url, opts) {
+  var o = opts || {};
+  var init = { method: o.method || 'GET', headers: apiHeaders(), credentials: 'include' };
+  if (o.body) init.body = JSON.stringify(o.body);
+  return fetch(url, init).then(function (r) {
+    return r.json().catch(function () { return null; }).then(function (res) {
+      return { http: r.status, res: res };
+    });
+  });
+}
+function fontsProbe() {
+  if (FINANCE_MODE === 'local') { _fontsSetVisible(false); return; }
+  if (_fontsState.perm !== 'unknown' || _fontsState.loading) return;
+  _loadFonts(true);
+}
+function refreshFonts() {
+  var st = _fontsState;
+  st.data = null;
+  st.error = '';
+  if (st.perm !== 'denied') st.perm = 'unknown';
+  _loadFonts(false);
+  /* 手动刷新顺带把统计也拉一遍：统计区与字体表在同一屏，只刷一半会打架 */
+  _loadFontStats(true);
+}
+function _loadFonts(quiet) {
+  var st = _fontsState;
+  if (st.loading) return;
+  st.loading = true;
+  st.error = '';
+  if (!quiet) renderFonts();
+  fontsFetch('/api/proxy/fonts/admin/list').then(function (r) {
+    var res = r.res;
+    /* 401/403 = 未登录/非管理员；success:false 按任务约定也归入无权限（5xx 除外，那是服务端故障）。 */
+    if (r.http === 401 || r.http === 403 || (r.http < 500 && res && res.success === false)) {
+      st.loading = false;
+      st.perm = 'denied';
+      st.deniedMsg = (res && res.message) || ('HTTP ' + r.http);
+      st.data = null;
+      _fontsSetVisible(false);
+      if (currentTab === 'fonts') renderFonts();
+      return;
+    }
+    if (!res || res.success !== true) throw new Error((res && res.message) || ('HTTP ' + r.http + ' · 返回内容无法解析'));
+    st.loading = false;
+    st.perm = 'granted';
+    st.data = res;
+    st.fetchedAt = Date.now();
+    _fontsSetVisible(true);
+    if (currentTab === 'fonts') renderFonts();
+  }).catch(function (e) {
+    st.loading = false;
+    st.error = (e && e.message) ? e.message : '网络错误';
+    if (st.perm !== 'denied') _fontsSetVisible(true);
+    if (currentTab === 'fonts') renderFonts();
+  });
+}
+function _fontsLoadingHTML() {
+  return '<div class="section" style="text-align:center;padding:36px"><span class="loading-spin"></span>'
+    + '<span style="margin-left:6px;color:var(--muted)">加载中…</span></div>';
+}
+function _fontsDeniedHTML() {
+  return '<div class="section" style="text-align:center;padding:46px 20px">'
+    + '<div style="font-size:2.6rem">🔐</div>'
+    + '<h3 style="margin:8px 0">仅管理员可见</h3>'
+    + '<p style="color:var(--muted);font-size:.86rem;margin:0">'
+    + esc(_fontsState.deniedMsg || '字体库管理需要管理员（admin / super_admin）权限。')
+    + '</p></div>';
+}
+function _fontsErrorHTML(msg) {
+  return '<div class="section" style="text-align:center;padding:40px 20px">'
+    + '<div style="font-size:2.4rem">⚠️</div>'
+    + '<h3 style="margin:8px 0">字体库加载失败</h3>'
+    + '<p style="color:var(--muted);font-size:.86rem;max-width:620px;margin:0 auto 14px;word-break:break-all">'
+    + esc(msg || '云端接口不可用') + '</p>'
+    + '<button class="btn pri" onclick="refreshFonts()">🔄 重试</button></div>';
+}
+/* 本地模式：字体库是纯云端数据，离线没有可展示的内容（与授权页的本地设备卡片不同）。 */
+function _fontsLocalHTML() {
+  return '<div class="section" style="text-align:center;padding:46px 20px">'
+    + '<div style="font-size:2.6rem">☁</div>'
+    + '<h3 style="margin:8px 0">字体库仅云端模式可用</h3>'
+    + '<p style="color:var(--muted);font-size:.86rem;margin:0">本地模式不连接云端字体库，请从云端模式打开。</p></div>';
+}
+function _fontsKpi(cls, ico, num, lbl, sub) {
+  return '<div class="kpi-card ' + cls + '"><div class="kpi-ico">' + ico + '</div>'
+    + '<div class="num">' + num + '</div><div class="lbl">' + lbl + '</div>'
+    + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>';
+}
+function _fontsDate(v) {
+  var s = _fmtStamp(v);
+  return s ? '<span title="' + esc(s) + '">' + esc(s.substring(0, 10)) + '</span>' : '—';
+}
+function onFontSearch(v) {
+  _fontsState.q = String(v || '');
+  _renderFontTable();
+}
+function onFontStatusFilter(v) {
+  _fontsState.status = (v === 'ok' || v === 'subset' || v === 'mismatch') ? v : 'all';
+  _renderFontTable();
+}
+function _filteredFonts() {
+  var st = _fontsState, d = st.data || {};
+  var list = Array.isArray(d.fonts) ? d.fonts : [];
+  var q = String(st.q || '').trim().toLowerCase();
+  return list.filter(function (f) {
+    if (st.status !== 'all' && f.status !== st.status) return false;
+    if (!q) return true;
+    var hay = [f.family, f.full_name, f.ps_name].concat(f.aliases || []).join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+}
+function renderFonts() {
+  var el = $('#tab-fonts');
+  if (!el) return;
+  if (!el._fontsBound) {
+    el._fontsBound = true;
+    /* 事件委托：表体由 innerHTML 反复重建，按钮/下拉不绑内联事件，避免字体 ID 进入事件字符串。 */
+    el.addEventListener('change', function (e) {
+      var sel = (e.target && e.target.closest) ? e.target.closest('select[data-font-status]') : null;
+      if (!sel) return;
+      updateFontStatus(sel.getAttribute('data-font-status'), sel.value, sel);
+    });
+    el.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      /* 三种按钮共用一次委托（P2 加了「✎ 别名」与「🔗 绑定」），按 data-* 分派 */
+      var del = t.closest('[data-font-del]');
+      if (del) { e.preventDefault(); deleteFont(del.getAttribute('data-font-del')); return; }
+      var alias = t.closest('[data-font-alias]');
+      if (alias) { e.preventDefault(); editFontAliases(alias.getAttribute('data-font-alias')); return; }
+      var bind = t.closest('[data-want-bind]');
+      if (bind) { e.preventDefault(); bindFontWant(bind.getAttribute('data-want-bind')); }
+    });
+  }
+  if (FINANCE_MODE === 'local') { el.innerHTML = _fontsLocalHTML(); return; }
+  var st = _fontsState;
+  if (st.perm === 'denied') { el.innerHTML = _fontsDeniedHTML(); return; }
+  if (st.loading && !st.data) { el.innerHTML = _fontsLoadingHTML(); return; }
+  if (st.error && !st.data) { el.innerHTML = _fontsErrorHTML(st.error); return; }
+  if (!st.data) { _loadFonts(false); el.innerHTML = _fontsLoadingHTML(); return; }
+  /* 打开本页时若缓存超过 1 分钟，后台静默刷新一次（不闪 loading）；失败保留旧数据。 */
+  if (!st.loading && st.fetchedAt && Date.now() - st.fetchedAt > 60000) _loadFonts(true);
+
+  var d = st.data, counts = d.counts || {};
+  var fonts = Array.isArray(d.fonts) ? d.fonts : [];
+  var wants = Array.isArray(d.wants) ? d.wants : [];
+  var h = '<div class="section">';
+  h += '<h2>☁ 字体库 <span class="hint">云端字体文件与待补需求 · 仅管理员可管理</span>';
+  if (d.generated_at) h += '<span style="margin-left:auto;font-size:.74rem;font-weight:400;color:var(--muted)">数据时间 ' + esc(_fmtStamp(d.generated_at)) + '</span>';
+  h += '</h2>';
+  h += '<div class="kpi-grid">';
+  h += _fontsKpi('c-blue', '🔤', fmtInt(counts.fonts == null ? fonts.length : counts.fonts), '字体总数', '种子 + 上传');
+  h += _fontsKpi('c-green', '💾', counts.total_bytes == null ? '—' : fmtBytes(counts.total_bytes), '库占用', '云端字体文件合计');
+  h += _fontsKpi('c-orange', '📝', fmtInt(counts.wants_open || 0), '待补需求', '需求共 ' + fmtInt(counts.wants_total || 0) + ' 条');
+  h += _fontsKpi('c-blue', '🖨️', counts.holds == null ? '—' : fmtInt(counts.holds), '持有设备', '设备端已装字体记录');
+  h += _fontsKpi('c-green', '⬇️', fmtInt(counts.downloads || 0), '累计下载', '所有字体的下载次数');
+  h += '</div>';
+  h += '<div class="filter-bar" style="align-items:center">';
+  h += '<div class="f-item" style="flex:1;min-width:220px"><label>搜索</label>'
+    + '<input type="text" id="fontQ" value="' + esc(st.q) + '" placeholder="族名 / 全名 / PS 名 / 别名" '
+    + 'oninput="onFontSearch(this.value)" style="width:100%"></div>';
+  h += '<div class="f-item"><label>状态</label><select id="fontStatusFilter" onchange="onFontStatusFilter(this.value)">'
+    + '<option value="all"' + (st.status === 'all' ? ' selected' : '') + '>全部</option>'
+    + '<option value="ok"' + (st.status === 'ok' ? ' selected' : '') + '>正常 ok</option>'
+    + '<option value="subset"' + (st.status === 'subset' ? ' selected' : '') + '>子集 subset</option>'
+    + '<option value="mismatch"' + (st.status === 'mismatch' ? ' selected' : '') + '>冒充 mismatch</option>'
+    + '</select></div>';
+  h += '<div class="f-item"><label>&nbsp;</label><button class="btn" onclick="refreshFonts()">🔄 刷新</button></div>';
+  h += '<div style="margin-left:auto;color:var(--muted);font-size:.78rem" id="fontCount"></div>';
+  h += '</div>';
+  h += '</div>';
+  h += _fontsStatsSectionHTML();
+  h += '<div class="section"><h2>🔤 字体 <span class="hint">状态可改，删除会二次确认</span></h2><div id="fontTableWrap"></div></div>';
+  h += _fontsWantsHTML(wants, fonts);
+  el.innerHTML = h;
+  _renderFontTable();
+  /* 统计区单独渲染 + 懒加载（60s 内不重复拉；失败只落在统计区里） */
+  _renderFontsStats();
+  _loadFontStats(false);
+}
+function _renderFontTable() {
+  var wrap = $('#fontTableWrap');
+  if (!wrap) return;
+  var d = _fontsState.data || {};
+  var all = Array.isArray(d.fonts) ? d.fonts : [];
+  var list = _filteredFonts();
+  var cnt = $('#fontCount');
+  if (cnt) cnt.textContent = '显示 ' + list.length + ' / ' + all.length + ' 个字体';
+  if (!all.length) {
+    wrap.innerHTML = '<div class="empty"><div class="ico">☁</div><h3>云端还没有字体</h3>'
+      + '<p>种子字体与上传的字体文件会出现在这里。</p></div>';
+    return;
+  }
+  if (!list.length) {
+    wrap.innerHTML = '<div class="empty" style="padding:36px 20px"><div class="ico">🔍</div><h3>没有匹配的字体</h3>'
+      + '<p>试试清空搜索词或换一个状态筛选。</p></div>';
+    return;
+  }
+  var h = '<div class="table-wrap"><table><thead><tr>'
+    + '<th class="l">族名</th><th class="l">别名</th><th>状态</th><th>大小</th><th>来源</th><th>下载数</th><th>首次入库</th><th>操作</th>'
+    + '</tr></thead><tbody>';
+  list.forEach(function (f) {
+    var sd = FONTS_STATUS[f.status] || { text: f.status || '未知', cls: '' };
+    var aliases = Array.isArray(f.aliases) ? f.aliases : [];
+    var tips = [];
+    if (f.full_name) tips.push('全名 ' + f.full_name);
+    if (f.ps_name) tips.push('PS ' + f.ps_name);
+    if (aliases.length) tips.push('别名 ' + aliases.join(' / '));
+    /* P2：别名列只显示前 2 个 + 总数（完整列表在 title 里，别把长串铺满一行） */
+    var aliasCell = '<span style="color:var(--muted)">—</span>';
+    if (aliases.length) {
+      aliasCell = '<span style="font-size:.76rem" title="' + esc(aliases.join(' / ')) + '">'
+        + esc(aliases.slice(0, 2).join('、'))
+        + (aliases.length > 2 ? '<div style="font-size:.68rem;color:var(--muted)">共 ' + aliases.length + ' 个</div>' : '')
+        + '</span>';
+    }
+    var src = f.source_kind === 'seed' ? '<span class="tag b">种子</span>'
+      : (f.source_kind === 'upload' ? '<span class="tag ext">上传</span>' : esc(f.source_kind || '—'));
+    if (f.source_client_id) {
+      src += '<div style="font-size:.7rem;color:var(--muted);max-width:180px;margin:0 auto;overflow:hidden;'
+        + 'text-overflow:ellipsis;white-space:nowrap" title="' + esc(f.source_client_id) + '">' + esc(f.source_client_id) + '</div>';
+    }
+    h += '<tr>'
+      + '<td class="l" title="' + esc(tips.join(' · ') || f.family || '') + '"><b>' + esc(f.family || '（未命名）') + '</b></td>'
+      + '<td class="l">' + aliasCell + '</td>'
+      + '<td><span class="tag ' + esc(sd.cls) + '"' + (f.status ? ' title="' + esc(f.status) + '"' : '') + '>' + esc(sd.text) + '</span></td>'
+      + '<td>' + (f.size == null ? '—' : fmtBytes(f.size)) + '</td>'
+      + '<td>' + src + '</td>'
+      + '<td>' + fmtInt(f.download_count) + '</td>'
+      + '<td>' + _fontsDate(f.created_at) + '</td>'
+      + '<td style="white-space:nowrap">'
+      + '<select data-font-status="' + esc(f.id) + '" data-font-cur="' + esc(f.status || 'ok') + '" '
+      + 'style="width:auto;padding:4px 8px;font-size:.78rem;margin-right:6px">'
+      + '<option value="ok"' + (f.status === 'ok' ? ' selected' : '') + '>正常</option>'
+      + '<option value="subset"' + (f.status === 'subset' ? ' selected' : '') + '>子集</option>'
+      + '<option value="mismatch"' + (f.status === 'mismatch' ? ' selected' : '') + '>冒充</option>'
+      + '</select>'
+      + '<button class="btn sm" data-font-alias="' + esc(f.id) + '" style="margin-right:6px">✎ 别名</button>'
+      + '<button class="btn sm danger" data-font-del="' + esc(f.id) + '">删除</button></td>'
+      + '</tr>';
+  });
+  h += '</tbody></table></div>';
+  wrap.innerHTML = h;
+}
+function _fontsWantsHTML(wants, fonts) {
+  var byId = {};
+  (fonts || []).forEach(function (f) { if (f && f.id) byId[f.id] = f; });
+  var h = '<div class="section"><h2>📝 需求 <span class="hint">待补需求可一键绑定到字体 · 不受上方字体筛选影响</span>'
+    + '<span style="margin-left:auto;font-size:.74rem;font-weight:400;color:var(--muted)">共 ' + wants.length + ' 条</span></h2>';
+  if (!wants.length) {
+    return h + '<div class="empty" style="padding:36px 20px"><div class="ico">✅</div><h3>没有待补需求</h3>'
+      + '<p>所有字体需求都已满足。</p></div></div>';
+  }
+  h += '<div class="table-wrap"><table><thead><tr>'
+    + '<th class="l">key</th><th class="l">原始写法</th><th>状态</th><th>字体</th>'
+    + '<th>需求设备</th><th>请求次数</th><th>首次出现</th><th>最近出现</th><th>操作</th>'
+    + '</tr></thead><tbody>';
+  wants.forEach(function (w) {
+    var sd = FONTS_WANT_STATUS[w.status] || { text: w.status || '未知', cls: '' };
+    var raws = (Array.isArray(w.raws) && w.raws.length) ? w.raws : (w.raw ? [w.raw] : []);
+    var rawLines = raws.slice(0, 3).map(function (x) { return esc(x); }).join('<br>');
+    if (raws.length > 3) rawLines += '<div style="font-size:.7rem;color:var(--muted)">…（共 ' + raws.length + ' 条）</div>';
+    var fid = w.font_id || '';
+    var fontCell = '—';
+    if (fid) {
+      var fam = byId[fid] ? byId[fid].family : '';
+      fontCell = '<span style="font-family:monospace;font-size:.72rem" title="' + esc(fid) + '">'
+        + esc(fam || (fid.length > 14 ? fid.slice(0, 14) + '…' : fid)) + '</span>';
+    }
+    h += '<tr>'
+      + '<td class="l"><span style="font-family:monospace;font-size:.76rem">' + esc(w.key || '—') + '</span></td>'
+      + '<td class="l" style="max-width:280px" title="' + esc(raws.join(' / ')) + '">'
+      + '<div style="font-size:.78rem;line-height:1.5">' + (rawLines || '—') + '</div></td>'
+      + '<td><span class="tag ' + esc(sd.cls) + '"' + (w.status ? ' title="' + esc(w.status) + '"' : '') + '>' + esc(sd.text) + '</span></td>'
+      + '<td>' + fontCell + '</td>'
+      + '<td>' + (w.device_count == null ? '—' : fmtInt(w.device_count)) + '</td>'
+      + '<td>' + fmtInt(w.request_count) + '</td>'
+      + '<td>' + _fontsDate(w.first_seen) + '</td>'
+      + '<td>' + _fontsDate(w.last_seen) + '</td>'
+      /* P2：只有待补（wanted）的行给绑定入口 —— 其余状态的 key 已经落到某个字体上了 */
+      + '<td>' + (w.status === 'wanted'
+        ? '<button class="btn sm" data-want-bind="' + esc(w.key || '') + '">🔗 绑定</button>'
+        : '<span style="color:var(--muted)">—</span>') + '</td>'
+      + '</tr>';
+  });
+  return h + '</tbody></table></div></div>';
+}
+function updateFontStatus(rawId, status, sel) {
+  var id = _fontsId(rawId);
+  if (!id) { toast('❌ 字体 ID 非法，已拒绝操作', 'error'); return; }
+  if (!FONTS_STATUS[status]) return;
+  if (sel) sel.disabled = true;
+  fontsFetch('/api/proxy/fonts/admin/update', { method: 'POST', body: { id: id, status: status } })
+    .then(function (r) {
+      if (r.res && r.res.success) {
+        toast('✅ 字体状态已更新', 'success');
+        _loadFonts(true);
+        _loadFontStats(true);
+        return;
+      }
+      if (sel) { sel.disabled = false; sel.value = sel.getAttribute('data-font-cur') || 'ok'; }
+      if (r.http === 401 || r.http === 403) toast('❌ 需要管理员权限', 'error');
+      else toast('❌ ' + ((r.res && r.res.message) || '状态更新失败'), 'error');
+    })
+    .catch(function (e) {
+      if (sel) { sel.disabled = false; sel.value = sel.getAttribute('data-font-cur') || 'ok'; }
+      toast('❌ 网络错误：' + ((e && e.message) || '请求失败'), 'error');
+    });
+}
+function deleteFont(rawId) {
+  var id = _fontsId(rawId);
+  if (!id) { toast('❌ 字体 ID 非法，已拒绝操作', 'error'); return; }
+  var list = (_fontsState.data && Array.isArray(_fontsState.data.fonts)) ? _fontsState.data.fonts : [];
+  var hit = list.filter(function (f) { return f.id === id; })[0] || {};
+  var name = hit.family || id;
+  openConfirm('确定删除字体「' + name + '」吗？只删云端文件与记录，不影响任何设备上已装的字体；相关需求会退回 wanted。', '删除').then(function (ok) {
+    if (!ok) return;
+    fontsFetch('/api/proxy/fonts/admin/delete', { method: 'POST', body: { id: id } }).then(function (r) {
+      if (r.res && r.res.success) {
+        var n = +((r.res && r.res.wants_reopened) || 0);
+        toast('✅ 字体已删除' + (n ? '，' + n + ' 条需求已退回 wanted' : ''), 'success');
+        _loadFonts(true);
+        _loadFontStats(true);
+        return;
+      }
+      if (r.http === 401 || r.http === 403) toast('❌ 需要管理员权限', 'error');
+      else toast('❌ ' + ((r.res && r.res.message) || '删除失败'), 'error');
+    }).catch(function (e) {
+      toast('❌ 网络错误：' + ((e && e.message) || '请求失败'), 'error');
+    });
+  });
+}
+
+/* ===== FONTS-P2-STATS-BEGIN =====
+   字体库 P2：统计报表（只读区，挂在字体表上方）。
+   数据来自字面量路径 /api/proxy/fonts/admin/stats?days=N：页面只给 7/30/90 三档，
+   后端把 days 夹在 1~365。口径说明：
+     · downloads.total = 窗口内下载流水（后端按 by_day 求和），图与 KPI 都认它；
+     · library.downloads = 字体库全量累计下载（含窗口外），是另一个数，卡片上分开写；
+     · wants.by_status.wanted = 还没满足的需求数（需求表里 status=wanted 的行数）。
+   统计区与字体表/需求表完全解耦：统计失败只在统计区里落一行错误，不影响表格。 */
+var FONTS_STATS_DAYS = [7, 30, 90];
+var FONTS_STATS_LBL = { 7: '近 7 天', 30: '近 30 天', 90: '近 90 天' };
+function _fontsStatsLbl(days) {
+  return FONTS_STATS_LBL[days] || ('近 ' + days + ' 天');
+}
+function onFontStatsDays(v) {
+  var n = parseInt(v, 10);
+  if (!isFinite(n) || FONTS_STATS_DAYS.indexOf(n) < 0) return;
+  var st = _fontsState;
+  if (st.statsDays === n && (st.stats || st.statsLoading)) return;
+  st.statsDays = n;
+  /* 换窗口立刻丢掉旧数据：别让「近 7 天」的柱子留在「近 90 天」的标题下面 */
+  st.stats = null;
+  st.statsError = '';
+  st.statsFetchedAt = 0;
+  _loadFontStats(true);
+}
+function refreshFontStats() {
+  _loadFontStats(true, true);
+}
+/* 进入 tab 一定刷一次统计（需求④）：只把缓存标成过期，再走统一入口。
+   不直接 force —— renderFonts 可能刚刚已经起了同一个请求，force 会排队再发一遍；
+   这里「在飞就不动」，等于把这次进入合并进那次请求。 */
+function _fontsEnterStats() {
+  if (FINANCE_MODE === 'local') return;
+  var st = _fontsState;
+  if (!st.statsLoading) st.statsFetchedAt = 0;
+  _loadFontStats(false);
+}
+function _loadFontStats(force, manual) {
+  var st = _fontsState;
+  if (st.statsLoading) { if (force) st.statsPending = true; return; }
+  if (!force && st.stats && st.statsFetchedAt && Date.now() - st.statsFetchedAt < 60000) return;
+  var days = st.statsDays;
+  st.statsLoading = true;
+  st.statsError = '';
+  _renderFontsStats();
+  fontsFetch('/api/proxy/fonts/admin/stats?days=' + days).then(function (r) {
+    st.statsLoading = false;
+    var res = r.res;
+    var fail = '';
+    if (r.http === 401 || r.http === 403) fail = '需要管理员权限（HTTP ' + r.http + '）';
+    else if (!res || res.success !== true) fail = (res && res.message) || ('HTTP ' + r.http + ' · 返回内容无法解析');
+    /* 请求在飞的时候用户又换了窗口：这次结果作废，交给 pending 重发（不覆盖新窗口） */
+    var stale = (st.statsDays !== days);
+    if (!stale) {
+      if (fail) st.statsError = fail;
+      else { st.stats = res; st.statsFetchedAt = Date.now(); }
+    }
+    _renderFontsStats();
+    if (st.statsPending) { st.statsPending = false; _loadFontStats(true); return; }
+    if (manual && !stale && !fail) toast('✅ 统计已刷新', 'success');
+  }).catch(function (e) {
+    st.statsLoading = false;
+    st.statsError = (e && e.message) ? e.message : '网络错误';
+    _renderFontsStats();
+    if (st.statsPending) { st.statsPending = false; _loadFontStats(true); }
+  });
+}
+function _fontsStatsSectionHTML() {
+  var st = _fontsState;
+  var h = '<div class="section"><h2>📈 统计报表 <span class="hint">下载流水与需求热度 · 仅管理员可看</span>'
+    + '<span style="margin-left:auto;font-size:.74rem;font-weight:400;color:var(--muted)" id="fontsStatsStamp"></span></h2>';
+  h += '<div class="filter-bar" style="align-items:center">';
+  h += '<div class="f-item"><label>时间范围</label><select id="fontsStatsDays" onchange="onFontStatsDays(this.value)">';
+  FONTS_STATS_DAYS.forEach(function (d) {
+    h += '<option value="' + d + '"' + (st.statsDays === d ? ' selected' : '') + '>' + _fontsStatsLbl(d) + '</option>';
+  });
+  h += '</select></div>';
+  h += '<div class="f-item"><label>&nbsp;</label><button class="btn" onclick="refreshFontStats()">⟳ 刷新统计</button></div>';
+  h += '</div>';
+  h += '<div id="fontsStatsBody"></div></div>';
+  return h;
+}
+function _renderFontsStats() {
+  var box = $('#fontsStatsBody');
+  if (!box) return;
+  box.innerHTML = _fontsStatsBodyHTML();
+  var stamp = $('#fontsStatsStamp');
+  if (stamp) {
+    var st = _fontsState;
+    stamp.textContent = st.stats ? ('数据时间 ' + (_fmtStamp(st.stats.generated_at) || '—')) : '';
+  }
+}
+function _fontsStatsBodyHTML() {
+  var st = _fontsState, s = st.stats;
+  var h = '';
+  if (st.statsError) {
+    h += '<div id="fontsStatsError" style="margin:10px 0 0;padding:8px 12px;border:1px solid rgba(225,29,72,.35);'
+      + 'border-left:3px solid var(--neg);border-radius:8px;background:rgba(225,29,72,.07);color:var(--neg);'
+      + 'font-size:.82rem;word-break:break-all">⚠ 统计读取失败：' + esc(st.statsError)
+      + '<span style="color:var(--muted)">（字体列表与需求表不受影响，可稍后点「⟳ 刷新统计」重试）</span></div>';
+  }
+  if (!s) {
+    if (st.statsLoading) {
+      return h + '<div style="padding:20px 0;text-align:center"><span class="loading-spin"></span>'
+        + '<span style="margin-left:6px;color:var(--muted)">统计加载中…</span></div>';
+    }
+    return h + '<div style="padding:10px 0;color:var(--muted);font-size:.82rem">'
+      + (st.statsError ? '' : '点「⟳ 刷新统计」加载统计报表。') + '</div>';
+  }
+  var dl = s.downloads || {}, wants = s.wants || {}, lib = s.library || {};
+  var wanted = +((wants.by_status && wants.by_status.wanted) || 0);
+  var days = +s.days || st.statsDays;
+  h += '<div class="kpi-grid" id="fontsStatsKpi">';
+  h += _fontsKpi('c-blue', '⬇️', fmtInt(dl.total || 0), '窗口内下载', _fontsStatsLbl(days) + ' · 流水口径');
+  h += _fontsKpi('c-green', '📥', fmtInt(lib.downloads || 0), '总下载', '字体库累计（含窗口外）');
+  h += _fontsKpi('c-orange', '💾', fmtBytes(lib.total_bytes || 0), '字体库占用', '共 ' + fmtInt(lib.fonts || 0) + ' 个字体');
+  h += _fontsKpi('c-red', '📝', fmtInt(wanted), '待处理需求', 'status 为 wanted 的需求');
+  h += '</div>';
+  h += '<div style="margin-top:14px">'
+    + '<div class="hint" style="margin-bottom:4px">' + _fontsStatsLbl(days) + '每日下载'
+    + (s.since ? '（' + esc(s.since) + ' 起）' : '') + ' · 鼠标悬停看当天次数</div>'
+    + '<div id="fontsStatsChart">' + _fontsBarsHTML(dl.by_day) + '</div></div>';
+  h += '<div style="display:flex;flex-wrap:wrap;gap:18px;margin-top:16px">';
+  h += '<div style="flex:1;min-width:260px"><div class="hint" style="margin-bottom:4px">下载最多的字体</div>'
+    + '<div id="fontsStatsTopFonts">' + _fontsTopFontTable(dl.by_font) + '</div></div>';
+  h += '<div style="flex:1;min-width:260px"><div class="hint" style="margin-bottom:4px">下载最多的设备</div>'
+    + '<div id="fontsStatsTopDevices">' + _fontsTopDeviceTable(dl.by_device) + '</div></div>';
+  h += '</div>';
+  return h;
+}
+/* 纯 div 柱状图：每根柱子高度 = 当天次数 / 窗口内最大次数（内联百分比），零值不画。
+   悬停提示用「日期 N 次」的字面量格式（验收脚本按这个格式断言）。 */
+function _fontsBarsHTML(byDay) {
+  var rows = Array.isArray(byDay) ? byDay : [];
+  if (!rows.length) return '<div style="color:var(--muted);font-size:.8rem;padding:10px 0">统计窗口内没有下载记录。</div>';
+  var max = 0, i;
+  for (i = 0; i < rows.length; i++) { var c0 = +rows[i].count || 0; if (c0 > max) max = c0; }
+  var h = '<div class="fonts-bars">';
+  for (i = 0; i < rows.length; i++) {
+    var c = +rows[i].count || 0;
+    var date = String(rows[i].date || '');
+    var pct = (max > 0 && c > 0) ? Math.max(2, Math.round(c * 1000 / max) / 10) : 0;
+    h += '<div class="fonts-bar-col" title="' + esc(date + ' ' + c + ' 次') + '">'
+      + '<div class="fonts-bar" style="height:' + pct + '%"></div></div>';
+  }
+  h += '</div>';
+  /* 只标首/中/尾三个日期：90 根柱子全标日期会糊成一片 */
+  var marks = {};
+  [0, Math.floor((rows.length - 1) / 2), rows.length - 1].forEach(function (ix) { marks[ix] = true; });
+  h += '<div class="fonts-bar-lbl">';
+  for (i = 0; i < rows.length; i++) {
+    h += '<span>' + (marks[i] ? esc(String(rows[i].date || '').slice(5)) : '') + '</span>';
+  }
+  return h + '</div>';
+}
+function _fontsTopFontTable(list) {
+  var rows = Array.isArray(list) ? list : [];
+  var h = '<div class="table-wrap"><table><thead><tr><th class="l">字体</th><th>下载</th></tr></thead><tbody>';
+  if (!rows.length) return h + '<tr><td class="l" colspan="2" style="color:var(--muted);font-size:.8rem">窗口内没有字体下载记录</td></tr></tbody></table></div>';
+  rows.forEach(function (f) {
+    var id = (f && f.id) ? String(f.id) : '';
+    var fam = (f && f.family) ? String(f.family) : '';
+    h += '<tr><td class="l" title="' + esc(id) + '">' + esc(fam || id || '（未知字体）') + '</td>'
+      + '<td>' + fmtInt(f && f.count) + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+function _fontsTopDeviceTable(list) {
+  var rows = Array.isArray(list) ? list : [];
+  var h = '<div class="table-wrap"><table><thead><tr><th class="l">设备</th><th>下载</th></tr></thead><tbody>';
+  if (!rows.length) return h + '<tr><td class="l" colspan="2" style="color:var(--muted);font-size:.8rem">窗口内没有设备下载记录</td></tr></tbody></table></div>';
+  rows.forEach(function (d) {
+    var cid = (d && d.client_id) ? String(d.client_id) : '';
+    h += '<tr><td class="l" style="font-family:monospace;font-size:.72rem;max-width:220px;overflow:hidden;'
+      + 'text-overflow:ellipsis;white-space:nowrap" title="' + esc(cid) + '">' + esc(cid || '（未知设备）') + '</td>'
+      + '<td>' + fmtInt(d && d.count) + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+/* ===== FONTS-P2-STATS-END ===== */
+
+/* ===== 字体库 P2：别名学习（手工编辑别名） =====
+   aliases 是完整替换：弹窗里给全量、提交的也是全量。前端先拦一道
+   （每项非空 / 字符集与后端 _FONTS_ALIAS_RE 同口径 / 最多 8 个），
+   服务端回 success:false 时把 message 原样显示在弹窗里（不进 toast，一闪就没了）。 */
+function _fontsAliasOk(s) { return /^[a-z0-9_.\-\u4e00-\u9fff]{1,64}$/.test(s); }
+function _fontsAliasParse(text) {
+  var out = [], bad = '';
+  String(text == null ? '' : text).split(/[,，、;；\n]/).forEach(function (x) {
+    var s = String(x).trim().toLowerCase();
+    if (!s) return;
+    if (!_fontsAliasOk(s)) { if (!bad) bad = s; return; }
+    if (out.indexOf(s) < 0) out.push(s);
+  });
+  return { list: out, bad: bad };
+}
+function _fontsReopenAliases(id, text, msg) {
+  /* openModal 关闭后 190ms 才移除遮罩：校验/保存失败要带着用户输入重开，故延后一帧多点 */
+  setTimeout(function () { editFontAliases(id, text, msg); }, 240);
+}
+function editFontAliases(rawId, presetText, errText) {
+  var id = _fontsId(rawId);
+  if (!id) { toast('❌ 字体 ID 非法，已拒绝操作', 'error'); return; }
+  var list = (_fontsState.data && Array.isArray(_fontsState.data.fonts)) ? _fontsState.data.fonts : [];
+  var f = list.filter(function (x) { return x && x.id === id; })[0] || {};
+  var cur = Array.isArray(f.aliases) ? f.aliases : [];
+  var now = (presetText == null) ? cur.join(', ') : String(presetText);
+  openModal({
+    title: '✎ 别名 · ' + (f.family || id),
+    body: (errText ? '<div style="margin-bottom:8px;padding:7px 10px;border-radius:8px;background:rgba(225,29,72,.08);'
+        + 'color:var(--neg);font-size:.82rem;word-break:break-all">⚠ ' + esc(errText) + '</div>' : '')
+      + '<div style="font-size:.82rem;line-height:1.7;color:var(--muted);margin-bottom:8px">'
+      + '别名用来把设备上报的字体名匹配到这个字体；提交会完整替换现有 ' + cur.length + ' 个。'
+      + '用逗号分隔（中英文逗号都行），最多 8 个；每项只允许小写字母、数字、汉字与 _ . - 。'
+      + '全部清空即删除所有别名。</div>'
+      + '<input type="text" id="fontAliasInput" value="' + esc(now) + '" '
+      + 'placeholder="例如：思源黑体, source-han-sans" style="width:100%">',
+    confirmText: '保存别名', cancelText: '取消'
+  }).then(function (ok) {
+    if (!ok) return;
+    var inp = $('#fontAliasInput');
+    var text = inp ? inp.value : '';
+    var parsed = _fontsAliasParse(text);
+    if (parsed.bad) {
+      _fontsReopenAliases(id, text, '别名不合法：' + parsed.bad + '（每项只允许小写字母、数字、汉字与 _ . -）');
+      return;
+    }
+    if (parsed.list.length > 8) {
+      _fontsReopenAliases(id, text, '别名最多 8 个，现在填了 ' + parsed.list.length + ' 个');
+      return;
+    }
+    fontsFetch('/api/proxy/fonts/admin/update', { method: 'POST', body: { id: id, aliases: parsed.list } })
+      .then(function (r) {
+        if (r.res && r.res.success) {
+          var got = (r.res.font && Array.isArray(r.res.font.aliases)) ? r.res.font.aliases : parsed.list;
+          toast('✅ 别名已保存（' + got.length + ' 个）', 'success');
+          _loadFonts(true);
+          _loadFontStats(true);
+          return;
+        }
+        var msg = (r.res && r.res.message) || ('HTTP ' + r.http + ' 保存失败');
+        if (r.http === 401 || r.http === 403) msg = '需要管理员权限（HTTP ' + r.http + '）';
+        _fontsReopenAliases(id, text, msg);
+      })
+      .catch(function (e) {
+        toast('❌ 网络错误：' + ((e && e.message) || '请求失败'), 'error');
+      });
+  });
+}
+
+/* ===== 字体库 P2：需求 → 字体绑定（别名学习） =====
+   /api/proxy/fonts/admin/bind 做两件事：把需求 key 追加进该字体别名（≤8），
+   并把 font_wants 的该行置 available。只改名字映射，不改字体 status（冒充/子集仍不可一键装）。
+   wants_updated 为 0 不是失败：说明这条需求早被处理过（或 key 已绑到别的字体），提示后照样刷新。 */
+function bindFontWant(rawKey) {
+  var key = String(rawKey == null ? '' : rawKey).trim().toLowerCase();
+  if (!key) { toast('❌ 需求 key 为空，已忽略', 'error'); return; }
+  var fonts = (_fontsState.data && Array.isArray(_fontsState.data.fonts)) ? _fontsState.data.fonts : [];
+  if (!fonts.length) { toast('❌ 字体库还没有字体，先把字体文件上传入库再绑定', 'error'); return; }
+  var opts = fonts.map(function (f) {
+    var fam = f.family || '（未命名）';
+    return '<option value="' + esc(_fontsId(f.id)) + '">' + esc(fam) + ' · ' + esc(String(f.id || '')) + '</option>';
+  }).join('');
+  openModal({
+    title: '🔗 绑定需求到字体',
+    body: '<div style="font-size:.82rem;line-height:1.7;color:var(--muted);margin-bottom:8px">'
+      + '把需求 <b style="color:var(--text);font-family:monospace">' + esc(key) + '</b> 绑到下面选中的字体：'
+      + '这个 key 会加进该字体的别名（最多 8 个），该需求同时标记为已满足。<br>'
+      + '只改名字映射，不会把冒充/子集字体变成正常字体。</div>'
+      + '<select id="fontBindSel" style="width:100%">' + opts + '</select>',
+    confirmText: '绑定', cancelText: '取消'
+  }).then(function (ok) {
+    if (!ok) return;
+    var sel = $('#fontBindSel');
+    var fid = _fontsId(sel ? sel.value : '');
+    if (!fid) { toast('❌ 字体 ID 非法，已拒绝操作', 'error'); return; }
+    var fam = '';
+    fonts.forEach(function (f) { if (f.id === fid) fam = f.family || ''; });
+    fontsFetch('/api/proxy/fonts/admin/bind', { method: 'POST', body: { key: key, font_id: fid } })
+      .then(function (r) {
+        if (r.res && r.res.success) {
+          var n = +(r.res.wants_updated || 0);
+          if (n > 0) toast('✅ 已绑定「' + key + '」→ ' + (fam || fid) + '（' + n + ' 条需求置为已有）', 'success');
+          else toast('⚠ 该需求已被处理（别名已保留，无需重复绑定）', 'error');
+          _loadFonts(true);
+          _loadFontStats(true);
+          return;
+        }
+        if (r.http === 401 || r.http === 403) toast('❌ 需要管理员权限', 'error');
+        else toast('❌ ' + ((r.res && r.res.message) || '绑定失败'), 'error');
+      })
+      .catch(function (e) {
+        toast('❌ 网络错误：' + ((e && e.message) || '请求失败'), 'error');
+      });
+  });
+}
+
 function renderAuth() {
   var el = $('#tab-auth');
   if (FINANCE_MODE === 'local') {
@@ -12459,6 +13209,23 @@ function renderAbout() {
     '③ <b>结果与核对</b>：这个月一共几笔、合计多少，以及「Σ每个人的净额 = 0、付款侧合计 = 收款侧合计、' +
     '逐人累加对得上」三项现场核对。' +
     '金额全部来自结算自己算出的逐人明细，页面不另立口径；标题右边就是「N 人逐项 · M 笔 ¥…」，不展开也知道有几笔。</p>' +
+    '<p style="margin-top:10px">v7.36：<b>「云端账本已被其他设备改过」不再没事就弹</b> —— ' +
+    '① 现场反馈：一个人一台设备改账，这框隔一阵就弹一次，而且截图里服务器写着 <b>v100</b>、' +
+    '本机也写着基于 <b>v100</b>，两个数一模一样，看不出差在哪。根因是<b>修订号基线错位</b>：' +
+    '云端正文里存的 <code>meta.version</code> 是<b>保存前</b>的基线，天生比服务端 rev 落后一版；' +
+    '页面打开时只认它、把 GET 带回来的 <code>server_version</code> 丢了，于是<b>每次重开页面后的第一次保存</b>' +
+    '都算成「期间有别的设备写过」，选「以云端为准」重新加载后基线又是滞后的，就循环弹。' +
+    '② 现在打开页面就把 <code>server_version</code> 当基线，后端也把本次修订号写回正文' +
+    '（落库那份与 rev 同号，下一台设备读到的就是准的）；合并上传、首次迁移上传同样先对齐基线。' +
+    '③ 真撞上时，弹框里的两个数字分别是<b>服务器版本</b>与<b>本机这次基于的版本</b>，不再印成同一个。' +
+    '④ 仍有已知局限：判定发生在<b>写入之后</b>（后端仍会先落库），要改成写之前先问得动协议、' +
+    '等各客户端都更新后再做。</p>' +
+    '<p style="margin-top:10px">v7.37：<b>用户列悬停提示不再把自取单写成「派送」</b> —— ' +
+    '① 现场：把鼠标停在用户名字上，提示写着「成员B · 派送：1号楼北楼」，可这单其实没勾派送、' +
+    '金额里一分派送费都没有。② 根因：两端提交时<b>无条件</b>带 <code>delivery_location</code>' +
+    '（小程序/本地工具默认地点都是「1号楼北楼」，开关关着只是把 <code>delivery_enabled</code> 记 0），' +
+    '提示却只判地点非空。③ 现在与类型列 🚚派送 标签同一判据：<b>只有真勾了派送</b>才写「派送：地点」，' +
+    '取件地址照旧写「取件：…」。历史单无需洗数据。</p>' +
     '</div>' +
     '</div>');
 }
@@ -12475,8 +13242,8 @@ function renderAbout() {
        config.passwords，密码不会因为这次清空而丢；
      · 上传失败 → 本机副本原样保留（不丢数据），下次解锁后可以再合并。 */
 var _mergeCtx = null;
-function _queueMergePrompt(localData, cloudData) {
-  _mergeCtx = { local: localData, cloud: cloudData };
+function _queueMergePrompt(localData, cloudData, serverVersion) {
+  _mergeCtx = { local: localData, cloud: cloudData, serverVersion: serverVersion };
   if (FINANCE_SESSION) return _openMergeConfirm();
   _afterUnlock(_openMergeConfirm);
   toast('ℹ️ 本机还留有一份离线收支数据；解锁任一财务模块后会询问是否合并上传');
@@ -12500,11 +13267,14 @@ function _openMergeConfirm() {
       toast('已按云端数据展示（本机副本保留，解锁后可再合并）');
       return;
     }
-    _applyMerge(ctx.local, ctx.cloud);
+    _applyMerge(ctx.local, ctx.cloud, ctx.serverVersion);
   });
 }
-function _applyMerge(localData, cloudData) {
+/* serverVersion：这份云端数据读回来时的修订号。合并结果要立刻上传，若基线仍用
+   云端正文里那枚滞后值，这一次上传就会被自己判成冲突。 */
+function _applyMerge(localData, cloudData, serverVersion) {
   STORE = mergeStores(localData, cloudData || localData);
+  _adoptServerVersion(STORE, serverVersion);
   invalidateUsage();   // 成员 / 采购 / 打印机台账刚合并 —— 旧用量缓存作废（口径见 finishLoad）
   var keys = allMonthKeys();
   currentKey = keys.length ? keys[keys.length - 1] : currentMonthKey();
@@ -12545,6 +13315,8 @@ function loadConfig() {
     var hadCloud = !!cloudData;
     if (cloudData) STORE = migrateConfig(cloudData);
     else STORE = migrateConfig(null);
+    // 基线以服务端修订号为准（正文里那枚 meta.version 天然滞后一版 → 见 _adoptServerVersion）
+    _adoptServerVersion(STORE, res.server_version);
     // 拉本地，判断是否两者都有真实数据 → 弹「合并」询问
     _loadFromLocalFile().then(function (localData) {
       if (localData) localData = migrateConfig(localData);
@@ -12552,13 +13324,14 @@ function loadConfig() {
       var cloudReal = hasRealData(cloudData);
       if (localReal && cloudReal && localData) {
         // 两边都有真实数据 → 询问「安全合并」（写操作要有会话：没解锁就先不问、等解锁再问）
-        _queueMergePrompt(localData, cloudData);
+        _queueMergePrompt(localData, cloudData, res.server_version);
         finishLoad(true);
         return;
       }
       // 无云端真实数据但本地有 → 本地一次性迁移到云端（CEO 首次部署）
       if (!cloudReal && localReal && localData) {
         STORE = migrateConfig(localData);
+        _adoptServerVersion(STORE, res.server_version);   // 迁移上传也别被自己的滞后基线判成冲突
         save();
         // CEO 首次部署：数据已上云，清空本地副本（成员/密码/评分/流水以云端为准）
         // S1-05：DELETE 也是写操作（要 finance_session），没解锁就先记下来、解锁后补做
@@ -12689,6 +13462,8 @@ function _askOfflineReplay(pending, pendV, curV) {
   if (FINANCE_MODE === 'local') {
     var _cloudBtn = document.querySelector('#tabNav button[data-tab="cloud"]');
     if (_cloudBtn) _cloudBtn.innerHTML = '<span class="ico">📡</span>本地订单';
+    /* 字体库是纯云端数据：本地模式不显示入口（深链进入时 renderFonts 给「仅云端模式可用」空态） */
+    _fontsSetVisible(false);
   }
   $('#themeToggle').addEventListener('click', cycleThemeMode);
   // 返回顶部：滚动超过 200px 显示，点击平滑回到顶部
@@ -12707,6 +13482,9 @@ function _askOfflineReplay(pending, pendV, curV) {
   // 需要时立即进强制改密流程（D-5 拍板接受的操作摩擦）；随后再加载数据。
   try { checkFinanceSetup(); } catch (e) {}
   loadConfig();
+  /* 字体库入口默认隐藏：延后一拍探测一次 /api/fonts/admin/list，成功才显示按钮。
+     走 list 而不是另设权限接口 —— 页面没有现成角色变量，403/success:false 即无权限。 */
+  if (FINANCE_MODE !== 'local') setTimeout(fontsProbe, 800);
   // #5：复制价格算式要用权威单价（云端 pricing.json 可能与本地 STORE 不同）——先取一次，失败用默认
   try { _loadPriceRules(); } catch (e) {}
 })();

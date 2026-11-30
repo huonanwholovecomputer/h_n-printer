@@ -394,12 +394,12 @@ def static_html():
     _i_load = html.find("function loadConfig()")
     _load_body = html[_i_load:_i_load + 2600] if _i_load >= 0 else ''
     chk("loadConfig 的合并分支不再直接写（无会话必 403 的 write_denied 就在这里产生）",
-        "_queueMergePrompt(localData, cloudData);" in _load_body
+        "_queueMergePrompt(localData, cloudData" in _load_body
         and "_saveToServer(STORE, true)" not in _load_body
         and "_saveToLocalFile(STORE)" not in _load_body,
         _load_body[:200])
     chk("没会话 → 挂到 _afterUnlock（解锁任一模块后再问），不弹必失败的确认框",
-        re.search(r"function _queueMergePrompt\(localData, cloudData\)[\s\S]{0,600}?"
+        re.search(r"function _queueMergePrompt\(localData, cloudData[^)]*\)[\s\S]{0,600}?"
                   r"if \(FINANCE_SESSION\) return _openMergeConfirm\(\);[\s\S]{0,200}?_afterUnlock\(_openMergeConfirm\)",
                   html) is not None)
     chk("_openMergeConfirm 自己再验一次会话（补做的时刻可能又过期了）",

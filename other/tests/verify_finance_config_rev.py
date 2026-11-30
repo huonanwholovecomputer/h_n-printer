@@ -73,6 +73,19 @@ out["get_status"] = st
 st, j4 = post_cfg({"alpha": 4})
 out["p4"] = j4.get("server_version")
 
+# v7.36：正文带 meta 的（结算页固定带）→ 落库那份 meta.version 必须等于本次 rev。
+# 以前落库的是「保存前的基线」，比 rev 落后一版 ⇒ 每次重开页面的第一次保存都被判成
+# 「别的设备改过」，冲突框刷屏（现场：rev=100、正文 meta.version=98）。
+st, j5 = post_cfg({"alpha": 5, "meta": {"version": 1}})
+out["p5"] = j5.get("server_version")
+st, j6 = get_cfg()
+out["meta_version_after_save"] = ((j6.get("data") or {}).get("meta") or {}).get("version")
+out["get_sv_after"] = j6.get("server_version")
+# 不带 meta 的 payload 保持原样（不往里塞字段）
+st, j7 = post_cfg({"alpha": 7})
+st, j8 = get_cfg()
+out["bare_payload"] = j8.get("data")
+
 print("RESULT=" + json.dumps(out, ensure_ascii=False, sort_keys=True))
 '''
 
@@ -100,12 +113,23 @@ def main():
           got["get_data"] == {"alpha": 3, "nested": {"k": [1, 2, 3]}}, got["get_data"])
     H.chk("第四台设备保存后继续递增到 4（多端不会互相清零）", got["p4"] == 4, got["p4"])
 
+    # ── v7.36：落库正文里的修订号必须与 rev 同号 ─────────────────────────────
+    H.chk("v7.36 第五次保存返回 5", got["p5"] == 5, got["p5"])
+    H.chk("★ v7.36 落库正文的 meta.version = 本次 rev（5），不再是保存前那枚滞后基线",
+          got["meta_version_after_save"] == 5, got["meta_version_after_save"])
+    H.chk("v7.36 读回的 server_version 与正文 meta.version 同号（都 5）",
+          got["get_sv_after"] == 5, got["get_sv_after"])
+    H.chk("v7.36 不带 meta 的 payload 不被塞字段（data 仍原样往返）",
+          got["bare_payload"] == {"alpha": 7}, got["bare_payload"])
+
     src = H.read_app_source()
     code = H.strip_comments(src)
     H.chk("★ 迁移里有 finance_config.rev 列",
           'ALTER TABLE finance_config ADD COLUMN rev INTEGER DEFAULT 0' in code)
     H.chk("★ 保存时 rev = COALESCE(finance_config.rev, 0) + 1（不是写死 1）",
           "rev = COALESCE(finance_config.rev, 0) + 1" in code)
+    H.chk("★ v7.36 保存前把本次修订号写进 data.meta.version（落库正文与 rev 同号）",
+          'payload["meta"]["version"] = _new_rev' in code)
     H.chk("★ 保存路由返回 server_version",
           '"server_version": _rev' in code)
     H.chk("★ 读取路由也返回 server_version（前端 _loadFromServer 依赖它）",
@@ -125,6 +149,10 @@ def main():
     H.chk("★ v7.32 页面确实用 server_version 判并发冲突（否则冲突框仍是死代码）",
           "typeof sv === 'number'" in page and 'conflict = sv > clientVersion + 1' in page,
           'local_print_tool/finance/settlement.html::_saveToServer')
+    H.chk("★ v7.36 页面加载时用 GET 的 server_version 对齐基线（否则重开页面必弹假冲突）",
+          '_adoptServerVersion(STORE, res.server_version)' in page
+          and 'server_version: (typeof res.server_version' in page,
+          'local_print_tool/finance/settlement.html::_loadFromServer / loadConfig')
 
     H.finish()
 

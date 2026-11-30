@@ -3661,6 +3661,11 @@ Component({
       this._navigateWithAnimation('/pages/recent-orders/recent-orders')
     },
 
+    // P2：云端字体库（只读清单页，无下载/安装入口）
+    onOpenFontsPage() {
+      this._navigateWithAnimation('/pages/fonts/fonts')
+    },
+
     onRefreshRecentOrders() {
       if (this.data.recentOrdersLoading) return
       this.loadRecentOrders(true)

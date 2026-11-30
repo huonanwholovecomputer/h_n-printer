@@ -1,0 +1,78 @@
+<page-meta></page-meta>
+<navigation-bar title="☁ 云端字体库" back="{{true}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
+<view class="theme-bg-layer {{isDarkMode ? 'bg-dark' : ''}}"></view>
+<wxs module="scroll" src="../../utils/scroll.wxs"></wxs>
+
+<view class="page-root {{pageSlide}} {{pageExit}} {{isDarkMode ? 'theme-dark' : ''}}">
+  <view class="scroller" prop="{{scrollConfig}}" change:prop="{{scroll.onConfig}}" cmd="{{scrollCmd}}" change:cmd="{{scroll.onCmd}}" bindtouchstart="{{scroll.touchstart}}" bindtouchmove="{{scroll.touchmove}}" bindtouchend="{{scroll.touchend}}" bindtouchcancel="{{scroll.touchend}}">
+    <view class="scroll-content">
+      <view class="container">
+
+        <!-- 搜索 + 状态筛选 -->
+        <view class="fonts-toolbar">
+          <view class="fonts-search">
+            <text class="fonts-search-icon">🔍</text>
+            <input class="fonts-search-input" value="{{keyword}}" placeholder="搜索族名 / 全名 / 别名" placeholder-class="fonts-search-ph" confirm-type="search" bindinput="onKeywordInput" />
+            <text wx:if="{{keyword}}" class="fonts-search-clear" catchtap="onClearKeyword">✕</text>
+          </view>
+          <view class="fonts-filters">
+            <view wx:for="{{filters}}" wx:key="key" class="fonts-chip {{statusFilter === item.key ? 'chip-active' : ''}}" data-key="{{item.key}}" bindtap="onFilterTap" hover-class="tap-active">{{item.label}}</view>
+          </view>
+        </view>
+
+        <!-- 统计：共 N 个字体 · 累计下载 M 次 · 占用 X MB -->
+        <view class="fonts-stats">
+          <text class="fonts-stats-text">{{statsText || '正在读取云端字体库…'}}</text>
+          <view class="fonts-refresh" hover-class="tap-active" bindtap="onRefresh">↻ 刷新</view>
+        </view>
+        <text wx:if="{{filterText}}" class="fonts-filter-note">{{filterText}}</text>
+
+        <!-- 加载中 -->
+        <view wx:if="{{loading && visible.length === 0}}" class="fonts-state">
+          <view class="fonts-spinner"></view>
+          <text class="fonts-state-text">加载云端字体库…</text>
+        </view>
+
+        <!-- 失败重试 -->
+        <view wx:elif="{{loadError}}" class="fonts-state">
+          <text class="fonts-state-icon">⚠️</text>
+          <text class="fonts-state-text">{{loadError}}</text>
+          <view class="fonts-retry" hover-class="tap-active" bindtap="onRefresh">重试</view>
+        </view>
+
+        <!-- 空态（含筛选无结果） -->
+        <view wx:elif="{{visible.length === 0}}" class="fonts-empty">
+          <view class="fonts-empty-icon">🔤</view>
+          <text class="fonts-empty-title">{{emptyTitle}}</text>
+          <text class="fonts-empty-desc">{{emptyDesc}}</text>
+        </view>
+
+        <!-- 列表 -->
+        <view wx:else class="fonts-list">
+          <view wx:for="{{visible}}" wx:key="id" class="fonts-card">
+            <view class="fonts-card-head">
+              <text class="fonts-family">{{item.family}}</text>
+              <text class="fonts-tag {{item.statusCls}}">{{item.statusLabel}}</text>
+            </view>
+            <view class="fonts-card-meta">
+              <text class="fonts-meta">{{item.sizeText}}</text>
+              <text class="fonts-meta-dot">·</text>
+              <text class="fonts-meta">{{item.downloadsText}}</text>
+              <block wx:if="{{item.glyphsText}}">
+                <text class="fonts-meta-dot">·</text>
+                <text class="fonts-meta">{{item.glyphsText}}</text>
+              </block>
+            </view>
+            <text wx:if="{{item.aliasText}}" class="fonts-alias">{{item.aliasText}}</text>
+          </view>
+        </view>
+
+        <!-- 只读声明：字体文件只走桌面端 token 接口，本页不提供下载/安装 -->
+        <view class="fonts-readonly-hint">
+          <text class="fonts-hint-text">本页只读：字体安装与下载请到桌面端字体库操作。</text>
+        </view>
+
+      </view>
+    </view>
+  </view>
+</view>

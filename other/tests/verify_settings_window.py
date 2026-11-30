@@ -281,6 +281,10 @@ try:
           startup.app_command(silent=True))
 
     st_page = dlg._pages["startup"] if "startup" in dlg._pages else dlg._ensure_page("startup")
+    # 页面是在切到沙盒键之前建出来的，读到的是真实 HKCU\Run；切了根键后必须重新同步，
+    # 否则本机真开过「开机自启」时这条会假红（2026-11-30 现场踩到）。
+    st_page._sync_from_registry()
+    st_page.mark_saved()   # 基线也换到沙盒状态，否则「勾上自启」会碰巧回到建页时的旧快照、判不出脏
     check("常规页初始状态与注册表一致（未登记）", st_page.values()["enabled"] is False)
     check("未勾自启时「静默启动」是灰的（没有自启就没有静默可言）",
           st_page._silent.isEnabled() is False)

@@ -155,6 +155,14 @@
         <text class="myfiles-entry-arrow">›</text>
       </view>
 
+      <!-- P2：云端字体库（只读清单，字体文件仍只走桌面端 token 接口） -->
+      <view class="myfiles-entry" bindtap="onOpenFontsPage" hover-class="tap-active">
+        <text class="myfiles-entry-icon">☁</text>
+        <text class="myfiles-entry-text">云端字体库</text>
+        <text class="myfiles-entry-desc">查看可安装/子集/名字对不上的字体</text>
+        <text class="myfiles-entry-arrow">›</text>
+      </view>
+
       <!-- 加载中 -->
       <view wx:if="{{loading}}" class="status-box">
         <text class="status-text">加载中...</text>

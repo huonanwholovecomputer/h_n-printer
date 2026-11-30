@@ -240,6 +240,34 @@ chk('文件行状态标签带 title=status_reason 文案', ux.includes('title="�
 chk('金额格可点（price-copy + openPriceMenu）',
   ux.includes('class="price-copy"') && ux.includes('openPriceMenu(event,'), '');
 
+/* 用户列悬停提示：派送地址只在真的勾了派送时才写（v7.29）。
+   现场 HN20261130-0031：小程序/本地工具提交时无条件带 delivery_location（默认「1号楼北楼」），
+   开关关着时 enabled=0 但字段仍有值 ⇒ 旧写法把自取单也写成「派送：1号楼北楼」。 */
+console.log('--- 用户列提示：派送只在 delivery_enabled 时出现 ---');
+const addr = (o) => vm.runInContext(`_orderAddr(${JSON.stringify(o)})`, sandbox);
+chk('未勾派送（enabled=0 但地点有默认值）→ 不写「派送」',
+  addr({ delivery_enabled: 0, delivery_location: '1号楼北楼' }) === '',
+  addr({ delivery_enabled: 0, delivery_location: '1号楼北楼' }));
+chk('勾了派送 → 写「派送：地点」',
+  addr({ delivery_enabled: 1, delivery_location: '图书馆' }) === '派送：图书馆',
+  addr({ delivery_enabled: 1, delivery_location: '图书馆' }));
+chk('派送 + 取件地址同时有 → 两段都写',
+  addr({ delivery_enabled: 1, delivery_location: '图书馆', pickup_address: '1号楼202宿舍' })
+    === '派送：图书馆 ／ 取件：1号楼202宿舍',
+  addr({ delivery_enabled: 1, delivery_location: '图书馆', pickup_address: '1号楼202宿舍' }));
+vm.runInContext(`
+  __ORDERS.push({ order_id: 99, order_number: 'HN20261130-0099', source: 'wechat', openid: 'local',
+    owner_name: '甲成员', status: 'sent', total_price: 3.00, files_count: 1,
+    created_at: '2026-11-30 16:05:29', delivery_enabled: 0, delivery_location: '1号楼北楼',
+    files: [{ id: 991, file_name: 'x.pdf', copies: 1, page_count: 1, duplex: 'off',
+      total_price: 3.00, effective_pages: 1, status: 'sent' }] });
+  __ADDR_HTML = _renderOrderListHTML();
+  __ORDERS.pop();
+`, sandbox);
+chk('渲染层同判据：自取单的用户列 title 不含「派送：」但含用户名',
+  /title="甲成员"/.test(sandbox.__ADDR_HTML) && !sandbox.__ADDR_HTML.includes('派送：1号楼北楼'),
+  String(sandbox.__ADDR_HTML).slice(0, 300));
+
 /* applyOrderStatus：请求体带 by，成功后本地落地标记人（tooltip 立刻能显示） */
 console.log('--- #9 订正请求体带标记人 ---');
 sandbox.__BODY = null;

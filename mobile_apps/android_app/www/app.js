@@ -1043,6 +1043,8 @@ function initScrollEngines() {
     ['bind', 'scroller-bind', 'scrollContentBind'],
     ['userOrders', 'scroller-user-orders', 'scrollContentUserOrders'],
     ['recentOrders', 'scroller-recent-orders', 'scrollContentRecentOrders'],
+    // 云端字体库（P2 只读清单页）：没有分页下拉，所以不需要 onScroll
+    ['fonts', 'scroller-fonts', 'scrollContentFonts'],
   ];
   overlayScrollers.forEach(([key, scId, ctId]) => {
     const sc = document.getElementById(scId);
@@ -2353,6 +2355,7 @@ function initApp() {
     if (typeof initPrintPage === 'function') initPrintPage();
     if (typeof initMePage === 'function') initMePage();
     if (typeof initRecentOrdersView === 'function') initRecentOrdersView();
+    if (typeof initFontsPage === 'function') initFontsPage();
   });
 }
 

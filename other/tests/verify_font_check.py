@@ -326,6 +326,31 @@ check("这份文件同时仍列着写坏的原值",
       _repb2.get("bad_font_names") == ["缺字体AA;缺字体AA"],
       str(_repb2.get("bad_font_names")))
 
+print("④g 2026-11-30 现场：网页转 docx 把 CSS 变量抄进字体名（var(--typography-fontFamily-hea）")
+# 《长安七坐标-西安红色地标打卡导览手册.docx》：1628 处字体名属性里 1588 处是
+# var(--typography-fontFamily-hea / ...-bod（被生成器截到 31 字符）。Word 当成字体名，
+# 永远匹配不上 ⇒ 整篇回落默认字体；不是缺字体，装什么也救不了，更不该上报云端需求。
+_cssv = os.path.join(tmp, "css_var_names.docx")
+_make_docx(_cssv, [], ["var(--typography-fontFamily-hea", "var(--typography-fontFamily-bod"])
+_repc = font_check.check_file(_cssv)
+check("CSS 变量名不当成缺字体", _repc.get("missing") == [], str(_repc.get("missing")))
+check("CSS 变量名不进「用到的字体」", _repc.get("fonts") == [], str(_repc.get("fonts")))
+check("CSS 变量名照原样进 bad_font_names",
+      _repc.get("bad_font_names") == ["var(--typography-fontFamily-hea",
+                                     "var(--typography-fontFamily-bod"],
+      str(_repc.get("bad_font_names")))
+check("is_css_var_family_name 认得出截断的 var(--… 形态",
+      font_check.is_css_var_family_name("var(--typography-fontFamily-hea") is True
+      and font_check.is_css_var_family_name("--typography-fontFamily-body") is True
+      and font_check.is_css_var_family_name("fontFamily-heading") is True)
+check("真字体名不会被误判成 CSS 变量",
+      font_check.is_css_var_family_name("宋体") is False
+      and font_check.is_css_var_family_name("Times New Roman") is False
+      and font_check.is_css_var_family_name("等线") is False)
+check("CSS 变量名不上报云端需求",
+      font_check.wants_of(["var(--typography-fontFamily-hea",
+                           "var(--typography-fontFamily-bod"]) == [])
+
 print("⑤ .pdf 真解析")
 if not font_check.is_installed("Helvetica") and "helvetica" not in font_check._ALWAYS_OK:
     print("  ⏭ 标准字体表异常，跳过")
@@ -664,6 +689,29 @@ if _has_gui:
           "装「黑体;黑体」" in _tip_bad and "救不了" in _tip_bad, _tip_bad[:400])
     check("写坏那段给出路：Word 里全选重选字体后另存 / 让对方重导",
           "全选" in _tip_bad and "另存" in _tip_bad, _tip_bad[:400])
+
+    # 2026-11-30 现场：《长安七坐标》docx 的字体名是网页 CSS 变量（var(--typography-fontFamily-hea）。
+    # 它不是字体、装不上，也不能说成「会自动修正副本」—— 文案与 tooltip 都要另说一套。
+    _css_job = printer_config.PrintJob(
+        file_path=_cssv, copies=1,
+        bad_font_names=["var(--typography-fontFamily-hea", "var(--typography-fontFamily-bod"])
+    _tip_css = gui.font_help_text([_css_job])
+    check("详情窗把 CSS 变量放在「名字写坏了」一段并点名",
+          "文件里的字体名写坏了" in _tip_css and "var(--typography-fontFamily-hea" in _tip_css,
+          _tip_css[:600])
+    check("详情窗说清 CSS 变量不是字体名、装不上",
+          "CSS 变量" in _tip_css and "不是字体名" in _tip_css and "救不了" in _tip_css,
+          _tip_css[:800])
+    check("只有 CSS 变量时不谎称「装了就修好」或「自动修正副本」",
+          "本机没装（装上就能救）" not in _tip_css and "自动修正副本" not in _tip_css,
+          _tip_css[:600])
+    check("只有 CSS 变量时也不出现「怎么补字体」四步（没什么可装的）",
+          "怎么补字体" not in _tip_css, _tip_css[:600])
+    _tip_css_tip = "\n\n".join(_Stub()._font_tip_blocks(_css_job))
+    check("行 tooltip 单独一段说明 CSS 变量，不说「会自动修正副本」",
+          "CSS 变量" in _tip_css_tip and "自动修正" not in _tip_css_tip, _tip_css_tip[:600])
+    check("行 tooltip 仍不把它算作「本机没装」",
+          "本机没装这些字体" not in _tip_css_tip, _tip_css_tip[:400])
 
     print("⑪ GUI 接线（源码级断言：这些位置漏一处，功能等于没做）")
     _src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8", errors="replace").read()

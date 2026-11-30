@@ -64,15 +64,21 @@ def check(name, cond, detail=""):
 
 print("=== 1. 静态：不允许直接构造原生 QCheckBox ===")
 _src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+# 2026-11-30：ThemedCheckBox 已抽到 theme_widgets.py（独立子窗口也要 import，从 gui.py 拿
+# 会形成循环依赖）。判据跟着走：绘制逻辑看 theme_widgets，gui 必须从这里 import 而不是自建。
+_tw_src = open(os.path.join(LOCAL_TOOL, "theme_widgets.py"), encoding="utf-8").read()
 # 去掉 import 行与 class 声明行后，源码里不应再出现 "QCheckBox("
-_hits = [ln.strip() for ln in _src.splitlines()
+_hits = [ln.strip() for ln in (_src + "\n" + _tw_src).splitlines()
          if re.search(r"(?<!Themed)\bQCheckBox\(", ln)
          and not ln.strip().startswith(("class ThemedCheckBox", "#"))
          and "import" not in ln]
-check("gui.py 里只有 class ThemedCheckBox(QCheckBox)，没有别的 QCheckBox 构造",
+check("gui.py/theme_widgets.py 里只有 class ThemedCheckBox(QCheckBox)，没有别的 QCheckBox 构造",
       _hits == [], f"{_hits}")
 check("ThemedCheckBox 仍然自己绘制对号（paintEvent 里画 ✓）",
-      'painter.drawText(rect, Qt.AlignCenter, "✓")' in _src)
+      'painter.drawText(rect, Qt.AlignCenter, "✓")' in _tw_src)
+check("gui.py 用的是 theme_widgets 的 ThemedCheckBox（不再自己定义一份）",
+      "from theme_widgets import ThemedCheckBox" in _src
+      and "class ThemedCheckBox" not in _src)
 check("攒批模式开关用的是 ThemedCheckBox",
       'self._chk_stack_mode = ThemedCheckBox("🖐 攒批模式"' in _src)
 check("管理员自行打印开关也用的是 ThemedCheckBox",

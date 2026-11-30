@@ -128,6 +128,8 @@ import staging  # 添加文件的「工作副本」暂存（压缩包拖拽兼�
 import retention  # 本地副本生命周期：保留期清理 / 攒批 .keep 过期 / 启动扫描（见 retention.py）
 import paths    # 用户数据目录（攒批批次目录 duplex_stack_dir 在这里）
 import font_check  # 字体缺失检测（查源文件用到的字体、本机缺哪些，见 font_check.py）
+import font_cloud  # 云端字体库客户端：清单缓存/匹配/排队上报/下载校验（见 font_cloud.py）
+import cloud_font_dialog  # ☁ 云端字体库窗口（列表/一键装/上传向导，见 cloud_font_dialog.py）
 import font_install  # 字体文件安装：拷进用户字体目录 + 写 HKCU 注册表 + WM_FONTCHANGE（见 font_install.py）
 import agent_api  # 智能助手（DSH）控制接口的传输层：回环 HTTP + 令牌 + 线程到主线程的泵
 import agent_ops  # 控制接口的 op 实现（建页/加文件/改参数/打印，复用既有入口与计费口径）
@@ -417,42 +419,9 @@ class _TimeVariantsLabel(QLabel):
             pass
 
 
-class ThemedCheckBox(QCheckBox):
-    """主题适配复选框：方框由 QSS 绘制，勾选态的对勾由 paintEvent 直接用字符绘制。
-
-    免图片资源：勾选后叠加绘制 "✓"（U+2713）字符，颜色随主题（深色主题深色勾 / 浅色主题白色勾），
-    字体渲染与界面文字一致，任意 DPI 都清晰。
-    """
-
-    def __init__(self, text: str = "", parent: QWidget | None = None, theme_manager: ThemeManager | None = None):
-        super().__init__(text, parent)
-        self._theme_manager = theme_manager
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if not self.isChecked():
-            return
-        opt = QStyleOptionButton()
-        self.initStyleOption(opt)
-        rect = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, opt, self)
-        if rect.isEmpty():
-            return
-        dark = self._theme_manager is not None and self._theme_manager.effective_theme == MODE_DARK
-        if not self.isEnabled():
-            color = QColor("#6e6e6e") if dark else QColor("#9ca0b0")
-        else:
-            color = QColor("#ffffff")
-        painter = QPainter(self)
-        try:
-            painter.setRenderHint(QPainter.Antialiasing, True)
-            f = QFont(self.font())
-            f.setPixelSize(max(8, int(rect.height() * 0.72)))
-            f.setBold(True)
-            painter.setFont(f)
-            painter.setPen(color)
-            painter.drawText(rect, Qt.AlignCenter, "✓")
-        finally:
-            painter.end()
+# ThemedCheckBox 已抽到 theme_widgets.py（硬规矩 8：新增复选框一律用它；
+# 独立子窗口模块也要能 import，从 gui.py 拿会形成循环依赖）。
+from theme_widgets import ThemedCheckBox  # noqa: E402  (放在 Qt/主题 import 之后)
 
 
 # ── PDF 转换引擎下拉（编辑面板）─────────────────────────────────────────────
@@ -4607,6 +4576,24 @@ class CloudSettingsPage(SettingsPage):
         self.claim_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
         box.addWidget(self.claim_hint)
 
+        # 云端字体库（2026-11-29）：两项都默认关 —— 上传涉及字体授权，自动安装可能装到商业字体
+        box.addWidget(QLabel("云端字体库："))
+        self.font_auto_upload = ThemedCheckBox(
+            "自动上传云端缺的、本机装着的字体（仅用户自装）", theme_manager=self._tm)
+        self.font_auto_upload.setToolTip(
+            "只上传「本机用户字体目录里、且某台设备正在等」的字体；系统字体一律不传，"
+            "子集文件也不传。\n"
+            "字体可能受商业授权限制，默认关闭，请自行确认有同步权利。")
+        self.font_auto_upload.setChecked(bool(getattr(cfg, "cloud_font_auto_upload", False)))
+        box.addWidget(self.font_auto_upload)
+        self.font_auto_install = ThemedCheckBox(
+            "缺字体时自动从云端装（不推荐给商业字体）", theme_manager=self._tm)
+        self.font_auto_install.setToolTip(
+            "字体检查发现缺字体、且云端有完整字体时，后台自动下载安装（仍会校验 sha256）。\n"
+            "子集/冒充文件永不自动装；商业字体请保持关闭，手动挑选。")
+        self.font_auto_install.setChecked(bool(getattr(cfg, "cloud_font_auto_install", False)))
+        box.addWidget(self.font_auto_install)
+
         box.addWidget(QLabel("API 地址："))
         self.api_input = QLineEdit(cfg.cloud_api_url)
         self.api_input.setPlaceholderText("https://your-server.com")
@@ -4670,6 +4657,9 @@ class CloudSettingsPage(SettingsPage):
             "enabled": bool(self.cloud_switch.isChecked()),
             "take_orders": bool(self.take_orders_switch.isChecked()
                                 and self.cloud_switch.isChecked()),
+            # 自动上传已随 P1 生效：勾选状态就是配置值
+            "font_auto_upload": bool(self.font_auto_upload.isChecked()),
+            "font_auto_install": bool(self.font_auto_install.isChecked()),
         }
 
     def save(self) -> bool:
@@ -4683,6 +4673,8 @@ class CloudSettingsPage(SettingsPage):
         self.token_input.setText(cfg.cloud_token or "")
         self.cloud_switch.setChecked(bool(cfg.cloud_enabled))
         self.take_orders_switch.setChecked(bool(cfg.cloud_take_orders))
+        self.font_auto_upload.setChecked(bool(getattr(cfg, "cloud_font_auto_upload", False)))
+        self.font_auto_install.setChecked(bool(getattr(cfg, "cloud_font_auto_install", False)))
 
     def can_reset(self) -> bool:
         return True
@@ -5162,6 +5154,76 @@ class FontCheckWorker(QThread):
                 return          # 窗口已销毁
 
 
+# ── 云端字体库：设置里的「缺字体时自动从云端装」（默认关）──────────────
+class CloudAutoInstallWorker(QThread):
+    """后台把「本机缺、云端有、可一键装」的字体装掉（设置项默认关）。
+
+    走 CloudFontDialog.install_rows 的同一条串行路径（下载 → sha256 → font_install），
+    只是不弹窗。任何异常都吞掉并当作"没装成"：自动装字体绝不能变成加文件的故障。
+    """
+
+    done = Signal(object)
+
+    def __init__(self, rows: list, cloud, parent=None):
+        super().__init__(parent)
+        self._rows = list(rows or [])
+        self._cloud = cloud
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        res = {"installed": [], "failed": [], "cancelled": 0}
+        try:
+            keys = [r.get("key") for r in self._rows if r.get("key")]
+            res = cloud_font_dialog.install_rows(
+                self._rows, keys, self._cloud,
+                download_dir=font_cloud.default_download_dir(),
+                should_stop=lambda: self._cancelled,
+            )
+        except Exception as e:
+            logger.debug("云端字体自动安装失败", exc_info=True)
+            res["error"] = str(e) or e.__class__.__name__
+        try:
+            self.done.emit(res)
+        except RuntimeError:
+            return          # 窗口已销毁
+
+
+class CloudAutoUploadWorker(QThread):
+    """后台把「云端在等、本机装着」的用户字体传上去（设置项默认关）。
+
+    只扫当前用户字体目录 —— 系统字体一律不传（不变量④）。每个文件独立成败，
+    失败只记一句日志；上传只是「给别的机器补货」，绝不能影响本机打印。
+    """
+
+    done = Signal(object)
+
+    def __init__(self, items: list, cloud, parent=None):
+        super().__init__(parent)
+        self._items = list(items or [])
+        self._cloud = cloud
+
+    def run(self):
+        res = {"uploaded": [], "skipped": [], "failed": []}
+        for path, meta in self._items:
+            try:
+                out = self._cloud.upload(path, meta) or {}
+            except Exception as e:
+                res["failed"].append((path, str(e) or e.__class__.__name__))
+                continue
+            name = str(meta.get("family") or meta.get("full_name") or "")
+            if out.get("success"):
+                (res["skipped"] if out.get("dedup") else res["uploaded"]).append((path, name))
+            else:
+                res["failed"].append((path, str(out.get("message") or "上传失败")))
+        try:
+            self.done.emit(res)
+        except RuntimeError:
+            return          # 窗口已销毁
+
+
 # ── 字体缺失详情（2026-11-15 用户需求）────────────────────────────────────
 # 现场：用户按提示去网上找字体，可提示里的名字只能看不能抄（行 tooltip 一挪走就没了），
 # 而且「本机没装」和「PDF 没嵌入」两种缺混在一句话里 —— 不知道该搜谁、装了到底有没有用。
@@ -5221,8 +5283,36 @@ def drop_stale_pdf_for_broken_fonts(job) -> bool:
         return False
 
 
-def font_help_text(jobs) -> str:
-    """「字体缺失详情」正文（纯字符串 ⇒ 验收脚本可以直接断言，不用建控件）。"""
+def _cloud_annot(name: str, cloud_map: dict | None) -> str:
+    """字体名后面的云端标记（2026-11-29 云端字体库）。没有清单就返回空串。"""
+    m = (cloud_map or {}).get(name)
+    if not m:
+        return ""
+    st = m.get("status")
+    font = m.get("font") or {}
+    size = int(font.get("size") or 0)
+    if st == font_cloud.AVAILABLE:
+        return "    ☁ 云端有，可一键装（%s）" % (
+            "%.1f MB" % (size / 1024.0 / 1024.0) if size >= 1024 * 1024
+            else ("%.0f KB" % (size / 1024.0) if size else "大小未知"))
+    if st == font_cloud.SUBSET:
+        g = int(font.get("glyphs") or 0)
+        return "    ☁ 云端只有子集（%s 字形），装上也救不了别的文件" % (g or "少量")
+    if st == font_cloud.MISMATCH:
+        return "    ☁ 云端有同名文件但实为「%s」，不能装" % (font.get("family") or "别的字体")
+    if st == font_cloud.MISSING:
+        return "    ☁ 云端还没有，已上报（等别的设备）"
+    if st == font_cloud.EXEMPT:
+        return "    ☁ Word 云字体，不需要安装"
+    return ""
+
+
+def font_help_text(jobs, cloud_map: dict | None = None) -> str:
+    """「字体缺失详情」正文（纯字符串 ⇒ 验收脚本可以直接断言，不用建控件）。
+
+    cloud_map: 字体名 → font_cloud.match_names() 的一条结果。传了才在每行后面标
+    「☁ 云端有，可一键装」；不传时输出与旧版逐字一致（避免影响已有验收）。
+    """
     jobs = list(jobs or [])
     body: list = []
     for job in jobs:
@@ -5234,12 +5324,13 @@ def font_help_text(jobs) -> str:
         if miss:
             body.append("  本机没装（装上就能救）：")
             for n in miss:
-                body.append("    · " + n)
+                body.append("    · " + n + _cloud_annot(n, cloud_map))
         if ne:
             body.append("  PDF 生成时没嵌进字形（装不装字体都改不了这一条）：")
             for n in ne:
                 if not font_check.is_installed(n):
-                    body.append("    · " + n + "    ← 本机也没装，先把它装上")
+                    body.append("    · " + n + "    ← 本机也没装，先把它装上"
+                                + _cloud_annot(n, cloud_map))
                 elif font_check.uses_system_glyphs(n):
                     body.append("    · " + n + "    ← 本机已装 ✓ " + FONT_NOTE_SYSTEM_GLYPH)
                 else:
@@ -5249,15 +5340,28 @@ def font_help_text(jobs) -> str:
             # 「黑体;黑体」这个字体 —— 装多少遍也没用，告警永远清不掉。
             # 2026-11-25 追加：转换前会在副本上把它修成单名再交给 Word，纸面不再回落；
             # 源文件仍是坏的（别的软件打开仍可能整篇变宋体），所以还要照原样列出来。
-            body.append("  文件里的字体名写坏了（打印时会自动修正副本，源文件仍是坏的）：")
+            # 2026-11-30 追加：另一种坏名字是网页 CSS 变量（var(--…)），没有可修的族名，
+            # 不能跟着说「会自动修正副本」。
+            _sep_here = any(font_check.is_broken_family_name(n) for n in bad)
+            _css_here = any(font_check.is_css_var_family_name(n) for n in bad)
+            _bad_head = "  文件里的字体名写坏了"
+            if _sep_here:
+                _bad_head += "（打印时会自动修正副本，源文件仍是坏的）"
+            body.append(_bad_head + "：")
             for n in bad:
-                body.append("    · " + n)
+                _tag = "    ← 网页 CSS 变量，不是字体名" if font_check.is_css_var_family_name(n) else ""
+                body.append("    · " + n + _tag)
         body.append("")
     _n_tip = sum(1 for j in jobs if any(_font_help_names(j)))
     # 三类各自有没有：抬头分支与下面「怎么救」都按它判（写在前面，空列表时也不会未定义）
     _has_miss = any(_font_help_names(j)[0] for j in jobs)
     _has_ne = any(_font_help_names(j)[1] for j in jobs)
     _has_bad = any(_font_help_names(j)[2] for j in jobs)
+    # 坏名字有两种：被写成列表的（黑体;黑体，转换时能修）与网页 CSS 变量（var(--…)，修不了）。
+    # 两种都不能说成「本机没装」，但解释完全不同 —— 文案按实际出现的种类拼，别一律套用。
+    _bad_names_all = [n for j in jobs for n in _font_help_names(j)[2]]
+    _has_sep_bad = any(font_check.is_broken_family_name(n) for n in _bad_names_all)
+    _has_css_bad = any(font_check.is_css_var_family_name(n) for n in _bad_names_all)
     lines = ["共 %d 个文件有字体提示。" % _n_tip, ""]
     if _n_tip:
         # 2026-11-18 现场：用户装好 SimSun 后仍看见清单里列着 SimSun，以为「装了还是没装」。
@@ -5270,22 +5374,39 @@ def font_help_text(jobs) -> str:
                       "  ② PDF 生成时没嵌字形 —— 文件里只写了字体名、没带字形，"
                       "装不装都改不了这一条；打印时中文用「系统字形」、西文用「内置兜底字形」。"]
             if _has_bad:
-                lines += ["  ③ 文件里的字体名写坏了 —— 名字被写成了一串（如 黑体;黑体），"
-                          "Word 认不出这种名字；打印时本工具会自动修正副本再转换（源文件仍是坏的），"
-                          "装「黑体;黑体」这个字体救不了。"]
+                _bad_why = "  ③ 文件里的字体名写坏了"
+                if _has_sep_bad:
+                    _bad_why += (" —— 名字被写成了一串（如 黑体;黑体），Word 认不出这种名字；"
+                                 "打印时本工具会自动修正副本再转换（源文件仍是坏的），"
+                                 "装「黑体;黑体」这个字体救不了。")
+                if _has_css_bad:
+                    _bad_why += ((" " if _has_sep_bad else " —— ")
+                                 + "有的写的是网页 CSS 变量（如 var(--typography-fontFamily-heading)），"
+                                 "那不是字体名，装任何字体都救不了，也不会当成缺字体上报云端。")
+                lines += [_bad_why]
             lines += [""]
         elif _has_ne:
             lines += ["这一类不是「本机没装」：文件生成时就没带字形，装不装字体都改不了这一条 —— "
                       "打印时中文用「系统字形」、西文用「内置兜底字形」。"]
             if _has_bad:
-                lines += ["另外，文件里的字体名被写成了一串（如 黑体;黑体）：Word 认不出这种名字，"
-                          "打印时本工具会自动修正副本再转换，源文件仍是坏的。"]
+                if _has_sep_bad:
+                    lines += ["另外，文件里的字体名被写成了一串（如 黑体;黑体）：Word 认不出这种名字，"
+                              "打印时本工具会自动修正副本再转换，源文件仍是坏的。"]
+                if _has_css_bad:
+                    lines += ["另外，文件里的字体名写的是网页 CSS 变量（var(--…)）：那不是字体名，"
+                              "本工具不会为它上报云端需求，也装不上。"]
             lines += [""]
         elif _has_bad:
-            lines += ["这一类不是「本机没装」：文件里的字体名被写成了一串（如 黑体;黑体）—— "
-                      "Word 认不出这种名字；打印时本工具会自动把副本里的名字修正再转换，"
-                      "源文件仍是坏的。装「黑体;黑体」这个字体救不了（不存在这个名字）。",
-                      ""]
+            _bad_only = "这一类不是「本机没装」：文件里的字体名写坏了"
+            if _has_sep_bad:
+                _bad_only += (" —— 名字被写成了一串（如 黑体;黑体），Word 认不出这种名字；"
+                              "打印时本工具会自动把副本里的名字修正再转换，源文件仍是坏的。"
+                              "装「黑体;黑体」这个字体救不了（不存在这个名字）。")
+            if _has_css_bad:
+                _bad_only += ((" " if _has_sep_bad else " —— ")
+                              + "有的写的是网页 CSS 变量（如 var(--typography-fontFamily-heading)），"
+                              "那不是字体名，装任何字体都救不了；也不会当成缺字体上报云端。")
+            lines += [_bad_only, ""]
     lines += body or ["（这些文件当前没有字体提示）", ""]
     # 「怎么补字体」只在真的还有要补的字体时才给：本机没装的，或中文/日韩字形本机也缺的。
     # 2026-11-18 现场：Times/Arial 全装齐了，清单下面仍跟着这四步，用户以为要自己动手替换。
@@ -5317,19 +5438,32 @@ def font_help_text(jobs) -> str:
         # 2026-11-25 现场：整篇 docx 的字体名都是「黑体;黑体」这种，Word 全量回落宋体。
         # 2026-11-25 追加：converter._prepare_office_src 在转换前会把副本里的名字修成单名，
         # 所以这里的主语从「你必须自己去 Word 里改」改成「打印已经替你改好了，源文件仍是坏的」。
-        lines += [
-            "字体名写坏了怎么办",
-            "· 打印不受影响：转换前本工具会在临时副本上把这些名字修成单名"
-            "（黑体;黑体 → 黑体）再交给 Word，纸面按正确字体渲染；你的源文件不会被改动。",
-            "· 但这种名字是别的软件生成 docx 时写坏的：正常 Word 只写单个字体名（「黑体」），"
-            "不会写成「黑体;黑体」。别的软件/别的电脑打开这份文件时，仍会整篇回落默认字体 —— "
-            "本机实测不修直接用 Word 转，整篇都变成了宋体。",
-            "· 「⧉ 复制字体名」不会列出这些写坏的名字（不存在这个名字的字体，装了也匹配不上）；"
-            "真正要装的是上面「本机没装」里那些，修好之后它们才是文档实际要用的字体。",
+        # 2026-11-30：CSS 变量名（var(--…)）没有可修的族名，不能套用上面这段「已经修好」。
+        _help_bad = ["字体名写坏了怎么办"]
+        if _has_sep_bad:
+            _help_bad += [
+                "· 打印不受影响：转换前本工具会在临时副本上把这些名字修成单名"
+                "（黑体;黑体 → 黑体）再交给 Word，纸面按正确字体渲染；你的源文件不会被改动。",
+                "· 但这种名字是别的软件生成 docx 时写坏的：正常 Word 只写单个字体名（「黑体」），"
+                "不会写成「黑体;黑体」。别的软件/别的电脑打开这份文件时，仍会整篇回落默认字体 —— "
+                "本机实测不修直接用 Word 转，整篇都变成了宋体。",
+                "· 「⧉ 复制字体名」不会列出这些写坏的名字（不存在这个名字的字体，装了也匹配不上）；"
+                "真正要装的是上面「本机没装」里那些，修好之后它们才是文档实际要用的字体。",
+            ]
+        if _has_css_bad:
+            _help_bad += [
+                "· 写成 var(--…) 的是网页/HTML 转 docx 时把 CSS 变量原样抄进了字体名"
+                "（Word 按字体名处理，永远匹配不上，整篇回落默认字体）。世上没有这种字体，"
+                "装什么、装多少遍都救不了 —— 本工具也不会把它上报成云端需求。",
+                "· 这种文件只能从源头修：让导出方改用真实字体名重新导出，或在 Word 里"
+                "全选后重新指定字体；本工具能正常打印，但字形会按默认回退字体呈现。",
+            ]
+        _help_bad += [
             "· 想把源文件也彻底修好：打开这份 docx → 全选（Ctrl+A）→ 在字体框里重选一次字体 → "
             "另存；或让对方用 Word 重新导出。",
             "",
         ]
+        lines += _help_bad
     lines += [
         "两点要知道",
         "· 西文（Times New Roman / Arial 这一类）本工具不做替换（排版风险大）：PDF 没嵌入时"
@@ -5347,16 +5481,37 @@ class FontHelpDialog(QDialog):
     只负责展示与装文件；重判交给 MainWindow._font_recheck_jobs（要重新枚举字体 + 重排队）。
     """
 
-    def __init__(self, parent, jobs, text: str = ""):
+    def __init__(self, parent, jobs, text: str = "", cloud=None, cloud_map=None,
+                 theme_manager=None):
         super().__init__(parent)
         self.setWindowTitle("🖋 字体缺失详情")
         self.resize(780, 600)
         self._jobs = list(jobs or [])
+        self._cloud = cloud
+        self._theme_manager = theme_manager
         self.recheck_requested = False      # 用户点了「已装好，重新检查」
         self.installed_any = False          # 这次会话里确实装进了字体
+        if cloud_map is None and cloud is not None:
+            try:
+                cloud_map = {m["raw"]: m for m in cloud.match_names(self._all_names())}
+            except Exception:
+                logger.debug("云端字体匹配失败", exc_info=True)
+                cloud_map = {}
+        self._cloud_map = dict(cloud_map or {})
+        if self._cloud is not None and getattr(self._cloud, "configured", False):
+            # 详情窗每行标的「已上报 / 还没有」必须真话：打开窗口就把 missing 入队，
+            # 由 font_cloud 的 60s 防抖批量发（离线落盘，重启不丢）。
+            try:
+                miss_raw = [m.get("raw") for m in self._cloud_map.values()
+                            if m.get("status") == font_cloud.MISSING and m.get("raw")]
+                if miss_raw:
+                    self._cloud.enqueue_wants(miss_raw, file="")
+                    self._cloud.schedule_flush()
+            except Exception:
+                logger.debug("详情窗自动上报缺失字体失败", exc_info=True)
         self.view = QPlainTextEdit(self)
         self.view.setReadOnly(True)
-        self.view.setPlainText(text or font_help_text(self._jobs))
+        self.view.setPlainText(text or font_help_text(self._jobs, self._cloud_map))
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.btn_copy = QPushButton("⧉ 复制字体名", self)
@@ -5365,6 +5520,8 @@ class FontHelpDialog(QDialog):
         self.btn_install.setToolTip(
             "选下载好的 .ttf/.otf 文件，装进当前用户（拷到 "
             "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts + 写 HKCU 注册表），不需要管理员")
+        self.btn_cloud = QPushButton("☁ 云端字体库", self)
+        self.btn_cloud.clicked.connect(self._open_cloud)
         self.btn_recheck = QPushButton("✅ 已装好，重新检查", self)
         self.btn_recheck.setToolTip("按刚装的字体重排这批文件的字体提示")
         self.btn_close = QPushButton("关闭", self)
@@ -5382,10 +5539,47 @@ class FontHelpDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self.btn_copy)
         row.addWidget(self.btn_install)
+        row.addWidget(self.btn_cloud)
         row.addWidget(self.btn_recheck)
         row.addStretch(1)
         row.addWidget(self.btn_close)
         lay.addLayout(row)
+        self._update_cloud_button()
+
+    def _update_cloud_button(self) -> None:
+        """≥1 个能一键装才亮；否则写明为什么进不去（不是所有缺字体都在云端）。"""
+        n = 0
+        for m in self._cloud_map.values():
+            if not m.get("installable"):
+                continue
+            fam = (m.get("font") or {}).get("family") or m.get("raw") or ""
+            try:
+                if fam and font_check.is_installed(fam):
+                    continue
+            except Exception:
+                pass
+            n += 1
+        self.btn_cloud.setText("☁ 云端字体库（可装 %d）" % n if n else "☁ 云端字体库")
+        self.btn_cloud.setEnabled(n >= 1)
+        self.btn_cloud.setToolTip(
+            "云端有 %d 个可以一键安装，点这里挑选并安装" % n if n
+            else "云端暂时没有可一键装的字体（缺失已自动上报，等别的设备上传）")
+
+    def _open_cloud(self) -> None:
+        dlg = cloud_font_dialog.CloudFontDialog(
+            self, names=self._all_names(), client=self._cloud,
+            theme_manager=self._theme_manager)
+        dlg.exec()
+        if dlg.installed_any or dlg.recheck_requested:
+            self.installed_any = True
+            self._refresh_reports()
+            if self._cloud is not None:
+                try:
+                    self._cloud_map = {m["raw"]: m for m in
+                                       self._cloud.match_names(self._all_names())}
+                except Exception:
+                    logger.debug("云端字体重匹配失败", exc_info=True)
+            self._update_cloud_button()
 
     def _all_names(self) -> list:
         out: list = []
@@ -5432,7 +5626,7 @@ class FontHelpDialog(QDialog):
                 job.font_fp = fp
             except Exception:
                 logger.debug("回写字体判定失败：%s", path, exc_info=True)
-        self.view.setPlainText(font_help_text(self._jobs))
+        self.view.setPlainText(font_help_text(self._jobs, self._cloud_map))
         return [j for j in self._jobs if any(_font_help_names(j))]
 
     def _copy_names(self) -> None:
@@ -10323,6 +10517,10 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.warning(f"应用转换沙箱开关失败: {e}")
         self._init_cloud_client()
+        # 云端字体库（P1）：启动时报一次「本机装着哪些云端字体」；自动上传开关开了
+        # 再把本机用户字体补上去（都延迟到界面画完，失败了也只进日志）。
+        QTimer.singleShot(4500, self._report_cloud_font_holds)
+        QTimer.singleShot(8000, self._auto_upload_wanted_fonts)
         # 恢复上次会话未打印的预约单（后端只重推 queued 任务，已 accept 的预约单重启后
         # 不会再来一次 —— 不自己恢复就是静默丢单，见 2026-11-02 #951）
         try:
@@ -10399,6 +10597,9 @@ class MainWindow(QMainWindow):
 
         # ── 字体缺失检测（2026-10-31）：登记本机字体 + 装/删字体后作废转换缓存 + 给已有任务排队查 ──
         self._init_font_check()
+        # ── 云端字体库（2026-11-29 P0）：清单里有「上次之后新增」的字体才在状态栏说一次；
+        #    只读本地缓存（12h），没配云端/没缓存时静默。不弹模态、不打断启动。
+        QTimer.singleShot(2600, self._show_cloud_font_notice)
 
         # ── 自更新：启动 4 秒后后台检查更新（不阻塞 UI，发现新版本才弹窗）──
         #    S1-02 改动 4（2026-10-23）：启动检查**只提示**——不自动下载、不生成 update.cmd、
@@ -10776,6 +10977,291 @@ class MainWindow(QMainWindow):
             logger.warning(f"client_id 取值失败: {e}")
             return ""
 
+    def _font_cloud_client(self):
+        """构造云端字体库客户端（用本机 token，归属本机 client_id）。
+
+        没配置云端时返回一个「未配置」的客户端：界面照样能打开，只是清单为空、
+        按钮禁用 —— 不让「没开云端」变成第二个崩溃点。
+        """
+        cfg = self._config
+        token = (getattr(cfg, "cloud_device_token", "") or "").strip() \
+            or (getattr(cfg, "cloud_token", "") or "").strip()
+        return font_cloud.FontCloud(getattr(cfg, "cloud_api_url", "") or "", token,
+                                    self._local_client_id())
+
+    def _show_cloud_font_notice(self) -> None:
+        """启动时的一次性状态栏提示（只读本地清单缓存，不触网、不弹窗）。"""
+        try:
+            msg = self._font_cloud_client().new_fonts_notice()
+        except Exception:
+            logger.debug("云端字体提示失败", exc_info=True)
+            return
+        if msg:
+            self.statusBar().showMessage(msg, 12000)
+
+    def _on_cloud_font_available(self, payload) -> None:
+        """别的设备刚上传了本机在等的字体：说一声 + 丢掉旧清单缓存（不弹模态）。"""
+        try:
+            data = dict(payload or {})
+        except Exception:
+            data = {}
+        family = str(data.get("family") or data.get("font_id") or "").strip()
+        if family:
+            self.statusBar().showMessage(
+                f"☁ 云端新增字体「{family}」，可在云端字体库一键安装", 12000)
+        try:
+            self._font_cloud_client().invalidate_catalog()
+        except Exception:
+            logger.debug("云端字体清单缓存清理失败", exc_info=True)
+        # 字体库窗开着就顺手刷新那一行（不打断、不弹模态）
+        dlg = getattr(self, "_cloud_font_dlg", None)
+        try:
+            if dlg is not None and dlg.isVisible():
+                dlg.reload(force=True)
+        except RuntimeError:
+            pass
+        if bool(getattr(self._config, "cloud_font_auto_install", False)):
+            QTimer.singleShot(300, self._auto_install_missing)
+
+    def _report_cloud_font_holds(self) -> None:
+        """把「本机已经装着」的云端字体 id 报回去（启动一次 + 装完一次）。
+
+        用途：别的设备缺这几个字体时，能看到「已有 N 台设备装着，等上传」。
+        只读本地清单缓存；网络调用放后台线程，最多 15s 超时，绝不卡界面。
+        """
+        try:
+            if not bool(getattr(self._config, "cloud_enabled", False)):
+                return
+            client = self._font_cloud_client()
+            if not getattr(client, "configured", False):
+                return
+            cat = client.cached_catalog()
+            ids = font_cloud.held_font_ids(cat)
+            if not ids:
+                return
+        except Exception:
+            logger.debug("云端字体 holds 取清单失败", exc_info=True)
+            return
+
+        def _run():
+            try:
+                client.holds(ids)
+            except Exception:
+                logger.debug("云端字体 holds 上报失败", exc_info=True)
+
+        threading.Thread(target=_run, name="font-cloud-holds", daemon=True).start()
+
+    def _on_auto_upload_done(self, res: dict) -> None:
+        res = res or {}
+        for _path, name in (res.get("uploaded") or []):
+            self._log(f"☁ 已上传本机字体到云端：{name}（别的设备可一键安装）")
+        for _path, name in (res.get("skipped") or []):
+            self._log(f"☁ 云端已有同一字体，跳过上传：{name}")
+        for _path, err in (res.get("failed") or []):
+            logger.debug("云端字体自动上传失败 %s: %s", _path, err)
+
+    def _auto_upload_wanted_fonts(self) -> None:
+        """设置「自动上传云端缺的、本机装着的字体」= 开时，把本机用户字体补给云端。
+
+        只扫当前用户字体目录（系统字体不传、子集不传）；每个 key 本会话只试一次。
+        """
+        if not bool(getattr(self._config, "cloud_font_auto_upload", False)):
+            return
+        try:
+            w = getattr(self, "_auto_upload_worker", None)
+            if w is not None and w.isRunning():
+                return
+        except RuntimeError:
+            pass
+        try:
+            client = self._font_cloud_client()
+            if not getattr(client, "configured", False):
+                return
+            cat = client.cached_catalog()
+            wanted = {str(w.get("key") or "") for w in (cat.get("wants") or [])
+                      if isinstance(w, dict) and w.get("status") == font_cloud.WANTED}
+            wanted.discard("")
+            if not wanted:
+                return
+            tried = getattr(self, "_auto_upload_tried", None)
+            if tried is None:
+                tried = set()
+                self._auto_upload_tried = tried
+        except Exception:
+            logger.debug("云端字体自动上传准备失败", exc_info=True)
+            return
+
+        items = []
+        try:
+            folder = font_install._fonts_dir()
+            names = sorted(os.listdir(folder))
+        except Exception:
+            logger.debug("本机用户字体目录不可读", exc_info=True)
+            return
+        for fn in names:
+            if len(items) >= 10:
+                break
+            path = os.path.join(folder, fn)
+            try:
+                if not os.path.isfile(path) or not font_install.is_font_file(path):
+                    continue
+                if os.path.getsize(path) > 32 * 1024 * 1024:
+                    continue
+                if font_install.is_subset_candidate(path):
+                    continue            # 子集永不参与安装，传上去也没用
+                table = font_install.read_name_table(path) or {}
+                full_name = str(table.get(4) or "").strip()
+                ps_name = str(table.get(6) or "").strip()
+                family = str(table.get(1) or "").strip() or full_name
+                if not family:
+                    continue
+                hit = None
+                for value in (family, full_name, ps_name):
+                    if not value:
+                        continue
+                    for cand in font_cloud._candidates(font_cloud._key(value)):
+                        if cand in wanted and cand not in tried:
+                            hit = cand
+                            break
+                    if hit:
+                        break
+                if not hit:
+                    continue
+                tried.add(hit)
+                items.append((path, {
+                    "family": family,
+                    "full_name": full_name or family,
+                    "ps_name": ps_name,
+                    "aliases": json.dumps([font_cloud._key(family)], ensure_ascii=False),
+                    "status": "ok",
+                    "license": "unknown",
+                    "source": "auto",
+                    "want_keys": json.dumps([hit], ensure_ascii=False),
+                }))
+            except Exception:
+                logger.debug("扫描本机字体失败 %s", fn, exc_info=True)
+                continue
+        if not items:
+            return
+        worker = CloudAutoUploadWorker(items, client, self)
+        worker.done.connect(self._on_auto_upload_done)
+        worker.finished.connect(worker.deleteLater)
+        self._auto_upload_worker = worker
+        worker.start()
+
+    def _auto_install_missing(self) -> None:
+        """设置「缺字体时自动从云端装」= 开时，后台把可一键装的那几个装掉（默认关）。
+
+        只在字体检查跑完、队列空时触发一次；同一批 key 本会话不重试（失败就等用户去
+        云端字体库窗里手动重试），免得下载失败后每次加文件都再来一轮。
+        """
+        if not bool(getattr(self._config, "cloud_font_auto_install", False)):
+            return
+        try:
+            w = getattr(self, "_auto_install_worker", None)
+            if w is not None and w.isRunning():
+                return
+        except RuntimeError:
+            pass
+        try:
+            client = self._font_cloud_client()
+            if not getattr(client, "configured", False):
+                return
+            cat = client.cached_catalog()
+            if not cat or not cat.get("fonts"):
+                return
+            names: list = []
+            jobs: list = []
+            for tab in (self._config.tabs or {}).values():
+                for job in (getattr(tab, "jobs", None) or []):
+                    jobs.append(job)
+                    for n in (getattr(job, "missing_fonts", None) or []):
+                        n = str(n).strip()
+                        if n and n not in names:
+                            names.append(n)
+            if not names:
+                return
+            rows = cloud_font_dialog.build_rows(names, cat)
+            tried = getattr(self, "_auto_install_tried", None)
+            if tried is None:
+                tried = set()
+                self._auto_install_tried = tried
+            targets = [r for r in rows
+                       if r.get("key") not in tried
+                       and r.get("installable") and not r.get("installed")
+                       and r.get("status") == font_cloud.AVAILABLE]
+            if not targets:
+                return
+            tried.update(r["key"] for r in targets)
+            worker = CloudAutoInstallWorker(targets, client, self)
+            worker.done.connect(lambda res: self._on_auto_install_done(res, jobs))
+            worker.finished.connect(worker.deleteLater)
+            self._auto_install_worker = worker
+            worker.start()
+        except Exception:
+            logger.debug("云端字体自动安装启动失败", exc_info=True)
+
+    def _on_auto_install_done(self, res: dict, jobs: list) -> None:
+        res = res or {}
+        installed = res.get("installed") or []
+        failed = res.get("failed") or []
+        if installed:
+            try:
+                font_check.refresh_installed(QFontDatabase.families())
+                font_check.purge_pdf_cache()
+            except Exception:
+                logger.debug("自动装完刷新字体缓存失败", exc_info=True)
+            self._log("☁ 已从云端自动安装字体：" + "、".join(str(x[1]) for x in installed))
+            try:
+                self._font_recheck_jobs(jobs)
+            except Exception:
+                logger.debug("自动装完重查字体失败", exc_info=True)
+            # 装完再报一次 holds：别的设备缺这几个字体时能看到「已有人装着」
+            QTimer.singleShot(600, self._report_cloud_font_holds)
+        for item in failed:
+            try:
+                self._log(f"⚠ 云端字体自动安装失败：{item[1]}（{item[2]}）")
+            except Exception:
+                pass
+        if res.get("error"):
+            logger.debug("云端字体自动安装异常: %s", res.get("error"))
+
+    def _open_font_cloud(self, names=None) -> None:
+        """☁ 云端字体库窗口（帮助菜单 / 字体详情窗都能进；无缺失也能逛）。"""
+        try:
+            jobs = self._get_current_jobs() or []
+        except Exception:
+            jobs = []
+        if names is None:
+            names = []
+            for job in jobs:
+                try:
+                    miss, _ne, _bad = _font_help_names(job)
+                except Exception:
+                    continue
+                for n in miss:
+                    if n not in names:
+                        names.append(n)
+        try:
+            dlg = cloud_font_dialog.CloudFontDialog(
+                self, names=names or None, client=self._font_cloud_client(),
+                theme_manager=self._theme_manager)
+        except Exception:
+            logger.debug("打开云端字体库失败", exc_info=True)
+            return
+        self._cloud_font_dlg = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._cloud_font_dlg = None
+        if dlg.installed_any or dlg.recheck_requested:
+            self._font_recheck_jobs(jobs)
+            try:
+                font_check.purge_pdf_cache()
+            except Exception:
+                logger.debug("清 PDF 缓存失败", exc_info=True)
+            QTimer.singleShot(600, self._report_cloud_font_holds)
+
     def _init_cloud_client(self):
         """初始化云打印客户端（根据配置决定是否自动连接）。
 
@@ -10830,6 +11316,8 @@ class MainWindow(QMainWindow):
         self._cloud_client.start_print.connect(self._on_cloud_start_print)
         # 接单状态（2026-11）：后端推送 → 本机是否接管/接管者是谁；后台线程 → 主线程 UI
         self._cloud_client.printer_state.connect(self._on_cloud_printer_state)
+        # 云端字体库（P1）：别的设备刚上传了本机在等的字体 → 状态栏说一声 + 失效清单缓存
+        self._cloud_client.font_available.connect(self._on_cloud_font_available)
         # 移动端远程切换「🖐 攒批模式」（2026-10）：云端下发 → 主线程校验忙闲后再执行
         self._cloud_client.stack_mode_requested.connect(self._on_remote_stack_mode)
         # 云端**离线期望**补发（2026-11 需求 2）：reason=offline_intent，先比对本地再决定切不切
@@ -10977,6 +11465,12 @@ class MainWindow(QMainWindow):
             if self._config.cloud_token != old_token:
                 self._config.cloud_device_token = ""
             self._config.cloud_enabled = bool(page.cloud_switch.isChecked())
+            self._config.cloud_font_auto_upload = bool(
+                getattr(page, "font_auto_upload", None) is not None
+                and page.font_auto_upload.isChecked())
+            self._config.cloud_font_auto_install = bool(
+                getattr(page, "font_auto_install", None) is not None
+                and page.font_auto_install.isChecked())
 
             # 立刻写入磁盘，防止程序崩溃丢失
             try:
@@ -11607,6 +12101,10 @@ class MainWindow(QMainWindow):
         dlcode_action = QAction("安装包下载码(&D)", self)
         dlcode_action.triggered.connect(self._on_show_download_code)
         help_menu.addAction(dlcode_action)
+        # 云端字体库（2026-11-29）：无缺失也能进 —— 用户可以先逛/先装，避免下次又卡在字体上
+        font_cloud_action = QAction("☁ 云端字体库…", self)
+        font_cloud_action.triggered.connect(lambda: self._open_font_cloud())
+        help_menu.addAction(font_cloud_action)
         help_menu.addSeparator()
         about_action = QAction("关于(&A)", self)
         about_action.triggered.connect(self._on_about)
@@ -14647,6 +15145,24 @@ class MainWindow(QMainWindow):
                 + ("" if _ne_no else
                    "\n（上面这些本机都装了，不用再装一遍。）"))
         if _miss:
+            _cloud_note = ""
+            try:
+                _fc = self._font_cloud_client()
+                _cat = _fc.cached_catalog()
+                if _cat:
+                    _n_cloud = 0
+                    for _m in _fc.match_names(_miss, _cat):
+                        if not _m.get("installable"):
+                            continue
+                        _fam = (_m.get("font") or {}).get("family") or _m.get("raw") or ""
+                        if _fam and font_check.is_installed(_fam):
+                            continue
+                        _n_cloud += 1
+                    if _n_cloud:
+                        _cloud_note = ("\n☁ 云端有 %d 个可一键装：帮助 → ☁ 云端字体库…"
+                                       % _n_cloud)
+            except Exception:
+                logger.debug("tooltip 云端标记失败", exc_info=True)
             blocks.append(
                 "⚠ 本机没装这些字体：\n"
                 + "\n".join(f"· {n}" for n in _miss[:8])
@@ -14655,24 +15171,38 @@ class MainWindow(QMainWindow):
                   "右键这份文件 → 🖋 字体缺失详情… 可以把字体名一键复制、直接装字体文件；\n"
                   "装上后在那里面点「已装好，重新检查」，或右键 → 🔄 重新转换。\n"
                   "注意：几十 KB 的字体多半是从 PDF 里抽出来的子集（只含那份文件用到的字），"
-                  "或干脆是别的字体改名冒充的 —— 装上也救不了别的文件。")
+                  "或干脆是别的字体改名冒充的 —— 装上也救不了别的文件。"
+                + _cloud_note)
         if _bad:
             # 第三类（2026-11-25）：名字本身就被写坏了，装「黑体;黑体」这个字体永远救不了 ——
             # 必须跟「本机没装」分开说，否则用户会照着名字去搜这个不存在的字体，装完告警还挂着。
             # 2026-11-25 追加：转换前 converter 会在副本上修成单名，纸面不再回落；源文件仍坏的。
-            blocks.append(
-                "⚠ 文件里的字体名写坏了（打印时会自动修正副本）：\n"
-                + "\n".join(f"· {n}" for n in _bad[:8])
-                + ("\n…" if len(_bad) > 8 else "")
-                + "\n这是生成 docx 的软件写进去的：正常 Word 只写单个字体名（「黑体」），"
-                  "不会写成「黑体;黑体」。\n"
-                  "打印时本工具会先在副本上把它修成「黑体」再交给 Word，纸面不受影响；"
-                  "源文件本身仍是坏的，别的软件打开可能整篇回落默认字体"
-                  "（本机实测不修直接用 Word 转 ⇒ 整篇宋体）。\n"
-                  "装「黑体;黑体」这个名字的字体救不了（不存在这个名字）；要装的是修好后的「黑体」，"
-                  "本机没装时请按上面「本机没装」那条补。\n"
-                  "想彻底修好源文件：打开这份 docx → 全选（Ctrl+A）→ 字体框里重选一次字体 → 另存，"
-                  "再重新加进来；或让对方用 Word 重新导出。")
+            # 2026-11-30：CSS 变量名（var(--…)）没有可修的族名，不能再说「会自动修正副本」。
+            _bad_is_sep = any(font_check.is_broken_family_name(n) for n in _bad)
+            _bad_is_css = any(font_check.is_css_var_family_name(n) for n in _bad)
+            _bad_txt = "⚠ 文件里的字体名写坏了"
+            if _bad_is_sep:
+                _bad_txt += "（打印时会自动修正副本）"
+            _bad_txt += (":\n" + "\n".join(f"· {n}" for n in _bad[:8])
+                         + ("\n…" if len(_bad) > 8 else ""))
+            if _bad_is_sep:
+                _bad_txt += (
+                    "\n这是生成 docx 的软件写进去的：正常 Word 只写单个字体名（「黑体」），"
+                    "不会写成「黑体;黑体」。\n"
+                    "打印时本工具会先在副本上把它修成「黑体」再交给 Word，纸面不受影响；"
+                    "源文件本身仍是坏的，别的软件打开可能整篇回落默认字体"
+                    "（本机实测不修直接用 Word 转 ⇒ 整篇宋体）。\n"
+                    "装「黑体;黑体」这个名字的字体救不了（不存在这个名字）；要装的是修好后的「黑体」，"
+                    "本机没装时请按上面「本机没装」那条补。")
+            if _bad_is_css:
+                _bad_txt += (
+                    "\n其中 var(--…) 是网页/HTML 转 docx 时抄进来的 CSS 变量，不是字体名："
+                    "Word 永远匹配不上、整篇回落默认字体，装任何字体都救不了；"
+                    "本工具也不会为它上报云端字体需求。")
+            _bad_txt += (
+                "\n想彻底修好源文件：打开这份 docx → 全选（Ctrl+A）→ 字体框里重选一次字体 → 另存，"
+                "再重新加进来；或让对方用 Word 重新导出。")
+            blocks.append(_bad_txt)
         return blocks
 
     def _queue_font_checks(self, jobs: list, tab_key: str = "") -> None:
@@ -14745,6 +15275,8 @@ class MainWindow(QMainWindow):
             pass
         queue = getattr(self, "_font_check_queue", None) or []
         if not queue:
+            # 这一批查完了：如果用户开了「缺字体时自动从云端装」，后台装掉能装的那几个
+            QTimer.singleShot(0, self._auto_install_missing)
             return
         batch = list(queue)
         self._font_check_queue = []
@@ -14833,13 +15365,17 @@ class MainWindow(QMainWindow):
         if not picked:
             return
         try:
-            dlg = FontHelpDialog(self, picked)
+            dlg = FontHelpDialog(self, picked, cloud=self._font_cloud_client(),
+                                 theme_manager=self._theme_manager)
         except Exception:
             logger.debug("打开字体详情窗失败", exc_info=True)
             return
         dlg.exec()
         if dlg.recheck_requested or dlg.installed_any:
             self._font_recheck_jobs(picked)
+            # 手动装了字体文件也算「装完一次」：报一次 holds，别的设备能看到已有人持有
+            if dlg.installed_any:
+                QTimer.singleShot(600, self._report_cloud_font_holds)
 
     def _font_recheck_jobs(self, jobs) -> None:
         """重新枚举本机字体，再重查这一批文件的字体提示（装完字体后走这条路）。"""

@@ -540,6 +540,8 @@ class CloudClient(QObject):
     # S1-01：启动时用迁移全局 TOKEN 换到本机专用 token（GUI 收到后写入 print_config 并持久化）
     token_issued = Signal(str, list)      # 新 token, scopes
     token_invalid = Signal()              # 本机 token 被吊销/失效 → GUI 清除已保存的本机 token
+    # 云端字体库（P1）：有设备等的字体刚被上传 → {font_id, family, size, keys}
+    font_available = Signal(object)
 
     def __init__(
         self,
@@ -1929,6 +1931,18 @@ class CloudClient(QObject):
                 claiming = payload.get("claiming_devices") or {}
                 if claiming:
                     self.status_message.emit(f"☁ 当前有 {len(claiming)} 台设备启用接单，本机未接单")
+
+        @sio.on("font_available")
+        def _on_font_available(data):
+            """云端字体库（P1）：别的设备刚上传了本机在等的字体。
+
+            只转给 GUI 主线程（提示 + 让下次 catalog 重新拉），不弹模态窗。
+            """
+            try:
+                payload = dict(data or {})
+            except Exception:
+                payload = {}
+            self.font_available.emit(payload)
 
         @sio.on("set_stack_mode")
         def _on_set_stack_mode(data):

@@ -8074,3 +8074,227 @@ body.theme-dark .crop-panel,
     rgba(255, 255, 255, 0) 100%
   );
 }
+
+/* ═══════════════ 云端字体库（P2 移动端只读页，2026-11 手写追加） ═══════════════
+   与小程序 pages/fonts/fonts.wxss 同一套视觉（rpx ÷ 7.5 = cqw）；颜色走 CSS 变量，
+   深色模式由 body.theme-dark（app.js applyTheme）驱动，徽标三态各写一套深色配色。 */
+
+#fontsPage .fonts-toolbar { padding: 1.07cqw 0 0; }
+
+#fontsPage .fonts-search {
+  display: flex;
+  align-items: center;
+  height: 10.13cqw;
+  padding: 0 3.2cqw;
+  border-radius: 2.67cqw;
+  background: var(--bg-card);
+  box-shadow: 0 0.27cqw 1.33cqw rgba(0, 0, 0, 0.05);
+}
+
+#fontsPage .fonts-search-icon { margin-right: 1.33cqw; font-size: 3.73cqw; opacity: 0.7; }
+
+#fontsPage .fonts-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 3.73cqw;
+  color: var(--text-primary);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#fontsPage .fonts-search-input::placeholder { color: var(--text-quaternary); }
+
+#fontsPage .fonts-search-clear {
+  width: 5.87cqw;
+  text-align: right;
+  font-size: 3.47cqw;
+  color: var(--text-tertiary);
+}
+
+#fontsPage .fonts-filters { display: flex; flex-wrap: wrap; gap: 1.6cqw; margin-top: 2.13cqw; }
+
+#fontsPage .fonts-chip {
+  padding: 1.33cqw 2.93cqw;
+  border-radius: 99cqw;
+  font-size: 3.2cqw;
+  color: var(--text-secondary);
+  background: rgba(120, 120, 128, 0.12);
+}
+
+#fontsPage .fonts-chip.chip-active { color: #ffffff; font-weight: 600; background: #007aff; }
+
+#fontsPage .fonts-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2.67cqw 0 1.07cqw;
+}
+
+#fontsPage .fonts-stats-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 3.07cqw;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+
+#fontsPage .fonts-refresh {
+  flex-shrink: 0;
+  margin-left: 2.13cqw;
+  padding: 1.07cqw 2.4cqw;
+  border-radius: 99cqw;
+  font-size: 3.07cqw;
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.10);
+}
+
+#fontsPage .fonts-filter-note {
+  display: block;
+  margin-bottom: 1.33cqw;
+  font-size: 2.93cqw;
+  color: var(--text-tertiary);
+}
+
+#fontsPage .fonts-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12cqw 0;
+}
+
+#fontsPage .fonts-spinner {
+  width: 5.87cqw;
+  height: 5.87cqw;
+  margin-bottom: 2.67cqw;
+  border-radius: 50%;
+  border: 0.53cqw solid rgba(120, 120, 128, 0.25);
+  border-top-color: #007aff;
+  animation: fontsSpin 0.8s linear infinite;
+}
+
+@keyframes fontsSpin { to { transform: rotate(360deg); } }
+
+#fontsPage .fonts-state-icon { margin-bottom: 1.6cqw; font-size: 7.47cqw; }
+
+#fontsPage .fonts-state-text {
+  font-size: 3.47cqw;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+#fontsPage .fonts-retry {
+  margin-top: 3.2cqw;
+  padding: 1.6cqw 4.8cqw;
+  border-radius: 99cqw;
+  font-size: 3.47cqw;
+  color: #ffffff;
+  background: #007aff;
+}
+
+#fontsPage .fonts-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12cqw 0;
+}
+
+#fontsPage .fonts-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16cqw;
+  height: 16cqw;
+  margin-bottom: 3.2cqw;
+  border-radius: 8cqw;
+  font-size: 7.47cqw;
+  background: rgba(0, 122, 255, 0.06);
+}
+
+#fontsPage .fonts-empty-title {
+  margin-bottom: 1.07cqw;
+  font-size: 3.73cqw;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+#fontsPage .fonts-empty-desc {
+  font-size: 3.2cqw;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+#fontsPage .fonts-list { margin-top: 0.53cqw; }
+
+#fontsPage .fonts-card {
+  margin-bottom: 2.13cqw;
+  padding: 2.93cqw 3.2cqw;
+  border-radius: 2.93cqw;
+  background: var(--bg-card);
+  box-shadow: 0 0.27cqw 1.6cqw rgba(0, 0, 0, 0.05);
+}
+
+#fontsPage .fonts-card-head { display: flex; align-items: flex-start; justify-content: space-between; }
+
+#fontsPage .fonts-family {
+  flex: 1;
+  min-width: 0;
+  margin-right: 2.13cqw;
+  font-size: 4cqw;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+#fontsPage .fonts-tag {
+  flex-shrink: 0;
+  padding: 0.53cqw 1.87cqw;
+  border-radius: 1.07cqw;
+  font-size: 2.67cqw;
+  line-height: 1.6;
+}
+
+#fontsPage .tag-ok { color: #1f8b4c; background: rgba(52, 199, 89, 0.16); }
+#fontsPage .tag-subset { color: #9a6a00; background: rgba(255, 204, 0, 0.22); }
+#fontsPage .tag-mismatch { color: #b25000; background: rgba(255, 149, 0, 0.20); }
+#fontsPage .tag-unknown { color: var(--text-tertiary); background: rgba(120, 120, 128, 0.16); }
+
+#fontsPage .fonts-card-meta { display: flex; flex-wrap: wrap; align-items: center; margin-top: 1.33cqw; }
+
+#fontsPage .fonts-meta { font-size: 2.93cqw; color: var(--text-tertiary); }
+
+#fontsPage .fonts-meta-dot { margin: 0 1.33cqw; font-size: 2.93cqw; color: var(--text-quaternary); }
+
+#fontsPage .fonts-alias {
+  display: block;
+  margin-top: 1.07cqw;
+  font-size: 2.93cqw;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+#fontsPage .fonts-readonly-hint {
+  margin: 2.67cqw 0 1.07cqw;
+  padding: 2.13cqw 2.67cqw;
+  border-radius: 2.13cqw;
+  background: rgba(120, 120, 128, 0.08);
+}
+
+#fontsPage .fonts-hint-text { font-size: 2.8cqw; line-height: 1.55; color: var(--text-tertiary); }
+
+/* 深色模式 */
+.theme-dark #fontsPage .fonts-search { box-shadow: none; background: rgba(120, 120, 128, 0.20); }
+.theme-dark #fontsPage .fonts-card { box-shadow: none; background: #2c2c2e; }
+.theme-dark #fontsPage .tag-ok { color: #4cd964; background: rgba(52, 199, 89, 0.22); }
+.theme-dark #fontsPage .tag-subset { color: #ffd60a; background: rgba(255, 204, 0, 0.18); }
+.theme-dark #fontsPage .tag-mismatch { color: #ff9f0a; background: rgba(255, 149, 0, 0.20); }
+
