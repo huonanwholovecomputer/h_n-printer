@@ -2,7 +2,7 @@
   "version": "1.1.76",
   "versionCode": 77,
   "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.76.apk",
-  "md5": "45e5ac27ccd6bf24c82ca6ad118db174",
+  "md5": "37496b26f5609d8cd22e55bcf7dd3540",
   "notes": "v1.1.76：时间/倒计时滚轮点某一格就直接滚到那一格 —— 以前点数字只会闪一下高亮、列表不动；顺带修掉「滑一下松手」被误判成点击，以及吸附动画与新滚动抢位置导致的「滚到一半被拽一下」。",
   "force": false
 }

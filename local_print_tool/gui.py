@@ -142,7 +142,7 @@ import agent_ops  # 控制接口的 op 实现（建页/加文件/改参数/打�
 logger = logging.getLogger(__name__)
 
 # 应用版本号（与 HN打印工具.spec 引用的 version_info.txt 保持一致，升级时两处同步递增）
-APP_VERSION = "4.7.10"
+APP_VERSION = "4.8.0"
 
 # 冻结预约单的本地自恢复等待秒数（🔴-B3）：后端只在 file_ready 那一瞬清 schedule_frozen，
 # 最后一次 file_ready 早于冻结置位时两侧会**永久冻结** ⇒ 到点后仍冻结就由本机自行解冻打印。
@@ -3566,7 +3566,7 @@ class PrintSpeedDialog(QDialog):
             self._next_gate.setChecked(True)
             self._next_gate.setEnabled(False)
             self._gate_hint.setText(
-                "本机已确认「支持自动双面」：闸门对本机**强制生效**（开关不可关）——"
+                "本机已确认「支持自动双面」：闸门对本机「强制生效」（开关不可关）——"
                 "这类机器上一单没出完时最容易把纸喂给同一作业。")
         elif cap is None:
             self._gate_hint.setText(

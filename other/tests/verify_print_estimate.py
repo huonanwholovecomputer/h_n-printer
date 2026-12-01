@@ -114,6 +114,9 @@ class FakeWin:
     _uses_manual_duplex_job = gui.MainWindow._uses_manual_duplex_job
     _job_simplex_pages = gui.MainWindow._job_simplex_pages
     _job_is_single_page = gui.MainWindow._job_is_single_page
+    # 2026-12-01（Phase 3）：_blank_rate_stat 改走 _job_blank_entry（与 worker 同一套
+    # 「按块算纸」口径），借桩必须一起绑过来，否则空白页率整块算不出来。
+    _job_blank_entry = gui.MainWindow._job_blank_entry
 
     def _printer_profile(self):
         return self.profile

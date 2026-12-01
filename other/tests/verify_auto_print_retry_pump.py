@@ -105,7 +105,7 @@ STARTED = []
 def _stub_start(result=True):
     STARTED.clear()
 
-    def _fake(jobs, tab_key=None, interactive=True, stack_entry=None):
+    def _fake(jobs, tab_key=None, interactive=True, stack_entry=None, continuation=False):
         STARTED.append({
             "jobs": [getattr(j, "display_name", "") or os.path.basename(j.file_path) for j in jobs],
             "tab_key": tab_key,
