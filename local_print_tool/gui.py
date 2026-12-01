@@ -13625,13 +13625,43 @@ class MainWindow(QMainWindow):
         root.addLayout(row2)
 
         # 统一输入框高度为下拉框高度（延迟到布局完成后测量实际高度）
-        def _normalize_spin_heights():
-            combo_h = self._printer_combo.height()
-            if combo_h > 0:
-                for sp in (self._render_dpi_combo, self._delivery_onoff_combo,
-                           self._urgency_combo, self._cover_page_onoff_combo):
-                    sp.setFixedHeight(combo_h)
-        QTimer.singleShot(0, _normalize_spin_heights)
+        # ⚠ 量高度这件事只能在「已经排版」的状态下做，见 _normalize_input_heights 的注释：
+        # 空启动（--start-minimized）时窗口从未 show，height() 是 QWidget 默认的 480，
+        # 照它 setFixedHeight 会把 4 个下拉框钉成 480 高，整窗最小高度凭空 +893px
+        # ——就是 2026-12-01「开机静默启动画面错乱」的根因。
+        QTimer.singleShot(0, self._normalize_input_heights)
+
+    def _normalize_input_heights(self, attempt: int = 0) -> None:
+        """把 DPI / 派送 / 优先级 / 首页 四个下拉框的高度对齐到「打印机」下拉框。
+
+        硬约束：**只用已排版控件的实测高度**。空启动路径（`--start-minimized`，见 main.py）
+        是「构造 → 直接收进托盘」，窗口从未 show，`_printer_combo.height()` 还是 QWidget
+        的默认 480；照它 `setFixedHeight(480)` ⇒ 这两行的最小高度 +442/+451，整个 pane 的
+        最小高度凭空 +893px（实测 350 → 1243），表格被压到 62px、顶栏错位、屏幕上出现一
+        串 480 高的黑条，而且 fixed 高度是永久的 ⇒ 从托盘恢复多少次都不会自愈。
+        未排版/量到的值明显离谱时退回 sizeHint（实测 29px，与排版后一致）；首次真正
+        show 之后再校正一次（showEvent），保证可见后仍与打印机下拉框等高。
+        """
+        combo = getattr(self, "_printer_combo", None)
+        if combo is None:
+            return
+        hint_h = combo.sizeHint().height()
+        combo_h = combo.height()
+        # 只有「可见 + 量到正常值」才采信实测高度；否则（从未 show / 被别的代码钉死了离谱值）
+        # 一律退回 sizeHint。这里绝不采信 480 那种默认几何 —— 那正是错乱的源头。
+        if not combo.isVisible() or combo_h <= 0 or combo_h > 200:
+            combo_h = hint_h
+        if combo_h <= 0 or combo_h > 200:
+            # 样式/字体还没就绪（极端情况）：等下一拍再量，最多重试 20 次（约 2 秒）
+            if attempt < 20:
+                QTimer.singleShot(100, lambda: self._normalize_input_heights(attempt + 1))
+            return
+        for sp in (getattr(self, "_render_dpi_combo", None),
+                   getattr(self, "_delivery_onoff_combo", None),
+                   getattr(self, "_urgency_combo", None),
+                   getattr(self, "_cover_page_onoff_combo", None)):
+            if sp is not None:
+                sp.setFixedHeight(combo_h)
 
     def _setup_file_table(self) -> QWidget:
         """左侧：标签页选择器 + 文件列表表格。"""
@@ -20263,6 +20293,18 @@ class MainWindow(QMainWindow):
             daemon=True,
             name="owner-name-sync",
         ).start()
+
+    def showEvent(self, event):
+        """窗口真正显示后，再按实测高度校正一次输入框高度（幂等、开销只有 4 次 setFixedHeight）。
+
+        空启动路径（构造 → 直接收进托盘）从来没 show 过，那时只量得到 sizeHint；
+        真显示之后在这里补一次，保证「静默启动 → 托盘恢复」与「直接启动」长得一样。
+        """
+        super().showEvent(event)
+        try:
+            QTimer.singleShot(0, self._normalize_input_heights)
+        except Exception:
+            pass
 
     def changeEvent(self, event):
         """窗口激活（用户从收支统计页切回）→ 重新同步成员名单。
