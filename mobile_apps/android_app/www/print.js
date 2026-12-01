@@ -62,6 +62,10 @@ const printState = {
   submitting: false,
   _lastOrderResult: null,
   _fileListPx: 0,
+  // 捆绑集合（2026-12）：多选模式开关 / 已勾选的 _uid 列表 / 折叠态（key = bundleId）
+  bundleSelectMode: false,
+  bundleSelection: [],
+  bundleCollapsed: {},
   _wheelValues: { hour: 0, minute: 0, minuteValue: -1, cdMin: 5, cdSec: 0 },
 };
 
@@ -79,6 +83,8 @@ const printState = {
    文件已被删除则整份丢弃结果。 */
 let _fileUidSeq = 0;
 function _nextFileUid() { _fileUidSeq += 1; return _fileUidSeq; }
+// 捆绑集合 id 序号（id 还需拼时间戳，见 bundleSelectedFiles）
+let _bundleSeq = 0;
 /** 文件对象 → 当前下标（已删除返回 -1）。异步回调必须用它现算，绝不复用闭包里的旧下标。 */
 function fileIndexOf(f) { return f ? printState.selectedFiles.indexOf(f) : -1; }
 /** 文件是否仍在列表中（删除后迟到的异步结果一律丢弃）。 */
@@ -464,6 +470,8 @@ function setupFileInput() {
         entering: true, removing: false,
       };
       printState.selectedFiles.push(fi);
+      // 新文件是独立项：重算一次集合派生字段（集合序号按出现顺序，可能会变）
+      _recomputeBundles(printState.selectedFiles);
       renderFileList();
       updateFileBadge(true);
       uploadFile(printState.selectedFiles.length - 1);
@@ -656,20 +664,9 @@ function updateUploadProgressDOM(f) {
 }
 
 function renderFileList() {
+  ensureFileToolbar();
   const container = document.getElementById('fileList');
-  container.innerHTML = printState.selectedFiles.map((f, i) => `
-    <view class="file-card ${f.entering ? 'card-entering' : ''} ${f.removing ? 'card-removing' : ''}">
-      <view class="file-card-top">
-        <view class="file-name-area" data-action="preview">
-          <text class="file-name">${esc(f.name)}</text>
-          <text class="file-size">${f.sizeDisplay} KB</text>
-        </view>
-        <view class="file-preview-btn" data-action="preview">预览</view>
-        <view class="file-remove" data-action="remove">✕</view>
-      </view>
-      <view class="file-status-area">${fileCardStatusHTML(f)}</view>
-      ${!f.excelWarning ? `<view class="file-controls">${fileControlsHTML(f)}</view>` : ''}
-    </view>`).join('');
+  container.innerHTML = printState.selectedFiles.map((f, i) => fileCardHTML(f, i)).join('');
   // 入场动画结束后清除 entering
   if (printState.selectedFiles.some(f => f.entering)) {
     setTimeout(() => {
@@ -680,6 +677,7 @@ function renderFileList() {
   }
   recalcFileListHeight();
   bindToggleDrags();
+  updateFileToolbar();
   // 单面页输入行重绘后恢复焦点/光标（整表 innerHTML 重建会丢 focus；只在本卡片可行时恢复）
   printState.selectedFiles.forEach((f, i) => {
     if (!f || !(f.simplexFocusLine >= 0)) return;
@@ -890,6 +888,7 @@ function recalcFileListHeight() {
   let removing = false;
   list.querySelectorAll('.file-card').forEach(c => {
     if (c.classList.contains('card-removing')) { removing = true; return; } // 移除中的卡片不计入
+    if (c.classList.contains('bundle-hidden')) return;                     // 折叠隐藏的集合成员不占高度
     h += measureCardHeight(c) + 8;
   });
   const cap = window.innerHeight * 0.85;
@@ -953,6 +952,287 @@ function triggerBtnPulse() {
   _btnPulseTimer = setTimeout(() => btn.classList.remove('pulsing'), 450);
 }
 
+/* ================= 按钮排序 / 捆绑集合 =================
+   与小程序端（h_n_print）同一套语义（2026-12）：
+     ① 排序用按钮：⬆ 上移 / ⬇ 下移 / ⤒ 置顶（文件数 > 1 时才出）；
+     ② 同一 bundleId 的成员在 selectedFiles 里**连续存放**，移动时整块移动；
+     ③ uploading 的文件不许移动（点按钮给提示：上传中的文件先别调顺序）；
+     ④ 集合只剩 1 个成员时自动解散。
+   实现约束：#fileList 的子节点必须**只有** .file-card —— 既有事件委托（点击/输入/失焦）
+   一律用「卡片在 #fileList 里的位置」现算下标（indexOf(card.parentNode.children, card)）。
+   所以集合头放在首个成员卡片**内部**，折叠成员用 .bundle-hidden 隐藏而**不删节点**。 */
+
+/** 集合块边界：{start, end, canUp, canDown}（非集合文件 start===end）。 */
+function _moveBounds(files, idx) {
+  const f = files[idx];
+  if (!f) return null;
+  let start = idx, end = idx;
+  if (f.bundleId) {
+    while (start > 0 && files[start - 1] && files[start - 1].bundleId === f.bundleId) start--;
+    while (end < files.length - 1 && files[end + 1] && files[end + 1].bundleId === f.bundleId) end++;
+  }
+  return { start, end, canUp: start > 0, canDown: end < files.length - 1 };
+}
+
+function _isBundleCollapsed(bundleId) {
+  return !!(bundleId && printState.bundleCollapsed && printState.bundleCollapsed[bundleId]);
+}
+
+/** 统一重算集合派生字段：bundleFirst / bundleCount / bundleHidden / bundleLabel。
+    所有会改 selectedFiles 的入口（新增 / 删除 / 捆绑 / 解绑 / 移动）末尾都必须调它。
+    纯派生、可重复调用：不会改动 _uid、fileId 等既有身份字段。 */
+function _recomputeBundles(files) {
+  const list = Array.isArray(files) ? files : printState.selectedFiles;
+  if (!printState.bundleCollapsed) printState.bundleCollapsed = {};
+  const counts = {};
+  list.forEach(f => {
+    if (!f || !f.bundleId) return;
+    counts[f.bundleId] = (counts[f.bundleId] || 0) + 1;
+  });
+  // 只剩 1 个成员 → 自动解散（清标记，同时丢掉折叠态，避免下次复用同 id 时是收起的）
+  list.forEach(f => {
+    if (!f || !f.bundleId) return;
+    if (counts[f.bundleId] >= 2) return;
+    const oldId = f.bundleId;
+    f.bundleId = '';
+    f.bundleLabel = '';
+    delete printState.bundleCollapsed[oldId];
+  });
+  // 标签按出现顺序重排（集合 1 / 集合 2 …）；派生字段先全部清零
+  const order = {};
+  let seq = 0;
+  list.forEach(f => {
+    if (!f) return;
+    f.bundleId = f.bundleId || '';   // 归一成字符串：提交体里空串 = 不属于任何集合
+    f.bundleFirst = false;
+    f.bundleCount = 0;
+    f.bundleHidden = false;
+    f.bundleCollapsed = false;
+    if (!f.bundleId) { f.bundleLabel = ''; return; }
+    if (!order[f.bundleId]) { seq += 1; order[f.bundleId] = seq; }
+    f.bundleLabel = '集合 ' + order[f.bundleId];
+  });
+  const seen = {};
+  list.forEach(f => {
+    if (!f || !f.bundleId) return;
+    if (!seen[f.bundleId]) { seen[f.bundleId] = true; f.bundleFirst = true; }
+    f.bundleCount = counts[f.bundleId];
+    f.bundleCollapsed = _isBundleCollapsed(f.bundleId);
+    f.bundleHidden = !f.bundleFirst && f.bundleCollapsed;   // 折叠时除首个成员外全部隐藏
+  });
+  return list;
+}
+
+/** 上移 / 下移 / 置顶一个块（集合成员整块移动）。返回是否真的动了。 */
+function moveFileBlock(idx, mode) {
+  const files = printState.selectedFiles;
+  const f = files[idx];
+  if (!f) return false;
+  const b = _moveBounds(files, idx);
+  if (!b) return false;
+  const block = files.slice(b.start, b.end + 1);
+  if (block.some(x => x && x.uploading)) { showToast('上传中的文件先别调顺序'); return false; }
+  if (mode === 'up' && !b.canUp) return false;
+  if (mode === 'down' && !b.canDown) return false;
+  if (mode === 'top' && b.start === 0) return false;
+  if (mode === 'up') {
+    const prev = _moveBounds(files, b.start - 1);
+    const moved = files.splice(b.start, block.length);      // 取出整块
+    files.splice(prev.start, 0, ...moved);                  // 插到上一块之前
+  } else if (mode === 'down') {
+    const next = _moveBounds(files, b.end + 1);
+    const moved = files.splice(b.start, block.length);
+    files.splice(next.end - block.length + 1, 0, ...moved); // 插到下一块之后（取出后下标回退 block.length）
+  } else {
+    const moved = files.splice(b.start, block.length);
+    files.splice(0, 0, ...moved);
+  }
+  _recomputeBundles(files);
+  renderFileList();
+  return true;
+}
+
+function enterBundleSelectMode() {
+  const usable = printState.selectedFiles.filter(f => f && !f.removing);
+  if (usable.length < 2) { showToast('至少 2 个文件才能捆绑'); return; }
+  printState.bundleSelectMode = true;
+  printState.bundleSelection = [];
+  renderFileList();
+}
+
+function exitBundleSelectMode() {
+  if (!printState.bundleSelectMode && !printState.bundleSelection.length) return;
+  printState.bundleSelectMode = false;
+  printState.bundleSelection = [];
+  renderFileList();
+}
+
+function toggleBundlePick(idx) {
+  const f = printState.selectedFiles[idx];
+  if (!f) return;
+  const pos = printState.bundleSelection.indexOf(f._uid);
+  if (pos >= 0) printState.bundleSelection.splice(pos, 1);
+  else printState.bundleSelection.push(f._uid);
+  // 只改这一张卡片的勾选态：整表重绘会重建 DOM（滚动位置、滑块的过渡都会跳）
+  const card = document.querySelectorAll('#fileList .file-card')[idx];
+  const pick = card ? card.querySelector('.file-pick') : null;
+  if (pick) {
+    const on = printState.bundleSelection.indexOf(f._uid) >= 0;
+    pick.classList.toggle('file-pick-on', on);
+    pick.textContent = on ? '✓' : '';
+  }
+  updateFileToolbar();
+}
+
+/** 把勾选的文件捆成集合：成员在数组里连续排好（以「最先被选中那张」的位置为起点）。 */
+function bundleSelectedFiles() {
+  const files = printState.selectedFiles;
+  const picked = files.filter(f => printState.bundleSelection.indexOf(f._uid) >= 0 && !f.removing);
+  if (picked.length < 2) { showToast('至少 2 个文件才能捆绑'); return; }
+  const pickedIds = picked.map(f => f._uid);
+  const bundleId = 'b_' + Date.now().toString(36) + '_' + (++_bundleSeq);
+  picked.forEach(f => { f.bundleId = bundleId; });
+  const rest = files.filter(f => pickedIds.indexOf(f._uid) === -1);
+  const firstIdx = files.indexOf(picked[0]);
+  // 插回「第一张被选卡片」原来的位置：它前面还剩多少个没被选中的文件
+  const insertAt = files.slice(0, firstIdx).filter(f => pickedIds.indexOf(f._uid) === -1).length;
+  files.splice(0, files.length, ...rest.slice(0, insertAt), ...picked, ...rest.slice(insertAt));
+  printState.bundleSelectMode = false;
+  printState.bundleSelection = [];
+  _recomputeBundles(files);
+  renderFileList();
+  showToast('已捆成 ' + picked[0].bundleLabel + '（' + picked.length + ' 个文件）');
+}
+
+function unbindBundle(bundleId) {
+  if (!bundleId) return;
+  const files = printState.selectedFiles;
+  let n = 0;
+  files.forEach(f => {
+    if (f && f.bundleId === bundleId) { f.bundleId = ''; f.bundleLabel = ''; n++; }
+  });
+  if (printState.bundleCollapsed) delete printState.bundleCollapsed[bundleId];
+  _recomputeBundles(files);
+  renderFileList();
+  if (n) showToast('已解绑集合');
+}
+
+function toggleBundleCollapse(bundleId) {
+  if (!bundleId) return;
+  if (!printState.bundleCollapsed) printState.bundleCollapsed = {};
+  if (printState.bundleCollapsed[bundleId]) delete printState.bundleCollapsed[bundleId];
+  else printState.bundleCollapsed[bundleId] = true;
+  _recomputeBundles(printState.selectedFiles);
+  renderFileList();
+}
+
+/* ---- 文件卡片 HTML 片段（沿用原 .file-card 结构，只往里插新行） ---- */
+
+/** 集合头：只挂在首个成员卡片内部（不新增 #fileList 子节点，下标才不变）。 */
+function bundleHeaderHTML(f) {
+  const collapsed = _isBundleCollapsed(f.bundleId);
+  return `
+        <view class="bundle-head">
+          <text class="bundle-title">📎 ${esc(f.bundleLabel || '集合')}（${f.bundleCount || 1} 个文件）</text>
+          <view class="bundle-actions">
+            <view class="bundle-btn" data-action="bundle-fold">${collapsed ? '展开' : '折叠'}</view>
+            <view class="bundle-btn bundle-btn-danger" data-action="bundle-unbind">解绑</view>
+          </view>
+        </view>`;
+}
+
+/** 多选模式下的勾选钮。 */
+function filePickHTML(f) {
+  const on = printState.bundleSelection.indexOf(f._uid) >= 0;
+  return `<view class="file-pick ${on ? 'file-pick-on' : ''}" data-action="bundle-pick">${on ? '✓' : ''}</view>`;
+}
+
+/** 一行三个移动按钮（文件数 > 1 才出）；到顶/到底对应的按钮灰掉不可点。 */
+function fileMoveRowHTML(f, b) {
+  if (printState.selectedFiles.length <= 1) return '';
+  if (!b) return '';
+  return `
+      <view class="file-order-row">
+        <view class="file-order-btn ${b.canUp ? '' : 'file-order-btn-disabled'}" data-action="move-up">⬆ 上移</view>
+        <view class="file-order-btn ${b.canDown ? '' : 'file-order-btn-disabled'}" data-action="move-down">⬇ 下移</view>
+        <view class="file-order-btn ${b.canUp ? '' : 'file-order-btn-disabled'}" data-action="move-top">⤒ 置顶</view>
+      </view>`;
+}
+
+/** 单张文件卡片。f 是文件对象本身，i 是它在 selectedFiles 里的真实下标。 */
+function fileCardHTML(f, i) {
+  const bounds = _moveBounds(printState.selectedFiles, i);
+  return `
+    <view class="file-card ${f.entering ? 'card-entering' : ''} ${f.removing ? 'card-removing' : ''} ${f.bundleId ? 'file-card-bundled' : ''} ${f.bundleHidden ? 'bundle-hidden' : ''}">
+      ${f.bundleFirst ? bundleHeaderHTML(f) : ''}
+      <view class="file-card-top">
+        ${printState.bundleSelectMode && !f.removing ? filePickHTML(f) : ''}
+        <view class="file-name-area" data-action="preview">
+          <text class="file-name">${esc(f.name)}</text>
+          <text class="file-size">${f.sizeDisplay} KB</text>
+        </view>
+        <view class="file-preview-btn" data-action="preview">预览</view>
+        <view class="file-remove" data-action="remove">✕</view>
+      </view>
+      <view class="file-status-area">${fileCardStatusHTML(f)}</view>
+      ${!f.excelWarning ? `<view class="file-controls">${fileControlsHTML(f)}</view>` : ''}
+      ${fileMoveRowHTML(f, bounds)}
+    </view>`;
+}
+
+/** 注入「🔗 捆绑集合」入口（列表上方）与多选底栏（body 末尾，不吃 #fileList 下标）。只建一次。 */
+function ensureFileToolbar() {
+  if (document.getElementById('bundleEntryBtn')) return;
+  const section = document.getElementById('fileSection');
+  const scroll = document.getElementById('fileListScroll');
+  if (!section) return;
+  const bar = document.createElement('view');
+  bar.className = 'file-toolbar';
+  bar.id = 'fileToolbar';
+  bar.style.display = 'none';
+  bar.innerHTML = '<view class="file-toolbar-btn" id="bundleEntryBtn" data-action="bundle-entry">🔗 捆绑集合</view>';
+  if (scroll && scroll.parentNode === section) section.insertBefore(bar, scroll);
+  else section.appendChild(bar);
+
+  const selBar = document.createElement('view');
+  selBar.className = 'bundle-select-bar';
+  selBar.id = 'bundleSelectBar';
+  selBar.style.display = 'none';
+  selBar.innerHTML = `
+    <text class="bundle-select-count" id="bundleSelectCount">已选 0 个</text>
+    <view class="bundle-select-actions">
+      <view class="bundle-select-btn bundle-select-cancel" data-action="bundle-cancel">取消</view>
+      <view class="bundle-select-btn bundle-select-ok bundle-select-ok-disabled" id="bundleSelectOk" data-action="bundle-make">捆成集合</view>
+    </view>`;
+  document.body.appendChild(selBar);
+}
+
+/** 同步工具条 / 多选底栏的显隐与计数（每次重渲染后调用）。 */
+function updateFileToolbar() {
+  const bar = document.getElementById('fileToolbar');
+  const selBar = document.getElementById('bundleSelectBar');
+  if (!bar || !selBar) return;
+  const usable = printState.selectedFiles.filter(f => f && !f.removing).length;
+  // 勾选记录只保留还活着的文件（删除动画期间点过删除的记录不留残渣，计数才对得上）
+  if (printState.bundleSelection.length) {
+    printState.bundleSelection = printState.bundleSelection.filter(
+      uid => printState.selectedFiles.some(f => f && f._uid === uid && !f.removing));
+  }
+  // 文件不足 2 个时多选捆绑模式没有意义，顺手退出（底部操作条随之消失）
+  if (printState.bundleSelectMode && usable < 2) {
+    printState.bundleSelectMode = false;
+    printState.bundleSelection = [];
+  }
+  const picking = !!printState.bundleSelectMode;
+  bar.style.display = (!picking && usable >= 2) ? '' : 'none';
+  selBar.style.display = picking ? '' : 'none';
+  const count = printState.bundleSelection.length;
+  const countEl = document.getElementById('bundleSelectCount');
+  if (countEl) countEl.textContent = '已选 ' + count + ' 个';
+  const okBtn = document.getElementById('bundleSelectOk');
+  if (okBtn) okBtn.classList.toggle('bundle-select-ok-disabled', count < 2);
+}
+
 /* ================= 文件操作 ================= */
 
 function removeFile(idx) {
@@ -975,6 +1255,10 @@ function removeFile(idx) {
   setTimeout(() => {
     const i = fileIndexOf(f);
     if (i >= 0) printState.selectedFiles.splice(i, 1);  // 现算下标，防止期间又删了别的文件
+    // 集合成员被删 → 可能只剩 1 个（自动解散）/ 首个成员换人，统一重算派生字段
+    const sp = printState.bundleSelection.indexOf(f._uid);
+    if (sp >= 0) printState.bundleSelection.splice(sp, 1);
+    _recomputeBundles(printState.selectedFiles);
     renderFileList();
   }, 500);
 }
@@ -2335,7 +2619,7 @@ function doSubmit(skipPageValidation) {
   btn.disabled = true;
   btn.textContent = '提交中…';
 
-  const filesPayload = printable.map(f => {
+  const filesPayload = printable.map((f, fileIndex) => {
     const lines = (f.rangeLines || []).filter(l => (l.value || '').trim() && !l.error);
     const range = lines.map(l => l.value.trim()).join(',');
     return {
@@ -2351,6 +2635,11 @@ function doSubmit(skipPageValidation) {
       // 图片与只有 1 页的文档没有「末尾空白页」可排：一律报 0，
       // 否则详情卡会把「已排除末尾空白页」挂在 1 页文件上（2026-11-16）。
       blank_tail_exclude: (!f.isImage && f.pageCount !== 1 && f.excludeBlankTail) ? 1 : 0,
+      // 按钮排序 / 捆绑集合（2026-12）：sort_index 按 payload 顺序从 0 起；
+      // 同一 bundle_id 的成员在本次提交里连续，后端按它分组（空串 = 不属于任何集合）。
+      sort_index: fileIndex,
+      bundle_id: f.bundleId || '',
+      bundle_label: f.bundleLabel || '',
     };
   });
 
@@ -2424,6 +2713,10 @@ function clearFilesAfterSuccess() {
   // 计时器按文件对象停（旧实现遍历索引表，与文件对象已解耦 → 会漏停/错停）
   printState.selectedFiles.forEach(f => { stopPageCountPoll(f); stopUploadTimer(f); });
   printState.selectedFiles = [];
+  // 捆绑集合状态一并复位（多选模式 / 勾选 / 折叠态都不跨单残留）
+  printState.bundleSelectMode = false;
+  printState.bundleSelection = [];
+  printState.bundleCollapsed = {};
   // S2-08（2026-10-26）：同意已持久化，**不再**在本单结束后清空（旧行为会让下一单重新勾选）
   // 订单发起后清空备注（与文件列表同步复位，输入框高度/计数回到初始状态）
   printState.remark = '';
@@ -2933,6 +3226,23 @@ function closePreview() {
 
 function setupPrintButtons() {
   const list = document.getElementById('fileList');
+  // 捆绑集合入口 / 多选底栏都在 #fileList 之外（不进卡片下标体系），各自单独委托
+  ensureFileToolbar();
+  const fileToolbar = document.getElementById('fileToolbar');
+  if (fileToolbar) {
+    fileToolbar.addEventListener('click', (e) => {
+      if (e.target.closest('[data-action="bundle-entry"]')) enterBundleSelectMode();
+    });
+  }
+  const selBar = document.getElementById('bundleSelectBar');
+  if (selBar) {
+    selBar.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      if (el.dataset.action === 'bundle-cancel') exitBundleSelectMode();
+      else if (el.dataset.action === 'bundle-make') bundleSelectedFiles();
+    });
+  }
   list.addEventListener('click', (e) => {
     // 拖动结束后的 click 忽略（_dragHandled 由滑块拖动设置）
     const tg = e.target.closest('.duplex-toggle, .img-ori-toggle');
@@ -2984,6 +3294,12 @@ function setupPrintButtons() {
     else if (action === 'duplex') setDuplex(idx, el.dataset.value);
     else if (action === 'ori') setOrientation(idx, el.dataset.value);
     else if (action === 'open-range') openRangePicker(idx);
+    else if (action === 'move-up') moveFileBlock(idx, 'up');
+    else if (action === 'move-down') moveFileBlock(idx, 'down');
+    else if (action === 'move-top') moveFileBlock(idx, 'top');
+    else if (action === 'bundle-pick') toggleBundlePick(idx);
+    else if (action === 'bundle-fold') { if (f && f.bundleId) toggleBundleCollapse(f.bundleId); }
+    else if (action === 'bundle-unbind') { if (f && f.bundleId) unbindBundle(f.bundleId); }
     else if (action === 'edit-simplex') {
       // 摘要行 → 展开多行输入（与「页码范围」的 open-range 同构，但没有网格选择器）
       if (!f || simplexDisabledFor(f)) return;

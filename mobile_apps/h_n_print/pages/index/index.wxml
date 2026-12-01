@@ -100,6 +100,8 @@
             <view class="section-header-bar"></view>
             <text class="section-header-title">打印文件</text>
             <text wx:if="{{badgeCount > 0 || badgeExiting}}" class="section-header-badge {{badgeEntering ? 'entering' : ''}} {{badgeBouncing ? 'bouncing' : ''}} {{badgeExiting ? 'exiting' : ''}}">{{badgeCount || 1}}</text>
+            <!-- 捆绑集合入口：文件数 ≥2 才出现；进入多选后由底部操作条接管 -->
+            <view wx:if="{{selectedFiles.length > 1 && !bundleMode}}" class="bundle-entry-btn" bindtap="onToggleBundleMode" hover-class="tap-active">🔗 捆绑集合</view>
           </view>
 
           <!-- File Cards（有界滚动框：避免卡片堆高撑破外层 transform GPU 层的微信布局上限）-->
@@ -115,17 +117,36 @@
           <view
             wx:for="{{selectedFiles}}"
             wx:key="_uid"
-            class="file-card {{item.entering ? 'card-entering' : ''}} {{item.removing ? 'card-removing' : ''}}"
+            class="file-card {{item.entering ? 'card-entering' : ''}} {{item.removing ? 'card-removing' : ''}} {{item.bundleHidden ? 'bundle-hidden' : ''}} {{bundleMode ? 'bundle-mode' : ''}} {{bundlePicked[item._uid] ? 'bundle-picked' : ''}}"
+            data-index="{{index}}"
+            bindtap="onToggleBundlePick"
           >
+            <!-- 📎 集合头：只渲染在集合首成员卡片上（折叠/展开/解绑都在这里；折叠时其余成员 display:none） -->
+            <view wx:if="{{item.bundleFirst}}" class="bundle-head">
+              <text class="bundle-head-title">📎 {{item.bundleLabel || '集合'}}（{{item.bundleCount}} 个文件）</text>
+              <view class="bundle-head-actions">
+                <view class="bundle-head-btn" catchtap="onToggleBundleCollapse" data-bundle="{{item.bundleId}}" hover-class="tap-active">{{bundleCollapsed[item.bundleId] ? '展开' : '折叠'}}</view>
+                <view class="bundle-head-btn bundle-head-unbind" catchtap="onUnbundle" data-bundle="{{item.bundleId}}" hover-class="tap-active">解绑</view>
+              </view>
+            </view>
             <!-- Header: name + preview + remove -->
             <view class="file-card-top">
+              <!-- 多选捆绑模式的勾选钮（点整张卡片也能勾选，这里给一个明确的靶点） -->
+              <view wx:if="{{bundleMode}}" class="bundle-check {{bundlePicked[item._uid] ? 'checked' : ''}}" catchtap="onToggleBundlePick" data-index="{{index}}">{{bundlePicked[item._uid] ? '✓' : ''}}</view>
               <view class="file-name-area" bindtap="onPreviewFile" data-index="{{index}}">
                 <text class="file-name">{{item.name}}</text>
                 <text class="file-size">{{item.sizeDisplay}} KB</text>
               </view>
               <!-- 预览：图片/PDF/Word/Excel 走微信原生能力，txt/csv/md 本地读取自绘（零后端依赖） -->
-              <view class="file-preview-btn" bindtap="onPreviewFile" data-index="{{index}}" hover-class="tap-active">预览</view>
-              <view class="file-remove" bindtap="onRemoveFile" data-index="{{index}}" hover-class="tap-active">✕</view>
+              <view class="file-preview-btn" catchtap="onPreviewFile" data-index="{{index}}" hover-class="tap-active">预览</view>
+              <view class="file-remove" catchtap="onRemoveFile" data-index="{{index}}" hover-class="tap-active">✕</view>
+            </view>
+
+            <!-- ⬆⬇⤒ 排序行：文件数 > 1 且不在多选捆绑模式时显示（到顶/到底对应按钮灰掉） -->
+            <view wx:if="{{item.orderRow}}" class="order-row">
+              <view class="order-btn {{item.orderUpDisabled ? 'order-btn-disabled' : ''}}" catchtap="onFileMoveUp" data-index="{{index}}" hover-class="{{item.orderUpDisabled ? 'none' : 'tap-active'}}">⬆ 上移</view>
+              <view class="order-btn {{item.orderDownDisabled ? 'order-btn-disabled' : ''}}" catchtap="onFileMoveDown" data-index="{{index}}" hover-class="{{item.orderDownDisabled ? 'none' : 'tap-active'}}">⬇ 下移</view>
+              <view class="order-btn {{item.orderUpDisabled ? 'order-btn-disabled' : ''}}" catchtap="onFileMoveTop" data-index="{{index}}" hover-class="{{item.orderUpDisabled ? 'none' : 'tap-active'}}">⤒ 置顶</view>
             </view>
 
             <!-- Upload Status -->
@@ -463,6 +484,15 @@
       <view style="height: {{scrollPadHeight}}px; width: 100%; pointer-events: none;"></view>
     </view>
   </view>
+</view>
+
+<!-- 🔗 多选捆绑底部操作条（固定定位；只在 bundleMode 出现，选中数 <2 时「捆成集合」灰掉）。
+     它挂在 page-root 之外（页面根节点带 transform，会改变 fixed 的包含块），所以深色令牌要自己带一份 -->
+<view wx:if="{{bundleMode}}" class="bundle-bar {{isDarkMode ? 'theme-dark' : ''}}">
+  <text class="bundle-bar-count">已选 {{bundlePickCount}} 个</text>
+  <!-- 选中数 >1 才可捆（用 > 而非 < ：WXML 属性里避免出现 < 号） -->
+  <view class="bundle-bar-btn {{bundlePickCount > 1 ? '' : 'bundle-bar-btn-disabled'}}" bindtap="onConfirmBundle" hover-class="{{bundlePickCount > 1 ? 'tap-active' : 'none'}}">捆成集合</view>
+  <view class="bundle-bar-btn bundle-bar-cancel" bindtap="onCancelBundle" hover-class="tap-active">取消</view>
 </view>
 
 <!-- 文件保留与隐私小弹层：首次使用自动弹一次（确认后永久记住），之后从「文件保留」一行进入 -->

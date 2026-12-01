@@ -2095,3 +2095,209 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+
+/* ── 按钮排序 / 捆绑集合（2026-12-01）──
+   高度口径必须与 index.js 的 BUNDLE_HEAD_RPX(96) / ORDER_ROW_RPX(72) 对齐：
+   集合头 = 34rpx 文字 + 6rpx 上下内边距 + 12rpx 间距 + 边框 ≈ 96rpx；
+   排序行 = 52rpx 按钮 + 12rpx 上间距 + 8rpx 余量 ≈ 72rpx。
+   配色一律走 app.wxss 令牌（--blue / --orange / --glass-* / --text-*），深色模式单独覆盖，
+   不写死纯黑纯白。 */
+.bundle-hidden {
+  display: none;
+}
+
+/* 「🔗 捆绑集合」入口：文件区标题行右侧的蓝色描边胶囊（与 .device-order-entry 同款） */
+.bundle-entry-btn {
+  margin-left: auto;
+  padding: 4rpx 16rpx;
+  font-size: 22rpx;
+  line-height: 1.4;
+  color: var(--blue);
+  border: 1rpx solid var(--blue);
+  border-radius: 10rpx;
+  background: rgba(0, 122, 255, 0.08);
+}
+
+/* 📎 集合头（只出现在集合首成员卡片上方） */
+.bundle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 12rpx;
+  padding: 6rpx 14rpx;
+  border-radius: 10rpx;
+  background: rgba(0, 122, 255, 0.08);
+  border: 1rpx solid rgba(0, 122, 255, 0.28);
+}
+
+.bundle-head-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--blue);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bundle-head-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.bundle-head-btn {
+  margin-left: 8rpx;
+  padding: 2rpx 14rpx;
+  font-size: 21rpx;
+  color: var(--blue);
+  border: 1rpx solid rgba(0, 122, 255, 0.45);
+  border-radius: 8rpx;
+  background: var(--glass-light);
+}
+
+.bundle-head-unbind {
+  color: var(--orange);
+  border-color: rgba(255, 149, 0, 0.50);
+}
+
+/* 多选捆绑模式：整卡可点选；勾选钮 + 选中态 */
+.bundle-check {
+  width: 40rpx;
+  height: 40rpx;
+  line-height: 40rpx;
+  margin-right: 14rpx;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 24rpx;
+  color: transparent;
+  border: 2rpx solid var(--separator-strong);
+  border-radius: 50%;
+  background: var(--glass-light);
+  box-sizing: border-box;
+}
+
+.bundle-check.checked {
+  color: rgba(255, 255, 255, 0.96);
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+.file-card.bundle-mode .file-controls,
+.file-card.bundle-mode .file-status-area {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.file-card.bundle-picked {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2rpx rgba(0, 122, 255, 0.35), var(--glass-shadow-sm), var(--glass-rim);
+}
+
+/* ⬆⬇⤒ 排序行（文件数 > 1 且不在多选模式） */
+.order-row {
+  display: flex;
+  gap: 10rpx;
+  margin-top: 12rpx;
+}
+
+.order-btn {
+  flex: 1;
+  height: 52rpx;
+  line-height: 52rpx;
+  text-align: center;
+  font-size: 23rpx;
+  color: var(--blue);
+  border-radius: 10rpx;
+  background: var(--glass-light);
+  border: var(--glass-border-dark);
+}
+
+.order-btn-disabled {
+  color: var(--text-quaternary);
+  opacity: 0.55;
+}
+
+/* 🔗 多选捆绑底部操作条（固定定位；只在 bundleMode 出现） */
+.bundle-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 20rpx 32rpx calc(20rpx + env(safe-area-inset-bottom));
+  background: var(--glass-heavy);
+  backdrop-filter: blur(30rpx);
+  -webkit-backdrop-filter: blur(30rpx);
+  border-top: var(--glass-border-dark);
+  box-shadow: var(--glass-shadow-md), var(--glass-rim);
+}
+
+.bundle-bar-count {
+  flex: 1;
+  font-size: 26rpx;
+  color: var(--text-primary);
+}
+
+.bundle-bar-btn {
+  height: 68rpx;
+  line-height: 68rpx;
+  padding: 0 30rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  text-align: center;
+  border-radius: 34rpx;
+  color: var(--blue);
+  background: rgba(0, 122, 255, 0.10);
+  border: 1rpx solid rgba(0, 122, 255, 0.45);
+}
+
+.bundle-bar-cancel {
+  color: var(--text-secondary);
+  background: var(--glass-light);
+  border: var(--glass-border-dark);
+}
+
+.bundle-bar-btn-disabled {
+  opacity: 0.45;
+}
+
+/* 深色模式：浅色那几处「亮底半透明」换深，文字换 --blue-light（与 .theme-dark .device-order-entry 同口径） */
+/* 底部操作条自己带 .theme-dark（挂在 page-root 之外），而 app.wxss 的 .theme-dark 会写
+   background-color: var(--bg-card)，这里用更高优先级把玻璃底盖回来 */
+.bundle-bar.theme-dark {
+  background: var(--glass-heavy);
+}
+
+.theme-dark .bundle-entry-btn {
+  color: var(--blue-light);
+  border-color: rgba(64, 156, 255, 0.55);
+  background: rgba(64, 156, 255, 0.12);
+}
+
+.theme-dark .bundle-head {
+  background: rgba(64, 156, 255, 0.12);
+  border-color: rgba(64, 156, 255, 0.35);
+}
+
+.theme-dark .bundle-head-title,
+.theme-dark .bundle-head-btn,
+.theme-dark .order-btn,
+.theme-dark .bundle-bar-btn {
+  color: var(--blue-light);
+}
+
+.theme-dark .order-btn {
+  background: var(--glass-light);
+  border: var(--glass-border-dark);
+}
+
+.theme-dark .bundle-head-unbind {
+  color: var(--orange);
+  border-color: rgba(255, 149, 0, 0.50);
+}

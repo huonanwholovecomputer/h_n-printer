@@ -31,6 +31,12 @@ const TOGGLE_ROW_EXTRA_RPX = 92
 const TOGGLE_HINT_EXTRA_RPX = 40
 // 「封面单独打印」展开后的单面页输入区：一行提示/表头 + 每行输入框（与页码范围行同高）
 const SIMPLEX_BLOCK_HEADER_RPX = 44
+// 捆绑集合（2026-12-01）：集合头（📎 集合 N（M 个文件）+折叠/展开+解绑）= 一行 40rpx 胶囊 + 上下留白；
+// 排序行（⬆上移/⬇下移/⤒置顶）= 一行 52rpx 按钮 + 上下间距。
+// 两者都只在对应标记为真时渲染（bundleFirst / orderRow，由 _recomputeBundles 统一打标），
+// 必须计入卡片高度，否则内层滚动区高度会比实际内容多算/少算（现象：滑到底页面不跟动）。
+const BUNDLE_HEAD_RPX = 96
+const ORDER_ROW_RPX = 72
 
 // ── 时间/倒计时滚轮的几何与手感常量（自研 scroll-view 滚轮）──
 // ⚠ 96 / 440 必须与 index.wxss 的 .wheel-item / .wheel-scroll / .wheel-pad 高度一致：
@@ -93,6 +99,10 @@ function _fileCardHeightRpx(file) {
   const controlled = !file.excelWarning && !file.isImage && file.pageCount !== 1
   const textMode = controlled && !(file.pageCountStatus === 'confirmed' && file.pageCount > 0)
   let height = base
+  // 集合头 / 排序行（标记由 _recomputeBundles 打在每个文件上；本函数拿不到文件总数，
+  // 所以「是否显示排序行」只能读 file.orderRow，不能在函数里用 selectedFiles.length 判断）
+  if (file.bundleFirst) height += BUNDLE_HEAD_RPX
+  if (file.orderRow) height += ORDER_ROW_RPX
   if (controlled) {
     // 两个开关行各带一行提示文字
     height += TOGGLE_ROW_EXTRA_RPX * 2 + TOGGLE_HINT_EXTRA_RPX * 2
@@ -235,6 +245,15 @@ Component({
     backGuardHold: false,
     // 多文件列表：每项 { name, size, path, fileId, uploading, progress, failed, copies }
     selectedFiles: [],
+    // 捆绑集合（2026-12-01 用户需求）：
+    //   bundleMode     进入多选捆绑模式（此时卡片显示勾选钮、排序行收起、底部出操作条）
+    //   bundlePicked   按文件 _uid 记录的勾选表（{} 为无勾选）
+    //   bundlePickCount 勾选数（WXML 里不能直接对对象取键数，冗余一个计数避免模板表达式过复杂）
+    //   bundleCollapsed 按 bundleId 记录的折叠表（折叠只把成员标 bundleHidden，不删数组元素）
+    bundleMode: false,
+    bundlePicked: {},
+    bundlePickCount: 0,
+    bundleCollapsed: {},
     duplex: 'on',
     printerActive: false,
     // 可接单设备（2026-12 多设备接单）：全部启用接单的设备 + 当前选中的目标设备
@@ -611,6 +630,11 @@ Component({
             patch.selectedFiles = []
             patch.badgeCount = 0
             patch.scrollPadHeight = 0
+            // 列表清空 ⇒ 集合/多选状态一并复位（否则底部操作条会挂在空列表上）
+            patch.bundleMode = false
+            patch.bundlePicked = {}
+            patch.bundlePickCount = 0
+            patch.bundleCollapsed = {}
             // 订单发起后清空备注（与 onCloseModal 对齐：走 tabBar 离开也要复位）
             patch.remark = ''
             patch.remarkBoxHeight = 120
@@ -963,7 +987,8 @@ Component({
       const files = this.data.selectedFiles || []
       let sumRpx = 0
       files.forEach((f, i) => {
-        sumRpx += _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0)
+        // 折叠集合里被隐藏的成员（bundleHidden）既不算高度也不算间距
+        sumRpx += (f.bundleHidden ? 0 : _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0))
       })
       const { windowWidth } = wx.getWindowInfo()
       const contentPx = Math.round(sumRpx * ((windowWidth || 375) / 750))
@@ -1100,7 +1125,8 @@ Component({
       const files = this.data.selectedFiles || []
       let sumRpx = 0
       files.forEach((f, i) => {
-        sumRpx += _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0)
+        // 折叠集合里被隐藏的成员（bundleHidden）既不算高度也不算间距
+        sumRpx += (f.bundleHidden ? 0 : _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0))
       })
       const target = Math.min(listCapPx, Math.round(sumRpx * rpxR))
       const prev = this._fileListPx || 0
@@ -1190,7 +1216,8 @@ Component({
       const files = this.data.selectedFiles
       let sumRpx = 0
       files.forEach((f, i) => {
-        sumRpx += _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0)
+        // 折叠集合里被隐藏的成员（bundleHidden）既不算高度也不算间距
+        sumRpx += (f.bundleHidden ? 0 : _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0))
       })
       if (!this._fileListPx) this._fileListPx = 0
       const prev = this._fileListPx
@@ -1311,6 +1338,8 @@ Component({
             uploads.push({ fileUid: newFile._uid, path: file.path })
           })
           this.setData(patches)
+          // 新增文件后统一重算集合/排序标记（新文件没有 bundleId；orderRow 依文件总数变化）
+          this.setData({ selectedFiles: this._recomputeBundles(this.data.selectedFiles) })
           // 圆点动画和计数统一延迟 0.25s，与卡片入场同步
           const isFirstFile = baseIndex === 0
           if (this._badgeCountTimer) clearTimeout(this._badgeCountTimer)
@@ -1388,18 +1417,27 @@ Component({
       let remSumRpx = 0
       let remCount = 0
       this.data.selectedFiles.forEach((f, i) => {
-        if (i === index) return
+        if (i === index || f.bundleHidden) return
         remSumRpx += _fileCardHeightRpx(f) + (remCount > 0 ? FILE_CARD_GAP_RPX : 0)
         remCount++
       })
       const remTarget = Math.min(remCapPx, Math.round(remSumRpx * rpxR))
       this._animateFileListHeight(remTarget, 500)
       setTimeout(() => {
-        const files = this.data.selectedFiles.slice()
-        files.splice(index, 1)
+        const raw = this.data.selectedFiles.slice()
+        // 按 uid 现算下标再删：600ms 删除动画期间用户可能已经点了上移/下移/置顶（数组重排），
+        // 闭包里的旧 index 会指向别的文件（删错人）。uid 已找不到 = 它已经被删掉，直接收工。
+        const liveIndex = raw.findIndex((f) => f._uid === removedUid)
+        if (liveIndex < 0) return
+        raw.splice(liveIndex, 1)
         // 计时器/轮询键是文件 uid（与下标无关），删除元素后**无需重映射** ——
         // 旧实现按索引 remap 只修了一半：setData 回调路径仍用闭包里的旧索引，
         // 于是「上传中删除前面的文件」会把 B 的结果写进 C 的卡片。现按 uid 定位，天然免疫。
+        // 集合自洽：成员删到只剩 1 个由 _recomputeBundles 自动解散（清 bundleId，label 不复用）；
+        // 同时把该文件的勾选记录摘掉，避免「已选 N 个」把已删除文件算进去。
+        const picked = Object.assign({}, this.data.bundlePicked)
+        delete picked[removedUid]
+        const files = this._recomputeBundles(raw)
         const { windowWidth: ww, windowHeight: wh } = wx.getWindowInfo()
         const rpxR = (ww || 375) / 750
         // 外部高度 = min(上限, 剩余卡片按类型实测高之和)：与 _bumpForNewFile 同规则，重算而非递减。
@@ -1407,14 +1445,23 @@ Component({
         const listCapPx = Math.round((wh || 800) * 0.85)
         let sumRpx = 0
         files.forEach((f, i) => {
-          sumRpx += _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0)
+          // 折叠集合里被隐藏的成员（bundleHidden）既不算高度也不算间距
+          sumRpx += (f.bundleHidden ? 0 : _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0))
         })
         if (!this._fileListPx) this._fileListPx = 0
         const prev = this._fileListPx
         this._fileListPx = Math.min(listCapPx, Math.round(sumRpx * rpxR))
         const delta = this._fileListPx - prev
         this._contentEst = Math.max(0, this._contentEst + delta)
-        this.setData({ selectedFiles: files, badgeCount: files.length, scrollPadHeight: 0 })
+        this.setData({
+          selectedFiles: files,
+          badgeCount: files.length,
+          scrollPadHeight: 0,
+          bundlePicked: picked,
+          bundlePickCount: Object.keys(picked).length,
+          // 文件不足 2 个时多选捆绑模式没有意义，顺手退出（底部操作条随之消失）
+          bundleMode: files.length > 1 ? this.data.bundleMode : false,
+        })
         // 高度随删除收敛到最新 _fileListPx（快速连删时以此为准做最终校正）
         this._animateFileListHeight(Math.max(0, this._fileListPx), 250)
         if (!isLastFile) {
@@ -1429,6 +1476,11 @@ Component({
     _restoreReprintFiles(reprintInfo) {
       const imageExts = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif']
       const source = reprintInfo.files || []
+      // 后端已存 sort_index（用户在小程序里的排序/捆绑顺序）：重印时按它恢复原顺序。
+      // 老订单（没存 sort_index）保持后端返回顺序，不强行重排。
+      if (source.some(f => f.sort_index !== undefined && f.sort_index !== null && f.sort_index !== '')) {
+        source.sort((a, b) => (Number(a.sort_index) || 0) - (Number(b.sort_index) || 0))
+      }
       const files = source.map((f) => {
         const name = f.file_name || '未知文件'
         const ext = name.slice(name.lastIndexOf('.')).toLowerCase()
@@ -1471,6 +1523,9 @@ Component({
           simplexFocusLine: -1,
           simplexEditing: false,
           simplexPages: (f.simplex_pages || '').trim(),
+          // 捆绑集合（后端已存库 bundle_id/bundle_label）：先原样回填，再由 _recomputeBundles 统一算标记
+          bundleId: f.bundle_id || '',
+          bundleLabel: f.bundle_label || '',
         }
         file.singlePage = this._computeSinglePage(file)   // 有效选择恰好 1 页 → 模式行隐藏
         // 生效单面时单面页无意义（契约 §1）：与提交口径保持一致
@@ -1480,9 +1535,15 @@ Component({
         }
         return file
       })
+      // 集合/排序标记统一重算；label 编号续上（解绑/自动解散都不复用编号，这里只把计数器推高）
+      const restored = this._recomputeBundles(files)
+      restored.forEach((f) => {
+        const n = parseInt(String(f.bundleLabel || '').replace(/[^0-9]/g, ''), 10)
+        if (n > (this._bundleSeq || 0)) this._bundleSeq = n
+      })
       this.setData({
-        selectedFiles: files,
-        badgeCount: files.length,
+        selectedFiles: restored,
+        badgeCount: restored.length,
         duplex: reprintInfo.duplex || 'on',
         scrollPadHeight: 0,
       })
@@ -1491,20 +1552,21 @@ Component({
       const rpxRatio = (windowWidth || 375) / 750
       const listCapPx = Math.round((windowHeight || 800) * 0.85)
       let sumRpx = 0
-      files.forEach((f, i) => {
-        sumRpx += _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0)
+      restored.forEach((f, i) => {
+        // 折叠集合里被隐藏的成员（bundleHidden）既不算高度也不算间距
+        sumRpx += (f.bundleHidden ? 0 : _fileCardHeightRpx(f) + (i > 0 ? FILE_CARD_GAP_RPX : 0))
       })
       this._fileListPx = Math.min(listCapPx, Math.round(sumRpx * rpxRatio))
       this.setData({ fileListHeight: Math.max(0, this._fileListPx) })
       // 页数未知的文件重新启动页数轮询（按 uid 起，删除/挪位后自动失效）
-      files.forEach((f) => {
+      restored.forEach((f) => {
         if (f.fileId && !f.isImage && !(f.pageCount > 0)) {
           this._startPageCountPoll(this._fileUid(f), f.fileId)
         }
       })
       // 入场动画播完按 uid 清除（此前恢复路径从不清 entering：卡片永久带 card-entering，
       // 之后删除任一卡片、节点重排时会重播入场动画）
-      files.forEach((f) => {
+      restored.forEach((f) => {
         const uid = this._fileUid(f)
         setTimeout(() => {
           const idx = this._fileIndexByUid(uid)
@@ -1513,6 +1575,246 @@ Component({
       })
       this._scheduleMeasure(400)
       setTimeout(() => this._scheduleMeasure(850), 850)
+    },
+
+    // ==================== 按钮排序 / 捆绑集合（2026-12-01）====================
+    /* 数据口径与不变量：
+       · 每个文件可带 `bundleId` / `bundleLabel`；同一集合的成员在 selectedFiles 里**必须连续**。
+       · 每张卡片的集合标记（bundleFirst / bundleCount / bundleHidden）与排序行标记
+         （orderRow / orderUpDisabled / orderDownDisabled）一律由 `_recomputeBundles()` 统一计算。
+         **任何改动 selectedFiles 的入口，末尾都要调它**，否则折叠高度、按钮灰化会和数据对不上。
+       · 折叠只写 `bundleHidden`（WXSS display:none），不删元素、不用 wx:if —— data-index 永远是真实下标。
+         折叠/展开/解绑/排序/进出多选模式之后都必须 `_recalcFileListHeight()`。
+       · 排序移动的是「整块」：集合成员作为一个单元一起动，绝不允许把成员拆散。
+       · 移动只重排数组里的同一批对象引用（不 map 出新对象），动画状态（entering/removing）不丢。 */
+
+    /** 取 index 所在单元的连续区间：集合 = 整个集合，普通文件 = 自身。 */
+    _fileBlockRange(files, index) {
+      const f = files[index]
+      if (!f) return { start: index, end: index }
+      const bid = f.bundleId || ''
+      if (!bid) return { start: index, end: index }
+      let start = index
+      while (start > 0 && (files[start - 1].bundleId || '') === bid) start--
+      let end = index
+      while (end < files.length - 1 && (files[end + 1].bundleId || '') === bid) end++
+      return { start: start, end: end }
+    },
+
+    /** 统一重算集合/排序标记。返回**新数组**：这是唯一允许用 Object.assign({}, f, {...})
+        给文件打标记的地方（_uid 与对象内容全部保留，动画状态不受影响）。 */
+    _recomputeBundles(files) {
+      const list = (files || []).slice()
+      const showOrder = !this.data.bundleMode && list.length > 1
+      const collapsed = this.data.bundleCollapsed || {}
+      // 1) 按 bundleId 归组；2) 按「首次出现位置」把同组成员连续吐出来（正常路径已连续，这里是兜底）
+      const groups = {}
+      list.forEach((f) => {
+        const bid = f.bundleId || ''
+        if (!bid) return
+        if (!groups[bid]) groups[bid] = []
+        groups[bid].push(f)
+      })
+      const emitted = {}
+      const ordered = []
+      list.forEach((f) => {
+        const bid = f.bundleId || ''
+        if (!bid) { ordered.push(f); return }
+        if (emitted[bid]) return
+        emitted[bid] = true
+        Array.prototype.push.apply(ordered, groups[bid])
+      })
+      // 3) 逐单元打标记（单元 = 一个集合 或 一个独立文件）
+      const result = []
+      let i = 0
+      while (i < ordered.length) {
+        const bid = ordered[i].bundleId || ''
+        let end = i
+        if (bid) {
+          while (end + 1 < ordered.length && (ordered[end + 1].bundleId || '') === bid) end++
+        }
+        const count = end - i + 1
+        // 成员只剩 1 个 → 自动解散（清标记；编号不复用，只往后加）
+        const dissolve = !!bid && count < 2
+        const collapsedHere = !!bid && !dissolve && !!collapsed[bid]
+        for (let k = i; k <= end; k++) {
+          const f = ordered[k]
+          const patch = {
+            bundleFirst: !!bid && !dissolve && k === i,
+            bundleCount: (bid && !dissolve) ? count : 0,
+            bundleHidden: !!bid && !dissolve && collapsedHere && k > i,
+            orderRow: showOrder,
+            orderUpDisabled: i === 0,
+            orderDownDisabled: end === ordered.length - 1,
+          }
+          if (!bid || dissolve) {
+            patch.bundleId = ''
+            patch.bundleLabel = ''
+          }
+          result.push(Object.assign({}, f, patch))
+        }
+        i = end + 1
+      }
+      return result
+    },
+
+    /** 重算标记 → 落盘 → 重算列表高度（排序/折叠/解绑/进出多选模式的统一收口）。 */
+    _applyBundleFlags(files) {
+      const next = this._recomputeBundles(files || this.data.selectedFiles || [])
+      this.setData({ selectedFiles: next })
+      this._recalcFileListHeight()
+      return next
+    },
+
+    onToggleBundleMode() {
+      if (this.data.bundleMode) {
+        this.onCancelBundle()
+        return
+      }
+      if ((this.data.selectedFiles || []).length < 2) {
+        wx.showToast({ title: '至少 2 个文件才能捆绑', icon: 'none', duration: 1800 })
+        return
+      }
+      // 进入多选：排序行收起（orderRow 变 false，卡片高度随之变化）；
+      // 同时把已折叠的集合全部展开 —— 否则被 bundleHidden 藏起来的成员根本点不到，
+      // 而只能勾到集合头那一张，确认时又会把这个成员挑出去、把原集合拆成 1 个。
+      this.setData({ bundleMode: true, bundlePicked: {}, bundlePickCount: 0, bundleCollapsed: {} })
+      this._applyBundleFlags()
+    },
+
+    /** 多选模式下点卡片切换勾选（卡片根节点 bindtap；非多选模式这里直接 no-op）。 */
+    onToggleBundlePick(e) {
+      if (!this.data.bundleMode) return
+      const index = Number(e.currentTarget.dataset.index)
+      const f = (this.data.selectedFiles || [])[index]
+      if (!f) return
+      const uid = f._uid
+      const picked = Object.assign({}, this.data.bundlePicked)
+      if (picked[uid]) delete picked[uid]
+      else picked[uid] = true
+      this.setData({ bundlePicked: picked, bundlePickCount: Object.keys(picked).length })
+    },
+
+    onCancelBundle() {
+      if (!this.data.bundleMode) return
+      this.setData({ bundleMode: false, bundlePicked: {}, bundlePickCount: 0 })
+      this._applyBundleFlags()
+    },
+
+    /** 把勾选的文件捆成一个集合：插到「被选中的最小下标」处，成员连续。 */
+    onConfirmBundle() {
+      if (!this.data.bundleMode) return
+      const picked = this.data.bundlePicked || {}
+      const uids = Object.keys(picked)
+      if (uids.length < 2) {
+        wx.showToast({ title: '至少选择 2 个文件', icon: 'none', duration: 1800 })
+        return
+      }
+      const pickedSet = {}
+      uids.forEach((u) => { pickedSet[u] = true })
+      const files = (this.data.selectedFiles || []).slice()
+      const chosen = []
+      const rest = []
+      let firstIndex = -1
+      files.forEach((f, i) => {
+        if (pickedSet[f._uid]) {
+          chosen.push(f)
+          if (firstIndex < 0) firstIndex = i
+        } else {
+          rest.push(f)
+        }
+      })
+      if (chosen.length < 2) return
+      // 插入点在 rest 里的位置 = 最小下标之前「未被选中」的个数
+      let insertAt = 0
+      for (let i = 0; i < firstIndex; i++) {
+        if (!pickedSet[files[i]._uid]) insertAt++
+      }
+      // bundleId 只需会话内唯一；label 单调递增且**不复用**（用户可见编号）
+      this._bundleUidSeq = (this._bundleUidSeq || 0) + 1
+      const bundleId = 'b' + Date.now().toString(36) + this._bundleUidSeq
+      this._bundleSeq = (this._bundleSeq || 0) + 1
+      const bundleLabel = '集合 ' + this._bundleSeq
+      chosen.forEach((f) => { f.bundleId = bundleId; f.bundleLabel = bundleLabel })
+      const merged = rest.slice(0, insertAt).concat(chosen, rest.slice(insertAt))
+      this.setData({ bundleMode: false, bundlePicked: {}, bundlePickCount: 0 })
+      this._applyBundleFlags(merged)
+    },
+
+    /** 折叠/展开某个集合：只改 bundleCollapsed，标记由 _recomputeBundles 落到每个成员上。 */
+    onToggleBundleCollapse(e) {
+      const bundleId = e.currentTarget.dataset.bundle
+      if (!bundleId) return
+      const collapsed = Object.assign({}, this.data.bundleCollapsed)
+      if (collapsed[bundleId]) delete collapsed[bundleId]
+      else collapsed[bundleId] = true
+      this.setData({ bundleCollapsed: collapsed })
+      this._applyBundleFlags()
+    },
+
+    /** 解绑：清掉该集合所有成员的 bundleId/bundleLabel 并重算（label 编号不回收）。 */
+    onUnbundle(e) {
+      const bundleId = e.currentTarget.dataset.bundle
+      if (!bundleId) return
+      const files = (this.data.selectedFiles || []).slice()
+      files.forEach((f) => {
+        if ((f.bundleId || '') === bundleId) { f.bundleId = ''; f.bundleLabel = '' }
+      })
+      const collapsed = Object.assign({}, this.data.bundleCollapsed)
+      delete collapsed[bundleId]
+      this.setData({ bundleCollapsed: collapsed })
+      this._applyBundleFlags(files)
+    },
+
+    onFileMoveUp(e) { this._moveFileBlock(e, -1) },
+
+    onFileMoveDown(e) { this._moveFileBlock(e, 1) },
+
+    onFileMoveTop(e) { this._moveFileBlock(e, 0) },
+
+    /** 整块移动：dir = -1 上移一格 / 1 下移一格 / 0 置顶。集合整体移动，成员绝不拆散。 */
+    _moveFileBlock(e, dir) {
+      if (this.data.bundleMode) return
+      const index = Number(e.currentTarget.dataset.index)
+      const files = (this.data.selectedFiles || []).slice()
+      const f = files[index]
+      if (!f) return
+      if (f.uploading) {
+        wx.showToast({ title: '上传中的文件先别调顺序', icon: 'none', duration: 1800 })
+        return
+      }
+      if (files.some((x) => x.removing)) {
+        // 有卡片正在播删除动画（600ms 后按 uid 出栈）：这期间重排会让删除落点漂移，先别动
+        wx.showToast({ title: '稍等，正在删除文件', icon: 'none', duration: 1200 })
+        return
+      }
+      const block = this._fileBlockRange(files, index)
+      const s = block.start
+      const en = block.end
+      if (dir === 0) {
+        if (s === 0) return
+        const out = files.slice(s, en + 1).concat(files.slice(0, s), files.slice(en + 1))
+        this._applyFileOrder(out)
+        return
+      }
+      if (dir < 0) {
+        if (s === 0) return
+        const prev = this._fileBlockRange(files, s - 1)
+        const out = files.slice(0, prev.start)
+          .concat(files.slice(s, en + 1), files.slice(prev.start, s), files.slice(en + 1))
+        this._applyFileOrder(out)
+        return
+      }
+      if (en === files.length - 1) return
+      const next = this._fileBlockRange(files, en + 1)
+      const out = files.slice(0, s)
+        .concat(files.slice(next.start, next.end + 1), files.slice(s, en + 1), files.slice(next.end + 1))
+      this._applyFileOrder(out)
+    },
+
+    /** 排序落盘：只重排同一批对象引用（不 map 新对象），再统一重算标记与列表高度。 */
+    _applyFileOrder(files) {
+      this._applyBundleFlags(files)
     },
 
     // ==================== 文件稳定身份（异步回调定位）====================
@@ -4303,7 +4605,7 @@ Component({
       this.setData({ submitting: true })
       wx.showLoading({ title: '提交中...' })
 
-      const filesPayload = printableFiles.map(f => {
+      const filesPayload = printableFiles.map((f, sortIndex) => {
         // 从多行输入合并出 page_range（确保 blur 前的输入也不丢失）
         const lines = (f.rangeLines || []).filter(l => (l.value || '').trim() && !l.error)
         const range = lines.map(l => l.value.trim()).join(',')
@@ -4323,6 +4625,11 @@ Component({
           simplex_pages: simplexPages,
           // 排除末尾空白页：图片与 1 页文档不上报（详情卡不该显示「已排除」）
           blank_tail_exclude: (!f.isImage && f.pageCount !== 1 && f.excludeBlankTail) ? 1 : 0,
+          // 2026-12-01 用户排序 + 捆绑集合：sort_index 就是本 payload 里的顺序（从 0 起），
+          // bundle_id/bundle_label 空串=不属于任何集合。后端 /api/submit_order 已支持并存库。
+          sort_index: sortIndex,
+          bundle_id: f.bundleId || '',
+          bundle_label: f.bundleLabel || '',
         }
       })
 
@@ -4678,6 +4985,8 @@ Component({
 
     // 预览入口：按类型分派。一律用本机临时文件（item.path），不向服务器取文件。
     onPreviewFile(e) {
+      // 多选捆绑模式下点卡片 = 勾选/取消，不进预览（卡片的 bindtap 会同时触发本方法）
+      if (this.data.bundleMode) return
       const index = e.currentTarget.dataset.index
       const f = this.data.selectedFiles[index]
       if (!f) return
@@ -4781,6 +5090,11 @@ Component({
           selectedFiles: [],
           badgeCount: 0,
           scrollPadHeight: 0,
+          // 集合/多选状态随列表一起复位（底部操作条不留在空列表上）
+          bundleMode: false,
+          bundlePicked: {},
+          bundlePickCount: 0,
+          bundleCollapsed: {},
           // 订单发起后清空备注（与文件列表同步复位，textarea 高度回到单行）
           remark: '',
           remarkBoxHeight: 120,

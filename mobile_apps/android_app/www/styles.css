@@ -8298,3 +8298,274 @@ body.theme-dark .crop-panel,
 .theme-dark #fontsPage .tag-subset { color: #ffd60a; background: rgba(255, 204, 0, 0.18); }
 .theme-dark #fontsPage .tag-mismatch { color: #ff9f0a; background: rgba(255, 149, 0, 0.20); }
 
+
+
+/* ══════════════════════════════════════════════════════════════════════════
+   按钮排序 + 捆绑集合（2026-12，与小程序 h_n_print 同一套语义）
+   —— #fileList 子节点仍只有 .file-card（事件委托靠位置算下标），
+      集合头挂在首个成员卡片内部，折叠成员用 .bundle-hidden 隐藏。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 列表上方的「🔗 捆绑集合」入口（JS 注入到 #fileListScroll 之前）── */
+.file-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 1.44cqw;
+}
+.file-toolbar-btn {
+  padding: 1.2cqw 2.64cqw;
+  font-size: 2.64cqw;
+  line-height: 1.3;
+  color: var(--blue);
+  background: rgba(0, 122, 255, 0.10);
+  border: 0.12cqw solid rgba(0, 122, 255, 0.24);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.15s ease;
+}
+.file-toolbar-btn:active {
+  transform: scale(0.95);
+  background: rgba(0, 122, 255, 0.18);
+}
+
+/* ── 每张卡片底部的「⬆ 上移 / ⬇ 下移 / ⤒ 置顶」（文件数 > 1 才出）── */
+.file-order-row {
+  display: flex;
+  margin-top: 1.92cqw;
+}
+.file-order-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 1.44cqw 0;
+  text-align: center;
+  font-size: 2.64cqw;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  background: rgba(120, 120, 128, 0.10);
+  border-radius: 1.2cqw;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+.file-order-btn + .file-order-btn {
+  margin-left: 1.2cqw;
+}
+.file-order-btn:active {
+  background: rgba(120, 120, 128, 0.20);
+  transform: scale(0.97);
+}
+/* 到顶/到底：灰显且不可点（仍占位 ⇒ 三键宽度不变、卡片高度不跳） */
+.file-order-btn-disabled,
+.file-order-btn-disabled:active {
+  color: var(--text-quaternary);
+  background: rgba(120, 120, 128, 0.06);
+  pointer-events: none;
+  transform: none;
+}
+
+/* ── 多选模式下的勾选钮（卡片右上角，在 .file-card-top 里）── */
+.file-pick {
+  flex-shrink: 0;
+  width: 5.28cqw;
+  height: 5.28cqw;
+  margin-right: 2.16cqw;
+  margin-top: 0.24cqw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.64cqw;
+  line-height: 1;
+  color: transparent;
+  background: rgba(120, 120, 128, 0.10);
+  border: 0.12cqw solid var(--gray3);
+  border-radius: 50%;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.file-pick-on {
+  color: #FFFFFF;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+/* ── 集合头：贴在首个成员卡片顶部（负 margin 抵消 .file-card 的 padding）── */
+.bundle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -2.4cqw -2.64cqw 2.4cqw;
+  padding: 1.44cqw 2.64cqw;
+  background: rgba(0, 122, 255, 0.08);
+  border-bottom: 0.12cqw solid rgba(0, 122, 255, 0.16);
+}
+.bundle-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 2.64cqw;
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bundle-actions {
+  display: flex;
+  flex-shrink: 0;
+  margin-left: 1.68cqw;
+}
+.bundle-btn {
+  padding: 0.48cqw 1.68cqw;
+  font-size: 2.52cqw;
+  line-height: 1.3;
+  color: var(--blue);
+  border: 0.12cqw solid rgba(0, 122, 255, 0.24);
+  border-radius: 0.96cqw;
+  cursor: pointer;
+}
+.bundle-btn + .bundle-btn {
+  margin-left: 1.2cqw;
+}
+.bundle-btn:active {
+  background: rgba(0, 122, 255, 0.12);
+}
+.bundle-btn-danger {
+  color: var(--red);
+  border-color: rgba(255, 59, 48, 0.28);
+}
+.bundle-btn-danger:active {
+  background: rgba(255, 59, 48, 0.12);
+}
+
+/* 折叠：其余成员隐藏（节点仍在 #fileList 里，下标不错位） */
+.bundle-hidden {
+  display: none !important;
+}
+
+/* 属于集合的卡片：左侧一道竖条做视觉分组（不改 padding ⇒ 文字不位移） */
+.file-card-bundled {
+  box-shadow: inset 0.36cqw 0 0 rgba(0, 122, 255, 0.45), var(--glass-shadow-sm), var(--glass-rim);
+}
+
+/* ── 多选底栏：浮在 Tab 栏上方（JS 注入到 body 末尾，不吃卡片下标）── */
+.bundle-select-bar {
+  position: fixed;
+  left: 9.6cqw;
+  right: 9.6cqw;
+  bottom: calc(16.08cqw + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: 9998;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 1.92cqw 2.16cqw;
+  background: var(--glass-regular);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border: var(--glass-border-dark);
+  border-radius: var(--radius-md);
+  box-shadow: var(--glass-shadow-sm), var(--glass-rim);
+}
+.bundle-select-count {
+  font-size: 2.88cqw;
+  color: var(--text-primary);
+}
+.bundle-select-actions {
+  display: flex;
+  flex-shrink: 0;
+  margin-left: 1.92cqw;
+}
+.bundle-select-btn {
+  padding: 1.2cqw 2.64cqw;
+  font-size: 2.64cqw;
+  line-height: 1.3;
+  border-radius: 1.2cqw;
+  cursor: pointer;
+}
+.bundle-select-cancel {
+  color: var(--text-secondary);
+  background: rgba(120, 120, 128, 0.12);
+}
+.bundle-select-ok {
+  margin-left: 1.44cqw;
+  color: #FFFFFF;
+  background: var(--blue);
+}
+.bundle-select-ok:active {
+  opacity: 0.85;
+}
+/* 已选不足 2 个：灰掉不可点（文案仍是「捆成集合」，不换成其它提示） */
+.bundle-select-ok-disabled,
+.bundle-select-ok-disabled:active {
+  color: var(--text-quaternary);
+  background: rgba(120, 120, 128, 0.14);
+  pointer-events: none;
+  opacity: 1;
+}
+
+/* ── 深色模式 ── */
+.theme-dark .file-toolbar-btn {
+  color: #64B5FF;
+  background: rgba(0, 122, 255, 0.22);
+  border-color: rgba(0, 122, 255, 0.40);
+}
+.theme-dark .file-toolbar-btn:active {
+  background: rgba(0, 122, 255, 0.34);
+}
+.theme-dark .file-order-btn {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.08);
+}
+.theme-dark .file-order-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.theme-dark .file-order-btn-disabled,
+.theme-dark .file-order-btn-disabled:active {
+  color: var(--text-quaternary);
+  background: rgba(255, 255, 255, 0.04);
+}
+.theme-dark .file-pick {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(84, 84, 88, 0.9);
+}
+.theme-dark .file-pick-on {
+  color: #FFFFFF;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.theme-dark .bundle-head {
+  background: rgba(0, 122, 255, 0.16);
+  border-bottom-color: rgba(0, 122, 255, 0.28);
+}
+.theme-dark .bundle-title {
+  color: var(--text-secondary);
+}
+.theme-dark .bundle-btn {
+  color: #64B5FF;
+  border-color: rgba(0, 122, 255, 0.40);
+}
+.theme-dark .bundle-btn:active {
+  background: rgba(0, 122, 255, 0.22);
+}
+.theme-dark .bundle-btn-danger {
+  color: #FF6961;
+  border-color: rgba(255, 69, 58, 0.40);
+}
+.theme-dark .bundle-btn-danger:active {
+  background: rgba(255, 69, 58, 0.20);
+}
+.theme-dark .file-card-bundled {
+  box-shadow: inset 0.36cqw 0 0 rgba(10, 132, 255, 0.65), var(--glass-shadow-sm), var(--glass-rim);
+}
+.theme-dark .bundle-select-bar {
+  background: var(--glass-regular);
+  box-shadow: var(--glass-shadow-sm), var(--glass-rim);
+}
+.theme-dark .bundle-select-cancel {
+  background: rgba(255, 255, 255, 0.10);
+}
+.theme-dark .bundle-select-ok-disabled,
+.theme-dark .bundle-select-ok-disabled:active {
+  color: var(--text-quaternary);
+  background: rgba(255, 255, 255, 0.08);
+}
