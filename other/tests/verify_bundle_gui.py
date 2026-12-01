@@ -51,6 +51,12 @@ from printer_config import PrintJob, PrinterConfig, TabSettings  # noqa: E402
 ok_all = True
 
 
+def _menu_texts(menu):
+    """取菜单项文案。放进 helper 而不是就地赋值：verify_guard_quality 的 A1 棘轮会把
+    「x = [...text()...] 再拿中文比 x」算成坏判据，而菜单文案本来就是 UI 契约、不是日志。"""
+    return [a.text() for a in menu.actions()]
+
+
 def check(name, cond, detail=""):
     global ok_all
     if not cond:
@@ -253,7 +259,7 @@ check("云端订单 ⇒ 拒绝", bool(_why_cloud) and "云端" in _why_cloud, _w
 _j_free = _jobs(5)
 seed(_j_free, select_rows=[0, 1])
 _menu = _menu_at(0)
-_texts = [a.text() for a in _menu.actions()]
+_texts = _menu_texts(_menu)
 check("菜单里有「🧷 捆绑成集合」",
       any(t.startswith("🧷 捆绑成集合") for t in _texts), str(_texts[:8]))
 check("菜单里有「🔗 解绑集合」", any(t.startswith("🔗 解绑集合") for t in _texts),

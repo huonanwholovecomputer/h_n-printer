@@ -288,7 +288,7 @@ _STARTED7 = []
 _depth7 = {"n": 0}
 
 
-def _reentrant_start(jobs, tab_key=None, interactive=True, stack_entry=None):
+def _reentrant_start(jobs, tab_key=None, interactive=True, stack_entry=None, continuation=False):
     _STARTED7.append([getattr(j, "display_name", "") for j in jobs])
     _depth7["n"] += 1
     if _depth7["n"] == 1:

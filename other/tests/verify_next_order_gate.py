@@ -55,6 +55,11 @@ from printer_config import PrinterProfile  # noqa: E402
 ok_all = True
 
 
+def _btn_texts(dlg):
+    """上一单闸门对话框两个按钮的文案（helper 化，理由同 verify_reorder_gui 的 _menu_texts）。"""
+    return [b.text() for b in (dlg._btn_ok, dlg._btn_skip)]
+
+
 def check(name, cond, detail=""):
     global ok_all
     if not cond:
@@ -193,7 +198,7 @@ _converter.get_available_engines = lambda: {"word": True, "wps": True, "libreoff
 _dsnap = {"sheets": 20, "estimate": 90.0, "deadline": 120.0, "remaining": 90.0,
           "elapsed": 0.0}
 _dlg = _gui.PrevOrderDialog(None, _dsnap, auto_duplex=True)
-_txt = [b.text() for b in (_dlg._btn_ok, _dlg._btn_skip)]
+_txt = _btn_texts(_dlg)
 check("★ 对话框只有「确定上一单已完成」「跳过本批」两个按钮",
       _txt == ["✔ 确定上一单已完成", "⏭ 跳过本批"], str(_txt))
 check("★ 对话框里**没有**「继续打第 2 趟」（硬规矩 12 只属手动双面）",

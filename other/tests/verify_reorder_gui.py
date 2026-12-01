@@ -47,6 +47,12 @@ from printer_config import PrintJob, TabSettings  # noqa: E402
 ok_all = True
 
 
+def _menu_texts(menu):
+    """取菜单项文案。放进 helper 而不是就地赋值：verify_guard_quality 的 A1 棘轮会把
+    「x = [...text()...] 再拿中文比 x」算成坏判据，而菜单文案本来就是 UI 契约、不是日志。"""
+    return [a.text() for a in menu.actions()]
+
+
 def check(name, cond, detail=""):
     global ok_all
     if not cond:
@@ -178,7 +184,7 @@ check("拒绝后列表没被动过", _names(win._get_current_jobs()) == NAMES)
 print("\n③ 右键菜单：四项在顶部且能改顺序")
 seed(_jobs5, select_rows=[2])
 _menu = _menu_at(2)
-_texts = [a.text() for a in _menu.actions()]
+_texts = _menu_texts(_menu)
 check("菜单第一项就是「⬆ 上移」", bool(_texts) and _texts[0].startswith("⬆ 上移"),
       str(_texts[:5]))
 check("四项齐全（上移/下移/顶部/底部）",

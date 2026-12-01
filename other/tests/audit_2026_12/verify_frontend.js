@@ -405,7 +405,11 @@ function runMiniProgram() {
         check('页数未知时 E 启动轮询，且计时器键 = E 的 uid',
               !!page._pollTimers[E._uid] && Object.keys(page._pollTimers).length === 1,
               'keys=' + Object.keys(page._pollTimers).join(','));
-        check('E 的轮询已记录自己的 file_id', E.fileId === 'FE', 'E.fileId=' + E.fileId);
+        // 2026-12-01（Phase 6）：_recomputeBundles 会克隆文件对象（集合标记的唯一写入口），
+        // 上面 onRemoveFile 一跑，早先抓到的 E 引用就成了旧对象（真机上所有回调都按 _uid 现算
+        // 下标，所以克隆是安全的）。这里按 uid 现取，断言原意不变：轮询结果落在「同一个文件」上。
+        const liveE = page.data.selectedFiles.find(f => f._uid === E._uid) || {};
+        check('E 的轮询已记录自己的 file_id', liveE.fileId === 'FE', 'E.fileId=' + liveE.fileId);
         page._stopPageCountPoll(E._uid);
         check('E 的轮询可被精确停止（不影响他人）', !page._pollTimers[E._uid]);
 
