@@ -6093,7 +6093,36 @@ function _renderOrderListHTML() {
         // 反过来，只要单里有一个文件带 file_id（云端上传过），其余行也不该降级去查本机
         // —— 那种行要么是已清理、要么是打回，点开只会是假的"有图"承诺。
         var _anyCloudFile = (o.files || []).some(function (x) { return !!(x && x.file_id); });
-        o.files.forEach(function (f, _fi) {
+        // v7.30（2026-12-01 排序与集合）：后端已按 sort_index ASC, id ASC 返回顺序；
+        // 这里再按集合分段渲染 —— 同一个 bundle_id 的连续行前面插一条分组标题。
+        // 只影响展示，**不动任何金额/页数口径**（金额仍是各行 total_price 之和）。
+        // 为什么不用 files.slice().sort() 后直接 forEach：下面 openFilePreview/openPriceMenu
+        // 用 _fi 当"在 o.files 里的下标"，重排数组会让点击张冠李戴 —— 所以排的是**下标**。
+        var _bundleCount = {};
+        (o.files || []).forEach(function (_f) {
+          var _b0 = String((_f && _f.bundle_id) || '');
+          if (_b0) _bundleCount[_b0] = (_bundleCount[_b0] || 0) + 1;
+        });
+        var _orderIdx = (o.files || []).map(function (_f, _i) { return _i; });
+        _orderIdx.sort(function (i, j) {
+          var ai = parseInt((o.files[i] || {}).sort_index, 10);
+          var bj = parseInt((o.files[j] || {}).sort_index, 10);
+          if (isNaN(ai)) ai = -1;
+          if (isNaN(bj)) bj = -1;
+          if (ai !== bj) return ai - bj;
+          return i - j;               // 稳定：同 sort_index 保持后端顺序（= id 序）
+        });
+        var _lastBundle = '';
+        _orderIdx.forEach(function (_fi) {
+          var f = o.files[_fi];
+          var _bid = String((f && f.bundle_id) || '');
+          if (_bid && _bid !== _lastBundle) {
+            h += '<div class="file-grid file-sub-row" style="font-weight:700;color:var(--muted);margin-top:6px"'
+              + ' title="这些文件是一个集合：整块移动、整块打印">'
+              + '📎 ' + esc(f.bundle_label || '集合')
+              + ' <span style="font-weight:400">（' + (_bundleCount[_bid] || 1) + ' 个文件）</span></div>';
+          }
+          _lastBundle = _bid;
           h += '<div class="file-grid file-sub-row" title="' + esc(f.file_name) + (f.reject_reason ? ' · ' + esc(f.reject_reason) : '') + '">';
           // v7.21：可预览的文件名点开看首页缩略图（file_id + has_preview 都由云端算好，
           // 不可渲染的扩展名 / 文件已被清理时 has_preview 为 false，保持纯文本，点了也不会 404）

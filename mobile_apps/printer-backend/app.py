@@ -3567,6 +3567,30 @@ def init_db():
     except sqlite3.OperationalError:
         pass  # 字段已存在
 
+    # v7.29 迁移（2026-12-01 排序与集合）：order_files 加「顺序 + 集合」三列。
+    #   sort_index   INTEGER DEFAULT 0  —— 提交时文件在本单里的顺序（0 = 旧数据，按 id 兜底）
+    #   bundle_id    TEXT    DEFAULT '' —— 集合标识（同一单内唯一；空 = 不属于任何集合）
+    #   bundle_label TEXT    DEFAULT '' —— 集合显示名（"集合 1"）
+    # 为什么放在 order_files 而不是 orders：一个订单里每个文件自己排序、自己属于哪个集合；
+    # 旧行三列全默认值 ⇒ `ORDER BY sort_index ASC, id ASC` 与历史 `ORDER BY id ASC` 等价。
+    try:
+        _of_cols = [r[1] for r in conn.execute("PRAGMA table_info(order_files)").fetchall()]
+        _added_order = False
+        if "sort_index" not in _of_cols:
+            conn.execute("ALTER TABLE order_files ADD COLUMN sort_index INTEGER DEFAULT 0")
+            _added_order = True
+        if "bundle_id" not in _of_cols:
+            conn.execute("ALTER TABLE order_files ADD COLUMN bundle_id TEXT DEFAULT ''")
+            _added_order = True
+        if "bundle_label" not in _of_cols:
+            conn.execute("ALTER TABLE order_files ADD COLUMN bundle_label TEXT DEFAULT ''")
+            _added_order = True
+        if _added_order:
+            conn.commit()
+            print("  已添加 order_files.sort_index / bundle_id / bundle_label 列（顺序与捆绑集合）")
+    except sqlite3.OperationalError:
+        pass  # 字段已存在
+
     # v12 迁移：orders 添加 order_number 列（HN20260720-0001 格式订单号）
     try:
         conn.execute("ALTER TABLE orders ADD COLUMN order_number TEXT DEFAULT ''")
@@ -10485,7 +10509,16 @@ def submit_order():
         # 插每个子任务（S2-02：本段只做 INSERT/UPDATE —— 页数/单价已在写事务之外算好，
         # 见 _plan_order_files 的注释；这里绝不允许再出现读盘/PDF 解析）
         sub_tasks = []
-        for item in file_plan:
+        for _pos, item in enumerate(file_plan):
+            # 顺序与集合来自客户端 payload（与 files_input 一一对应）：缺字段时按下标兜底，
+            # 旧客户端不带 ⇒ sort_index 仍等于提交顺序，bundle 为空。
+            _src = files_input[_pos] if _pos < len(files_input) else {}
+            try:
+                _sort_index = int(_src.get("sort_index", _pos))
+            except (TypeError, ValueError):
+                _sort_index = _pos
+            _bundle_id = str(_src.get("bundle_id", "") or "")[:64]
+            _bundle_label = str(_src.get("bundle_label", "") or "")[:64]
             if item["persist_pages"] is not None:
                 conn.execute(
                     "UPDATE files SET page_count = ?, page_count_verified = ? WHERE id = ?",
@@ -10502,13 +10535,15 @@ def submit_order():
             conn.execute(
                 """INSERT INTO order_files (order_id, file_id, file_name, copies, page_count,
                                             page_range, price_per_page, total_price, is_free, status, created_at, duplex, reject_reason, image_orientation,
-                                            simplex_pages, blank_tail_exclude, page_count_verified)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                            simplex_pages, blank_tail_exclude, page_count_verified,
+                                            sort_index, bundle_id, bundle_label)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, item["file_id"], item["file_name"], item["copies"], item["page_count"],
                  item["page_range"], 0, item["total_price"], 0, item["status"], created_at,
                  item["duplex"], item["reject_reason"], item["image_orientation"],
                  item.get("simplex_pages", ""), item.get("blank_tail_exclude", 0),
-                 1 if item.get("page_count_verified") else 0),
+                 1 if item.get("page_count_verified") else 0,
+                 _sort_index, _bundle_id, _bundle_label),
             )
             sub_task_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
             sub_tasks.append({
@@ -10523,6 +10558,9 @@ def submit_order():
                 "simplex_pages": item.get("simplex_pages", ""),
                 "blank_tail_exclude": item.get("blank_tail_exclude", 0),
                 "reject_reason": item["reject_reason"],
+                "sort_index": _sort_index,
+                "bundle_id": _bundle_id,
+                "bundle_label": _bundle_label,
             })
 
         # S2-08（D-6）：本单文件的保留期以提交时的选择定稿（文件是先上传、后选保留期的）。
@@ -11689,8 +11727,10 @@ def get_orders():
                       page_range_original, page_range_truncated,
                       simplex_pages, blank_tail_exclude, page_count_verified,
                       reject_reason,
-                      total_price, is_free, status, created_at, duplex
-               FROM order_files WHERE order_id = ? ORDER BY id ASC""",
+                      total_price, is_free, status, created_at, duplex,
+                      sort_index, bundle_id, bundle_label
+               FROM order_files WHERE order_id = ?
+               ORDER BY sort_index ASC, id ASC""",
             (oid,),
         ).fetchall()
 
@@ -12568,14 +12608,23 @@ def local_orders():
         # 子任务状态：预留单用 'reserved'（不进 queued 推送链路，聚合也不污染为 sent），
         # 打印完成上报用 'sent'
         sub_status = "reserved" if status == "reserved" else "sent"
-        for f_info in files:
+        for _pos, f_info in enumerate(files):
+            # 顺序与集合（2026-12-01）：本地工具上报 files[] 时带上 sort_index / bundle_id /
+            # bundle_label；旧客户端不带 ⇒ sort_index = 上报顺序、集合为空，读取顺序与历史一致。
+            try:
+                _sort_index = int(f_info.get("sort_index", _pos))
+            except (TypeError, ValueError):
+                _sort_index = _pos
             conn.execute(
                 """INSERT INTO order_files (order_id, file_name, copies, page_count,
-                                            total_price, status, duplex, created_at, page_range)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                            total_price, status, duplex, created_at, page_range,
+                                            sort_index, bundle_id, bundle_label)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, f_info.get("file_name", ""), f_info.get("copies", 1),
                  f_info.get("page_count", 0), f_info.get("cost", 0),
-                 sub_status, f_info.get("duplex", "on"), created_at, f_info.get("page_range", "")),
+                 sub_status, f_info.get("duplex", "on"), created_at, f_info.get("page_range", ""),
+                 _sort_index, str(f_info.get("bundle_id", "") or "")[:64],
+                 str(f_info.get("bundle_label", "") or "")[:64]),
             )
         # 父单 page_count 汇总（2026-10-30 修）：旧写法从不写这一列 —— 新建单走 INSERT 建表默认值
         # （DEFAULT 1）、预留单走 UPDATE 也不带它，于是「本地打印 5 个文件」这类多文件单在结算页

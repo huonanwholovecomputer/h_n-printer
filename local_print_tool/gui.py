@@ -21472,7 +21472,8 @@ class MainWindow(QMainWindow):
             return
         files_data = []
         total = 0.0
-        for j in jobs:
+        _order_fields = self._order_file_order_fields(jobs, tab_key)
+        for _pos, j in enumerate(jobs):
             cost = calc_cost(j.page_count, j.copies, j.duplex,
                 self._config.simplex_price, self._config.duplex_price,
                 j.page_range, job_simplex_pages(j))[0]
@@ -21484,6 +21485,7 @@ class MainWindow(QMainWindow):
                 "cost": round(cost, 2),
                 "duplex": j.duplex if _count_pages_in_range(j.page_range or "", j.page_count or 0) > 1 else "off",
                 "page_range": j.page_range,
+                **_order_fields[_pos],
             })
         tab_extra = tab.calc_extra_total(total, self._config) if tab else 0.0
         total_price = round(total + tab_extra, 2)
@@ -26843,7 +26845,8 @@ class MainWindow(QMainWindow):
         # 构造文件数据（在线/离线共用）
         files_data = []
         total = 0.0
-        for j in flat_jobs:
+        _order_fields = self._order_file_order_fields(flat_jobs, target_key)
+        for _pos, j in enumerate(flat_jobs):
             cost = calc_cost(j.page_count, j.copies, j.duplex,
                 self._config.simplex_price, self._config.duplex_price,
                 j.page_range, job_simplex_pages(j))[0]
@@ -26856,6 +26859,7 @@ class MainWindow(QMainWindow):
                 # 单双面标记与实际一致：有效打印页数=1（整份 1 页 / 范围恰好选 1 页）→ 单面
                 "duplex": j.duplex if _count_pages_in_range(j.page_range or "", j.page_count or 0) > 1 else "off",
                 "page_range": j.page_range,
+                **_order_fields[_pos],
             })
         # 附加服务：与界面合计（_update_total_cost）口径一致，从标签页读设置（后台打印读目标标签页）
         tab = self._config.tabs.get(target_key)
@@ -27008,6 +27012,31 @@ class MainWindow(QMainWindow):
             for oid, tids in cloud_tasks.items():
                 self._cloud_client.report_start_printing(oid, tids)
         return True
+
+    def _order_file_order_fields(self, jobs, tab_key: str) -> list[dict]:
+        """每个文件上报给云端的「顺序 + 集合」字段（Phase 5）。
+
+        顺序 = 列表当前顺序的下标（`sort_index`），集合 = `job.bundle_id` + 显示名。
+        集合是**独立文件** `tab_bundles.json` 里的权威数据（旧版客户端不会抹它），
+        这里只读不写；读不到就返回空，云端按 `sort_index` 排序、不分组。
+        为什么要上报：结算页订单明细、移动端订单详情都按云端的 `sort_index` 渲染，
+        不上报就会被按插入 id 排 —— 现场"我明明调了顺序，账单里还是乱的"。
+        """
+        labels: dict = {}
+        try:
+            for _b in tab_bundles.bundles_for(self._bundles, str(tab_key)):
+                labels[str(_b.get("id", "") or "")] = str(_b.get("label", "") or "")
+        except Exception:
+            labels = {}
+        out = []
+        for _idx, _j in enumerate(jobs):
+            _bid = str(getattr(_j, "bundle_id", "") or "")
+            out.append({
+                "sort_index": _idx,
+                "bundle_id": _bid,
+                "bundle_label": labels.get(_bid, "") if _bid else "",
+            })
+        return out
 
     def _cache_local_order_locally(self, order_number: str, files_data, total_price,
                                    created_at: str, tab, *, reason: str = "") -> bool:
