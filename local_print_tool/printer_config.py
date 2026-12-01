@@ -298,6 +298,11 @@ class PrintJob:
     # 瞬态字段：**不进 to_dict()**。重启后没有"待应用"这回事，磁盘上的 PDF 就是
     # 当前版本，持久化一个 True 只会让下次启动平白重导一遍。
     render_dirty: bool = False
+    # ── 集合（捆绑，2026-12-01 计划 Phase 2）──
+    # 空串 = 普通文件；非空 = 属于该集合（`tab_bundles.json` 里的 id）。
+    # 集合成员在 `tab.jobs` 里**永远是连续的一块**（顺序不落字段：列表序就是真相），
+    # 移动/复制/删除都保证这条，落盘靠 `tab_bundles.py`（独立文件是权威，见该模块文档）。
+    bundle_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -336,6 +341,7 @@ class PrintJob:
             "bad_font_names": list(self.bad_font_names),
             "font_checked": self.font_checked,
             "font_fp": self.font_fp,
+            "bundle_id": str(self.bundle_id or ""),
             # cached_pdf 不持久化，每次启动重新生成
         }
 
@@ -382,6 +388,7 @@ class PrintJob:
                             if isinstance(x, str) and x.strip()][:20],
             font_checked=bool(data.get("font_checked", False)),
             font_fp=str(data.get("font_fp", "") or ""),
+            bundle_id=str(data.get("bundle_id", "") or ""),
         )
 
 

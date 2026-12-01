@@ -43,6 +43,7 @@ from PySide6.QtGui import (
     QFontDatabase,
     QColor,
     QIcon,
+    QPixmap,
     QPainter,
     QShortcut,
     QKeySequence,
@@ -128,6 +129,7 @@ from stats_server import StatsServer, load_local_data_file, clear_local_data_fil
 from offline_sync import OfflineSync
 import staging  # 添加文件的「工作副本」暂存（压缩包拖拽兼容，详见 staging.py）
 import retention  # 本地副本生命周期：保留期清理 / 攒批 .keep 过期 / 启动扫描（见 retention.py）
+import tab_bundles  # 标签页内的「集合」（捆绑）：独立文件持久化，见 tab_bundles.py（2026-12-01 Phase 2）
 import paths    # 用户数据目录（攒批批次目录 duplex_stack_dir 在这里）
 import font_check  # 字体缺失检测（查源文件用到的字体、本机缺哪些，见 font_check.py）
 import font_cloud  # 云端字体库客户端：清单缓存/匹配/排队上报/下载校验（见 font_cloud.py）
@@ -10432,6 +10434,14 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._config_path = config_path
         self._config = PrinterConfig.load(config_path)
+        # ── 集合（捆绑，2026-12-01 计划 Phase 2）──
+        # 权威存储在**独立文件** `tab_bundles.json`（同目录）：旧版客户端整体落盘
+        # print_config.json 时会抹掉它不认识的键，集合是用户手工整理的成果，不能陪葬。
+        # `_bundle_groups` 是「集合 id → 成员 job 的 id() 列表」的内存索引（按当前页列表序），
+        # 只用于表格显示与"首行/成员"判定，`_fill_table_row` 读它，别处不要各自遍历列表。
+        self._bundles: dict = tab_bundles.load(self._config_path)
+        self._bundle_groups: dict[str, list[int]] = {}
+        self._restore_bundles_on_start()
         # P1（审计 2026-12）：配置落盘锁。后台线程（价格同步/成员名单同步/本地订单上传）
         # 与主线程会并发写同一份 print_config.json，save() 的 tmp+os.replace 只保证
         # 单次写不撕裂，不保证并发调用不互相覆盖，故在此串行化。
@@ -14679,6 +14689,9 @@ class MainWindow(QMainWindow):
                 self._sync_ui_to_config()
             with self._config_save_lock:
                 self._config.save(self._config_path)
+            # 集合（捆绑）落盘挂在同一个入口上：内容没变时 `_save_bundles` 自己会跳过写盘，
+            # 所以这里不用再关心"哪些动作该存集合"（加文件/移动/删除/复制/清空都能覆盖）。
+            self._save_bundles()
             return True
         except Exception as e:
             logger.warning(f"自动保存配置失败: {e}")
@@ -15032,6 +15045,8 @@ class MainWindow(QMainWindow):
         # 出现第二个标签页的 2-31"）。所以这里显式清一刀。
         self._clear_edit_panel()
         self._sync_edit_enabled(False)
+        # 集合索引必须在填行**之前**建好：`_fill_table_row` 靠它判断"这一行是不是集合首行"
+        self._refresh_bundle_index()
         for job in self._get_current_jobs():
             self._add_table_row(job)
         self._update_total_cost()
@@ -15945,6 +15960,26 @@ class MainWindow(QMainWindow):
             _bg, _fg = self._font_theme_colors()
             name_item.setBackground(_bg)
             name_item.setForeground(_fg)
+        # ── 集合（捆绑）标记（2026-12-01 Phase 2）──
+        # 不靠底纹（底纹会被选中色盖掉，而且和"缺字体"的黄色底撞车）：首行加 🧷 + 加粗，
+        # 成员行用全角空格微缩进，左侧再挂一条 3px 色条图标（深浅主题各一色）。
+        _bid = self._bundle_bid(job)
+        if _bid:
+            _grp = list(self._bundle_groups.get(_bid) or [])
+            if len(_grp) >= tab_bundles.MIN_MEMBERS:
+                _base = name_item.text()
+                _is_head = _grp[0] == id(job)
+                name_item.setText(("🧷 " + _base) if _is_head else ("\u3000\u3000" + _base))
+                try:
+                    name_item.setIcon(self._bundle_marker_icon())
+                except Exception:
+                    pass
+                if _is_head:
+                    _f = name_item.font()
+                    _f.setBold(True)
+                    name_item.setFont(_f)
+                name_item.setToolTip(name_item.toolTip()
+                                     + self._bundle_tip(self._get_current_jobs(), _bid))
         self._table.setItem(row, self.COL_FILE, name_item)
 
         copies_item = QTableWidgetItem(str(job.copies))
@@ -17702,9 +17737,19 @@ class MainWindow(QMainWindow):
             "本来就排在落点之前的选中项"，再插进"移除选中后"的列表。
 
         入参一律不改，返回新列表；`selected_ids` 为空/找不到时原样返回（`list()` 副本）。
+
+        2026-12-01 Phase 2（集合）：集合是**整体**，这里再加两条：
+          · 选中了集合里任意一个成员 ⇒ 同集合的成员一起走（`bundle_id` 相同即同组）；
+          · 落点若落在**别的**集合中间 ⇒ 顶到那个集合之后（绝不把别人的集合劈成两段）。
         """
         selected_ids = set(selected_ids or ())
         items = list(jobs or [])
+        # 先把选区扩成"整集合"
+        _bids = {str(getattr(j, "bundle_id", "") or "") for j in items if id(j) in selected_ids}
+        _bids.discard("")
+        if _bids:
+            selected_ids |= {id(j) for j in items
+                             if str(getattr(j, "bundle_id", "") or "") in _bids}
         idx = [i for i, j in enumerate(items) if id(j) in selected_ids]
         if not idx:
             return items
@@ -17715,6 +17760,13 @@ class MainWindow(QMainWindow):
             tgt = int(target_index)
         except (TypeError, ValueError):
             tgt = 0
+        tgt = max(0, min(tgt, len(items)))
+        # 落点落在别的集合内部 ⇒ 顶到那个集合之后
+        for _bid in {str(getattr(j, "bundle_id", "") or "") for j in items} - _bids - {""}:
+            _pos = [i for i, j in enumerate(items)
+                    if str(getattr(j, "bundle_id", "") or "") == _bid]
+            if _pos and _pos[0] < tgt <= _pos[-1]:
+                tgt = _pos[-1] + 1
         tgt = max(0, min(tgt, len(items)))
         pos = tgt - sum(1 for i in idx if i < tgt)
         pos = max(0, min(pos, len(rest)))
@@ -17764,6 +17816,10 @@ class MainWindow(QMainWindow):
         if not rows:
             self._log("↕ 先选中要移动的文件")
             return False
+        _partial = self._bundle_reason_for_partial(rows)
+        if _partial:
+            self._log(f"↕ {_partial}")
+            return False
         jobs = self._get_current_jobs()
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
         first, last = rows[0], rows[-1]
@@ -17787,6 +17843,10 @@ class MainWindow(QMainWindow):
         if not rows:
             self._log("↕ 先选中要移动的文件")
             return False
+        _partial = self._bundle_reason_for_partial(rows)
+        if _partial:
+            self._log(f"↕ {_partial}")
+            return False
         jobs = self._get_current_jobs()
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
         target = 0 if str(which) == "top" else len(jobs)
@@ -17803,6 +17863,10 @@ class MainWindow(QMainWindow):
             return
         if int(target_index) < 0:
             return
+        _partial = self._bundle_reason_for_partial(rows)
+        if _partial:
+            self._log(f"↕ {_partial}")
+            return
         jobs = self._get_current_jobs()
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
         self._apply_job_order(self._move_jobs(jobs, ids, int(target_index)))
@@ -17813,6 +17877,272 @@ class MainWindow(QMainWindow):
             self._table.set_reorder_enabled(not self._reorder_block_reason())
         except (AttributeError, RuntimeError):
             pass
+
+    # ══════════════════════════════════════════════════════════════════════
+    # 集合（捆绑）—— 2026-12-01 计划 Phase 2
+    # ══════════════════════════════════════════════════════════════════════
+    # 口径：
+    # · 运行期唯一真相是 `PrintJob.bundle_id`，`tab.jobs` 的列表序就是集合内顺序；
+    #   落盘走 `tab_bundles.py`（独立文件 `tab_bundles.json` 为权威）。
+    # · 集合成员在列表里**永远连续**：捆绑时先把不连续的选区聚成一块，移动时整块走，
+    #   落点若落在别的集合中间就顶到那个集合之后（绝不允许把别人的集合劈成两段）。
+    # · 计费不受影响：单价/份数/附加费只看每个文件自己的字段，集合只是一层"分组"。
+
+    def _restore_bundles_on_start(self) -> None:
+        """启动时把 `tab_bundles.json` 里的集合回填到 `job.bundle_id`。
+
+        以独立文件为权威（`print_config.json` 里的 `bundle_id` 只是镜像）：旧版客户端整体
+        落盘会把不认识的键抹掉，靠独立文件把集合救回来。读失败 ⇒ 空集合，不影响启动。
+        """
+        try:
+            filled = 0
+            for key, tab in (self._config.tabs or {}).items():
+                filled += tab_bundles.apply_to_jobs(self._bundles, str(key),
+                                                    list(getattr(tab, "jobs", []) or []))
+            if filled:
+                logger.info(f"集合：从 tab_bundles.json 恢复 {filled} 个文件的分组")
+        except Exception as e:
+            logger.warning(f"集合恢复失败（按无集合启动）: {e}")
+
+    def _bundle_bid(self, job) -> str:
+        """这个文件所属集合的 id（空串 = 普通文件）。"""
+        try:
+            return str(getattr(job, "bundle_id", "") or "")
+        except Exception:
+            return ""
+
+    def _bundle_members(self, jobs, bid: str) -> list:
+        """在 `jobs` 里取某集合的成员（按列表序；只返回**连续**的那一段）。"""
+        bid = str(bid or "")
+        if not bid:
+            return []
+        return [j for j in (jobs or []) if self._bundle_bid(j) == bid]
+
+    def _refresh_bundle_index(self) -> None:
+        """重建「集合 id → 成员 id() 列表」索引（表格显示与首行判定读它）。
+
+        只覆盖**当前前台标签页**：表格里只可能是这一页的行。后台标签页的集合靠
+        `job.bundle_id` 自己带着，切过去时再重建。
+        """
+        groups: dict[str, list[int]] = {}
+        try:
+            for job in self._get_current_jobs() or []:
+                bid = self._bundle_bid(job)
+                if bid:
+                    groups.setdefault(bid, []).append(id(job))
+        except Exception:
+            groups = {}
+        self._bundle_groups = groups
+
+    def _bundle_row_span(self, jobs, bid: str) -> tuple[int, int]:
+        """某集合在 `jobs` 里占的行区间 `(首行, 末行)`；不存在 ⇒ `(-1, -1)`。"""
+        pos = [i for i, j in enumerate(jobs or []) if self._bundle_bid(j) == str(bid or "")]
+        if not pos:
+            return (-1, -1)
+        return (pos[0], pos[-1])
+
+    def _bundle_strip_color(self) -> "QColor":
+        """集合左侧色条颜色（深/浅两套主题各一个，与爱马仕黄区分开）。"""
+        try:
+            dark = bool(self._theme_manager
+                        and self._theme_manager.effective_theme == MODE_DARK)
+        except Exception:
+            dark = False
+        return QColor("#4FC3F7") if dark else QColor("#1565C0")
+
+    def _bundle_marker_icon(self):
+        """集合行的左侧色条图标（3×14 实心竖条；按颜色缓存，不给每行重画位图）。"""
+        color = self._bundle_strip_color()
+        key = color.name()
+        cache = getattr(self, "_bundle_icon_cache", None)
+        if cache is None:
+            cache = {}
+            self._bundle_icon_cache = cache
+        icon = cache.get(key)
+        if icon is not None:
+            return icon
+        pix = QPixmap(3, 14)
+        pix.fill(color)
+        icon = QIcon(pix)
+        cache[key] = icon
+        return icon
+
+    def _bundle_tip(self, jobs, bid: str) -> str:
+        """集合行的 tooltip：说清它是什么、怎么解开、为什么整体移动。"""
+        members = self._bundle_members(jobs, bid)
+        return (f"\n\n🧷 集合 · {len(members)} 个文件\n"
+                "整块移动、整块打印；空白页率拆单也不会把它切开。\n"
+                "右键选中其中任意一个 →「解绑集合」即可拆开。")
+
+    def _bundle_blockers(self, rows: list[int]) -> str:
+        """「为什么现在不能捆绑」；返回空串 = 可以捆。"""
+        rows = [int(r) for r in (rows or [])]
+        if not rows:
+            return "先选中至少 2 个文件"
+        if len(rows) < tab_bundles.MIN_MEMBERS:
+            return "至少选 2 个文件才能捆成集合"
+        reason = self._reorder_block_reason()
+        if reason:
+            return reason
+        jobs = self._get_current_jobs()
+        picked = [jobs[r] for r in rows if 0 <= r < len(jobs)]
+        if len(picked) < tab_bundles.MIN_MEMBERS:
+            return "选中的文件里有一半已经不在列表里了"
+        for job in picked:
+            if self._bundle_bid(job):
+                return "选中的文件里有已经捆绑过的（先「解绑集合」再捆）"
+        return ""
+
+    def _save_bundles(self, tab_key: str = "") -> None:
+        """把内存里的集合关系同步到 `tab_bundles.json`（只在真有变化时写盘）。
+
+        `_save_config()` 末尾会调它：绑定/解绑/移动/删除/复制/清空撤回/切页/退出都能覆盖，
+        又不会在每次改份数时平白写一次文件（内容没变就不写）。
+        """
+        try:
+            if getattr(self, "_bundles", None) is None:
+                # 构造期极早的 save（_bundles 还没建立）⇒ 先按空集合起步，别让保存链断掉
+                self._bundles = {"version": tab_bundles.BUNDLES_VERSION, "tabs": {}}
+            keys = [str(tab_key or "")] if tab_key else list((self._config.tabs or {}).keys())
+            changed = False
+            before = json.dumps(self._bundles.get("tabs") or {}, ensure_ascii=False, sort_keys=True)
+            for key in keys:
+                tab = self._config.tabs.get(str(key))
+                if tab is None:
+                    # 标签页被关掉 ⇒ 它的集合也从文件里消失（列表都没了，留着只会串到新页面）
+                    if str(key) in (self._bundles.get("tabs") or {}):
+                        self._bundles["tabs"].pop(str(key), None)
+                        changed = True
+                    continue
+                tab_bundles.sync_jobs(self._bundles, str(key), list(getattr(tab, "jobs", []) or []))
+            after = json.dumps(self._bundles.get("tabs") or {}, ensure_ascii=False, sort_keys=True)
+            if changed or before != after:
+                tab_bundles.save(self._config_path, self._bundles)
+        except Exception as e:
+            logger.warning(f"集合落盘失败（只在内存里）: {e}")
+
+    def _bundle_selected(self) -> bool:
+        """把选中（≥2 个）文件捆成一个集合；不连续的选区先聚成一块。"""
+        rows = self._selected_rows()
+        reason = self._bundle_blockers(rows)
+        if reason:
+            self._log(f"🧷 不能捆绑：{reason}")
+            return False
+        key = self._current_tab
+        tab = self._config.tabs.get(key)
+        if tab is None:
+            return False
+        jobs = list(getattr(tab, "jobs", []) or [])
+        ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        before = {id(j): self._bundle_bid(j) for j in jobs}
+        first = min(rows)
+        if max(rows) - first + 1 != len(rows):
+            # 不连续：先聚成一块（落在首个选中位置之后，与排序的聚合口径一致），再捆
+            jobs = self._move_jobs(jobs, ids, first)
+            self._set_current_jobs(list(jobs))
+        block = [j for j in jobs if id(j) in ids]
+        if len(block) < tab_bundles.MIN_MEMBERS:
+            self._log("🧷 不能捆绑：选中的文件里有一半已经不在列表里了")
+            return False
+        bid = tab_bundles.new_id()
+        for job in block:
+            job.bundle_id = bid
+        return self._commit_bundle_change(jobs, "bundle", before,
+                                          {id(j): self._bundle_bid(j) for j in jobs},
+                                          f"🧷 已把 {len(block)} 个文件捆成集合")
+
+    def _unbundle_selected(self) -> int:
+        """把选区内涉及的所有集合**整体**解绑（右键落在成员上 = 作用于整组）。"""
+        reason = self._reorder_block_reason()
+        if reason:
+            self._log(f"🧷 不能解绑：{reason}")
+            return 0
+        rows = self._selected_rows()
+        tab = self._config.tabs.get(self._current_tab)
+        if tab is None or not rows:
+            return 0
+        jobs = list(getattr(tab, "jobs", []) or [])
+        bids = {self._bundle_bid(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        bids.discard("")
+        if not bids:
+            self._log("🧷 选中的文件不在任何集合里")
+            return 0
+        before = {id(j): self._bundle_bid(j) for j in jobs}
+        freed = 0
+        for job in jobs:
+            if self._bundle_bid(job) in bids:
+                job.bundle_id = ""
+                freed += 1
+        if not freed:
+            return 0
+        self._commit_bundle_change(jobs, "unbundle", before,
+                                   {id(j): self._bundle_bid(j) for j in jobs},
+                                   f"🧷 已解绑 {freed} 个文件（{len(bids)} 个集合）")
+        return len(bids)
+
+    def _commit_bundle_change(self, jobs: list, kind: str, before: dict, after: dict,
+                              log_text: str = "") -> bool:
+        """落地一次「成员关系」改动：写配置 → 重建表格 → 恢复选中 → 记一条可撤销历史。"""
+        key = self._current_tab
+        keep = [id(j) for j in jobs if before.get(id(j), "") != after.get(id(j), "")]
+        self._set_current_jobs(list(jobs))
+        self._rebuild_table()
+        self._restore_selection(keep)
+        self._update_total_cost()
+        self._sync_edit_enabled(bool(jobs))
+        if log_text:
+            self._log(log_text)
+        self._push_edit_history({
+            "action": str(kind or "bundle"),
+            "tab": key,
+            "tab_obj": self._config.tabs.get(key),
+            "jobs": list(jobs),
+            "bundle_before": dict(before),
+            "bundle_after": dict(after),
+            "rows": list(self._selected_rows()),
+        })
+        return True
+
+    def _apply_bundle_entry(self, entry: dict, invert: bool = False) -> bool:
+        """撤销/反撤销一次捆绑或解绑（只改 `bundle_id`，顺序与成员一个都不动）。"""
+        key = str(entry.get("tab") or "")
+        if not self._goto_tab(key):
+            self._log(f"🧷 标签页 {key} 已经不见了，无法撤销")
+            return False
+        tab = self._config.tabs.get(key)
+        if tab is None:
+            return False
+        snap = entry.get("bundle_before" if invert else "bundle_after") or {}
+        jobs = list(getattr(tab, "jobs", []) or [])
+        present = {id(j) for j in jobs}
+        if not any(jid in present for jid in snap):
+            self._log("🧷 这些文件已经不在列表里了，无法撤销")
+            return False
+        touched = []
+        for job in jobs:
+            if id(job) not in snap:
+                continue
+            bid = str(snap[id(job)] or "")
+            if self._bundle_bid(job) != bid:
+                job.bundle_id = bid
+                touched.append(id(job))
+        if not touched:
+            return True
+        self._set_jobs_of_tab(key, jobs)
+        self._log(("↶ 已撤销" if not invert else "↶ 已反撤销")
+                  + f"集合改动（{len(touched)} 个文件，标签页 {key}）")
+        return True
+
+    def _bundle_reason_for_partial(self, rows: list[int]) -> str:
+        """选区只覆盖某个集合的一部分 ⇒ 拒绝移动（否则会把集合劈成两段）。"""
+        jobs = self._get_current_jobs()
+        picked = {self._bundle_bid(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        picked.discard("")
+        for bid in picked:
+            members = {i for i, j in enumerate(jobs) if self._bundle_bid(j) == bid}
+            if not members.issubset(set(int(r) for r in rows)):
+                return "选中的文件只属于集合的一部分（要动就整块选，或先「解绑集合」）"
+        return ""
 
     def _select_only_row(self, row: int) -> None:
         """把选区替换成「只选中这一行」。
@@ -17880,6 +18210,26 @@ class MainWindow(QMainWindow):
             _bottom.setEnabled(not _why and _last < _njobs - 1)
             _bottom.triggered.connect(lambda checked=False:
                                       self._move_selected_to_edge("bottom"))
+            menu.addSeparator()
+            # ── 集合（Phase 2，2026-12-01）──
+            # 捆绑只在"选中 ≥2 个、都还没捆绑、本页可编辑"时亮；解绑只要选区里碰到集合就亮。
+            _bundle_why = self._bundle_blockers(rows)
+            _bundle_action = menu.addAction(
+                f"🧷 捆绑成集合（{n} 个文件）" if n > 1 else "🧷 捆绑成集合")
+            _bundle_action.setEnabled(not _bundle_why)
+            _bundle_action.setToolTip(
+                _bundle_why or "把这几个文件打成一捆：整块移动、整块打印（顺序不变）")
+            _bundle_action.triggered.connect(lambda checked=False: self._bundle_selected())
+            _jobs_sel = self._get_current_jobs()
+            _sel_bids = {self._bundle_bid(_jobs_sel[r]) for r in rows if 0 <= r < len(_jobs_sel)}
+            _sel_bids.discard("")
+            _unbundle_action = menu.addAction("🔗 解绑集合")
+            _unbundle_why = (self._reorder_block_reason() if _sel_bids
+                             else "选中的文件不在任何集合里")
+            _unbundle_action.setEnabled(not _unbundle_why)
+            _unbundle_action.setToolTip(
+                _unbundle_why or "把选区涉及的集合整体拆开（右键落在任意成员上都作用于整组）")
+            _unbundle_action.triggered.connect(lambda checked=False: self._unbundle_selected())
             menu.addSeparator()
             # 移除选中（标签页已固定时禁用）
             remove_action = menu.addAction(
@@ -18289,6 +18639,9 @@ class MainWindow(QMainWindow):
                 font_checked=bool(getattr(job, 'font_checked', False)),
                 # 字体指纹照抄：换了系统字体后指纹对不上会自动重查（见 font_check.py）
                 font_fp=getattr(job, 'font_fp', ''),
+                # 集合身份先照抄（下面拿到新标签页 key 后立刻换成新 id；照抄这一步只是
+                # 让 `new_ids_for_copy` 知道"这份文件原本属于哪个集合"）
+                bundle_id=str(getattr(job, 'bundle_id', '') or ''),
                 # ── 订单身份清零：新标签页 = 新订单（绝不继承旧单的号/云端 ID/完成标记）──
                 task_id=0,
                 order_id=0,
@@ -18341,6 +18694,20 @@ class MainWindow(QMainWindow):
             self._auto_exclude_blank_tail(job)
 
         new_key = self._next_tab_key()
+        # ── 集合（2026-12-01 Phase 2）：复制到新页要给**新集合 id** ──
+        # 复用旧 id 会让两页共用一个集合身份：一页解绑/删成员，另一页的集合跟着散（而且
+        # `tab_bundles.json` 里同一个 id 挂在两个标签页下，启动恢复时会互相认领）。
+        try:
+            if any(self._bundle_bid(j) for j in new_jobs):
+                _map = tab_bundles.new_ids_for_copy(self._bundles, new_key, new_jobs)
+                for job in new_jobs:
+                    _bid = self._bundle_bid(job)
+                    if _bid:
+                        job.bundle_id = _map.get(_bid, "")
+        except Exception as e:
+            logger.warning(f"复制到新标签页时重建集合 id 失败（按无集合处理）: {e}")
+            for job in new_jobs:
+                job.bundle_id = ""
         new_tab = self._make_new_tab()
         new_tab.jobs = new_jobs
         self._config.tabs[new_key] = new_tab
@@ -21602,6 +21969,11 @@ class MainWindow(QMainWindow):
             if not all(present):
                 return "有文件已经不在列表里了"
             return ""
+        if action in ("bundle", "unbundle"):
+            # 捆绑/解绑同样只改 `bundle_id`、不增删对象
+            if not all(present):
+                return "有文件已经不在列表里了"
+            return ""
         if action == "remove" and not all(present):
             return "有文件已经不在列表里了"
         if action == "add" and all(present):
@@ -21613,6 +21985,8 @@ class MainWindow(QMainWindow):
         action = str(entry.get("action") or "")
         if action == "order":
             return self._apply_order_entry(entry, invert)
+        if action in ("bundle", "unbundle"):
+            return self._apply_bundle_entry(entry, invert)
         if invert:
             action = "remove" if action == "add" else "add"
         reason = self._edit_entry_block_reason(entry, action)
@@ -21729,7 +22103,7 @@ class MainWindow(QMainWindow):
         try:
             self._prune_edit_history()
             if not self._edit_undo_stack:
-                self._log("↶ 没有可撤销的操作（只记录 5 分钟内的添加/删除/排序）")
+                self._log("↶ 没有可撤销的操作（只记录 5 分钟内的添加/删除/排序/捆绑）")
                 return
             entry = self._edit_undo_stack.pop()
             if not self._apply_edit_entry(entry, invert=True):
@@ -21747,7 +22121,7 @@ class MainWindow(QMainWindow):
         try:
             self._prune_edit_history()
             if not self._edit_redo_stack:
-                self._log("↷ 没有可反撤销的操作（只记录 5 分钟内的添加/删除/排序）")
+                self._log("↷ 没有可反撤销的操作（只记录 5 分钟内的添加/删除/排序/捆绑）")
                 return
             entry = self._edit_redo_stack.pop()
             if not self._apply_edit_entry(entry, invert=False):
