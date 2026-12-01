@@ -32,6 +32,15 @@ op 清单（params 都是 JSON 对象）
     files.add       {paths, tab?, new_tab?, options?, switch?}
     files.update    {tab, index, ...选项}   # ...选项 同 files.add 的 options
     files.remove    {tab, index}
+    files.reorder   {tab?, index, target?/delta?/position?}
+                                        → 调整顺序；属于集合的文件整块移动
+                                          target=目标下标（0 起）/ delta=-1|1 /
+                                          position=top|bottom（三者给一个）
+    files.bundle    {tab?, indices, label?}
+                                        → 把若干文件捆成集合（不连续会先聚成连续一块）
+    files.unbundle  {tab?, bundle_id?/index?}
+                                        → 解绑整个集合（成员全部松开）
+    bundles.list    {tab?}              → 列出该标签页的集合与成员
 
 files.add / files.update 的 options（除 xlsx_options 外都是顶层字段）
 --------------------------------------------------------------------
@@ -58,6 +67,7 @@ import requests as http_requests
 
 import printer_config as pc
 import paths
+import tab_bundles
 from agent_api import AgentOpError
 
 logger = logging.getLogger(__name__)
@@ -600,6 +610,206 @@ class AgentOps:
         name = getattr(job, "display_name", "") or os.path.basename(job.file_path or "")
         self.win._log(f"🤖 助手从标签页 {key} 移除文件（{name}）")
         return {"tab": key, "removed": name, "files": len(tab.jobs)}
+
+    # ══════════════════════════════════════════════════════════════════
+    # 文件顺序 / 捆绑集合（2026-12-01 本地列表有了排序与集合，助手也要能用）
+    # ══════════════════════════════════════════════════════════════════
+
+    @staticmethod
+    def _job_name(job) -> str:
+        return getattr(job, "display_name", "") or os.path.basename(job.file_path or "")
+
+    def _order_snapshot(self, jobs: list) -> list:
+        """列表顺序的可读快照：下标 + 名字 + 集合 id（没有集合就是空串）。"""
+        return [{"index": i, "name": self._job_name(j),
+                 "bundle_id": str(getattr(j, "bundle_id", "") or "")}
+                for i, j in enumerate(jobs)]
+
+    @staticmethod
+    def _block_range(jobs: list, index: int) -> tuple:
+        """(start, end)：文件所在「块」的范围。属于集合 ⇒ 整个连续成员一起动。"""
+        bid = str(getattr(jobs[index], "bundle_id", "") or "")
+        start = end = index
+        if not bid:
+            return start, end
+        while start > 0 and str(getattr(jobs[start - 1], "bundle_id", "") or "") == bid:
+            start -= 1
+        while end < len(jobs) - 1 and str(getattr(jobs[end + 1], "bundle_id", "") or "") == bid:
+            end += 1
+        return start, end
+
+    def _guard_local_order(self, jobs: list) -> None:
+        """云端订单的顺序在手机端定稿，本机不能改（与 GUI 同一条口径）。"""
+        for job in jobs:
+            if (int(getattr(job, "task_id", 0) or 0) > 0
+                    or int(getattr(job, "order_id", 0) or 0) > 0):
+                raise AgentOpError("cloud_order",
+                                   "这一单来自云端，顺序在手机端定稿，本地不能改")
+
+    def _commit_order(self, key: str, tab, jobs: list, log_text: str = "") -> None:
+        """把新顺序落地：写配置 → 当前页重建表格 → 记日志。"""
+        tab.jobs = list(jobs)
+        self._save(key, tab.jobs)
+        if self._is_current(key):
+            self.win._rebuild_table()
+            self.win._update_total_cost()
+        if log_text:
+            self.win._log(log_text)
+
+    def op_files_reorder(self, params: dict) -> dict:
+        """把第 index 个文件（连同它所在的集合）挪到 target / delta / top / bottom。"""
+        key, tab = self._tab(params.get("tab"))
+        self._require_writable(key, tab)
+        jobs = list(getattr(tab, "jobs", []) or [])
+        if not jobs:
+            raise AgentOpError("invalid", f"标签页 {key} 里没有文件")
+        index = _as_int(params.get("index"), "index")
+        if not (0 <= index < len(jobs)):
+            raise AgentOpError("not_found", f"标签页 {key} 没有第 {index} 个文件"
+                                            f"（共 {len(jobs)} 个，序号从 0 开始）")
+        self._guard_local_order(jobs)
+        start, end = self._block_range(jobs, index)
+        block = jobs[start:end + 1]
+        rest = jobs[:start] + jobs[end + 1:]
+
+        target = None
+        if "target" in params and params.get("target") is not None:
+            target = _as_int(params.get("target"), "target")
+        elif "delta" in params and params.get("delta") is not None:
+            delta = _as_int(params.get("delta"), "delta")
+            if delta not in (-1, 1):
+                raise AgentOpError("invalid", "delta 只能是 -1（上移）或 1（下移）")
+            if delta < 0:
+                if start <= 0:
+                    raise AgentOpError("invalid", "已经在最上面了")
+                target = start - 1
+            else:
+                if end >= len(jobs) - 1:
+                    raise AgentOpError("invalid", "已经在最下面了")
+                target = start + 1
+        else:
+            pos = str(params.get("position") or "").strip().lower()
+            if pos in ("top", "first"):
+                target = 0
+            elif pos in ("bottom", "last"):
+                target = len(rest)
+            else:
+                raise AgentOpError("invalid",
+                                   "缺少目标位置：给 target（下标）/ delta（-1 或 1）/ "
+                                   "position（top 或 bottom）之一")
+        target = max(0, min(int(target), len(rest)))
+        new_jobs = rest[:target] + block + rest[target:]
+        if [id(j) for j in new_jobs] == [id(j) for j in jobs]:
+            return {"tab": key, "changed": False, "files": self._order_snapshot(jobs)}
+        self._commit_order(key, tab, new_jobs,
+                           f"🤖 助手把标签页 {key} 的「{self._job_name(block[0])}」"
+                           f"挪到第 {target} 位（动了 {len(block)} 个文件）")
+        fresh = list(getattr(self._tabs().get(key), "jobs", []) or [])
+        return {"tab": key, "changed": True, "moved": len(block),
+                "start": target, "files": self._order_snapshot(fresh)}
+
+    def op_files_bundle(self, params: dict) -> dict:
+        """把 indices 里的文件捆成一个集合（不连续的先聚成一块）。"""
+        key, tab = self._tab(params.get("tab"))
+        self._require_writable(key, tab)
+        jobs = list(getattr(tab, "jobs", []) or [])
+        self._guard_local_order(jobs)
+        raw = params.get("indices")
+        if not isinstance(raw, list) or not raw:
+            raise AgentOpError("invalid", "indices 必须是下标数组，例如 [0, 2, 3]")
+        rows = sorted({_as_int(v, "indices") for v in raw})
+        for r in rows:
+            if not (0 <= r < len(jobs)):
+                raise AgentOpError("not_found", f"没有第 {r} 个文件（共 {len(jobs)} 个）")
+        if len(rows) < 2:
+            raise AgentOpError("invalid", "至少 2 个文件才能捆成集合")
+        for r in rows:
+            if str(getattr(jobs[r], "bundle_id", "") or ""):
+                raise AgentOpError("invalid",
+                                   f"第 {r} 个文件已经在某个集合里了（先 files.unbundle）")
+        ids = {id(jobs[r]) for r in rows}
+        first = rows[0]
+        if rows[-1] - first + 1 != len(rows):
+            # 不连续：先把它们聚成连续一块（落在首个选中位置），再捆
+            picked = [j for j in jobs if id(j) in ids]
+            rest = [j for j in jobs if id(j) not in ids]
+            jobs = rest[:first] + picked + rest[first:]
+        bid = tab_bundles.new_id()
+        label = _as_str(params.get("label"), "label") if params.get("label") else ""
+        for job in jobs:
+            if id(job) in ids:
+                job.bundle_id = bid
+        self._commit_order(key, tab, jobs,
+                           f"🤖 助手把 {len(ids)} 个文件捆成集合（标签页 {key}）")
+        try:
+            self.win._save_bundles(key)
+            if label:
+                # 标签存在 tab_bundles.json 里（PrintJob 上没有这个字段）
+                tab_bundles.rename(self.win._bundles, key, bid, label)
+                tab_bundles.save(self.win._config_path, self.win._bundles)
+        except Exception as e:
+            logger.warning(f"[agent-api] 集合落盘失败: {e}")
+        fresh = list(getattr(self._tabs().get(key), "jobs", []) or [])
+        return {"tab": key, "bundle_id": bid, "members": len(ids),
+                "files": self._order_snapshot(fresh)}
+
+    def op_files_unbundle(self, params: dict) -> dict:
+        """解绑：给 bundle_id（整组）或 index（所在组）之一。"""
+        key, tab = self._tab(params.get("tab"))
+        self._require_writable(key, tab)
+        jobs = list(getattr(tab, "jobs", []) or [])
+        self._guard_local_order(jobs)
+        bid = ""
+        if params.get("bundle_id"):
+            bid = _as_str(params.get("bundle_id"), "bundle_id")
+        else:
+            idx = _as_int(params.get("index"), "index")
+            if not (0 <= idx < len(jobs)):
+                raise AgentOpError("not_found", f"标签页 {key} 没有第 {idx} 个文件")
+            bid = str(getattr(jobs[idx], "bundle_id", "") or "")
+            if not bid:
+                raise AgentOpError("not_found", f"第 {idx} 个文件不在任何集合里")
+        if not bid:
+            raise AgentOpError("invalid", "没给 bundle_id，也没给 index")
+        freed = 0
+        for job in jobs:
+            if str(getattr(job, "bundle_id", "") or "") == bid:
+                job.bundle_id = ""
+                freed += 1
+        if not freed:
+            raise AgentOpError("not_found", f"标签页 {key} 里没有集合 {bid}")
+        self._commit_order(key, tab, jobs,
+                           f"🤖 助手解绑集合（标签页 {key}，{freed} 个文件）")
+        try:
+            self.win._save_bundles(key)
+        except Exception as e:
+            logger.warning(f"[agent-api] 集合落盘失败: {e}")
+        return {"tab": key, "bundle_id": bid, "freed": freed,
+                "files": self._order_snapshot(list(getattr(tab, "jobs", []) or []))}
+
+    def op_bundles_list(self, params: dict) -> dict:
+        """列出某标签页上的集合（成员按当前顺序）。只读。"""
+        key, tab = self._tab(params.get("tab"))
+        jobs = list(getattr(tab, "jobs", []) or [])
+        labels = {}
+        try:
+            for item in tab_bundles.bundles_for(getattr(self.win, "_bundles", None) or {},
+                                                str(key)):
+                labels[str(item.get("id") or "")] = str(item.get("label") or "")
+        except Exception as e:
+            logger.warning(f"[agent-api] 读取集合标签失败: {e}")
+        groups = {}
+        for i, job in enumerate(jobs):
+            bid = str(getattr(job, "bundle_id", "") or "")
+            if not bid:
+                continue
+            groups.setdefault(bid, []).append(
+                {"index": i, "name": self._job_name(job)})
+        out = [{"bundle_id": bid,
+                "label": labels.get(bid, ""),
+                "members": members}
+               for bid, members in groups.items()]
+        return {"tab": key, "count": len(out), "bundles": out}
 
     # ══════════════════════════════════════════════════════════════════
     # 云端口（只读）：给小印看云端订单数据
@@ -1162,6 +1372,10 @@ _OPS = {
     "files.add": AgentOps.op_files_add,
     "files.update": AgentOps.op_files_update,
     "files.remove": AgentOps.op_files_remove,
+    "files.reorder": AgentOps.op_files_reorder,
+    "files.bundle": AgentOps.op_files_bundle,
+    "files.unbundle": AgentOps.op_files_unbundle,
+    "bundles.list": AgentOps.op_bundles_list,
     "cloud.orders": AgentOps.op_cloud_orders,
     "cloud.order_owner": AgentOps.op_cloud_order_owner,
 }

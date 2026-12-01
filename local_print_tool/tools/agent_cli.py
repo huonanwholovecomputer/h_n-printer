@@ -172,9 +172,30 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--tab")
     r.add_argument("--index", type=int, required=True)
 
+    # 文件顺序（属于集合的文件整块移动）
+    for _name, _help in (("up", "把某个文件往上挪一格"),
+                         ("down", "把某个文件往下挪一格"),
+                         ("top", "把某个文件挪到最前面")):
+        _p = sub.add_parser(_name, help=_help)
+        _p.add_argument("--tab")
+        _p.add_argument("--index", type=int, required=True)
+
+    bd = sub.add_parser("bundle", help="把若干文件捆成集合")
+    bd.add_argument("--tab")
+    bd.add_argument("--index", type=int, action="append", required=True, dest="indices",
+                    help="可重复，至少两个")
+    bd.add_argument("--label", help="集合标签（如「图纸」），可省")
+
+    ub = sub.add_parser("unbundle", help="解绑整个集合")
+    ub.add_argument("--tab")
+    ub.add_argument("--bundle-id")
+    ub.add_argument("--index", type=int, help="也可以用成员的下标")
+
+    bl = sub.add_parser("bundles", help="列出集合与成员")
+    bl.add_argument("--tab")
+
     c = sub.add_parser("clear", help="清空标签页里的文件（保留标签页）")
     c.add_argument("--tab")
-
     d = sub.add_parser("del", help="删除整个标签页")
     d.add_argument("--tab", required=True)
     d.add_argument("--force", action="store_true", help="连已冻结（出过订单）的也删")
@@ -255,6 +276,34 @@ def main(argv=None) -> int:
         if args.tab:
             params["tab"] = args.tab
         return _emit(_call("files.remove", params, args), args.pretty)
+    if cmd in ("up", "down", "top"):
+        params = {"index": args.index}
+        if args.tab:
+            params["tab"] = args.tab
+        if cmd == "top":
+            params["position"] = "top"
+        else:
+            params["delta"] = -1 if cmd == "up" else 1
+        return _emit(_call("files.reorder", params, args), args.pretty)
+    if cmd == "bundle":
+        params = {"indices": list(args.indices)}
+        if args.tab:
+            params["tab"] = args.tab
+        if args.label:
+            params["label"] = args.label
+        return _emit(_call("files.bundle", params, args), args.pretty)
+    if cmd == "unbundle":
+        params = {}
+        if args.tab:
+            params["tab"] = args.tab
+        if args.bundle_id:
+            params["bundle_id"] = args.bundle_id
+        if args.index is not None:
+            params["index"] = args.index
+        return _emit(_call("files.unbundle", params, args), args.pretty)
+    if cmd == "bundles":
+        params = {"tab": args.tab} if args.tab else {}
+        return _emit(_call("bundles.list", params, args), args.pretty)
     if cmd == "clear":
         params = {"tab": args.tab} if args.tab else {}
         return _emit(_call("tabs.clear", params, args), args.pretty)
