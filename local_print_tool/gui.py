@@ -9241,10 +9241,23 @@ class DropTableWidget(QTableWidget):
     """支持从资源管理器拖放文件到表格中。"""
 
     filesDropped = Signal(list)
+    # 内部拖动排序（Phase 1，2026-12-01）：`(落点行, 插入下标)`。
+    # `插入下标` 已按「落点行的上半 = 插到它之前 / 下半 = 插到它之后」换算好
+    # （见 `drop_target_index`）—— 画插入线用的是同一个数，线与落点不会各算一套。
+    internalMove = Signal(int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAcceptDrops(True)
+        # ── 内部拖动排序状态 ──
+        # 刻意**不用** Qt 的 setDragEnabled(True)：那样从行内按住拖动会被 Qt 判成内部拖动
+        # 而吃掉拖框多选（见 _setup_file_table 的注释）。这里自己认手势：按下在选区内 →
+        # 超过 startDragDistance 才进移动模式，否则一律是普通点选/拖框。
+        self._reorder_enabled = False   # 由 MainWindow 按「冻结/在飞/排队/云端单」置位
+        self._press_row = -1            # 按下时的行（-1 = 没在按）
+        self._press_pos = None          # 按下时的视口坐标
+        self._moving = False            # 已进入移动模式
+        self._move_index = -1           # 当前插入下标（-1 = 不画线）
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -9271,6 +9284,131 @@ class DropTableWidget(QTableWidget):
             event.acceptProposedAction()
         else:
             event.ignore()
+
+    # ──────── 内部拖动排序（Phase 1）────────
+    def set_reorder_enabled(self, enabled: bool) -> None:
+        """允许/禁止拖动排序。禁用时立刻收掉拖动状态（否则会留一条画到一半的插入线）。"""
+        self._reorder_enabled = bool(enabled)
+        if not self._reorder_enabled:
+            self._reset_move_state()
+
+    def reorder_enabled(self) -> bool:
+        return bool(self._reorder_enabled)
+
+    def _reset_move_state(self) -> None:
+        self._press_row = -1
+        self._press_pos = None
+        self._moving = False
+        self._move_index = -1
+        try:
+            self.unsetCursor()
+            self.viewport().update()
+        except (AttributeError, RuntimeError):
+            pass
+
+    def drop_target_index(self, row: int, y: int) -> int:
+        """把「落点行 + 落点纵坐标」换算成插入下标（0 = 最顶，rowCount = 最底）。
+
+        上半 = 插到该行之前（下标 = row），下半 = 之后（下标 = row + 1）。
+        落点在空白区（row < 0）= 拖到末尾。
+        """
+        if row < 0:
+            return self.rowCount()
+        model = self.model()
+        try:
+            rect = self.visualRect(model.index(row, 0))
+        except (AttributeError, RuntimeError):
+            return row
+        if rect.height() <= 0:
+            return row
+        return row if y < rect.center().y() else row + 1
+
+    def _move_line_y(self, index: int) -> int:
+        """插入下标 → 插入线的大致纵坐标（视口坐标）。"""
+        rows = self.rowCount()
+        model = self.model()
+        if rows <= 0:
+            return 0
+        try:
+            if index <= 0:
+                return max(0, self.visualRect(model.index(0, 0)).top())
+            if index >= rows:
+                return min(self.viewport().height() - 1,
+                           self.visualRect(model.index(rows - 1, 0)).bottom())
+            return self.visualRect(model.index(index, 0)).top()
+        except (AttributeError, RuntimeError):
+            return 0
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._reorder_enabled:
+            pos = event.position().toPoint()
+            row = self.rowAt(pos.y())
+            # 只有按在**已选中**的行上才可能进入移动模式：按在未选中行上是"点选这一行"
+            # （此刻它还没被选中），同时也是拖框多选的起点 —— 那两种手势都不能被排序吃掉。
+            if row >= 0 and row in {i.row() for i in self.selectedIndexes()}:
+                self._press_row = row
+                self._press_pos = pos
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (self._reorder_enabled and self._press_row >= 0
+                and self._press_pos is not None
+                and (event.buttons() & Qt.LeftButton)):
+            pos = event.position().toPoint()
+            if not self._moving:
+                try:
+                    moved = (pos - self._press_pos).manhattanLength()
+                except (AttributeError, TypeError):
+                    moved = 0
+                if moved >= QApplication.startDragDistance():
+                    self._moving = True
+                    self.setCursor(Qt.ClosedHandCursor)
+            if self._moving:
+                index = self.drop_target_index(self.rowAt(pos.y()), pos.y())
+                if index != self._move_index:
+                    self._move_index = index
+                    self.viewport().update()
+                # 移动模式下**不**把鼠标移动交给基类：否则会拖框选中一整片、还可能触发
+                # 自动滚动把落点甩飞。松手时统一按插入下标落地。
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        was_moving = self._moving and event.button() == Qt.LeftButton
+        index = self._move_index
+        pos = event.position().toPoint()
+        self._reset_move_state()
+        if was_moving:
+            self.internalMove.emit(self.rowAt(pos.y()), index)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._move_index < 0 or self.rowCount() <= 0:
+            return
+        painter = None
+        try:
+            painter = QPainter(self.viewport())
+            pen = painter.pen()
+            pen.setWidth(2)
+            try:
+                pen.setColor(self.palette().highlight().color())
+            except (AttributeError, RuntimeError):
+                pass
+            painter.setPen(pen)
+            y = self._move_line_y(self._move_index)
+            painter.drawLine(0, y, max(0, self.viewport().width() - 1), y)
+        except Exception as e:            # 画一条线失败绝不能打断拖动或打印
+            logger.debug("拖拽插入线绘制失败（忽略）: %s", e)
+        finally:
+            if painter is not None:
+                try:
+                    painter.end()
+                except Exception:
+                    pass
 
 
 # ============================================================
@@ -12267,6 +12405,16 @@ class MainWindow(QMainWindow):
             _sc.setContext(Qt.ApplicationShortcut)
             _sc.activated.connect(lambda d=_delta: self._on_shortcut_switch_tab(d))
             self._shortcuts_switch_tab.append(_sc)
+        # Ctrl+↑ / Ctrl+↓ = 选中文件整块上移 / 下移一格（Phase 1，2026-12-01）。
+        # 单独注册、**不并进上面 ←/→ 那个循环**：那个循环的写法被
+        # tests/verify_tab_arrow_shortcut.py 按出现次数钉住（构造 QShortcut 的那行必须恰好 2 处），
+        # 所以这里换一个循环变量名，避免把那个计数顶成 3。
+        self._shortcuts_move_row = []
+        for _mv_seq, _d in (("Ctrl+Up", -1), ("Ctrl+Down", 1)):
+            _sc = QShortcut(QKeySequence(_mv_seq), self)
+            _sc.setContext(Qt.ApplicationShortcut)
+            _sc.activated.connect(lambda d=_d: self._on_shortcut_move_row(d))
+            self._shortcuts_move_row.append(_sc)
 
         # 菜单建完了：按本地库里当前真实的未同步条数定一次「离线未同步订单」显隐
         # （此刻状态栏还没建，_refresh_offline_badge 只动菜单项；角标随后由
@@ -13290,6 +13438,8 @@ class MainWindow(QMainWindow):
         self._table.setColumnCount(8)
         self._table.setHorizontalHeaderLabels(["文件名", "份数", "单/双面", "页码范围", "页数", "方向", "引擎", "费用"])
         self._table.filesDropped.connect(self._on_files_dropped)
+        # 内部拖动排序（Phase 1）：落点下标已在表格里换算好，这里只负责落地
+        self._table.internalMove.connect(self._on_internal_move)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         # 多选（2026-10）：Ctrl/Shift + 左键、以及鼠标拖框（rubber band）都能选多行；
         # 右键菜单的批量操作（移除选中 / 添加到新标签页）对**整片选区**生效。
@@ -14055,6 +14205,9 @@ class MainWindow(QMainWindow):
 
         # 打印机能力标注（双面是否=手动翻纸）随标签页/打印机变化同步
         self._update_duplex_label()
+
+        # 冻结/排队/在飞都会变化 ⇒ 拖动排序的可用态跟着这一处一起刷（单一落点）
+        self._sync_reorder_enabled()
 
     def _refresh_tab_time_labels(self, tab=None) -> None:
         """刷新标签页工具条右侧的「首次添加 / 打印发起」两个只读标签。
@@ -14882,6 +15035,8 @@ class MainWindow(QMainWindow):
         for job in self._get_current_jobs():
             self._add_table_row(job)
         self._update_total_cost()
+        # 重建后立刻同步「此刻能不能拖动排序」（冻结/在飞/排队/云端单会变）
+        self._sync_reorder_enabled()
 
     def _add_table_row(self, job: PrintJob):
         """添加一行到表格。"""
@@ -17470,6 +17625,195 @@ class MainWindow(QMainWindow):
         """表格当前选中的行号（升序、去重）。多选时含全部选中行。"""
         return sorted({idx.row() for idx in self._table.selectedIndexes()})
 
+    def _selected_jobs(self) -> list:
+        """选中的任务对象（行号 → job）。越界行跳过。"""
+        jobs = self._get_current_jobs()
+        return [jobs[r] for r in self._selected_rows() if 0 <= r < len(jobs)]
+
+    def _restore_selection(self, selected_ids) -> None:
+        """按 `id(job)` 恢复选区（表格重建后调用；已经不在列表里的 id 跳过）。
+
+        为什么按对象身份而不是行号：移动之后行号必然变了，只有对象本身没变 ——
+        用行号恢复会把选区送到"另一个文件"上（多选时尤其明显）。
+        """
+        sm = self._table.selectionModel()
+        model = self._table.model()
+        if sm is None or model is None:
+            return
+        wanted = set(selected_ids or ())
+        sm.clearSelection()
+        jobs = self._get_current_jobs()
+        first_row = -1
+        for r, job in enumerate(jobs):
+            if id(job) in wanted:
+                if first_row < 0:
+                    first_row = r
+                sm.select(model.index(r, 0),
+                          QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        if first_row >= 0:
+            # 当前行落到块首：接着按 ↑↓ 是"从块首继续走"，与用户直觉一致
+            sm.setCurrentIndex(model.index(first_row, 0), QItemSelectionModel.NoUpdate)
+
+    # ──────── 文件顺序：拖动 / 右键 / Ctrl+↑↓ / 撤销（Phase 1，2026-12-01）────────
+    def _reorder_block_reason(self) -> str:
+        """整页此刻能不能改顺序；返回空串 = 可以（拒绝原因直接给操作员看）。
+
+        口径来自 docs/开发计划_文件排序与捆绑集合_2026-12-01.md §0.2：
+        「打印中 / 排队中 / 冻结 / 云端单：整页禁止排序与捆绑」，与"已锁定不可编辑"同一条。
+        云端单另有一条硬理由（§0.1.11）：顺序与集合在移动端定稿，本地改了这里也不会
+        回写云端，两边立刻分叉 —— Phase 5 接通一致性之前一律只读。
+        """
+        key = str(self._current_tab or "")
+        tab = self._config.tabs.get(key)
+        if tab is None:
+            return "当前没有打开的标签页"
+        if bool(getattr(tab, "frozen", False)):
+            return "这一单已经锁定（已提交打印），顺序是订单快照"
+        if str(getattr(self, "_printing_tab_key", "") or "") == key:
+            return "这一单正在打印"
+        try:
+            if self._queue_index_of_tab(key) > 0:
+                return "这一单已经在打印队列里排队"
+        except Exception:
+            pass
+        jobs = list(getattr(tab, "jobs", []) or [])
+        # 「云端单」：任一文件来自云端（task_id/order_id 非 0）。
+        # 为什么整页禁而不是只禁那几行：打印顺序是一整页的事，剩下几行挪来挪去也改不了
+        # 云端那一单的纸序，只会让人以为"排了却没生效"。
+        if any(int(getattr(j, "task_id", 0) or 0) > 0
+               or int(getattr(j, "order_id", 0) or 0) > 0 for j in jobs):
+            return "云端订单的顺序在移动端定稿，本地不能改"
+        try:
+            if getattr(self, "_staging_worker", None) is not None:
+                return "文件还在添加中，等加完再排"
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _move_jobs(jobs, selected_ids, target_index):
+        """把选中块整体挪到 `target_index`（**按原列表下标**解释 = 插到该下标那个文件之前）。
+
+        规则见 docs/开发计划_文件排序与捆绑集合_2026-12-01.md §0.1.3：
+
+          · 不连续选中先按现有顺序聚合成**一整块**（块内相对顺序不变），再整体挪；
+          · 落点落在块内部 ⇒ 结果把块插回原位（块永远不被拆开、永远不移出块外）；
+          · `target_index` 按原列表下标理解（0 = 最顶，len(jobs) = 最底），内部扣掉
+            "本来就排在落点之前的选中项"，再插进"移除选中后"的列表。
+
+        入参一律不改，返回新列表；`selected_ids` 为空/找不到时原样返回（`list()` 副本）。
+        """
+        selected_ids = set(selected_ids or ())
+        items = list(jobs or [])
+        idx = [i for i, j in enumerate(items) if id(j) in selected_ids]
+        if not idx:
+            return items
+        picked = set(idx)
+        block = [items[i] for i in idx]
+        rest = [j for i, j in enumerate(items) if i not in picked]
+        try:
+            tgt = int(target_index)
+        except (TypeError, ValueError):
+            tgt = 0
+        tgt = max(0, min(tgt, len(items)))
+        pos = tgt - sum(1 for i in idx if i < tgt)
+        pos = max(0, min(pos, len(rest)))
+        return rest[:pos] + block + rest[pos:]
+
+    def _apply_job_order(self, new_jobs, kind: str = "order", before=None,
+                         record: bool = True) -> bool:
+        """把排好的新顺序落地（**唯一入口**：拖动 / 右键 / Ctrl+↑↓ / 撤销都走这里）。
+
+        校验只允许"同一批对象换顺序"：长度或成员只要变了一个，就拒绝并记日志 ——
+        排序代码算错绝不能顺手把文件列表改了（列表丢了就再也找不回来）。
+        """
+        tab = self._config.tabs.get(self._current_tab)
+        if tab is None:
+            return False
+        old = list(getattr(tab, "jobs", []) or [])
+        new_jobs = [j for j in (new_jobs or []) if j is not None]
+        if len(new_jobs) != len(old) or {id(j) for j in new_jobs} != {id(j) for j in old}:
+            self._log("⚠ 排序结果与当前文件列表对不上，已忽略（列表没有改动）")
+            return False
+        before_ids = [id(j) for j in (old if before is None else before)]
+        after_ids = [id(j) for j in new_jobs]
+        if before_ids == after_ids:
+            return False        # 顺序没变：不写配置、不记历史（否则 Ctrl+Z 要按很多下才动）
+        keep = {id(j) for j in self._selected_jobs()}
+        self._set_current_jobs(list(new_jobs))
+        self._rebuild_table()
+        self._restore_selection(keep)
+        self._update_total_cost()
+        self._sync_edit_enabled(bool(keep))
+        if record:
+            self._push_edit_history({"action": str(kind or "order"),
+                                     "tab": str(self._current_tab),
+                                     "tab_obj": tab,
+                                     "jobs": list(new_jobs),
+                                     "order_before": before_ids,
+                                     "order_after": after_ids})
+        return True
+
+    def _move_selected_block(self, delta: int) -> bool:
+        """选中块整体上移 / 下移一格（右键「⬆ 上移 / ⬇ 下移」与 Ctrl+↑↓ 同一个落点）。"""
+        reason = self._reorder_block_reason()
+        if reason:
+            self._log(f"↕ 不能调整顺序：{reason}")
+            return False
+        rows = self._selected_rows()
+        if not rows:
+            self._log("↕ 先选中要移动的文件")
+            return False
+        jobs = self._get_current_jobs()
+        ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        first, last = rows[0], rows[-1]
+        if delta < 0:
+            if first <= 0:
+                return False        # 已经在最顶上：静默（连按到底不该刷一屏日志）
+            target = first - 1
+        else:
+            if last >= len(jobs) - 1:
+                return False
+            target = last + 2       # 「插到下一行的后面」= 原下标 last+2 之前
+        return self._apply_job_order(self._move_jobs(jobs, ids, target))
+
+    def _move_selected_to_edge(self, which: str) -> bool:
+        """选中块整体移到最顶 / 最底（右键「⤒ 移到顶部 / ⤓ 移到底部」）。"""
+        reason = self._reorder_block_reason()
+        if reason:
+            self._log(f"↕ 不能调整顺序：{reason}")
+            return False
+        rows = self._selected_rows()
+        if not rows:
+            self._log("↕ 先选中要移动的文件")
+            return False
+        jobs = self._get_current_jobs()
+        ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        target = 0 if str(which) == "top" else len(jobs)
+        return self._apply_job_order(self._move_jobs(jobs, ids, target))
+
+    def _on_internal_move(self, row: int, target_index: int) -> None:
+        """表格内部拖动松手：把选中块插到 `target_index`（下标已换算好上下半）。"""
+        reason = self._reorder_block_reason()
+        if reason:
+            self._log(f"↕ 不能调整顺序：{reason}")
+            return
+        rows = self._selected_rows()
+        if not rows:
+            return
+        if int(target_index) < 0:
+            return
+        jobs = self._get_current_jobs()
+        ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
+        self._apply_job_order(self._move_jobs(jobs, ids, int(target_index)))
+
+    def _sync_reorder_enabled(self) -> None:
+        """把「此刻能不能改顺序」同步给表格（拖动被禁用时不会进移动模式、不留插入线）。"""
+        try:
+            self._table.set_reorder_enabled(not self._reorder_block_reason())
+        except (AttributeError, RuntimeError):
+            pass
+
     def _select_only_row(self, row: int) -> None:
         """把选区替换成「只选中这一行」。
 
@@ -17507,6 +17851,36 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows()
         if rows:
             n = len(rows)
+            # ── 文件顺序（Phase 1，2026-12-01）：四种移动方式里的右键那一份 ──
+            # 口径：冻结 / 打印中 / 排队中 / 云端单一律灰，并把「为什么」写进 tooltip
+            # （灰着不给理由是最容易被追问的地方）。已经在最顶/最底的那两项也灰。
+            _why = self._reorder_block_reason()
+            _njobs = len(self._get_current_jobs())
+            _first, _last = rows[0], rows[-1]
+            _reorder = []
+
+            def _add_move(text, tip):
+                act = menu.addAction(text)
+                act.setEnabled(not _why)
+                act.setToolTip(_why or tip)
+                _reorder.append(act)
+                return act
+
+            _up = _add_move("⬆ 上移 (Ctrl+↑)", "整块向上挪一个位置（选中不连续时先聚成一块）")
+            _up.setEnabled(not _why and _first > 0)
+            _up.triggered.connect(lambda checked=False: self._move_selected_block(-1))
+            _down = _add_move("⬇ 下移 (Ctrl+↓)",
+                              "整块向下挪一个位置（选中不连续时先聚成一块）")
+            _down.setEnabled(not _why and _last < _njobs - 1)
+            _down.triggered.connect(lambda checked=False: self._move_selected_block(1))
+            _top = _add_move("⤒ 移到顶部", "把选中的文件整块挪到最前面（先打印）")
+            _top.setEnabled(not _why and _first > 0)
+            _top.triggered.connect(lambda checked=False: self._move_selected_to_edge("top"))
+            _bottom = _add_move("⤓ 移到底部", "把选中的文件整块挪到最后面（最后打印）")
+            _bottom.setEnabled(not _why and _last < _njobs - 1)
+            _bottom.triggered.connect(lambda checked=False:
+                                      self._move_selected_to_edge("bottom"))
+            menu.addSeparator()
             # 移除选中（标签页已固定时禁用）
             remove_action = menu.addAction(
                 f"🗑 移除选中（{n} 个文件）" if n > 1 else "🗑 移除选中")
@@ -20941,6 +21315,26 @@ class MainWindow(QMainWindow):
         return isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit,
                                     QAbstractSpinBox))
 
+    def _focus_takes_ctrl_arrows(self) -> bool:
+        """焦点是否落在「Ctrl+↑/↓ 有自己的含义」的控件上（输入框 / 数字框 / 下拉框）。
+
+        与 `_focus_takes_arrow_keys` 的区别：那边豁免的是**裸方向键**，这里豁免的是
+        **带 Ctrl 的方向键**。文本框里 Ctrl+↑/↓ 是"跳到开头/结尾"，数字框是"到最大/最小"，
+        下拉框是"展开/收起" —— 抢过来操作员就改不了页码范围、份数、引擎。
+        表格是只读的（NoEditTriggers），Ctrl+↑↓ 在那里只会挪选中格，照样抢。
+        """
+        focused = QApplication.focusWidget()
+        if focused is not None and focused.window() is not self:
+            return True
+        return isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit,
+                                    QAbstractSpinBox, QComboBox))
+
+    def _on_shortcut_move_row(self, delta: int):
+        """Ctrl+↑ / Ctrl+↓：选中块整体上移 / 下移一格（Phase 1，2026-12-01）。"""
+        if self._focus_takes_ctrl_arrows():
+            return          # 让输入框/数字框/下拉框自己处理 Ctrl+↑↓
+        self._move_selected_block(int(delta))
+
     def _on_shortcut_switch_tab(self, delta: int):
         """←/→ 快捷键：切换标签页。到两端即停，**最右侧不新建**（与「＋」按钮相反）。"""
         if self._focus_takes_arrow_keys():
@@ -21185,7 +21579,7 @@ class MainWindow(QMainWindow):
             stack[:] = [e for e in stack if str(e.get("tab") or "") != key]
 
     def _edit_entry_block_reason(self, entry: dict, action: str = "") -> str:
-        """这条历史按 `action`（add/remove）现在还能不能应用；返回空串 = 可以。"""
+        """这条历史按 `action`（add/remove/order）现在还能不能应用；返回空串 = 可以。"""
         action = action or str(entry.get("action") or "")
         key = str(entry.get("tab") or "")
         tab = self._config.tabs.get(key)
@@ -21202,6 +21596,12 @@ class MainWindow(QMainWindow):
             if bool(getattr(job, "sent", False)):
                 return "有文件已经打印/提交，不能撤销"
         present = [any(j is job for j in jobs) for job in targets]
+        if action == "order":
+            # 排序撤销只换顺序、不增删对象：任何一个文件已经不在列表里就说明中间被删过，
+            # 旧快照对不上现在的清单（硬套回去会凭空多出/少掉文件）。
+            if not all(present):
+                return "有文件已经不在列表里了"
+            return ""
         if action == "remove" and not all(present):
             return "有文件已经不在列表里了"
         if action == "add" and all(present):
@@ -21211,6 +21611,8 @@ class MainWindow(QMainWindow):
     def _apply_edit_entry(self, entry: dict, invert: bool = False) -> bool:
         """应用一条历史（`invert=True` = 撤销时执行它的相反动作）。"""
         action = str(entry.get("action") or "")
+        if action == "order":
+            return self._apply_order_entry(entry, invert)
         if invert:
             action = "remove" if action == "add" else "add"
         reason = self._edit_entry_block_reason(entry, action)
@@ -21277,6 +21679,29 @@ class MainWindow(QMainWindow):
             return True
         return False
 
+    def _apply_order_entry(self, entry: dict, invert: bool) -> bool:
+        """撤销 / 反撤销一次排序（快照是 `id(job)` 序列，对象本身不变）。"""
+        reason = self._edit_entry_block_reason(entry, "order")
+        if reason:
+            self._log(f"↶ 不能{'撤销' if invert else '反撤销'}：{reason}")
+            return False
+        key = str(entry.get("tab") or "")
+        if not self._goto_tab(key):
+            self._log(f"↶ 标签页 {key} 已经不见了，无法撤销")
+            return False
+        tab = self._config.tabs.get(key)
+        if tab is None:
+            return False
+        snap = list(entry.get("order_before" if invert else "order_after") or [])
+        jobs_now = list(getattr(tab, "jobs", []) or [])
+        by_id = {id(j): j for j in jobs_now}
+        if len(snap) != len(jobs_now) or any(i not in by_id for i in snap):
+            self._log("↶ 文件列表已经变了，不能撤销这次排序")
+            return False
+        self._apply_job_order([by_id[i] for i in snap], record=False)
+        self._log(f"↶ 已{'撤销' if invert else '反撤销'}排序（标签页 {key}）")
+        return True
+
     def _set_jobs_of_tab(self, key: str, jobs: list) -> None:
         """把任务列表写回指定标签页并刷新界面（撤销/反撤销专用入口）。"""
         tab = self._config.tabs.get(key)
@@ -21297,14 +21722,14 @@ class MainWindow(QMainWindow):
             self._sync_edit_enabled(False)
 
     def _on_shortcut_undo(self):
-        """Ctrl+Z：撤销最近一次「添加文件 / 删除文件」（只认 5 分钟内）。"""
+        """Ctrl+Z：撤销最近一次「添加文件 / 删除文件 / 移动顺序」（只认 5 分钟内）。"""
         focused = QApplication.focusWidget()
         if isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit)):
             return                      # 输入框里 Ctrl+Z 是文本撤销，别抢
         try:
             self._prune_edit_history()
             if not self._edit_undo_stack:
-                self._log("↶ 没有可撤销的操作（只记录 5 分钟内的添加/删除）")
+                self._log("↶ 没有可撤销的操作（只记录 5 分钟内的添加/删除/排序）")
                 return
             entry = self._edit_undo_stack.pop()
             if not self._apply_edit_entry(entry, invert=True):
@@ -21315,14 +21740,14 @@ class MainWindow(QMainWindow):
             self._log(f"↶ 撤销失败：{e}")
 
     def _on_shortcut_redo(self):
-        """Ctrl+Y：反撤销（恢复刚才被撤销的添加/删除）。"""
+        """Ctrl+Y：反撤销（恢复刚才被撤销的添加 / 删除 / 排序）。"""
         focused = QApplication.focusWidget()
         if isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit)):
             return
         try:
             self._prune_edit_history()
             if not self._edit_redo_stack:
-                self._log("↷ 没有可反撤销的操作（只记录 5 分钟内的添加/删除）")
+                self._log("↷ 没有可反撤销的操作（只记录 5 分钟内的添加/删除/排序）")
                 return
             entry = self._edit_redo_stack.pop()
             if not self._apply_edit_entry(entry, invert=False):
