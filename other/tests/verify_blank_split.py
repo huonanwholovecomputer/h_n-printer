@@ -335,9 +335,9 @@ check("★ 询问 payload 带「本机要不要人翻纸」（手动档案 ⇒ T
       _out.get("ask") is not None and _out["ask"].get("manual_duplex") is True,
       str(_out.get("ask")))
 _out_auto = _decide_inline(make_worker(interactive=True, profile=AUTO), reply="split")
-check("★ 自动双面档案 ⇒ payload manual_duplex=False（文案不许提翻纸）",
-      _out_auto.get("ask") is not None
-      and _out_auto["ask"].get("manual_duplex") is False, str(_out_auto.get("ask")))
+check("★ 自动双面档案 ⇒ 压根不弹框、直接不拆（Phase 3：收益改由列表按钮提前拿到）",
+      _out_auto.get("ask") is None and _out_auto.get("dec") is None,
+      str(_out_auto.get("ask")))
 
 _out2 = _decide_inline(make_worker(interactive=True), reply="whole")
 check("★ 询问后选「仍一次打完」⇒ 不拆（完全退回旧行为）",
@@ -586,16 +586,19 @@ check("「还没取走」⇒ 顺序照旧，只是台账不扣（日志提醒一
       _ev_pick_later == [("ask", 1, 3), ("print_pdf", 25), ("pickup", 25), ("manual", 3)]
       and any("未取走" in s for s in _rl_later["logs"]), str(_ev_pick_later))
 
-# 自动双面机型：阈值更高（60%），71% 仍触发；改成 95% 就不触发。
-# 它不需要翻纸（走直打/合并路径），所以"再打双面组"就是一次合并打印：
-# 7+9+8 = 24 页 + 文件分界补的 2 面空白 = 26 面。
-_ev_auto, _, _ = run_order(profile=AUTO)
-check("自动双面机型同样支持拆单（本轮直接打，不涉及翻纸窗）",
-      _ev_auto == [("ask", 1, 3), ("print_pdf", 25), ("pickup", 25), ("print_pdf", 26)],
-      str(_ev_auto))
+# 自动双面机型（2026-12-01 Phase 3 改口径）：**不再拆单** —— 它没有"翻纸"这回事，
+# 拆开只买到「两叠分开」；"单面先出、先取走"改由列表底部的「单面文件优先打印」按钮
+# 提前拿到（操作员主动排、可撤销）。所以这里既不询问也不等取纸，只按参数分段直打：
+# 25 页单面一个作业 + 7+9+8=24 页双面（文件分界补 2 面）= 26 面一个作业。
+_ev_auto, _rl_auto, _ = run_order(profile=AUTO)
+check("★ 自动双面机型：不询问、不等取纸，只按参数分段打印",
+      _ev_auto == [("print_pdf", 25), ("print_pdf", 26)], str(_ev_auto))
+check("自动双面机型：4 个任务照样全部成功",
+      len(_rl_auto["finished"]) == 4 and all(ok for _i, ok, _m in _rl_auto["finished"]),
+      str(_rl_auto["finished"]))
 _ev_auto_high, _, _ = run_order(profile=AUTO, threshold=0.95)
-check("自动双面机型阈值调高后不拆（单面/双面各一个作业，不询问）",
-      [e[0] for e in _ev_auto_high] == ["print_pdf", "print_pdf"], str(_ev_auto_high))
+check("自动双面机型：阈值怎么调行为都一样（都不拆）",
+      _ev_auto_high == [("print_pdf", 25), ("print_pdf", 26)], str(_ev_auto_high))
 
 
 # ============================================================
@@ -650,6 +653,9 @@ class _RateWin:
 
     _blank_rate_stat = gui.MainWindow._blank_rate_stat
     _update_blank_rate = gui.MainWindow._update_blank_rate
+    # 2026-12-01（Phase 3）：_blank_rate_stat 内部改成逐任务调 _job_blank_entry（好在别处
+    # 复用同一个口径），借真实方法的桩必须把被调方法一起借过来，否则 AttributeError。
+    _job_blank_entry = gui.MainWindow._job_blank_entry
 
     def __init__(self, jobs, profile=None):
         self._jobs_list = list(jobs)

@@ -1263,12 +1263,19 @@ class PrinterProfile:
     # 现场读成"横向文件打出来是竖着的"。开=整页转 90° 铺满（与 Word/Adobe 自动旋转同效），
     # 读者把纸横过来看。纸真的横着进纸的机器可关掉（否则会转错方向）。
     landscape_fill: bool = True
+    # ── 下一单出纸闸门（2026-12-01，Phase 4）──
+    # 自动双面机型：上一单可能还在出纸、纸还在纸路上，这时再发下一单的 PDF，
+    # 驱动会把它当「同一个作业接着打」，纸从中间开始吐 ⇒ 序列错、夹带、用户以为丢纸。
+    # 开 = 下一次「开始打印」前先确认上一单真的出完了。
+    # `auto_duplex is True` 的机型**强制开启**（没有"我确定上一单出完了"以外的出路，
+    # 但操作员可以在弹窗上点「确定」立刻放行）——见 `gate_effective()`。
+    next_order_gate: bool = False
 
     _FIELDS = ("auto_duplex", "capability_source", "manual_duplex", "first",
                "reverse_second", "second_rotate_180", "verified_at", "verified_by", "note",
                "speed_samples", "stack_capacity", "stack_warn_after_sec",
                "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
-               "landscape_fill")
+               "landscape_fill", "next_order_gate")
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in self._FIELDS}
@@ -1295,6 +1302,7 @@ class PrinterProfile:
             gate_ratio=_coerce_num(d.get("gate_ratio"), 0.5, 0.0, 1.0),
             flip_ready_sec=_coerce_num(d.get("flip_ready_sec"), 0.0, 0.0, 3600.0),
             landscape_fill=_bool_or_default(d.get("landscape_fill"), True),
+            next_order_gate=_bool_or_default(d.get("next_order_gate"), False),
         )
 
     def apply(self, **fields) -> "PrinterProfile":
@@ -1327,6 +1335,19 @@ class PrinterProfile:
     def needs_manual_duplex(self) -> bool:
         """是否必须走手动双面（人工确认不支持自动双面）。未确认(None)不算——交给上层提示。"""
         return self.auto_duplex is False
+
+    @property
+    def auto_duplex_enabled(self) -> bool:
+        """是否**确信**这台机器会自己翻面（人工确认 True 或探测 True 且没被人工否掉）。"""
+        return self.auto_duplex is True
+
+    def gate_effective(self) -> bool:
+        """「下一单出纸闸门」实际生效吗。
+
+        自动双面机型**强制生效**：它才是"上一单可能还在纸路上"的那种机器（人工翻纸机型
+        本来就得等操作员搬纸，天然有闸门）。开关只对手动机型有意义。
+        """
+        return bool(self.next_order_gate or self.auto_duplex_enabled)
 
     def summary(self) -> str:
         cap = {True: "支持自动双面", False: "不支持自动双面（需人工翻纸）", None: "能力未确认"}[

@@ -131,7 +131,8 @@ class Host:
     def _cloud_kept_paths(self):
         return set()
 
-    def _start_print_worker(self, flat_jobs, tab_key=None, stack_entry=None, interactive=True):
+    def _start_print_worker(self, flat_jobs, tab_key=None, stack_entry=None, interactive=True,
+                            continuation: bool = False):
         self.started.append((list(flat_jobs), tab_key, bool(interactive)))
         return self.start_ok
 

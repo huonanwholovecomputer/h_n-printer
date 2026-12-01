@@ -1393,7 +1393,7 @@ class _FinWin:
     def _log(self, msg):
         pass
 
-    def _start_print_worker(self, jobs, tab_key=None, interactive=True):
+    def _start_print_worker(self, jobs, tab_key=None, interactive=True, continuation=False):
         # interactive：自动打印线传 False（不弹字体缺失确认框）；桩要跟真签名对齐
         # 记录"补打开始时 worker 已经置空"——证明门是先开的，补打不是插队
         self.calls.append(("start_retry", self._worker is None))

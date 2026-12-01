@@ -130,6 +130,7 @@ from offline_sync import OfflineSync
 import staging  # 添加文件的「工作副本」暂存（压缩包拖拽兼容，详见 staging.py）
 import retention  # 本地副本生命周期：保留期清理 / 攒批 .keep 过期 / 启动扫描（见 retention.py）
 import tab_bundles  # 标签页内的「集合」（捆绑）：独立文件持久化，见 tab_bundles.py（2026-12-01 Phase 2）
+import speed_estimate  # 「这一单还要出多久」的估算（下一单闸门用，见 speed_estimate.py）
 import paths    # 用户数据目录（攒批批次目录 duplex_stack_dir 在这里）
 import font_check  # 字体缺失检测（查源文件用到的字体、本机缺哪些，见 font_check.py）
 import font_cloud  # 云端字体库客户端：清单缓存/匹配/排队上报/下载校验（见 font_cloud.py）
@@ -2088,6 +2089,134 @@ class ManualDuplexDialog(QDialog):
         super().closeEvent(ev)
 
 
+class PrevOrderDialog(QDialog):
+    """「上一单还在出纸，确定要开始下一单吗？」（2026-12-01，Phase 4）。
+
+    为什么需要它
+    ------------
+    自动双面机型上，一单的 PDF 提交进 spooler 就"完成"了，可纸还在机器里一张张往外走。
+    这时把下一单发进去，驱动会当成**同一个作业接着打**：纸从中间开始吐、两份内容混在一摞，
+    页序、出纸槽计数、订单归属全乱（现场叫"串页"）。
+
+    两条出路
+    --------
+    - 「✔ 确定上一单已完成」：操作员看过出纸槽 = 上一单真的出完了 ⇒ 这笔耗时可信，
+      写进本机速度样本（`Pass2Watch.confirm()` 返回的 seconds 只认第一次）。
+    - 「⏭ 跳过本批」：本单先不打（一个字节都还没送进打印机，不产生半成品纸）。
+
+    **到点自动放行**（`Pass2Watch` 的窗口 = 预估 + 宽限）：无人值守的云端单不能被这一步
+    卡死；但到点放行**不记样本** —— 没人看见纸，那不是真实出纸时间。
+
+    ⚠ 硬规矩 12：这里**不许**出现「▶ 继续打第 2 趟」那种按钮，第 2 趟只认手动翻纸窗。
+    """
+
+    def __init__(self, parent=None, snapshot: dict | None = None,
+                 auto_duplex: bool = True):
+        super().__init__(parent)
+        snap = dict(snapshot or {})
+        self.setWindowTitle("上一单还在出纸")
+        self.setMinimumWidth(460)
+        self._sheets = int(snap.get("sheets", 0) or 0)
+        self._estimate = float(snap.get("estimate", 0.0) or 0.0)
+        self._deadline = float(snap.get("deadline", 0.0) or 0.0)
+        self._remaining = max(0.0, float(snap.get("remaining", 0.0) or 0.0))
+        self._mode = "ask"          # ask / confirmed / skipped / auto
+        self._auto_duplex = bool(auto_duplex)
+
+        lay = QVBoxLayout(self)
+        head = QLabel("🖨 上一单可能还在出纸 —— 现在开下一单，纸会叠在一起")
+        head.setWordWrap(True)
+        head.setStyleSheet("font-size: 14px; font-weight: 600;")
+        lay.addWidget(head)
+
+        why = QLabel(
+            (f"本机是自动双面机型：上一单（{self._sheets} 张）已经把数据交出去了，"
+             f"纸还在机器里走。" if self._auto_duplex else
+             f"上一单（{self._sheets} 张）的纸可能还在出。")
+            + "\n现在发下一单，驱动会当成同一批接着打 —— 两份内容会在出纸槽里混成一摞，"
+              "页序和计数都会乱。")
+        why.setWordWrap(True)
+        why.setStyleSheet("color: #8a8f98; font-size: 12px;")
+        lay.addWidget(why)
+
+        self._count = QLabel()
+        self._count.setAlignment(Qt.AlignCenter)
+        self._count.setStyleSheet("font-size: 30px; font-weight: 700; color: #d68910;")
+        lay.addWidget(self._count)
+
+        self._hint = QLabel(
+            "看一眼出纸槽：上一单的纸都出齐了就点「✔ 确定上一单已完成」，"
+            "这一单才开始发。到点会自动放行（但那次不算实测样本）。")
+        self._hint.setWordWrap(True)
+        self._hint.setStyleSheet("color: #8a8f98; font-size: 11px;")
+        lay.addWidget(self._hint)
+
+        row = QHBoxLayout()
+        self._btn_ok = QPushButton("✔ 确定上一单已完成")
+        self._btn_ok.clicked.connect(self._on_confirm)
+        self._btn_skip = QPushButton("⏭ 跳过本批")
+        self._btn_skip.clicked.connect(self._on_skip)
+        for _b in (self._btn_ok, self._btn_skip):
+            # 与翻纸窗同一口径：不许回车/空格替操作员做决定（硬规矩 12 的精神）
+            _b.setAutoDefault(False)
+            _b.setDefault(False)
+        row.addStretch(1)
+        row.addWidget(self._btn_ok)
+        row.addWidget(self._btn_skip)
+        lay.addLayout(row)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._tick)
+        self._refresh()
+
+    # ── 倒计时 ──────────────────────────────────────────────────────────
+    def _mmss(self, sec: float) -> str:
+        s = int(max(0.0, float(sec)))
+        return f"{s // 60:02d}:{s % 60:02d}"
+
+    def _refresh(self):
+        self._count.setText(f"剩余 {self._mmss(self._remaining)}")
+
+    def _tick(self):
+        self._remaining = max(0.0, self._remaining - self._timer.interval() / 1000.0)
+        self._refresh()
+        if self._remaining <= 0:
+            self._mode = "auto"
+            self._timer.stop()
+            self.accept()
+
+    def exec(self) -> int:
+        self._timer.start()
+        return super().exec()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.setFocus(Qt.OtherFocusReason)
+
+    def closeEvent(self, ev):
+        # 关窗 = 「我不等了，但也没确认」：按跳过处理（本单不打，绝不静默发车）
+        if self._mode == "ask":
+            self._mode = "skipped"
+        super().closeEvent(ev)
+
+    # ── 按钮 ────────────────────────────────────────────────────────────
+    def _on_confirm(self):
+        self._mode = "confirmed"
+        self._timer.stop()
+        self.accept()
+
+    def _on_skip(self):
+        self._mode = "skipped"
+        self._timer.stop()
+        self.reject()
+
+    @property
+    def outcome(self) -> str:
+        return self._mode
+
+
 class _MsgBoxAboveFlipWindow(QObject):
     """翻纸常驻窗可见期间，让 QMessageBox **真的画出来**（2026-10-25 现场 bug）。
 
@@ -3411,6 +3540,41 @@ class PrintSpeedDialog(QDialog):
         self._banner = banner
         lay.addWidget(banner)
 
+        # ── 下一单出纸闸门（2026-12-01，Phase 4）──
+        # 单独一段、**任何机型都可调**：它跟"第 1 趟耗时模型"是两回事 —— 自动双面机型
+        # 没有第 1 趟，但"上一单还在纸路上"恰恰只发生在它身上（见 _wait_prev_output_gate）。
+        g0 = QGroupBox("下一单出纸闸门")
+        v0 = QVBoxLayout(g0)
+        self._next_gate = ThemedCheckBox(
+            "开始打印下一单之前，先确认上一单真的出完了")
+        self._next_gate.setToolTip(
+            "自动双面机型：上一单可能还在出纸。这时候把下一单的 PDF 发给驱动，"
+            "它会当「同一个作业接着打」—— 纸从中间开始吐、序列错乱。\n"
+            "开 = 每次开始打印前弹一个窗口，显示「上一单预计还要出多久」，"
+            "你确认（或等倒计时归零）后才发车。\n"
+            "人工翻纸机型本来就得操作员自己搬纸，闸门意义不大，可关。")
+        self._next_gate.setChecked(bool(getattr(prof, "next_order_gate", False)))
+        v0.addWidget(self._next_gate)
+        self._gate_hint = QLabel("")
+        self._gate_hint.setWordWrap(True)
+        self._gate_hint.setStyleSheet("color: #7f8c8d; font-size: 11px;")
+        v0.addWidget(self._gate_hint)
+        lay.addWidget(g0)
+        self._g_next_gate = g0
+        if cap is True:
+            # 自动双面机型：闸门**强制开**，开关置灰（关掉也照样拦，见 PrinterProfile.gate_effective）
+            self._next_gate.setChecked(True)
+            self._next_gate.setEnabled(False)
+            self._gate_hint.setText(
+                "本机已确认「支持自动双面」：闸门对本机**强制生效**（开关不可关）——"
+                "这类机器上一单没出完时最容易把纸喂给同一作业。")
+        elif cap is None:
+            self._gate_hint.setText(
+                "双面能力还没确认；先按当前开关走。自动双面机型会强制打开这道闸门。")
+        else:
+            self._gate_hint.setText(
+                "本机按人工翻纸口径打印：操作员本来就得搬纸，闸门默认关掉即可。")
+
         # ── 第 1 趟耗时模型 ──
         g1 = QGroupBox("第 1 趟耗时模型（0 = 该分量仍用自动学习值）")
         f1 = QFormLayout(g1)
@@ -3600,6 +3764,7 @@ class PrintSpeedDialog(QDialog):
 
     def values(self) -> dict:
         return {
+            "next_order_gate": bool(self._next_gate.isChecked()),
             "speed_manual_a": round(float(self._a.value()), 1),
             "speed_manual_b": round(float(self._b.value()), 2),
             "gate_ratio": round(float(self._ratio.value()) / 100.0, 2),
@@ -4438,17 +4603,19 @@ class PrintSpeedPage(_DialogSettingsPage):
             QMessageBox.warning(self, "打印测速", "启动失败，详见日志。")
 
     def can_save(self) -> bool:
-        return not self._readonly
+        # 2026-12-01（Phase 4）：这一页拆成两段 —— ①「下一单出纸闸门」（任何机型可写）
+        # ②速度模型/测速（自动双面机型只读）。只要有一段可写，保存就该亮。
+        return True
 
     def can_reset(self) -> bool:
         return not self._readonly
 
     def save(self) -> bool:
-        # 自动双面机型上这一页是只读说明：连「硬调 save」都不许回写档案
-        # （与旧对话框「保存按钮改成关闭、走 reject」同一口径）。
-        if not self.can_save():
-            return False
-        return self._win._apply_print_speed(self._dlg.values())
+        vals = self._dlg.values()
+        if self._readonly:
+            # 速度那两段在这台机器上没人消费（灰掉的控件不回写配置），只写闸门开关。
+            return self._win._apply_next_order_gate(bool(vals.get("next_order_gate")))
+        return self._win._apply_print_speed(vals)
 
 
 class DuplexCapabilityPage(_DialogSettingsPage):
@@ -6451,7 +6618,39 @@ class PrintWorker(QThread):
             offset_sides += sum(
                 int(r.get("sides") or 0) for r in grp
                 if res.get(r["idx"], (False, ""))[0]) + int(pad_sides or 0)
+        if ok_n:
+            self._arm_prev_output_watch(recs)
         return offset_sides, total_sides, ok_n, fail_n
+
+    def _arm_prev_output_watch(self, recs: list) -> None:
+        """★ 2026-12-01（Phase 4）：本批的纸已经全交给驱动了，但**还在纸路上走**。
+
+        自动双面机型尤其明显：一个作业几十张，spooler 回报"打完"时纸常常只出来一半。
+        这时候把下一单的 PDF 再发进去，驱动会把它当"同一个作业接着打" —— 纸从中间吐、
+        页序错乱（2026-12-01 计划里现场实证）。
+
+        所以这里给**下一次**开始打印留一个窗口：`_wait_prev_output_gate()` 在那头问一句。
+        只按估计时间装窗口、不阻塞本线程（纸还在出，blocked 住没有任何好处）。
+        手动翻纸机型不装：它的闸门是翻纸窗本身（硬规矩 12），多一个窗口只是多一次点击。
+        """
+        watch = getattr(self, "_pass2_watch", None)
+        if watch is None or not recs:
+            return
+        try:
+            if not bool(getattr(self._manual_profile, "auto_duplex", False)):
+                return
+            sheets = sum(self._sheets_of_job(r["job"], r.get("copies", 1), r.get("path") or "")
+                         for r in recs if r.get("path"))
+            if sheets <= 0:
+                return
+            _samples = list(getattr(self._manual_profile, "speed_samples", None) or [])
+            est = speed_estimate.estimate_auto(sheets, _samples, auto_duplex=True)
+            watch.start(int(sheets), float(est))
+            self.log_message.emit(
+                f"  ⏳ 已记下「这一单还在出纸」的时间窗（{int(sheets)} 张 ≈ {est:.0f}s）："
+                f"下次开始打印前会先问一句")
+        except Exception as e:      # 纯辅助，绝不因为估不出时间就影响打印
+            logger.debug(f"记录上一单出纸窗口失败（忽略）: {e}")
 
     def _print_merged_group(self, group: list[dict],
                             base_offset: int, total_sides: int) -> tuple[dict, int]:
@@ -7721,7 +7920,46 @@ class PrintWorker(QThread):
                  or "未命名")
         return blank_split.FileEntry(
             label=label, pages=tuple(pages), duplex=dup, simplex_pages=sx,
-            copies=max(1, int(copies or 1))), dup
+            copies=max(1, int(copies or 1)),
+            # 集合（捆绑）id：拆单/块规划按块走，同块成员不许被劈到两段里去（Phase 3）
+            block_id=str(getattr(job, "bundle_id", "") or "")), dup
+
+    def _apply_block_order(self, pending: list, deferred: list) -> list:
+        """按「块」重排本批待打文件（2026-12-01 Phase 3；只动顺序，不改页序/纸数）。
+
+        块 = 一个集合（捆绑）的成员，或者一个普通文件自己。两条目的：
+          ① 集合的成员在打印顺序里挨在一起 —— 否则"整块"只在列表里成立，纸叠上是散的；
+          ② 单面块尽量排到前面 —— 单面块打完就是成品，可以先取走，不用等双面那叠。
+        排序口径只有一份：`blank_split.plan_blocks`（单面块按 文件数↓、页数↓、名字↑；
+        双面块保持原相对顺序）。读不出页数就原样不动：宁可顺序不变，也不要瞎排。
+        """
+        recs = list(pending or ())
+        if len(recs) < 2:
+            return recs
+        entries = []
+        by_entry: dict = {}
+        for rec in recs:
+            entry, _dup = self._blank_split_entry(
+                rec["job"], rec["path"], rec.get("copies") or 1)
+            if entry is None:
+                return recs
+            entries.append(entry)
+            by_entry[id(entry)] = rec
+        blocks = blank_split.blocks_from(entries)
+        # 只有"单面块和双面块混在一起"时才值得重排：全单面或全双面时按页数再排一遍，
+        # 对纸面结果毫无影响，却会打乱"连续同参数合并成一个作业"的机会（Phase 4 前实测：
+        # 合并段从 1 段退化成 2 段）。宁可不动，也不要白拆作业。
+        if len({b.simplex_only for b in blocks}) < 2:
+            return recs
+        planned = blank_split.plan_blocks(None, blocks)
+        ordered: list = []
+        for block in planned:
+            ordered.extend(by_entry[id(e)] for e in block.entries if id(e) in by_entry)
+        if len(ordered) != len(recs):
+            return recs
+        if [id(r) for r in ordered] != [id(r) for r in recs]:
+            self.log_message.emit(f"  ▤ 块规划：{blank_split.describe_plan(planned)}")
+        return ordered
 
     def _ask_blank_split(self, stat, hint: str) -> tuple[str, bool]:
         """worker → 主线程弹确认框（阻塞等回执）；被取消 ⇒ ("", False)。
@@ -7766,7 +8004,7 @@ class PrintWorker(QThread):
         if not pending and not deferred:
             return None
         entries: list = []
-        singles: list = []
+        owners: list = []          # 与 entries 一一对应：("p", idx) / ("d", idx)
         all_ids: set = set()
         for rec in pending:
             entry, dup = self._blank_split_entry(
@@ -7774,17 +8012,25 @@ class PrintWorker(QThread):
             if entry is None:
                 return None
             entries.append(entry)
+            owners.append(("p", rec["idx"]))
             all_ids.add(rec["idx"])
-            if not dup:
-                singles.append(rec)
         for idx, job, path, _temp in deferred:
             entry, _dup = self._blank_split_entry(job, path, 1)
             if entry is None:
                 return None
             entries.append(entry)
+            owners.append(("d", idx))
             all_ids.add(idx)
         stat = blank_split.summarize(entries)
         if not blank_split.should_split(stat, self._blank_threshold):
+            return None
+        if not self._manual_flip_machine():
+            # 自动双面机型**不拆单**（2026-12-01 Phase 3 口径）：它没有"翻纸"这回事，
+            # 拆开只买到「两叠分开」；而"单面先出、先取走"这件事已经交给列表底部的
+            # 「单面文件优先打印」按钮（操作员主动排好、可撤销）。打印路径保持一单一次。
+            self.log_message.emit(
+                "  ℹ 自动双面机型：本单不拆（要「单面先出」请用列表底部的"
+                "「单面文件优先打印」按钮）")
             return None
         hint = blank_split.describe(stat, self._blank_threshold)
         manual = self._manual_flip_machine()
@@ -7806,11 +8052,30 @@ class PrintWorker(QThread):
                 return None
             if remember:
                 self.log_message.emit("  → 已记住：以后空白页率达到阈值直接拆，不再询问")
-        single_ids = {rec["idx"] for rec in singles}
+        # ── 按**块**切分（2026-12-01 Phase 3）──
+        # 只把「整块都不需要背面」的块放进单面组：集合里混着一个双面文件时，整块都留在
+        # 后面那一段 —— 劈开集合等于让纸叠里那几份散开，用户捆它就是为了不让它散。
+        owner_of = {id(e): own for e, own in zip(entries, owners)}
+        single_ids: set = set()
+        for block in blank_split.blocks_from(entries):
+            if not block.simplex_only:
+                continue
+            for e in block.entries:
+                _own = owner_of.get(id(e))
+                if _own is not None:
+                    single_ids.add(_own[1])
+        if not single_ids or len(single_ids) >= len(all_ids):
+            self.log_message.emit(
+                "  → 单面文件都捆在带双面的集合里（或本来就只有一类）⇒ 这一单不拆"
+                "（集合不劈开，见「文件集合」口径）")
+            return None
+        singles = [rec for rec in pending if rec["idx"] in single_ids]
         rest_ids = all_ids - single_ids
+        _single_labels = blank_split.summarize(
+            [e for e, own in zip(entries, owners) if own[1] in single_ids])
         self.log_message.emit(
             f"  ⇄ 拆成两次打印：先打 {len(singles)} 个只需单面的文件"
-            f"（{stat.simplex_sheets} 张）→ 取走 → 再打 {len(stat.duplex_labels)} 个"
+            f"（{_single_labels.simplex_sheets} 张）→ 取走 → 再打 {len(stat.duplex_labels)} 个"
             f"需要双面的文件（{stat.duplex_sheets} 张）"
             + ("；双面那叠打完要翻一次纸" if manual else "；自动双面，不用翻纸"))
         return singles, rest_ids, stat
@@ -8175,7 +8440,10 @@ class PrintWorker(QThread):
         # 打印作业：这是用户 2026-11-23 明确要求的（与「整单只出一个作业」的旧口径冲突时
         # 以本条为准，但只在达到阈值、且操作员确认/已勾「不再问」时才走）。
         # ⚠ 必须排在「整单并批」**之前**：并批会把单面文件搬进 deferred，之后就分不出来了。
+        # ⚠ 块规划必须排在**一切**打印计划之前（拆单 / 整单并批 / _print_grouped）：
+        #   它决定的是"谁先出纸"，之后再排就只是在这两段内部换顺序了（Phase 3）。
         if (pending or deferred) and not self._cancelled:
+            pending = self._apply_block_order(pending, deferred)
             _dec = self._blank_split_decision(pending, deferred)
             if _dec:
                 _singles, _rest_ids, _split_stat = _dec
@@ -8201,6 +8469,23 @@ class PrintWorker(QThread):
         if deferred and not self._stack_mode and pending and not self._cancelled:
             moved = [rec for rec in pending if self._can_join_manual_batch(rec)]
             if moved:
+                # 集合成员要一起动（Phase 2/3 口径）：只并"整块都能并"的块。
+                # 反过来说，块里已经有一半在 deferred 里（双面文件）时，把剩下那半也并
+                # 进来才叫"整块连续"——那正是并批想达到的效果，不能拦。
+                _can_join = {rec["idx"] for rec in moved}
+                _pend_of: dict[str, list[int]] = {}
+                for rec in pending:
+                    _bid = str(getattr(rec.get("job"), "bundle_id", "") or "")
+                    if _bid:
+                        _pend_of.setdefault(_bid, []).append(rec["idx"])
+                _partial = {bid for bid, idxs in _pend_of.items()
+                            if 0 < len([i for i in idxs if i in _can_join]) < len(idxs)}
+                if _partial:
+                    moved = [rec for rec in moved
+                             if str(getattr(rec.get("job"), "bundle_id", "") or "") not in _partial]
+                    self.log_message.emit(
+                        f"  ⚠ {len(_partial)} 个集合里有的文件并不进本单批次"
+                        f" ⇒ 整块留在直打段（集合不劈开）")
                 moved_ids = {rec["idx"] for rec in moved}
                 pending = [rec for rec in pending if rec["idx"] not in moved_ids]
                 for rec in moved:
@@ -16080,6 +16365,46 @@ class MainWindow(QMainWindow):
             cost_item.setToolTip(cost_text)
         self._update_total_cost()
 
+    def _job_blank_entry(self, job):
+        """一个任务 → `blank_split.FileEntry`（页数未知 ⇒ None）。
+
+        口径只此一份：列表底部的空白页率常显、「单面文件优先打印」按钮、worker 里的
+        真判定（`_blank_split_entry` 走 PDF 实页数）都用同一套摊纸规则。
+        """
+        n_pages = int(getattr(job, "page_count", 0) or 0)
+        if n_pages <= 0:
+            return None
+        try:
+            sel = [i + 1 for i in pdf_printer._parse_page_range(
+                str(job.page_range or ""), n_pages)]
+        except Exception:
+            sel = list(range(1, n_pages + 1))
+        if not sel:
+            return None
+        dup = (str(job.duplex or "off") == "on") and len(sel) > 1
+        sx = []
+        if dup:
+            try:
+                # 「封面单独打印」的页各占一张纸、背面必然空白 ⇒ 必须从双面配对里摘出来，
+                # 否则摊纸按整份双面算（31 页里 2 页单面会少算一张纸，空白面也跟着少记）。
+                # 解析复用 printer_config.simplex_page_set（与 _job_simplex_pages / 页序同一口径）。
+                if getattr(job, "simplex_enabled", False):
+                    sx = sorted(simplex_page_set(str(job.page_range or ""), n_pages,
+                                                 getattr(job, "simplex_pages", "") or "")
+                                & set(sel))
+            except Exception:
+                sx = []
+            if sx and set(sel) <= set(sx):
+                dup = False  # 整份都设成单面页 ⇒ 一张背面都不打
+        return blank_split.FileEntry(
+            label=job.display_name or os.path.basename(str(job.file_path or "")),
+            pages=tuple(sel),
+            duplex=dup,
+            simplex_pages=tuple(sx) if dup else (),
+            copies=max(1, int(getattr(job, "copies", 1) or 1)),
+            block_id=str(getattr(job, "bundle_id", "") or ""),
+        )
+
     def _blank_rate_stat(self, jobs):
         """按当前列表估「空白页率」（不读盘：只用页数 + 页码范围 + 单双面参数）。
 
@@ -16089,38 +16414,9 @@ class MainWindow(QMainWindow):
         """
         entries = []
         for job in jobs or []:
-            n_pages = int(getattr(job, "page_count", 0) or 0)
-            if n_pages <= 0:
-                continue
-            try:
-                sel = [i + 1 for i in pdf_printer._parse_page_range(
-                    str(job.page_range or ""), n_pages)]
-            except Exception:
-                sel = list(range(1, n_pages + 1))
-            if not sel:
-                continue
-            dup = (str(job.duplex or "off") == "on") and len(sel) > 1
-            sx = []
-            if dup:
-                try:
-                    # 「封面单独打印」的页各占一张纸、背面必然空白 ⇒ 必须从双面配对里摘出来，
-                    # 否则摊纸按整份双面算（31 页里 2 页单面会少算一张纸，空白面也跟着少记）。
-                    # 解析复用 printer_config.simplex_page_set（与 _job_simplex_pages / 页序同一口径）。
-                    if getattr(job, "simplex_enabled", False):
-                        sx = sorted(simplex_page_set(str(job.page_range or ""), n_pages,
-                                                     getattr(job, "simplex_pages", "") or "")
-                                    & set(sel))
-                except Exception:
-                    sx = []
-                if sx and set(sel) <= set(sx):
-                    dup = False  # 整份都设成单面页 ⇒ 一张背面都不打
-            entries.append(blank_split.FileEntry(
-                label=job.display_name or os.path.basename(str(job.file_path or "")),
-                pages=tuple(sel),
-                duplex=dup,
-                simplex_pages=tuple(sx) if dup else (),
-                copies=max(1, int(getattr(job, "copies", 1) or 1)),
-            ))
+            entry = self._job_blank_entry(job)
+            if entry is not None:
+                entries.append(entry)
         if not entries:
             return None
         try:
@@ -16160,9 +16456,82 @@ class MainWindow(QMainWindow):
             "拆单阈值：%s ≥%.0f%%（「选项 → 空白页率拆单…」可改）。\n"
             "%s"
             % (stat.sheets, stat.blanks, "自动双面机型" if auto else "人工翻纸机型", th * 100.0,
-               "达到阈值：点「开始打印」会先问要不要拆成两次打。"
+               # 自动双面机型没有"翻纸"这回事（2026-12-01 Phase 3）：它的收益是"单面那叠先
+               # 出来、先取走"，所以提示改成推荐按钮，而不是"点开始打印会先问"。
+               ("达到阈值：建议点下面的「单面文件优先打印」—— 把单面文件排到最前、"
+                "捆成一块，打完先取走。" if auto else
+                "达到阈值：点「开始打印」会先问要不要拆成两次打。")
                if suggest else "没到阈值：默认一次打完；不想拆可以在那个选项里把阈值调高。"))
         label.setVisible(True)
+
+    def _on_simplex_first(self) -> bool:
+        """「单面文件优先打印」：把整份单面的文件排到最前，≥2 个时捆成一个集合。
+
+        2026-12-01 Phase 3 用户口径：一单里单面文件多时，与其每次打印都靠拆单确认框，
+        不如在列表里直接把它们挪到前面 —— 先出的是成品（背面不留空），操作员一眼就能
+        取走，不用等双面那叠。
+
+        判据与 `blank_split` **同源**（`_job_blank_entry` → `FileEntry.needs_back_side`）：
+        · 页数未知的文件不算单面（不知道它要几张纸，硬挪到最前可能把双面件顶到后面）；
+        · 集合里混着双面文件的，整块不动（不许为了"优先"把集合劈开）。
+        """
+        if self._is_current_tab_frozen():
+            self._log("⚠ 标签页已固定（这一单正在打印），不能调整打印顺序")
+            return False
+        why = self._reorder_block_reason()
+        if why:
+            self._log(f"⚠ {why}")
+            return False
+        jobs = self._get_current_jobs()
+        if len(jobs) < 2:
+            self._log("ℹ 至少要有两个文件才谈得上「单面优先」")
+            return False
+        try:
+            need_back = {}
+            for job in jobs:
+                entry = self._job_blank_entry(job)
+                need_back[id(job)] = True if entry is None else bool(entry.needs_back_side)
+        except Exception:
+            logger.debug("单面优先：判定失败", exc_info=True)
+            self._log("⚠ 没能算出哪些文件是单面，这次没有调整")
+            return False
+        bid_of = {id(j): self._bundle_bid(j) for j in jobs}
+        mixed = {}
+        for job in jobs:
+            bid = bid_of[id(job)]
+            if bid:
+                mixed[bid] = bool(mixed.get(bid)) or need_back[id(job)]
+        simplex = [j for j in jobs
+                   if not need_back[id(j)] and not (bid_of[id(j)] and mixed.get(bid_of[id(j)]))]
+        if len(simplex) < tab_bundles.MIN_MEMBERS:
+            self._log("ℹ 这一单里能整份单面打印的文件不足 2 个，不用调整顺序")
+            return False
+        picked = {id(j) for j in simplex}
+        rest = [j for j in jobs if id(j) not in picked]
+        new_jobs = simplex + rest
+        if [id(j) for j in new_jobs] == [id(j) for j in jobs]:
+            # 顺序本来就对：只补"要不要捆起来"这一半（已捆在同一块就不动）
+            _bids = {bid_of[id(j)] for j in simplex}
+            if len(_bids) == 1 and "" not in _bids:
+                self._log("ℹ 单面文件已经排在最前面，而且本来就是一块")
+                return False
+        before_bids = dict(bid_of)
+        new_bid = tab_bundles.new_id()
+        for job in simplex:
+            job.bundle_id = new_bid
+        after_bids = {id(j): self._bundle_bid(j) for j in jobs}
+        changed_order = (self._apply_job_order(new_jobs, kind="order", before=None,
+                                               record=True) if
+                         [id(j) for j in new_jobs] != [id(j) for j in jobs] else True)
+        if changed_order:
+            self._commit_bundle_change(
+                new_jobs, "bundle", before_bids, after_bids,
+                log_text=(f"🧷 已把 {len(simplex)} 个单面文件排到最前并捆成一个集合"
+                          f"（Ctrl+Z 可撤销）"))
+            self._update_blank_rate(new_jobs)
+            return True
+        self._log("⚠ 排序没有落地（列表已经变了），这次没有调整")
+        return False
 
     def _print_estimate_stat(self, jobs):
         """按当前列表估「这一单要出几张纸 + 大概打多久」→ (张数, 秒数, 有无未知页, 趟数)。
@@ -17877,6 +18246,20 @@ class MainWindow(QMainWindow):
             self._table.set_reorder_enabled(not self._reorder_block_reason())
         except (AttributeError, RuntimeError):
             pass
+        # 「单面文件优先打印」按钮同理：它也改顺序（还要捆绑），五态下一律置灰，
+        # 原因由 `_on_simplex_first` 再兜一遍（按钮被别处调用时也不会改错）。
+        try:
+            _btn = getattr(self, "_btn_simplex_first", None)
+            if _btn is not None:
+                _why = self._reorder_block_reason()
+                _btn.setEnabled(not _why)
+                _btn.setToolTip(
+                    ("把整份只需单面的文件排到列表最前面，2 个以上时捆成一个集合"
+                     "（Ctrl+Z 可撤销）。\n"
+                     "页数还不知道的文件、以及混着双面文件的集合不参与（不劈开集合）。")
+                    + (f"\n现在不能用：{_why}" if _why else ""))
+        except (AttributeError, RuntimeError):
+            pass
 
     # ══════════════════════════════════════════════════════════════════════
     # 集合（捆绑）—— 2026-12-01 计划 Phase 2
@@ -19268,6 +19651,18 @@ class MainWindow(QMainWindow):
             "超过阈值（人工翻纸 40%、自动双面机型 60%，可在「选项 → 空白页率拆单…」改）时，\n"
             "点「开始打印」会先问要不要拆成两次打。")
         layout.addWidget(self._blank_rate_label)
+
+        # 「单面文件优先打印」（2026-12-01 Phase 3）：把整份单面的文件排到最前、捆成一块。
+        # 与上面的空白页率是同一件事的两种走法 —— 那个是在打印时拆单（要先问一句），
+        # 这个是操作员在列表里一键排好（可撤销），打完单面那叠直接取走。
+        self._btn_simplex_first = QPushButton("单面文件优先打印")
+        self._btn_simplex_first.setObjectName("simplexFirstBtn")
+        self._btn_simplex_first.setToolTip(
+            "把整份只需单面的文件排到列表最前面，2 个以上时捆成一个集合"
+            "（Ctrl+Z 可撤销）。\n"
+            "页数还不知道的文件、以及混着双面文件的集合不参与（不劈开集合）。")
+        self._btn_simplex_first.clicked.connect(self._on_simplex_first)
+        layout.addWidget(self._btn_simplex_first)
 
         # 撤回定时器：清空后 5 秒内可撤回（每个标签页独立备份）
         self._clear_undo_timer = QTimer(self)
@@ -23304,6 +23699,26 @@ class MainWindow(QMainWindow):
             logger.exception("打开打印速度设置失败")
             QMessageBox.warning(self, "打印速度", "打开设置窗口失败，详见日志。")
 
+    def _apply_next_order_gate(self, enabled: bool) -> bool:
+        """只写「下一单出纸闸门」开关（自动双面机型上设置页的速度段是只读的）。"""
+        try:
+            self._config.update_profile(self._config.printer_name,
+                                        next_order_gate=bool(enabled))
+            self._save_config()
+        except Exception as e:
+            logger.exception("保存下一单出纸闸门失败")
+            QMessageBox.warning(self, "下一单出纸闸门",
+                                f"保存失败：{type(e).__name__}: {e}")
+            return False
+        try:
+            prof = self._printer_profile()
+            self._log(f"🖨 下一单出纸闸门：{'开' if enabled else '关'}"
+                      + ("（自动双面机型强制生效，开关只影响存档显示）"
+                         if prof.auto_duplex is True else ""))
+        except Exception:
+            logger.debug("闸门日志输出失败（忽略）", exc_info=True)
+        return True
+
     def _apply_print_speed(self, vals: dict) -> bool:
         """把「打印速度」页的值写进当前队列档案（原 _on_calibrate_speed 的保存体）。"""
         try:
@@ -24160,7 +24575,7 @@ class MainWindow(QMainWindow):
                 continue
             self._log(f"▶ 纸叠已处理完，放行排队请求（{len(jobs)} 个文件）")
             if not self._start_print_worker(list(jobs), tab_key=req.get("tab_key") or None,
-                                            interactive=False):
+                                            interactive=False, continuation=True):
                 # 启动失败（如打印机忙/取号中）→ 放回队首，下次再试
                 self._stack_wait.insert(0, req)
                 break
@@ -26101,7 +26516,7 @@ class MainWindow(QMainWindow):
             self._log(f"▶ 打印列表继续（{reason or '打印机空闲'}）：开始打队列里的这一批"
                       f"（{len(_jobs)} 个文件，后面还剩 {len(q)} 个）")
             ok = self._start_print_worker(_jobs, tab_key=item.get("tab") or None,
-                                          interactive=True)
+                                          interactive=True, continuation=True)
         finally:
             self._print_queue_draining = False
         if not ok:
@@ -26163,14 +26578,93 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.warning(f"打印列表操作失败: {type(e).__name__}: {e}")
 
+    def _wait_prev_output_gate(self, interactive: bool = True) -> bool:
+        """开始打印前的「上一单出纸闸门」：上一单可能还在出纸 ⇒ 先问一句（2026-12-01）。
+
+        Returns: True = 可以开始；False = 操作员点了「跳过本批」（本单不打）。
+        """
+        try:
+            prof = self._printer_profile()
+        except Exception:
+            logger.debug("读取打印机档案失败（闸门按关闭处理）", exc_info=True)
+            return True
+        try:
+            if not prof.gate_effective():
+                return True
+        except Exception:
+            return True
+        w = getattr(self, "_pass2_watch", None)
+        if w is None:
+            return True
+        try:
+            snap = w.snapshot()
+        except Exception:
+            logger.debug("上一单出纸窗口读取失败（放行）", exc_info=True)
+            return True
+        if not snap:
+            return True
+        sheets = int(snap.get("sheets", 0) or 0)
+        remaining = float(snap.get("remaining", 0.0) or 0.0)
+        if not interactive:
+            # 无人值守（云端自动开始 / 预约 / 空闲补打）：等不起，也绝不能把队列堵死。
+            self._log(f"⏳ 上一单（{sheets} 张）可能还在出纸（还剩约 {int(remaining)}s）"
+                      f" —— 无人值守，直接开始下一单")
+            return True
+
+        self._log(f"⏳ 上一单（{sheets} 张）可能还在出纸（还剩约 {int(remaining)}s）"
+                  f" → 先问操作员，本单暂不发送")
+        dlg = PrevOrderDialog(self, snap,
+                              auto_duplex=bool(getattr(prof, "auto_duplex", False)))
+        try:
+            dlg.exec()
+        except Exception:
+            logger.exception("上一单出纸闸门对话框异常（按放行处理）")
+            return True
+        outcome = getattr(dlg, "outcome", "")
+        if outcome == "confirmed":
+            sec = 0.0
+            try:
+                sec = float(w.confirm() or 0.0)
+            except Exception:
+                logger.debug("确认上一单出纸失败", exc_info=True)
+            try:
+                w.release()
+            except Exception:
+                pass
+            self._log(f"✔ 已确认上一单出完了（{sheets} 张 · 已用 {sec:.1f}s）"
+                      f" → 记入速度样本，本单开打")
+            try:
+                self._record_speed_sample(sheets, sec, label="（下一单闸门）")
+            except Exception:
+                logger.debug("写速度样本失败（忽略）", exc_info=True)
+            return True
+        if outcome == "auto":
+            try:
+                w.release()
+            except Exception:
+                pass
+            self._log("⏳ 上一单出纸窗口到点，自动放行（这一趟不记速度样本：没人看见纸）")
+            return True
+        # skipped / 关窗：本单不打
+        try:
+            w.release()
+        except Exception:
+            pass
+        self._log("⏭ 操作员跳过：本单不打印（还没有任何一页送进打印机）")
+        return False
+
     def _start_print_worker(self, flat_jobs: list, tab_key: str | None = None,
                             stack_entry: tuple | None = None,
-                            interactive: bool = True) -> bool:
+                            interactive: bool = True,
+                            continuation: bool = False) -> bool:
         """用给定的任务列表启动打印 Worker。返回 True=已启动，False=忙/被取消。
         tab_key：打印批次所属标签页（2026-12 无障碍后台打印用，默认当前前台标签页）。
         stack_entry：(seq, 本单输出 PDF, rotate) —— 攒批模式的"第 1 趟单"，见 _start_stack_entry。
         interactive：能否弹确认框（字体缺失闸门用）。**自动打印线必须传 False** ——
-                     云端自动开始 / 无障碍预约 / 空闲补打是无人值守的，弹窗会把队列堵死。"""
+                     云端自动开始 / 无障碍预约 / 空闲补打是无人值守的，弹窗会把队列堵死。
+        continuation：这一批是**上一批的续篇**（拆单第二段 / 打印列表接续 / 攒批第 2 趟 /
+                     11 张测速 / 半成品补救）。续篇不能过「上一单出纸闸门」—— 它本来就在等
+                     前面那一批，再拦一次就永远不会开始（2026-12-01 Phase 4）。"""
         # 排队归属：调用方没指定就归前台标签页（与下面 target_key 同一口径）。`_stack_gate`
         # 的排队分支要用它记录归属 —— 旧写法把 None 原样传下去，`_stack_wait` 里全是
         # tab_key=""，界面就没法判断"这一页在排队"，排队期间按标签页过滤已删文件也失效。
@@ -26266,6 +26760,18 @@ class MainWindow(QMainWindow):
         # 位置讲究：必须在"冻结标签页 / 取号 / 上报订单"**之前** —— 用户在这里点取消，
         # 这一单要原样退出；放后面会留下一张已冻结、已上报、实际没打的订单（现场最怕这个）。
         if not self._font_gate(flat_jobs, interactive=interactive):
+            self._print_starting = False
+            try:
+                self._btn_start.setEnabled(True)
+            except (AttributeError, RuntimeError):
+                pass
+            return False
+
+        # ── 上一单出纸闸门（2026-12-01，Phase 4）──────────────────────────────
+        # 位置讲究：字体闸门之后、冻结/取号/上报之前 —— 操作员在这里点了「⏭ 跳过本批」，
+        # 这一单必须**原样退出**（没冻结、没取号、没上报，一个字节都没进打印机）。
+        # continuation=True 的续篇直接放行（见形参说明）。
+        if not continuation and not self._wait_prev_output_gate(interactive=interactive):
             self._print_starting = False
             try:
                 self._btn_start.setEnabled(True)
@@ -26434,7 +26940,11 @@ class MainWindow(QMainWindow):
             pass2_watch=getattr(self, "_pass2_watch", None),
             # 空白页率拆单（2026-11-23 用户需求）：阈值按机型取（自动双面 60% / 人工翻纸 40%）
             blank_split_interactive=True,
-            blank_split_ask=bool(getattr(self._config, "blank_split_ask", True)),
+            # 2026-12-01 Phase 3：自动双面机型**不弹**拆单确认框 —— 它没有翻纸这回事，
+            # "拆开"只买到「两叠分开」，收益由列表里的「单面文件优先打印」按钮更早拿到
+            # （那个是操作员主动排好的，还能撤销）。人工翻纸机型维持"先问一句"。
+            blank_split_ask=(bool(getattr(self._config, "blank_split_ask", True))
+                             and not bool(getattr(self._printer_profile(), "auto_duplex", False))),
             blank_split_threshold=self._config.blank_split_threshold(
                 bool(getattr(self._printer_profile(), "auto_duplex", False))),
         )
@@ -27068,7 +27578,8 @@ class MainWindow(QMainWindow):
                               f"改由 选项 → ⚠ 半成品补救… 处理，本次不重打")
                 elif pending:
                     self._log(f"⚡ 打印机空闲，补打订单 #{order_id}（标签页 {tab_key}，{len(pending)} 个未打印文件）")
-                    if self._start_print_worker(pending, tab_key=tab_key, interactive=False):
+                    if self._start_print_worker(pending, tab_key=tab_key,
+                                                interactive=False, continuation=True):
                         self._pop_retry_head(item)
                     else:
                         # 🔴-B4-3：旧写法"先 pop 再启动"，启动失败（刚好又忙 / 正在取号）

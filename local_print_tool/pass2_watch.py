@@ -41,6 +41,13 @@ import time
 GRACE_SEC = 30.0
 
 
+def estimate_auto(sheets: int, samples: list | None = None,
+                  auto_duplex: bool = True) -> float:
+    """见 `speed_estimate.estimate_auto`（这里只做转发，老调用点不用改）。"""
+    from speed_estimate import estimate_auto as _impl
+    return _impl(sheets, samples, auto_duplex=auto_duplex)
+
+
 class Pass2Watch:
     """一次"上一批第 2 趟可能还在打"的计时（线程安全，可被 GUI 线程与 worker 同时用）。
 

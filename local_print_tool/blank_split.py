@@ -58,12 +58,17 @@ class FileEntry:
 
     duplex=False ⇒ 整份单面（每页各占一张纸）；duplex=True 且 simplex_pages 非空 ⇒
     混排（那几页单面，其余双面配对）—— 与 `manual_duplex.file_plans_for_pages` 同一口径。
+
+    2026-12-01（Phase 3）：`block_id` = 集合（捆绑）id。同一 id 的几份文件是一个**整块**：
+    块规划（`plan_blocks`）把它们当成一个单位排序，拆单时整块进单面组或双面组，
+    不会被劈成两段打。空串 = 普通文件，自己就是一块。
     """
     label: str
     pages: tuple[int, ...]
     duplex: bool = True
     simplex_pages: tuple[int, ...] = ()
     copies: int = 1
+    block_id: str = ""
 
     @property
     def needs_back_side(self) -> bool:
@@ -220,3 +225,90 @@ def pickup_copy(manual_duplex: bool) -> str:
         return "请把这一叠取走，再点「已取走」—— 接下来打需要双面的文件（打完要翻一次纸）。"
     return ("请把这一叠取走，再点「已取走」—— 接下来打需要双面的文件"
             "（自动双面，不用翻纸）。")
+
+
+# ── 块规划（2026-12-01 计划 Phase 3）─────────────────────────────────────────
+# 「块」= 一个打印批次里必须**连续**的一组文件：集合（捆绑）的成员是一块，普通文件各自
+# 一块。块规划解决两件事：
+#   ① 集合的成员在打印顺序里不被别人插进去（否则"整块"只是列表里的说法，纸叠上是散的）；
+#   ② 单面块尽量排在最前面 —— 单面块打完就是成品，可以先取走，不用等双面那叠。
+# ⚠ 块规划只决定**顺序**，不改页序也不改纸数：真正摊纸仍只走 `manual_duplex` /
+#   `summarize`（硬规矩 14 的同一套口径）。
+
+
+@dataclass(frozen=True)
+class Block:
+    """打印顺序里的一块：`id` 为空串时是"独块"（普通文件）。"""
+    id: str
+    entries: tuple[FileEntry, ...]
+
+    @property
+    def simplex_only(self) -> bool:
+        """整块都不需要纸的背面 ⇒ 可以整块排在双面块之前（打完就能取走）。"""
+        return bool(self.entries) and not any(e.needs_back_side for e in self.entries)
+
+    @property
+    def label(self) -> str:
+        """块名：取第一份文件的名字（日志与排序键都用它）。"""
+        return self.entries[0].label if self.entries else ""
+
+    @property
+    def file_count(self) -> int:
+        return len(self.entries)
+
+    @property
+    def page_count(self) -> int:
+        """块内页数（不含份数；只用于排序与日志）。"""
+        return sum(len(e.pages) for e in self.entries)
+
+
+def blocks_from(entries) -> list[Block]:
+    """FileEntry 列表 → 块列表（**保持首次出现的顺序**）。
+
+    同一 `block_id` 的连续/不连续成员合成一块，位置取第一次出现的位置 —— 列表里
+    理论上已经连续（Phase 2 的所有移动操作都保证这一点），这里仍按"首次出现"兜底，
+    免得某条路径漏了保持连续就把顺序搞得莫名其妙。
+    """
+    blocks: list[Block] = []
+    by_id: dict[str, int] = {}
+    for e in entries or ():
+        bid = str(getattr(e, "block_id", "") or "")
+        if not bid:
+            blocks.append(Block("", (e,)))
+            continue
+        if bid in by_id:
+            at = by_id[bid]
+            old = blocks[at]
+            blocks[at] = Block(bid, tuple(old.entries) + (e,))
+        else:
+            by_id[bid] = len(blocks)
+            blocks.append(Block(bid, (e,)))
+    return blocks
+
+
+def plan_blocks(stat: Stat, blocks) -> list[Block]:
+    """按块规划排序：单面块置顶（文件数多 → 页数多 → 名字字典序），双面块保持原相对顺序。
+
+    `stat` 目前只用于日志/上层判断（保留参数是为了让调用点"同一份口径"显式传进来，
+    将来要按空白张数细分时不必改签名）。
+    """
+    items = list(blocks or ())
+    single = [b for b in items if b.simplex_only]
+    other = [b for b in items if not b.simplex_only]
+    single.sort(key=lambda b: (-b.file_count, -b.page_count, b.label))
+    return single + other
+
+
+def describe_plan(blocks) -> str:
+    """块规划的一行文案（日志 / 状态栏共用）。"""
+    items = list(blocks or ())
+    if not items:
+        return "没有可规划的文件。"
+    grouped = [b for b in items if b.id]
+    singles = [b for b in items if b.simplex_only]
+    parts = [f"共 {len(items)} 块"]
+    if grouped:
+        parts.append(f"其中 {len(grouped)} 个集合")
+    if singles:
+        parts.append(f"单面块 {len(singles)} 个已置顶")
+    return "、".join(parts) + "。"

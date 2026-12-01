@@ -52,8 +52,11 @@ prof = pc.PrinterProfile(speed_manual_a=13.0, speed_manual_b=6.9,
 dlg = gui.PrintSpeedDialog(None, prof, "HP LaserJet 1020")
 vals = dlg.values()
 check("启动/预热、每张纸、放行比例、人工翻页准备时间四个值都从档案读进控件",
-      vals == {"speed_manual_a": 13.0, "speed_manual_b": 6.9,
-               "gate_ratio": 0.75, "flip_ready_sec": 20.0}, str(vals))
+      {k: v for k, v in vals.items() if k != "next_order_gate"} ==
+      {"speed_manual_a": 13.0, "speed_manual_b": 6.9,
+       "gate_ratio": 0.75, "flip_ready_sec": 20.0}, str(vals))
+check("★ 2026-12-01（Phase 4）：窗口还带「下一单出纸闸门」（默认关）",
+      vals.get("next_order_gate") is False and dlg._g_next_gate is not None, str(vals))
 check("公式文案随比例/准备时间实时更新（把「放行时刻 = …」写清）",
       "75%" in dlg._formula.text() and "20 秒" in dlg._formula.text(),
       dlg._formula.text())
@@ -132,7 +135,7 @@ check("可调成 100% + 30 秒（= 打完再给 30 秒翻页）：100 ⇒ 130 �
       abs(p100.gate_unlock_seconds(100.0) - 130.0) < 1e-6)
 check("窗口对话返回的 dict 能直接喂给 update_profile（键名与档案字段一致）",
       set(dlg.values().keys()) == {"speed_manual_a", "speed_manual_b",
-                                   "gate_ratio", "flip_ready_sec"}
+                                   "gate_ratio", "flip_ready_sec", "next_order_gate"}
       and set(dlg.values().keys()) <= set(pc.PrinterProfile._FIELDS))
 
 # ══════════════════════════════════════════════════════════════════════
@@ -219,8 +222,11 @@ page = gui.PrintSpeedPage(win)
 _heads = [lbl.text() for lbl in page.findChildren(QLabel) if "打印队列：" in lbl.text()]
 check("自动双面 ⇒ 仍建出说明页（不静默无反应），队列名带过去",
       isinstance(page._dlg, gui.PrintSpeedDialog) and bool(_heads), str(_heads[:1]))
-check("自动双面 ⇒ 这一页不给保存（灰掉的不回写配置）", page.can_save() is False)
-check("自动双面 ⇒ 就算硬调 save 也不写档案", page.save() is False and not saved, str(saved))
+check("★ 自动双面 ⇒ 闸门段可保存（页拆两段：闸门任何机型可写）", page.can_save() is True)
+check("自动双面 ⇒ 速度区仍只读（重置/测速不开放）", page.can_reset() is False)
+check("★ 自动双面 ⇒ save() 只写闸门字段，不碰速度样本", page.save() is True
+      and len(saved) == 1 and "next_order_gate" in saved[0][1]
+      and "speed_samples" not in saved[0][1], str(saved))
 
 print("\n" + "=" * 56)
 print("打印速度窗口验收:", "全部通过 ✅" if ok_all else "存在失败 ❌")
