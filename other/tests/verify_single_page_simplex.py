@@ -300,6 +300,109 @@ check("①b 1 页 + 请求单面 → 「单面」，不弹「降级」说明（�
       _dup2.text() == "单面" and not _dup2.toolTip(),
       f"cell={_dup2.text()!r} tip={_dup2.toolTip()!r}")
 
+# ============================================================
+# ①c 页数未知时双面列显示「检测中」（2026-12-01 计划 Phase 0.4）
+# ============================================================
+# 现场：刚添加的 Word 文件还没转出 PDF，页数未知，双面列却已经写着「双面(长边)」——
+# 1 页文件在转换完成前看着就像要翻面。现在页数未知 ⇒ 「检测中」，页数一到按生效值刷新
+# （`_set_duplex_cell`，不再只在「单页归一化 / 翻转轴复核」时才重画）。
+print("\n=== ①c 页数未知 ⇒ 「检测中」，页数一到按生效值刷新 ===")
+
+DOCX_A = os.path.join(_SANDBOX, "待转换.docx")
+with open(DOCX_A, "wb") as _f:
+    _f.write(b"x\n")
+DOCX_B = os.path.join(_SANDBOX, "待转换2.docx")
+with open(DOCX_B, "wb") as _f:
+    _f.write(b"x\n")
+
+jobs_c = seed([
+    PrintJob(file_path=DOCX_A, copies=1, duplex="on", duplex_mode="long-edge",
+             page_count=0, engine="word", display_name="待转换.docx"),
+    PrintJob(file_path=DOCX_B, copies=1, duplex="off", duplex_mode="long-edge",
+             page_count=0, engine="word", display_name="待转换2.docx"),
+    PrintJob(file_path=os.path.join(_SANDBOX, "图.png"), copies=1, duplex="on",
+             page_count=0, display_name="图.png"),
+])
+_c0 = win._table.item(0, gui.MainWindow.COL_DUPLEX)
+_c1 = win._table.item(1, gui.MainWindow.COL_DUPLEX)
+_c2 = win._table.item(2, gui.MainWindow.COL_DUPLEX)
+check("★ ①c 页数未知 + 请求双面 ⇒ 「检测中」（不再提前画「双面」）",
+      _c0.text() == "检测中", f"cell={_c0.text()!r}")
+check("★ ①c 「检测中」的悬停说明讲清「只有 1 页会自动按单面」",
+      "1 页" in _c0.toolTip() and "单面" in _c0.toolTip(), repr(_c0.toolTip()))
+check("①c 页数未知 + 请求单面也显示「检测中」（生效值同样要等页数）",
+      _c1.text() == "检测中", f"cell={_c1.text()!r}")
+check("①c 图片仍是「—」（页数对图片没有意义）", _c2.text() == "—", f"cell={_c2.text()!r}")
+
+win._on_convert_finished(0, DOCX_A, PDF2, 2, "portrait", "")
+_app.processEvents()
+check("★ ①c 2 页转换完成 ⇒ 该行变回「双面(长边)」（没有整行重画也要刷新）",
+      win._table.item(0, gui.MainWindow.COL_DUPLEX).text() == "双面(长边)",
+      f"cell={win._table.item(0, gui.MainWindow.COL_DUPLEX).text()!r}")
+
+jobs_c2 = seed([PrintJob(file_path=DOCX_B, copies=1, duplex="on", duplex_mode="short-edge",
+                         page_count=0, engine="word", display_name="待转换3.docx")])
+win._on_convert_finished(0, DOCX_B, PDF1, 1, "portrait", "")
+_app.processEvents()
+check("★ ①c 1 页转换完成 ⇒ 「单面」（双面请求已被单页归一化改成 off）",
+      win._table.item(0, gui.MainWindow.COL_DUPLEX).text() == "单面"
+      and jobs_c2[0].duplex == "off",
+      f"cell={win._table.item(0, gui.MainWindow.COL_DUPLEX).text()!r} duplex={jobs_c2[0].duplex}")
+
+# 后台标签页转换完成：前台不动，切回去（重建表格）按生效值显示
+print("\n=== ①c 后台标签页转换完成 → 切回时显示「单面」 ===")
+_tab1 = TabSettings()
+_tab1.jobs = [PrintJob(file_path=PDF2, copies=1, duplex="on", page_count=2,
+                       display_name="前台两页.pdf")]
+_tab2 = TabSettings()
+DOCX_C = os.path.join(_SANDBOX, "后台单页.docx")
+with open(DOCX_C, "wb") as _f:
+    _f.write(b"x\n")
+_tab2.jobs = [PrintJob(file_path=DOCX_C, copies=1, duplex="on", duplex_mode="long-edge",
+                       page_count=0, engine="word", display_name="后台单页.docx")]
+win._config.tabs = {"1": _tab1, "2": _tab2}
+win._current_tab = "1"
+win._config.active_tab = "1"
+win._rebuild_table()
+_app.processEvents()
+win._on_convert_finished(0, DOCX_C, PDF1, 1, "portrait", "2")
+_app.processEvents()
+check("★ ①c 后台转换完成不动前台表格（还是 2 页那单）",
+      win._table.item(0, gui.MainWindow.COL_DUPLEX).text() == "双面(长边)",
+      f"cell={win._table.item(0, gui.MainWindow.COL_DUPLEX).text()!r}")
+check("★ ①c 后台那单的 job.duplex 已被归一化成 'off'",
+      _tab2.jobs[0].duplex == "off" and _tab2.jobs[0].page_count == 1,
+      f"{_tab2.jobs[0].duplex}/{_tab2.jobs[0].page_count}")
+win._current_tab = "2"
+win._config.active_tab = "2"
+win._rebuild_table()
+_app.processEvents()
+check("★ ①c 切回后台标签页 ⇒ 按生效值显示「单面」",
+      win._table.item(0, gui.MainWindow.COL_DUPLEX).text() == "单面",
+      f"cell={win._table.item(0, gui.MainWindow.COL_DUPLEX).text()!r}")
+
+# 静态：文案只有一处（变异自证的另一半 —— 改回「直接抄 job.duplex」必须红）
+print("\n=== ①c 静态：单/双面文案只有 _duplex_cell_text 一处 ===")
+_GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+check("★ ①c _fill_table_row 走 _duplex_cell_text（不自拼文案）",
+      "duplex_text, duplex_tip = self._duplex_cell_text(job)" in _GUI_SRC)
+check("★ ①c 旧口径「直接抄 job.duplex 拼 双面(xx)」已不存在",
+      'duplex_item = QTableWidgetItem(duplex_text)' in _GUI_SRC
+      and _GUI_SRC.count('f"双面({dm})"') == 0)
+check("★ ①c 转换完成写回 page_count 后调 _set_duplex_cell",
+      "self._set_duplex_cell(target_row, jobs[target_row])" in _GUI_SRC)
+_j_dc = _GUI_SRC.find("def _duplex_cell_text(")
+_j_next = _GUI_SRC.find("def _set_duplex_cell(", _j_dc)
+_body_dc = _GUI_SRC[_j_dc:_j_next] if 0 <= _j_dc < _j_next else ""
+check("★ ①c 页数未知分支在 _duplex_cell_text 里（page_count <= 0 ⇒ 检测中）",
+      "page_count" in _body_dc and "检测中" in _body_dc, _body_dc[:80])
+check("①c 与面板同源：单页判据走 _job_is_single_page",
+      "self._job_is_single_page(job)" in _body_dc)
+win._current_tab = "1"
+win._config.active_tab = "1"
+win._rebuild_table()
+_app.processEvents()
+
 # 攒批/无人值守闸门同口径（MainWindow 侧）
 win._config.printer_name = "Fake Manual"
 win._config.printer_profiles["Fake Manual"] = MANUAL

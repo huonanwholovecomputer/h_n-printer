@@ -136,14 +136,26 @@ def _render_ok(src: str) -> bool:
     auto = _method_body(src, "def _auto_apply_edit(")
     i_save = auto.find("self._set_current_jobs(jobs)")
     i_sched = auto.find("self._schedule_render_reconvert(render_changed)")
-    return (auto.count("render_changed.append(row)") >= 2
+    return (auto.count("render_changed.append(row)") == 1
             and i_sched > 0 and 0 <= i_save < i_sched)
 
 
-check("★ ② 图片方向与表格版式都记进 render_changed（至少 2 处）",
-      _AUTO.count("render_changed.append(row)") >= 2,
+def _dirty_ok(src: str) -> bool:
+    auto = _method_body(src, "def _auto_apply_edit(")
+    i_diff = auto.find("if _after != _before:")
+    block = auto[i_diff:i_diff + 220] if i_diff >= 0 else ""
+    return (bool(block) and "job.render_dirty = True" in block
+            and "cached_pdf" not in block and "render_changed" not in block)
+
+
+check("★ ② 图片方向仍记进 render_changed（表格版式已改成「不当场重转」，见 Phase 0.1）",
+      _AUTO.count("render_changed.append(row)") == 1,
       f"count={_AUTO.count('render_changed.append(row)')}")
-check("★ ② 循环结束后排队重转，且在 _set_current_jobs 之后",
+_i_diff = _AUTO.find("if _after != _before:")
+_xblock = _AUTO[_i_diff:_i_diff + 220] if _i_diff >= 0 else ""
+check("★ ② 表格版式只置 render_dirty：不删 PDF、不进 render_changed（打印前才重导）",
+      _dirty_ok(_src), _xblock.strip()[:160])
+check("★ ② 循环结束后排队重转（图片），且在 _set_current_jobs 之后",
       _render_ok(_src))
 check("② 排队走 QTimer.singleShot(0, …)（本轮写回都落盘后再起线程）",
       "QTimer.singleShot(0, self._flush_render_reconvert)" in _SCHED)
@@ -160,7 +172,9 @@ check("② 日志文案不含 markdown 星号", bool(_RLOG) and "**" not in _RLO
 check("★ ② 方向列优先用 job.image_orientation（列头文字与打印同口径）",
       'getattr(job, "image_orientation", "auto")' in _FILL
       and 'ori_map = {"portrait": "竖", "landscape": "横", "mixed": "混"}' in _FILL)
-check("★ ⑤ 表格「跟随默认」也排队重转", "self._schedule_render_reconvert(" in _XLSX_DEFAULT)
+check("★ ⑤ 表格「跟随默认」只置 render_dirty（Phase 0.1 起不当场重转，打印前才重导）",
+      "job.render_dirty = True" in _XLSX_DEFAULT
+      and "_schedule_render_reconvert(" not in _XLSX_DEFAULT)
 _DEF_PAGE = _method_body(_src, "class DefaultTaskOptionsPage(")
 check("★ ⑥ 默认任务参数改了版面才排队重转（并有 layout_before 快照）",
       "layout_before" in _DEF_TASK and "self._schedule_render_reconvert(" in _DEF_TASK)
@@ -308,12 +322,14 @@ win._on_xlsx_follow_default()
 _app.processEvents()
 flush_timers()
 check("★ ⑤ 「跟随默认」清掉自己的版式", dict(job3.xlsx_options or {}) == {}, str(job3.xlsx_options))
-check("★ ⑤ 旧版式 PDF 作废", job3.cached_pdf == "", repr(job3.cached_pdf))
-check("★ ⑤ 并发起重转一次", len(_calls) == 1, f"calls={_calls}")
-if _calls:
-    check("⑤ 带当前标签页", _calls[0].get("tab_key") == "1", f"{_calls[0]}")
-check("⑤ 非图片任务重转期间页数归零（打印闸门等新页数）",
-      int(getattr(job3, "page_count", 0) or 0) == 0, str(job3.page_count))
+check("★ ⑤ 旧版式 PDF 保留（Phase 0.1：不当场作废，等打印前重导）",
+      job3.cached_pdf == OLD_PDF, repr(job3.cached_pdf))
+check("★ ⑤ 标记待重导 render_dirty", bool(getattr(job3, "render_dirty", False)) is True)
+check("★ ⑤ 不并发起重转（改版式可逆，等按钮或开始打印）", len(_calls) == 0, f"calls={_calls}")
+check("⑤ 页数不归零（旧 PDF 仍可用，打印前才重导）",
+      int(getattr(job3, "page_count", 0) or 0) == 2, str(job3.page_count))
+check("⑤ 页数列出现待重导标记 ⟳", "⟳" in win._pages_cell_text(job3),
+      repr(win._pages_cell_text(job3)))
 
 unstub_start()
 
@@ -327,6 +343,9 @@ _MUT2 = _src.replace('getattr(job, "image_orientation", "auto")', '"auto"')
 _FILL2 = _method_body(_MUT2, "def _fill_table_row(")
 check("★ ⑦ 方向列不再看 image_orientation ⇒ 判据变红",
       'getattr(job, "image_orientation", "auto")' not in _FILL2 and _MUT2 != _src)
+_MUT3 = _src.replace("                    job.render_dirty = True",
+                     "                    job.cached_pdf = \"\"; render_changed.append(row)")
+check("★ ⑦ 表格分支改回「当场作废+重转」⇒ 判据变红", (not _dirty_ok(_MUT3)) and _MUT3 != _src)
 
 print("\n" + ("=" * 60))
 print("渲染参数改动后 UI/PDF 一致性验收: " + ("全部通过 ✅" if ok_all else "存在失败 ❌"))

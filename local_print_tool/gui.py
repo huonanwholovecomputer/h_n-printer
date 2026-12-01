@@ -98,10 +98,12 @@ from printer_config import PrinterConfig, PrintJob, TabSettings, calc_cost, _cou
 # 归一与折叠逻辑全在 printer_config 里（纯函数、可单测），gui 只负责界面与透传。
 from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZES, XLSX_OPTION_KEYS,
                             normalize_paper_size, normalize_task_options,
+                            TASK_OPTION_MD_ENGINES,
                             resolve_task_options, resolve_xlsx_print_options,
                             task_options_to_print_options,
                             PAGE_SETUP_EXTS, page_setup_applies, effective_paper)
-from converter import get_converter, UniversalConverter, set_office_sandbox
+from converter import (get_converter, UniversalConverter, set_office_sandbox,
+                       MD_ENGINE_LABELS)
 from pdf_printer import (print_pdf, list_system_printers, get_pdf_info, get_docx_orientation,
                          get_image_info, estimate_print_sides, estimate_manual_duplex_sides,
                          print_plan_pass, wait_for_output, count_pdf_pages,
@@ -137,7 +139,7 @@ import agent_ops  # 控制接口的 op 实现（建页/加文件/改参数/打�
 logger = logging.getLogger(__name__)
 
 # 应用版本号（与 HN打印工具.spec 引用的 version_info.txt 保持一致，升级时两处同步递增）
-APP_VERSION = "4.7.9"
+APP_VERSION = "4.7.10"
 
 # 冻结预约单的本地自恢复等待秒数（🔴-B3）：后端只在 file_ready 那一瞬清 schedule_frozen，
 # 最后一次 file_ready 早于冻结置位时两侧会**永久冻结** ⇒ 到点后仍冻结就由本机自行解冻打印。
@@ -3656,6 +3658,37 @@ def _index_of(values, value, default: int = 0) -> int:
         return default
 
 
+def _md_engine_entries() -> tuple[list[tuple[str, str]], list[str]]:
+    """Markdown 引擎下拉项 + 本机缺失的引擎清单（Phase 0.3，「缺什么就灰什么」）。
+
+    返回 `([(value, label), ...], [缺失的 value, ...])`。探测失败一律**按缺失处理**
+    （灰掉比"选完才发现跑不起来"好）；`auto` 永远可用。
+    """
+    try:
+        from converter import MD_ENGINE_LABELS, _find_headless_browser, _find_pandoc, _find_wkhtmltopdf  # noqa: PLC0415
+        labels = dict(MD_ENGINE_LABELS)
+    except Exception:  # noqa: BLE001 —— converter 不可用时只留 auto
+        return [("auto", "自动（有公式用浏览器）")], ["wkhtmltopdf", "browser", "pandoc"]
+    entries = [(v, labels.get(v, v)) for v in ("auto", "wkhtmltopdf", "browser", "pandoc")]
+    missing: list[str] = []
+    try:
+        if not _find_wkhtmltopdf():
+            missing.append("wkhtmltopdf")
+    except Exception:  # noqa: BLE001
+        missing.append("wkhtmltopdf")
+    try:
+        if not _find_headless_browser():
+            missing.append("browser")
+    except Exception:  # noqa: BLE001
+        missing.append("browser")
+    try:
+        if not _find_pandoc():
+            missing.append("pandoc")
+    except Exception:  # noqa: BLE001
+        missing.append("pandoc")
+    return entries, missing
+
+
 class DefaultTaskOptionsDialog(QDialog):
     """选项 → 默认任务参数…：表格与图片的全局打印默认值（2026-11-03 用户需求 #11b）。
 
@@ -3825,7 +3858,38 @@ class DefaultTaskOptionsDialog(QDialog):
         self._simplex_pages.setPlaceholderText("单独打印的页，例如 1 或 1,16-23（留空=不启用）")
         f4.addRow("封面页：", self._simplex_pages)
         lay.addWidget(g4)
-        self._groups = (g1, g2, g3, g4)
+
+        # ── ⑤ Markdown 引擎（Phase 0.3）──
+        # 口径（用户定的）：**缺什么就灰什么** —— 本机没装 wkhtmltopdf / 没浏览器 /
+        # 没 pandoc 时，对应的下拉项直接置灰不可选，而不是留着让人选完再报错。
+        g5 = QGroupBox("Markdown（.md 文件）")
+        f5 = QFormLayout(g5)
+        _md_entries, _md_missing = _md_engine_entries()
+        self._md_values = [v for v, _label in _md_entries]
+        self._md_engine = _combo([label for _v, label in _md_entries])
+        _disable_combo_wheel(self._md_engine)
+        for _i, (_val, _label) in enumerate(_md_entries):
+            if _val in _md_missing:
+                _item = self._md_engine.model().item(_i)
+                if _item is not None:
+                    _item.setEnabled(False)
+                    _item.setToolTip(f"本机没有可用的{MD_ENGINE_LABELS.get(_val, _val)}")
+        _want = opts.get("md_engine") or "auto"
+        if _want in _md_missing or _want not in self._md_values:
+            _want = "auto"
+        self._md_engine.setCurrentIndex(_index_of(self._md_values, _want))
+        self._md_engine.setToolTip(
+            "Markdown 转 PDF 用的引擎。「自动」= 有 LaTeX 公式就用无头浏览器、"
+            "没有就用 wkhtmltopdf（改动前的老行为）；灰掉的项表示本机缺这个组件")
+        f5.addRow("转换引擎：", self._md_engine)
+        if _md_missing:
+            _hint = QLabel("本机缺少：" + "、".join(MD_ENGINE_LABELS.get(v, v) for v in _md_missing)
+                           + "（对应项已置灰）")
+            _hint.setWordWrap(True)
+            _hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
+            f5.addRow("", _hint)
+        lay.addWidget(g5)
+        self._groups = (g1, g2, g3, g4, g5)
 
         row = QHBoxLayout()
         self._btn_reset = QPushButton("恢复默认")
@@ -3872,6 +3936,7 @@ class DefaultTaskOptionsDialog(QDialog):
             self._blank_tail.setChecked(bool(d["blank_tail"]))
             self._simplex.setChecked(bool(d["simplex_enabled"]))
             self._simplex_pages.setText(str(d["simplex_pages"] or ""))
+            self._md_engine.setCurrentIndex(_index_of(self._md_values, d["md_engine"]))
             self._sync_scale_enabled()
         except Exception:
             logger.debug("恢复默认任务参数失败", exc_info=True)
@@ -3897,6 +3962,7 @@ class DefaultTaskOptionsDialog(QDialog):
             "blank_tail": bool(self._blank_tail.isChecked()),
             "simplex_enabled": bool(self._simplex.isChecked()),
             "simplex_pages": self._simplex_pages.text().strip()[:200],
+            "md_engine": self._md_values[max(0, self._md_engine.currentIndex())],
         }
         for key, sp in self._margin_spins.items():
             out[key] = round(float(sp.value()), 2)
@@ -8816,12 +8882,34 @@ class ConvertWorker(QThread):
         # 用正则钉死了上面那行签名（云端必须传 from_cloud/allow_cloud_com），
         # 末尾多一个参数就会打红那条安全验收。用 set_print_options() 注入。
         self._print_options: dict | None = None
+        # 2026-12-01：表格引擎首选（"wps"/"excel"/"" = 不指定）。**同样不放进构造签名**
+        # （同一个安全验收正则钉着末尾参数），由 `set_prefer_xlsx_engine()` 注入。
+        # 取值来自"谁做的这份表"（converter._read_office_last_editor 读 app.xml 的
+        # `<Application>`）：WPS 生成的表格在 Excel 里会把 WPS 私有公式重算成 `#NAME?`。
+        # 空串 = 走 xlsx_printer 既有链（Excel → WPS → LibreOffice），行为与改动前一致。
+        self._prefer_xlsx_engine: str = ""
+        # 2026-12-01（Phase 0.3）：Markdown 引擎（converter.MD_ENGINES）。**同样不放进
+        # 构造签名**，由 `set_md_engine()` 注入。空串 = auto（改动前的老行为）。
+        self._md_engine: str = ""
         self._cancelled = False
 
     def set_print_options(self, print_options):
         """注入表格版式参数（None/空 dict = 完全不碰版式）。必须在 start() 之前调用。"""
         _opts = dict(print_options) if isinstance(print_options, dict) else None
         self._print_options = _opts or None
+
+    def set_prefer_xlsx_engine(self, prefer_engine):
+        """注入表格首选引擎（"wps"/"excel"；其它一律当空 = 不指定）。必须在 start() 之前调用。"""
+        _p = str(prefer_engine or "").strip().lower()
+        self._prefer_xlsx_engine = _p if _p in ("wps", "excel") else ""
+
+    def set_md_engine(self, md_engine):
+        """注入 Markdown 引擎（"auto"/"wkhtmltopdf"/"browser"/"pandoc"）。
+
+        必须在 start() 之前调用；非法值当 auto（宁可慢一点也要出纸，不静默失败）。
+        """
+        _e = str(md_engine or "").strip().lower()
+        self._md_engine = _e if _e in ("auto", "wkhtmltopdf", "browser", "pandoc") else ""
 
     def cancel(self):
         """协作式取消：置标志，run() 各阶段检查后优雅退出（替代 terminate 强杀）。"""
@@ -8880,7 +8968,10 @@ class ConvertWorker(QThread):
                                              from_cloud=self._from_cloud,
                                              allow_cloud_com=self._allow_cloud_com,
                                              # 版式：None ⇒ 引擎完全不碰 PageSetup（旧行为）
-                                             print_options=self._print_options)
+                                             print_options=self._print_options,
+                                             # 首选引擎："" ⇒ 既有链（来源识别在 converter 里
+                                             # 也会做一次，这里显式传是为了让缓存/日志口径一致）
+                                             prefer_engine=self._prefer_xlsx_engine)
                 except Exception:
                     # 失败不留半成品在 pdf_cache（.xlsx_*.pdf 会被当成孤儿文件）
                     if os.path.isfile(_tmp_out):
@@ -8910,7 +9001,8 @@ class ConvertWorker(QThread):
                 # 若无 MD5 则用临时文件）
                 if self._source_md5:
                     # 引擎后缀判定统一走 cache_engine_for（与读侧/索引侧同一口径）
-                    _eng_key = cache_engine_for(self._file_path, self._engine)
+                    _eng_key = cache_engine_for(self._file_path, self._engine,
+                                                self._md_engine)
                     temp_pdf = os.path.join(
                         cache_dir, pdf_cache_key(self._source_md5, "", _eng_key) + ".pdf")
                 else:
@@ -8940,8 +9032,10 @@ class ConvertWorker(QThread):
                     raise RuntimeError("docx 直转产物无效（空 / 非 PDF）")
             else:
                 converter = get_converter()
+                # md_engine（Phase 0.3）只对 Markdown 生效；空串 = auto（旧行为）
                 temp_pdf = converter.convert(self._file_path, from_cloud=self._from_cloud,
-                                             allow_cloud_com=self._allow_cloud_com)
+                                             allow_cloud_com=self._allow_cloud_com,
+                                             md_engine=self._md_engine or "auto")
         except Exception:
             # Word/WPS 引擎失败，降级到 LibreOffice
             # 2026-11：这条降级以前是**完全静默**的，失败只体现在界面上那个 "?" ——
@@ -12215,9 +12309,23 @@ class MainWindow(QMainWindow):
         if getattr(self, "_tray", None) is not None:
             self._tray.notify_hidden()
         self._log("🖥 窗口已收进系统托盘，程序继续在后台运行")
+        try:
+            from layout_diag import snapshot as _diag
+            _diag(self, "转入托盘")
+        except Exception as e:
+            logger.debug(f"布局取证失败（忽略）: {e}")
 
     def _restore_from_tray(self):
         """从托盘恢复主窗口（显示应用 / 双击图标 / 重复启动置前 共用）。"""
+        # 布局取证：开机自启（--start-minimized）的窗口从未 show 过，这里是它的首次显示。
+        # 恢复前/后/+0ms/+800ms 各记一次，用来判断"布局在隐藏态算错"还是"show 之后才崩"。
+        _diag = None
+        try:
+            from layout_diag import snapshot as _diag_fn
+            _diag = _diag_fn
+            _diag(self, "恢复前")
+        except Exception as e:
+            logger.debug(f"布局取证不可用（忽略）: {e}")
         if self.isMinimized():
             self.showNormal()
         elif not self.isVisible():
@@ -12225,6 +12333,20 @@ class MainWindow(QMainWindow):
         self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
         self.raise_()
         self.activateWindow()
+        if _diag is not None:
+            def _diag_later(_tag):
+                # 窗口可能在 800ms 内被关掉（托盘退出/崩溃重建）：自毁对象的调用会抛
+                # RuntimeError，PySide6 的槽里未捕获异常会直接带走进程，必须自己吞。
+                try:
+                    _diag(self, _tag)
+                except Exception:
+                    pass
+            try:
+                _diag(self, "恢复后·立即")
+                QTimer.singleShot(0, lambda: _diag_later("恢复后·下一轮事件"))
+                QTimer.singleShot(800, lambda: _diag_later("恢复后·+800ms"))
+            except Exception as e:
+                logger.debug(f"布局取证失败（忽略）: {e}")
 
     def _bring_main_window_to_front(self):
         """把主窗口叫到最前面（程序主动把操作员切到某个标签页时用）。
@@ -13252,6 +13374,14 @@ class MainWindow(QMainWindow):
         self._copy_total_timer.timeout.connect(self._reset_copy_button)
         total_row.addWidget(self._copy_total_btn)
         self._convert_workers: list[ConvertWorker] = []
+        # 转换单飞（2026-12-01）：(标签页, 文件路径) → 正在跑的那个 ConvertWorker。
+        # 同一文件同时只允许一个转换线程，在飞时后来的请求只记一次 respin
+        # （`_convert_respin`），等这一轮收尾再按最新参数跑一次。
+        self._convert_inflight: dict[tuple, ConvertWorker] = {}
+        self._convert_respin: dict[tuple, int] = {}
+        # 「版式已改、打印前要先重导」时被拦下的那次打印请求（导完自动续上，见
+        # `_apply_render_dirty_gate` / `_maybe_resume_pending_start`）。
+        self._pending_start_after_reconvert: dict | None = None
         # 每个 file_path 的自动重试次数（2026-11，见 _schedule_convert_retry）
         self._convert_retries: dict[str, int] = {}
         self._copy_detail_btn = QPushButton("📋 复制计费明细")
@@ -15039,22 +15169,30 @@ class MainWindow(QMainWindow):
         表格却仍写着 2 ⇒ 被判成「页码范围没生效、卡住了」。整份页数照样看得见（选范围要看它），
         只是不再冒充「这次要打几页」。"""
         eff, total = self._pages_effective(job)
+        _dirty = bool(getattr(job, "render_dirty", False))
+        _pend = " ⟳" if _dirty else ""
         if total <= 0:
-            return "?"
+            return "?" + _pend
         tail = int(getattr(job, "blank_tail", 0) or 0)
         mark = "" if tail <= 0 else (" ⚠" if getattr(job, "blank_undo_range", None) is None
                                      else " ⚠已排")
         if getattr(job, "simplex_enabled", False) and (getattr(job, "simplex_pages", "") or "").strip():
             mark += " ·封面单面"
         if eff == total:
-            return str(total) + mark
-        return f"{eff} (共 {total} 页)" + mark
+            return str(total) + mark + _pend
+        return f"{eff} (共 {total} 页)" + mark + _pend
 
     def _pages_cell_tip(self, job) -> str:
         """「页数」格悬停说明：文件共几页 · 页码范围 · 实际打印几页。"""
         eff, total = self._pages_effective(job)
+        _dirty_tip = ("\n⟳ 版式已改，还没重新导出：点表格版式面板里的「⟳ 应用并重新转换」，"
+                      "或直接开始打印（打印前会自动按新参数重导一次）。")
+        if bool(getattr(job, "render_dirty", False)):
+            _dirty_part = _dirty_tip
+        else:
+            _dirty_part = ""
         if total <= 0:
-            return "页数未知（转换/分析完成后自动补上）"
+            return "页数未知（转换/分析完成后自动补上）" + _dirty_part
         rng = (getattr(job, "page_range", "") or "").strip()
         base = (f"文件共 {total} 页" + (f"（页码范围 {rng}）" if rng else "")
                 if eff == total else
@@ -15064,12 +15202,12 @@ class MainWindow(QMainWindow):
             base += (f"\n封面单独打印：第 {job.simplex_pages} 页各占一张纸、背面留空"
                      f"（其余页两页一张纸，一次翻纸打两趟）。")
         if tail <= 0:
-            return base
+            return base + _dirty_part
         if getattr(job, "blank_undo_range", None) is not None:
             return base + f"\n⚠ 末尾有 {tail} 页空白：已排除（不收那一页的钱）。" \
-                          f"取消勾选「排除末尾空白页」可恢复。"
+                          f"取消勾选「排除末尾空白页」可恢复。" + _dirty_part
         return base + f"\n⚠ 末尾有 {tail} 页空白（打出来就是白纸）。" \
-                      f"勾选「排除末尾空白页」可排掉并重算价格。"
+                      f"勾选「排除末尾空白页」可排掉并重算价格。" + _dirty_part
 
     # ──────── 字体缺失检测（2026-10-31 用户需求，见 font_check.py）────────
     # 三件事：
@@ -15563,6 +15701,49 @@ class MainWindow(QMainWindow):
         item.setText(self._pages_cell_text(job))
         item.setToolTip(self._pages_cell_tip(job))
 
+    def _duplex_cell_text(self, job) -> tuple[str, str]:
+        """「单/双面」列的文案与 tooltip —— 表格行与局部刷新共用的**唯一真相**。
+
+        生效口径与打印线程的 `PrintWorker._effective_duplex` 同一套规则：有效页数 == 1
+        ⇒ 单页硬闸门按单面打。2026-11-01 现场：「它明明是单张的，但是它显示的单双面配置
+        却是双面短边翻转」—— 1 页的横向 PDF 建 job 时按方向自动选了 short-edge，表格照抄
+        `job.duplex` 就显示「双面(短边)」，可实际会按单面打。
+
+        2026-12-01（Phase 0.4）：页数还不知道时**不画「双面」** —— 先显示「检测中」，
+        等页数一到（`_on_convert_finished` 写回 page_count 后调 `_set_duplex_cell`）
+        再按生效值刷新。否则 1 页文件会在转换完之前一直写着「双面(长边)」，看着就像要翻面。
+        """
+        _ext = os.path.splitext(str(getattr(job, "file_path", "") or ""))[1].lower()
+        if _ext in self.IMAGE_EXTS:
+            return "—", ""
+        _asked_on = (getattr(job, "duplex", "off") or "off") == "on"
+        if int(getattr(job, "page_count", 0) or 0) <= 0:
+            return ("检测中",
+                    "页数统计完成后确定；只有 1 页时会自动按单面打印（不会翻面）")
+        # 与右侧面板「单/双面」的灰化判据同源：都走 _job_is_single_page（同一份
+        # _count_pages_in_range 口径）—— 面板灰着、表格写「单面」，两边不许各算一套。
+        if self._job_is_single_page(job):
+            if _asked_on:
+                return ("单面",
+                        "这一份按单面打印（不是双面）。\n"
+                        "有效页数只有 1 页：一张纸的正反两面凑不出一对，双面请求\n"
+                        "会让驱动先吐一张空白纸，所以打印线程一律降成单面。\n"
+                        "价格也按「1 张单面」算。多页文件才会真的双面。")
+            return "单面", ""
+        if _asked_on:
+            _dm = "长边" if (getattr(job, "duplex_mode", "") or "") != "short-edge" else "短边"
+            return f"双面({_dm})", ""
+        return "单面", ""
+
+    def _set_duplex_cell(self, row: int, job) -> None:
+        """只重写「单/双面」一格（页数一到就按生效值刷新；整行重画会丢选区）。"""
+        item = self._table.item(row, self.COL_DUPLEX)
+        if item is None:
+            return
+        _text, _tip = self._duplex_cell_text(job)
+        item.setText(_text)
+        item.setToolTip(_tip)
+
     def _fill_table_row(self, row: int, job: PrintJob):
         """按 job 的当前值重写第 row 行的全部单元格（新建行与「参数改完就地重画」共用）。
 
@@ -15615,30 +15796,10 @@ class MainWindow(QMainWindow):
         copies_item.setTextAlignment(Qt.AlignCenter)
         self._table.setItem(row, self.COL_COPIES, copies_item)
 
-        # 单/双面：一律显示**生效值**，不是请求值。
-        # 生效口径与打印线程的 `PrintWorker._effective_duplex` 同一套规则：有效页数 == 1
-        # ⇒ 单页硬闸门按单面打（页数未知(0) 不算 1 页，保持请求值）。
-        # 2026-11-01 现场：「它明明是单张的，但是它显示的单双面配置却是双面短边翻转」——
-        # 1 页的横向 PDF 建 job 时按方向自动选了 short-edge，表格照抄 job.duplex 就显示
-        # 「双面(短边)」，可实际会按单面打。显示与生效不一致，操作员没法判断会不会翻面。
-        duplex_tip = ""
-        if is_image:
-            duplex_text = "—"
-        else:
-            _asked_on = (getattr(job, "duplex", "off") or "off") == "on"
-            _eff_pages, _ = self._pages_effective(job)
-            if _eff_pages == 1:
-                duplex_text = "单面"
-                if _asked_on:
-                    duplex_tip = ("这一份按单面打印（不是双面）。\n"
-                                  "有效页数只有 1 页：一张纸的正反两面凑不出一对，双面请求\n"
-                                  "会让驱动先吐一张空白纸，所以打印线程一律降成单面。\n"
-                                  "价格也按「1 张单面」算。多页文件才会真的双面。")
-            elif _asked_on:
-                dm = "长边" if job.duplex_mode != "short-edge" else "短边"
-                duplex_text = f"双面({dm})"
-            else:
-                duplex_text = "单面"
+        # 单/双面：一律显示**生效值**，不是请求值。文案与 tooltip 的**唯一真相**在
+        # `_duplex_cell_text()`（2026-12-01 计划 Phase 0.4 抽出来的）—— 表格行、转换完成后的
+        # 局部刷新都走它，别在这里再写一套。
+        duplex_text, duplex_tip = self._duplex_cell_text(job)
         duplex_item = QTableWidgetItem(duplex_text)
         duplex_item.setTextAlignment(Qt.AlignCenter)
         if duplex_tip:
@@ -16426,6 +16587,18 @@ class MainWindow(QMainWindow):
         """选区里的表格任务（按行号升序）。"""
         return [j for j in self._selection_jobs(jobs, rows) if self._job_is_spreadsheet(j)]
 
+    def _effective_md_engine(self) -> str:
+        """Markdown 引擎生效值（Phase 0.3）：跟随「默认任务参数」页的下拉，非法值按 auto。
+
+        与表格版式不同，Markdown 没有逐文件面板（见开发计划 0.3），所以只有全局一个来源；
+        仍然走 `PrinterConfig.task_options()`（= 默认值 + 内置默认合并后的完整一份）。
+        """
+        try:
+            eng = str((self._config.task_options() or {}).get("md_engine") or "").strip().lower()
+        except Exception:  # noqa: BLE001
+            eng = ""
+        return eng if eng in TASK_OPTION_MD_ENGINES else "auto"
+
     def _effective_xlsx_options(self, job) -> dict:
         """该任务实际生效的表格版式（任务自己的 > 全局默认），归一后的完整 dict。"""
         base = self._config.task_options()
@@ -16656,7 +16829,7 @@ class MainWindow(QMainWindow):
         self._auto_apply_edit()
 
     def _on_xlsx_follow_default(self):
-        """「跟随默认」：清掉这些任务自己的版式设置，改用全局默认（并作废旧 PDF）。"""
+        """「跟随默认」：清掉这些任务自己的版式设置，改用全局默认（标记待应用）。"""
         try:
             if self._is_current_tab_frozen():
                 return
@@ -16671,16 +16844,43 @@ class MainWindow(QMainWindow):
                 job = jobs[r]
                 if dict(getattr(job, "xlsx_options", {}) or {}):
                     job.xlsx_options = {}
-                    job.cached_pdf = ""      # 旧版式的 PDF 作废
+                    job.render_dirty = True       # 旧版式的 PDF 待作废（0.1：不当场重导）
                     _changed.append(r)
             self._set_current_jobs(jobs)
             self._on_table_selection()       # 面板重填成"跟随默认"后的值
             if _changed:
-                # 改回默认版式 ⇒ 立刻按默认参数重导：页数/方向都是导出结果，
-                # 只清 cached_pdf 会让列表一直停在旧版式的值（等下次打印才对）。
-                self._schedule_render_reconvert(_changed)
+                for _r in _changed:
+                    if 0 <= _r < len(jobs):
+                        try:
+                            self._fill_table_row(_r, jobs[_r])
+                        except Exception:
+                            logger.debug("重画待应用行失败", exc_info=True)
+                self._log(f"⟳ 已回到默认版式（{len(_changed)} 个表格待重新导出）："
+                          f"点「⟳ 应用并重新转换」或直接开始打印")
         except Exception as e:
             logger.debug(f"表格版式：恢复默认失败: {e}", exc_info=True)
+
+    def _on_xlsx_reconvert_clicked(self):
+        """「⟳ 应用并重新转换」：按当前版式重导表格，刷新页数/方向/费用（2026-12-01）。"""
+        try:
+            if self._is_current_tab_frozen():
+                self._log("⚠ 标签页已固定（这一单正在打印），不能再改版式")
+                return 0
+            jobs = self._get_current_jobs()
+            _dirty = [r for r, j in enumerate(jobs)
+                      if getattr(j, "render_dirty", False) and self._job_is_spreadsheet(j)]
+            rows = _dirty or [r for r in self._selected_rows()
+                              if r < len(jobs) and self._job_is_spreadsheet(jobs[r])]
+            if not rows:
+                self._log("表格版式没有改动，不需要重新转换")
+                return 0
+            started = self._restart_convert_for_render_change({self._current_tab: set(rows)})
+            if not started:
+                self._log("⚠ 没有启动重新转换（文件路径缺失或已在转换中）")
+            return started
+        except Exception as e:
+            logger.debug(f"表格版式：重新转换失败: {e}", exc_info=True)
+            return 0
 
     def _sync_xlsx_panel(self, jobs=None, rows=None, frozen: bool = False):
         """按选区同步表格版式面板：显隐 / 填值 / 启停（填值不写回，灰着的不写回）。"""
@@ -16953,15 +17153,18 @@ class MainWindow(QMainWindow):
             job.dpi = dpi
 
             # 表格版式：只写表格文件（同一片选区里混着 docx 时别把版式塞给它们）。
-            # 值恰好等于全局默认 ⇒ 存 {}（继续"跟随默认"，将来改默认它也跟着走）；
-            # 版式真的变了 ⇒ 作废旧 PDF 并按新版式重转（页数/方向会随版式变，见 render_changed）。
+            # 值恰好等于全局默认 ⇒ 存 {}（继续"跟随默认"，将来改默认它也跟着走）。
+            # 版式真的变了 ⇒ **只置 render_dirty，不当场重转**（2026-12-01 用户需求）：
+            # 页边距是可拖的数字框，拖一次就作废旧 PDF 重导一次整表 ⇒ 大表几秒一次、
+            # 日志刷屏；更要命的是用户"改完再改回去"要白转两遍。真正的重导交给
+            # 「⟳ 应用并重新转换」按钮，或下一次「开始打印」前静默补一次
+            # （见 `_apply_render_dirty_gate`），页数列先用 ⟳ 标记提示"待应用"。
             if xlsx_new is not None and self._job_is_spreadsheet(job):
                 _before = task_options_to_print_options(self._effective_xlsx_options(job))
                 job.xlsx_options = {} if xlsx_new == xlsx_default else dict(xlsx_new)
                 _after = task_options_to_print_options(self._effective_xlsx_options(job))
                 if _after != _before:
-                    job.cached_pdf = ""
-                    render_changed.append(row)
+                    job.render_dirty = True
 
         # 更新表格行显示：**整行重画**（份数/单双面/页码范围/引擎/费用）。
         # 只调 _recalc_row_cost() 会留下「面板 2 份、表格 1 份」的错位（2026-10 现场报的 bug）；
@@ -16975,7 +17178,8 @@ class MainWindow(QMainWindow):
         # file_path 找行，配置先落地才不会把旧 job 写回去）
         if engine_switched:
             self._restart_convert_for_engine_change(engine_switched)
-        # 图片方向 / 表格版式变了 ⇒ 同样按新参数重转（页数、方向列、费用都靠它更新）
+        # 图片方向改了 ⇒ 按新方向重转（页数、方向列、费用都靠它更新）。
+        # 表格版式**不在这里**：它只置 `render_dirty`，等按钮或「开始打印」再重导（0.1）。
         if render_changed:
             self._schedule_render_reconvert(render_changed)
 
@@ -17038,6 +17242,11 @@ class MainWindow(QMainWindow):
                 if not (0 <= row < len(jobs)):
                     continue
                 job = jobs[row]
+                # 「待应用」标记在这里清掉：调用方（按钮 / 打印前闸门）已经把这批参数
+                # 交给转换线程了。失败也不留着 —— 留着会让下一次「开始打印」又排一次
+                # 重导、把页面永远卡在"正在转换"；失败由 `_on_convert_finished` 的
+                # "页数未知 + 自动重试一次"那条路兜住。
+                job.render_dirty = False
                 path = getattr(job, "file_path", "") or ""
                 if not path:
                     continue
@@ -17068,6 +17277,96 @@ class MainWindow(QMainWindow):
             self._update_total_cost()
             self._log(f"🔄 渲染参数已改，正在重新转换 {started} 个文件")
         return started
+
+    def _apply_render_dirty_gate(self, flat_jobs, tab_key: str, stack_entry,
+                                 interactive: bool) -> bool:
+        """「表格版式改过但还没重导」⇒ 先静默重导，导完自动续上这次打印（2026-12-01）。
+
+        为什么不在改版式那一刻重导（0.1 之前的口径）：页边距是**可拖的数字框**，拖一次
+        就作废旧 PDF 重导一次整表，大表几秒一次、日志刷屏；用户"改完又改回去"等于白转
+        两遍。现在只在两个"真的要它生效"的时刻重导：面板上的「⟳ 应用并重新转换」按钮、
+        或者这里 —— 用户点「开始打印」的那一刻。
+
+        行为：不弹窗（这台机器要能无人值守）、记下这次打印请求（`_pending_start_after_
+        reconvert`），按钮文案变「⏳ 正在按新参数转换…」，转换收尾时由
+        `_maybe_resume_pending_start` 自动重新发起。返回 True = 已拦下（调用方按"已受理"
+        返回 True，不要再当真去打印）。
+        """
+        _dirty = [j for j in (flat_jobs or [])
+                  if getattr(j, "render_dirty", False) and self._job_is_spreadsheet(j)]
+        if not _dirty:
+            return False
+        self._pending_start_after_reconvert = {
+            "jobs": list(flat_jobs), "tab_key": tab_key,
+            "stack_entry": stack_entry, "interactive": bool(interactive),
+        }
+        rows = set()
+        _tab_jobs = self._tab_jobs(tab_key) or []
+        for j in _dirty:
+            for i, k in enumerate(_tab_jobs):
+                if k is j:
+                    rows.add(i)
+                    break
+            else:
+                # 行号对不上（理论不该发生）：不能让它把打印永久挂住，标记就地清掉
+                j.render_dirty = False
+                logger.warning("版式待应用但行号对不上，已忽略: %s",
+                               getattr(j, "file_path", ""))
+        self._log(f"⟳ {len(_dirty)} 个表格的版式改过还没重导，正在按新参数重新导出"
+                  f"（导出完自动开始打印）")
+        try:
+            self._btn_start.setEnabled(False)
+            self._btn_start.setText("⏳ 正在按新参数转换…")
+        except (AttributeError, RuntimeError):
+            pass
+        started = self._restart_convert_for_render_change({tab_key: rows}) if rows else 0
+        if not started:
+            # 一个都没启动（路径缺失/行号对不上）：不能让打印永远挂着，放开重来。
+            self._pending_start_after_reconvert = None
+            self._restore_start_button()
+            return False
+        return True
+
+    def _maybe_resume_pending_start(self) -> None:
+        """被 `_apply_render_dirty_gate` 拦下的那次打印：重导完成后自动续上。"""
+        pend = getattr(self, "_pending_start_after_reconvert", None)
+        if not pend:
+            return
+        if getattr(self, "_closing", False):
+            self._pending_start_after_reconvert = None
+            return
+        jobs = [j for j in (pend.get("jobs") or []) if j is not None]
+        if any(getattr(j, "render_dirty", False) for j in jobs):
+            return                      # 还有没派出去的
+        for j in jobs:                  # 还有在飞的
+            _fp = getattr(j, "file_path", "") or ""
+            for _k, _w in list(self._convert_inflight.items()):
+                if _k[1] != _fp:
+                    continue
+                try:
+                    if _w.isRunning():
+                        return
+                except RuntimeError:
+                    continue
+        self._pending_start_after_reconvert = None
+        self._restore_start_button()
+        try:
+            self._log("▶ 版式重导完成，继续开始打印")
+            self._start_print_worker(
+                pend.get("jobs") or [], tab_key=pend.get("tab_key") or None,
+                stack_entry=pend.get("stack_entry"),
+                interactive=bool(pend.get("interactive", True)))
+        except Exception:
+            logger.debug("续上被拦下的打印失败", exc_info=True)
+
+    def _restore_start_button(self) -> None:
+        """把「⏳ 正在按新参数转换…」恢复成标签页该有的文案/可用性（冻结、排队都算进去）。"""
+        try:
+            self._refresh_tab_display()
+        except (AttributeError, RuntimeError):
+            pass
+        except Exception:
+            logger.debug("恢复开始打印按钮失败", exc_info=True)
 
     def _restart_convert_for_engine_change(self, rows_with_old_engine) -> int:
         """转换引擎被改过 → 作废旧 PDF 并按新引擎重新转换。
@@ -17154,7 +17453,8 @@ class MainWindow(QMainWindow):
                 _expected = pdf_cache_key(
                     _md5,
                     getattr(job, "image_orientation", "auto") or "",
-                    cache_engine_for(getattr(job, "file_path", "") or "", new_engine)) + ".pdf"
+                    cache_engine_for(getattr(job, "file_path", "") or "", new_engine,
+                                     self._effective_md_engine())) + ".pdf"
                 _same_key = (os.path.normcase(os.path.basename(cached))
                              == os.path.normcase(_expected))
             except Exception:
@@ -17424,7 +17724,8 @@ class MainWindow(QMainWindow):
                 return (_xp.find_cached_pdf(source_md5, image_orientation,
                                             cache_dir=_paths.pdf_cache_dir(),
                                             print_options=_print_options) or "")
-            _cache_engine = cache_engine_for(src, self._resolve_engine(job))
+            _cache_engine = cache_engine_for(src, self._resolve_engine(job),
+                                             self._effective_md_engine())
             path = os.path.join(_paths.pdf_cache_dir(),
                                 pdf_cache_key(source_md5, image_orientation,
                                               _cache_engine) + ".pdf")
@@ -17926,12 +18227,24 @@ class MainWindow(QMainWindow):
         _xform.addRow("工作表：", self._xlsx_worksheet)
         _xl.addLayout(_xform)
 
+        # 应用并重新转换（2026-12-01 用户需求）：改了版式不会当场重导（拖动数字框就
+        # 重导一次整表太贵），这里给一个显式入口；不点也行 —— 「开始打印」前会静默补一次。
+        self._xlsx_reconvert_btn = QPushButton("⟳ 应用并重新转换")
+        self._xlsx_reconvert_btn.setObjectName("xlsxReconvertBtn")
+        self._xlsx_reconvert_btn.setToolTip(
+            "按当前版式重新导出这张表格的 PDF，并刷新页数/方向/费用。\n"
+            "不改也可以：点「开始打印」时会先按新参数自动重导一次。\n"
+            "只重转当前标签页里选中的表格；一个都没选就重转所有待应用的表格。")
+        self._xlsx_reconvert_btn.clicked.connect(self._on_xlsx_reconvert_clicked)
+        _xl.addWidget(self._xlsx_reconvert_btn)
+
         self._xlsx_follow_btn = QPushButton("跟随默认")
         self._xlsx_follow_btn.setToolTip("清掉这个任务自己的版式设置，改用「选项 → 默认任务参数」里那套")
         self._xlsx_follow_btn.clicked.connect(self._on_xlsx_follow_default)
         _xl.addWidget(self._xlsx_follow_btn)
 
-        self._xlsx_note = QLabel("前次转换的 PDF 会作废：改版式后下一次打印按新参数重新导出（不改原文件）")
+        self._xlsx_note = QLabel("改版式不会当场重导：点「⟳ 应用并重新转换」，或直接开始打印"
+                                 "（打印前自动按新参数重导一次，不改原文件）")
         self._xlsx_note.setObjectName("sectionHint")
         self._xlsx_note.setWordWrap(True)
         _xl.addWidget(self._xlsx_note)
@@ -17955,6 +18268,7 @@ class MainWindow(QMainWindow):
             self._xlsx_fit, self._xlsx_scale, self._xlsx_range,
             self._xlsx_selection,
             self._xlsx_worksheet,
+            self._xlsx_reconvert_btn,
             self._xlsx_follow_btn,
         ]
         self._xlsx_widgets.extend(list(self._xlsx_margins.values()))
@@ -19043,6 +19357,24 @@ class MainWindow(QMainWindow):
         # 原来那一行的页数永远停在 "?"。转换属于"发起它的那个标签页"，取页时机不能延后。
         # （other/tests/verify_convert_robustness.py 数字：改动前 13 个文件全丢、缓存全删。）
         tab_key = tab_key or self._current_tab
+        # ── 单飞（2026-12-01 用户需求）────────────────────────────────────────
+        # 同一个文件的同一个标签页同时只跑一个转换线程。以前每点一下就起一个：拖动
+        # 表格版式的数字框、连点「应用并重新转换」时两个 COM 实例抢同一份源文件、
+        # 抢同一个缓存文件名，最后落到列表上的是谁先跑完的版本（版式随机）。
+        # 在飞时**不排队、也不取消**（取消会把正在打印要用的 PDF 删掉），只记一次
+        # respin：这一轮结束时由 `_on_convert_worker_done` 按**最新**参数再跑一次。
+        _ck = (tab_key, file_path)
+        _running = self._convert_inflight.get(_ck)
+        if _running is not None:
+            try:
+                _alive = _running.isRunning()
+            except RuntimeError:
+                _alive = False
+            if _alive:
+                self._convert_respin[_ck] = int(self._convert_respin.get(_ck, 0)) + 1
+                self._log(f"⏳ 正在转换 {os.path.basename(file_path)}，"
+                          f"这一轮结束后再按新参数来一次")
+                return
         # 计算源文件 MD5 并检查 PDF 缓存
         source_md5 = ""
         image_orientation = "auto"
@@ -19093,7 +19425,7 @@ class MainWindow(QMainWindow):
                 _print_options = None
         if source_md5:
             # 引擎后缀判定统一走 cache_engine_for（写/读/打印三侧同一口径）
-            _cache_engine = cache_engine_for(file_path, engine)
+            _cache_engine = cache_engine_for(file_path, engine, self._effective_md_engine())
             if _ext_of_file in (".xls", ".xlsx"):
                 # 表格：缓存 key 带表格引擎身份（Excel / WPS / LibreOffice 版式不同），
                 # 由 xlsx_printer 按「当前可用引擎」优先级探测；只认当前仍可用引擎的产物。
@@ -19176,6 +19508,10 @@ class MainWindow(QMainWindow):
                         self._table.item(match_row, self.COL_ORIENT).setText(ori_map.get(orientation, ""))
                         self._recalc_row_cost(match_row)
                         self._update_total_cost()
+                # 缓存命中 ⇒ 不会有 finished 信号，被拦下的那次打印要在这里续上
+                # （否则「开始打印」停在"正在按新参数转换…"上再没人叫醒它）。
+                if getattr(self, "_pending_start_after_reconvert", None):
+                    QTimer.singleShot(0, self._maybe_resume_pending_start)
                 return
         # 缓存未命中 → 启动转换线程（同 file_path 的旧 worker 先取消，防重复写缓存）
         self._cancel_convert_worker_for_path(file_path)
@@ -19184,10 +19520,61 @@ class MainWindow(QMainWindow):
         # 表格版式：构造签名不动（老安全验收用正则钉死它），转换前单独注入
         if _print_options:
             worker.set_print_options(_print_options)
+        # Markdown 引擎（Phase 0.3）：同样用 setter（构造签名不动）。非 md 文件不注入，
+        # worker 侧默认空串 = auto（与改动前逐字节一致）。
+        if os.path.splitext(file_path)[1].lower() in (".md", ".markdown", ".mdown", ".mkd"):
+            _md_eng = self._effective_md_engine()
+            worker.set_md_engine(_md_eng)
+            logger.debug(f"Markdown 引擎: {_md_eng} ({os.path.basename(file_path)})")
+        # 表格首选引擎（2026-12-01）：按"谁做的这份表"选，见 ConvertWorker.set_prefer_xlsx_engine。
+        # 真正的判定与日志在 converter（`_convert_office_to_pdf` 的 xlsx 分支）——
+        # 这里只是把同一个 hint 提前交给 worker，让 GUI 侧的调用路径与 agent 侧一致。
+        if os.path.splitext(file_path)[1].lower() in (".xls", ".xlsx"):
+            try:
+                from converter import _read_office_last_editor  # noqa: PLC0415
+                _prefer = _read_office_last_editor(file_path) or ""
+                if _prefer in ("wps", "excel"):
+                    worker.set_prefer_xlsx_engine(_prefer)
+                    logger.debug(f"表格首选引擎: {_prefer} ({os.path.basename(file_path)})")
+            except Exception as _e:  # noqa: BLE001 —— 认不出来就走既有链
+                logger.debug(f"表格来源识别失败（走既有引擎链）: {_e}")
         worker.finished.connect(
             lambda r, fp, pdf, pc, ori, tk=tab_key: self._on_convert_finished(r, fp, pdf, pc, ori, tk))
+        # 单飞登记 + 收尾（连接顺序要紧：主回写先连，收尾后连 ⇒ 收尾进来时这一行的
+        # 页数 / cached_pdf / 方向已经是这一轮的新值，respin 才不会拿旧参数再转一遍）。
+        self._convert_inflight[(tab_key, file_path)] = worker
+        worker.finished.connect(
+            lambda *_a, _tk=tab_key, _fp=file_path: self._on_convert_worker_done(_tk, _fp))
         self._convert_workers.append(worker)
         worker.start()
+
+    def _on_convert_worker_done(self, tab_key: str, file_path: str) -> None:
+        """转换线程收尾（2026-12-01 单飞）：清登记 → 补跑 respin → 续上被拦下的打印。
+
+        连在 `ConvertWorker.finished` 上，排在 `_on_convert_finished` 之后执行，
+        所以这里读到的行状态已经是这一轮的结果。"""
+        _key = (tab_key, file_path)
+        self._convert_inflight.pop(_key, None)
+        if self._convert_respin.pop(_key, 0):
+            try:
+                self._restart_convert_for_path(tab_key, file_path)
+            except Exception:
+                logger.debug("单飞 respin 重转失败: %s", file_path, exc_info=True)
+        self._maybe_resume_pending_start()
+
+    def _restart_convert_for_path(self, tab_key: str, file_path: str) -> int:
+        """按**当前**任务参数把某个文件重新转换一次（单飞 respin 用）。"""
+        jobs = self._tab_jobs(tab_key)
+        for i, j in enumerate(jobs):
+            if getattr(j, "file_path", "") != file_path:
+                continue
+            _from_cloud = int(getattr(j, "task_id", 0) or 0) > 0
+            self._start_convert_worker(
+                i, j.file_path, self._resolve_engine(j), tab_key=tab_key,
+                from_cloud=_from_cloud,
+                allow_cloud_com=bool(_from_cloud and self._cloud_com_allowed(j)))
+            return 1
+        return 0
 
     def _cancel_convert_worker_for_path(self, file_path: str):
         """取消并等待指定 file_path 的转换 worker（协作式取消，2s 超时后 terminate 兜底）。"""
@@ -19203,6 +19590,11 @@ class MainWindow(QMainWindow):
                     if not w.wait(2000):
                         w.terminate()
                         w.wait(100)
+        # 单飞登记要一起清：finished 已被 disconnect，收尾槽不会再跑。respin 也一并丢掉
+        # —— 调用方紧接着就会用最新参数重新起一个线程，并不欠这一轮。
+        for _key in [k for k, _w in list(self._convert_inflight.items()) if k[1] == file_path]:
+            self._convert_inflight.pop(_key, None)
+            self._convert_respin.pop(_key, 0)
 
     def _schedule_convert_retry(self, file_path: str, tab_key: str = "",
                                 delay_ms: int = 1500) -> bool:
@@ -19380,6 +19772,9 @@ class MainWindow(QMainWindow):
                     w.terminate()
                     w.wait(100)
         self._convert_workers.clear()
+        # 单飞登记 / respin 一起清（finished 已 disconnect，收尾槽不会再来）
+        self._convert_inflight.clear()
+        self._convert_respin.clear()
 
     def _resolve_engine(self, job: PrintJob) -> str:
         """
@@ -25006,6 +25401,13 @@ class MainWindow(QMainWindow):
                 pass
             return False
 
+        # ── 表格版式「待应用」闸门（2026-12-01 用户需求）──────────────────────
+        # 版式改过、还没重导：先按新参数静默重导，导完自动续上这次打印。
+        # 位置讲究：必须在攒批分流与"忙"判断**之前** —— 否则这一单会带着旧版式的
+        # PDF 进队列/进攒批，等真打印时版式已经错了。返回 True = 已受理（不是失败）。
+        if self._apply_render_dirty_gate(flat_jobs, tab_key, stack_entry, interactive):
+            return True
+
         # ── 攒批模式下的入口分流（必须在"忙"判断之前：排队不算"启动失败"）──
         if stack_entry is None:
             gate = self._stack_gate(flat_jobs, tab_key)
@@ -28381,10 +28783,14 @@ class MainWindow(QMainWindow):
                 ori_map = {"portrait": "竖", "landscape": "横", "mixed": "混"}
                 ori_text = ori_map.get(orientation, "")
                 self._table.item(target_row, self.COL_ORIENT).setText(ori_text)
+                # 页数一到，「单/双面」立刻按生效值刷新（Phase 0.4：不再只在
+                # 「单页归一化 / 翻转轴复核」时才重画 —— 那样 1 页文件在转换完成前一直
+                # 写着「检测中」，转完却又可能停在旧文案）。文案口径全在 _duplex_cell_text。
+                self._set_duplex_cell(target_row, jobs[target_row])
                 if _single_page_norm or _axis_fixed:
-                    # 归一化改了 job.duplex / 复核改了 duplex_mode → **整行重画**
-                    # （双面列必须立刻显示「单面」或「短边」；只改 COL_PAGES 会留下
-                    #  "表格写着双面、实际按单面打"的假象）。
+                    # 归一化改了 job.duplex / 复核改了 duplex_mode → 整行重画一次，
+                    # 保证「份数/单双面/费用」同一次事件里都对齐（只改几格会留下
+                    # "表格写着双面、实际按单面打"的假象）。
                     self._fill_table_row(target_row, jobs[target_row])
             self._recalc_row_cost(target_row)
             self._update_total_cost()
@@ -28427,7 +28833,8 @@ class MainWindow(QMainWindow):
                 elif self._cloud_client:
                     # 写侧判定必须与读侧同一口径（原先只看 engine：图片/PDF/TXT 的 job.engine
                     # 默认就是 "word" ⇒ 写成 _eword 后缀，而读侧只按 .docx 加后缀 ⇒ 永不命中）
-                    _cache_engine = cache_engine_for(job.file_path, getattr(job, 'engine', ''))
+                    _cache_engine = cache_engine_for(job.file_path, getattr(job, 'engine', ''),
+                                                     self._effective_md_engine())
                     try:
                         self._cloud_client._save_pdf_to_cache(
                             job.source_md5, cached_pdf,
@@ -28644,7 +29051,8 @@ class MainWindow(QMainWindow):
             for eng in ([preferred] + [e for e in ["word","wps","libreoffice"] if e != preferred]):
                 if available.get(eng, False): engine = eng; break
             # 引擎后缀判定统一走 cache_engine_for（.doc / .docx + word/wps 才加后缀）
-            cache_engine = cache_engine_for(task.file_name, engine)
+            cache_engine = cache_engine_for(task.file_name, engine,
+                                            self._effective_md_engine())
 
         # 1. 检查 PDF 缓存（MD5 索引；图片按方向、Word 文档按转换引擎分开缓存）
         #

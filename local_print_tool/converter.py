@@ -1205,7 +1205,8 @@ atexit.register(shutdown_office_pools)
 def _convert_xlsx_to_pdf(file_path: str, output_pdf: str,
                          from_cloud: bool = False,
                          allow_cloud_com: bool = False,
-                         print_options=None) -> None:
+                         print_options=None,
+                         prefer_engine: str = "") -> None:
     """表格文件 → PDF（引擎链实现在 `xlsx_printer.py`）。
 
     默认（`print_options=None`）：**让 Excel/WPS 自己排版**。用户先在 Excel 里设好
@@ -1218,6 +1219,8 @@ def _convert_xlsx_to_pdf(file_path: str, output_pdf: str,
 
     引擎顺序由 xlsx_printer 决定：Excel → WPS(KET) → LibreOffice 兜底（兜底必写日志
     「LibreOffice 兜底，版式可能与 Excel 不一致」；带 print_options 时还会明写设置未生效）。
+    `prefer_engine`（2026-12-01）：按"谁做的这份表"把首选引擎挪到链首 —— WPS 生成的表格
+    交给 Excel 会把 WPS 私有公式重算成 `#NAME?`。空串 = 不指定，链序与旧版完全一致。
     云端顾客文件不在这里调用（调用方会把云端的 .xls/.xlsx 继续交给 LibreOffice，
     见 `_convert_office_to_pdf`）。
     """
@@ -1226,7 +1229,7 @@ def _convert_xlsx_to_pdf(file_path: str, output_pdf: str,
 
     res = xlsx_printer.export_to_pdf(
         file_path, output_pdf, from_cloud=from_cloud, allow_cloud_com=allow_cloud_com,
-        print_options=print_options)
+        print_options=print_options, prefer_engine=prefer_engine)
     logger.info(
         f"表格引擎: {res.engine_label}（活动工作表「{res.sheet}」，共 {res.sheet_count} 个工作表）"
         f" → PDF 完成: {os.path.basename(output_pdf)}，耗时 {res.elapsed:.2f}s")
@@ -1295,6 +1298,56 @@ def _read_docx_last_editor(file_path: str) -> str | None:
     except Exception:
         return None
 
+
+# ── .xlsx 作者程序识别（2026-12-01 用户需求：表格也按"谁做的"选引擎）────────────
+# 现场依据（与 Word 那条同源）：WPS 生成的表格里公式/区域写法会在 Excel 里被重算成
+# `#NAME?`（WPS 私有函数或 `_xlfn.` 前缀），交给 Excel 导出必带错误值；反过来 Excel 的
+# 动态数组/表格对象在 WPS 里也会掉。`.xlsx` 是 OOXML 包，`docProps/app.xml` 的
+# `<Application>` 记的是**最后一次保存**的程序 —— 与 `_read_docx_last_editor` 同一判据。
+# `.xls`（BIFF）没有 app.xml，本批不强行解析 OLE 属性（那条路 Word 已证明代价高），
+# 一律返回 None 走旧链。
+def _read_xlsx_last_editor(file_path: str) -> str | None:
+    """读取 .xlsx 的作者程序。返回 "wps" / "excel" / None（.xls 或读不出）。
+
+    Args:
+        file_path: 表格文件路径（只有 .xlsx 会真的读包）
+
+    Returns:
+        "wps"   — 最后被 WPS 表格保存（`<Application>` 含 WPS / Kingsoft / 独立的 ET）
+        "excel" — 最后被 Microsoft Excel 保存
+        None    — `.xls`、标签缺失、内容认不出、读取失败（调用方回落旧引擎链）
+    """
+    if ext_of(file_path) != ".xlsx":
+        return None
+    try:
+        import re
+        import zipfile
+        import xml.etree.ElementTree as ET
+
+        def _judge(text: str | None) -> str | None:
+            if not text:
+                return None
+            t = text.strip().upper()
+            if not t:
+                return None
+            # `ET` 必须按**整词**匹配：裸 substring 会把 SHEET / NET / GET 全算成 WPS
+            # （旧版 Word 识别那边踩过同类坑，这里从一开始就按词边界写）。
+            if "WPS" in t or "KINGSOFT" in t or re.search(r"\bET\b", t):
+                return "wps"
+            if "EXCEL" in t or "MICROSOFT" in t:
+                return "excel"
+            return None
+
+        with zipfile.ZipFile(file_path, "r") as z:
+            if "docProps/app.xml" not in z.namelist():
+                return None
+            with z.open("docProps/app.xml") as f:
+                ns = "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}"
+                tree = ET.parse(f)
+                app = tree.find(f"{ns}Application")
+                return _judge(app.text if app is not None else None)
+    except Exception:  # noqa: BLE001 —— 认不出就当"不知道"，绝不因此转不了
+        return None
 
 # ── .doc（OLE 复合文档）作者程序识别 ──────────────────────────────────
 # 2026-11-25 现场：`计科2504朱佳琳.doc` 由 WPS 12.1 生成，页码用的是页脚里的**文本框**；
@@ -1368,16 +1421,21 @@ def _read_doc_last_editor(file_path: str) -> str | None:
 
 
 def _read_office_last_editor(file_path: str) -> str | None:
-    """.doc / .docx 统一入口：按作者程序判首选引擎（"wps" / "word" / None）。
+    """.doc / .docx / .xlsx 统一入口：按作者程序判首选引擎（"wps" / "word" / "excel" / None）。
 
     .docx 仍走 `_read_docx_last_editor`（多处验收脚本 stub 的就是它，名字与语义不能动）；
-    .doc 走新加的 `_read_doc_last_editor`（字节扫描，见上）。
+    .doc 走新加的 `_read_doc_last_editor`（字节扫描，见上）；
+    .xlsx 走 `_read_xlsx_last_editor`（app.xml 的 `<Application>`，2026-12-01 起表格也按
+    "谁做的"选引擎：WPS 生成 ⇒ WPS 表格优先，Excel 生成 ⇒ Excel 优先）。
+    ⚠ `.doc`/`.docx` 的返回值里**不会**出现 "excel"（那是表格的取值），调用方按扩展名分派。
     """
     ext = ext_of(file_path)
     if ext == ".docx":
         return _read_docx_last_editor(file_path)
     if ext == ".doc":
         return _read_doc_last_editor(file_path)
+    if ext == ".xlsx":
+        return _read_xlsx_last_editor(file_path)
     return None
 
 
@@ -2088,10 +2146,12 @@ def _convert_html_to_pdf(html_path_or_content: str, output_pdf: str, is_content:
             # JS 一律不执行：顾客文档里的脚本无法读文件、也无法外发（XHR/fetch/Image）。
             "--disable-javascript",
             "--no-outline",
-            "--margin-top", "10mm",
-            "--margin-bottom", "10mm",
-            "--margin-left", "10mm",
-            "--margin-right", "10mm",
+            # 页边距 12mm（2026-12-01 与 `_MD_PAGE_CSS` 的 `@page{margin:12mm}` 对齐）：
+            # 原先 10mm 在代码块/表格贴边时会被页边界切掉半行字。
+            "--margin-top", "12mm",
+            "--margin-bottom", "12mm",
+            "--margin-left", "12mm",
+            "--margin-right", "12mm",
             input_path,
             os.path.abspath(output_pdf),
         ]
@@ -2170,6 +2230,65 @@ def _md_has_math(md_text: str) -> bool:
     return any(rx.search(md_text) for rx in _MD_MATH_RES)
 
 
+# ── Markdown 转换引擎（2026-12-01 开发计划 Phase 0.3）────────────────────────
+# 默认 `auto` = 改动前的老行为：有公式用无头浏览器 + 本地 KaTeX，没公式用 wkhtmltopdf。
+# 另外三种是**显式选择**（用户定的口径："缺什么就灰什么"，见 GUI 默认任务参数页）：
+#   · wkhtmltopdf —— 与 auto 的非公式路径逐字节一致（更快，跑了一年多）；
+#   · browser     —— 一律走无头 Edge/Chrome（非公式时关掉脚本引擎，安全口径不变）；
+#   · pandoc      —— 先 pandoc 出「自包含 HTML」，再交给 wkhtmltopdf（不依赖 LaTeX）；
+#                    本机没装 pandoc ⇒ RuntimeError → 自动回落 auto。
+MD_ENGINES = ("auto", "wkhtmltopdf", "browser", "pandoc")
+MD_ENGINE_LABELS = {
+    "auto": "自动（有公式用浏览器）",
+    "wkhtmltopdf": "wkhtmltopdf（快）",
+    "browser": "无头浏览器（Edge / Chrome）",
+    "pandoc": "Pandoc",
+}
+
+# Markdown 页面的**唯一**样式来源（wkhtmltopdf 与无头浏览器共用同一份）。
+# 现场问题与口径（2026-12-01）：
+#   · 代码块里的长行原先靠 `overflow-x: auto` —— 那是"屏幕上的横向滚动条"，纸面上
+#     直接被裁掉，右半边看不见 ⇒ `pre{white-space: pre-wrap}` 才是折行的正解；
+#   · 表格跨页会被拦腰截断、代码块在页边被切断 ⇒ `break-inside: avoid`（wkhtmltopdf
+#     的 QtWebKit 认 `page-break-inside`，Chromium 认 `break-inside`，两条都写）；
+#   · `@page` 只有浏览器认（能在页面盒子外再留 12mm 边距）；wkhtmltopdf 走命令行
+#     `--margin-*`，同一份 CSS 在两边都安全（注释写清楚，免得有人以为 wk 会读 @page）。
+_MD_PAGE_CSS = """
+@page { size: A4; margin: 12mm; }
+html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 12pt;
+       line-height: 1.75; max-width: 780px; margin: 0 auto; padding: 0; color: #222; }
+pre, table, blockquote, img, .katex-display { break-inside: avoid; page-break-inside: avoid; }
+tr { break-inside: avoid; page-break-inside: avoid; }
+h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
+pre, code { white-space: pre-wrap; word-break: break-all; }
+pre { background: #f4f4f4; padding: 12px; border-radius: 4px; }
+code { background: #f4f4f4; padding: 2px 6px; border-radius: 3px;
+       font-family: "Consolas", "Courier New", monospace; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+th { background: #eee; }
+img { max-width: 100%; }
+"""
+
+
+def _md_html_document(md_text: str) -> str:
+    """Markdown → 完整 HTML 文档（样式统一取 `_MD_PAGE_CSS`；不再各处拼一份）。"""
+    import markdown  # noqa: PLC0415
+
+    md_body = markdown.markdown(md_text, extensions=["tables", "fenced_code", "codehilite"])
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>{_MD_PAGE_CSS}</style>
+</head>
+<body>
+{md_body}
+</body>
+</html>"""
+
+
 def _asset_path(*parts: str) -> str:
     """随程序分发的静态资产（源码运行 = 本文件同级 assets/；打包 = _MEIPASS）。"""
     base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
@@ -2221,27 +2340,43 @@ def _find_headless_browser() -> str:
     return ""
 
 
-def _convert_math_html_to_pdf(html: str, output_pdf: str) -> None:
-    """含公式的 Markdown HTML → PDF（无头浏览器 + 本地 KaTeX，全程离线）。"""
+def _convert_html_via_browser(html: str, output_pdf: str, *, math: bool = False) -> None:
+    """HTML → PDF（无头 Edge / Chrome）。
+
+    Args:
+        html: 完整 HTML 文档（样式已内联；调用方负责先做危险语法扫描与本地图片内联）
+        output_pdf: 输出 PDF 路径
+        math: True ⇒ 额外注入本地 KaTeX 与其自动渲染脚本（**唯一**允许执行的脚本）；
+            False ⇒ 关掉脚本引擎（`--blink-settings=scriptEnabled=false`）——
+            Chromium 没有 wkhtmltopdf 那个 `--disable-javascript` 开关，这是等价口径：
+            顾客 md 里的 <script> 一律不执行。
+
+    为什么单独开这一条（2026-11-13 起）：wkhtmltopdf 固定 `--disable-javascript`，
+    KaTeX 是前端库，没有 JS 引擎就没有公式；而浏览器在 Win10/11 上是系统自带组件。
+    """
     browser = _find_headless_browser()
     if not browser:
         raise RuntimeError(
             "没有可用的无头浏览器（Microsoft Edge / Google Chrome），无法渲染 LaTeX 公式")
-    katex_css, katex_js, katex_auto = _katex_assets()
     # 远程引用照旧剥掉：浏览器同样不该替顾客去外网取图/取样式（内网探测 / 打点）
     html, n_remote = _strip_remote_refs(html)
     if n_remote:
         logger.warning(f"已移除 {n_remote} 处外部引用（远程图片/CSS/跳转）："
                        f"转换过程不访问外网，相关图片不会打印")
-    html = html.replace(
-        "</head>",
-        f"<style>{katex_css}</style><style>{_MATH_PAGE_CSS}</style></head>", 1)
-    html = html.replace(
-        "</body>",
-        f"<script>{katex_js}</script><script>{katex_auto}</script>"
-        f"<script>{_MATH_RENDER_JS}</script></body>", 1)
+    js_flags: list[str] = []
+    if math:
+        katex_css, katex_js, katex_auto = _katex_assets()
+        html = html.replace(
+            "</head>",
+            f"<style>{katex_css}</style><style>{_MATH_PAGE_CSS}</style></head>", 1)
+        html = html.replace(
+            "</body>",
+            f"<script>{katex_js}</script><script>{katex_auto}</script>"
+            f"<script>{_MATH_RENDER_JS}</script></body>", 1)
+    else:
+        js_flags = ["--blink-settings=scriptEnabled=false"]
     out_abs = os.path.abspath(output_pdf)
-    with tempfile.TemporaryDirectory(prefix="_mdmath_") as td:
+    with tempfile.TemporaryDirectory(prefix="_mdbr_") as td:
         page_path = os.path.join(td, "page.html")
         with open(page_path, "w", encoding="utf-8") as f:
             f.write(html)
@@ -2258,10 +2393,12 @@ def _convert_math_html_to_pdf(html: str, output_pdf: str) -> None:
             f"--user-data-dir={os.path.join(td, 'profile')}",
             "--no-pdf-header-footer",
             "--print-to-pdf-no-header",
+            *js_flags,
             f"--print-to-pdf={out_abs}",
             "file:///" + page_path.replace("\\", "/"),
         ]
-        logger.info(f"公式渲染：{os.path.basename(browser)} 无头模式渲染 PDF（超时 150s）")
+        logger.info(f"浏览器渲染：{os.path.basename(browser)} 无头模式 → PDF"
+                    f"（{'含公式' if math else '普通文档'}，超时 150s）")
         result = subprocess.run(cmd, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=150)
         if result.returncode != 0:
@@ -2272,37 +2409,112 @@ def _convert_math_html_to_pdf(html: str, output_pdf: str) -> None:
         raise RuntimeError("无头浏览器没有产出可用的 PDF（产物为空或不是 PDF）")
 
 
-def _convert_markdown_to_pdf(file_path: str, output_pdf: str) -> None:
-    """Markdown → HTML → PDF（S0-09：转换前做危险语法扫描 + 本地图片内联）。"""
-    import markdown
+def _convert_math_html_to_pdf(html: str, output_pdf: str) -> None:
+    """含公式的 Markdown HTML → PDF（无头浏览器 + 本地 KaTeX，全程离线）。
 
+    保留这个名字：调用点与历史验收脚本都按它判"公式分支"；实现委托给通用入口。
+    """
+    _convert_html_via_browser(html, output_pdf, math=True)
+
+
+def _find_pandoc() -> str:
+    """本机 pandoc 可执行文件路径；没装返回 ""（GUI 用它决定下拉项是否灰掉）。"""
+    try:
+        return shutil.which("pandoc") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> None:
+    """Pandoc：Markdown → **自包含 HTML** → wkhtmltopdf → PDF。
+
+    为什么不直接 `pandoc -o x.pdf`：那要求本机再有 LaTeX（或 xelatex）引擎，而门店机器
+    上只有打印工具的既有依赖。`--embed-resources` 把图片/样式全部内联进 HTML，
+    与 `_inline_local_images` 的 data: URI 思路一致，转换过程不访问外网。
+    """
+    pandoc = _find_pandoc()
+    if not pandoc:
+        raise RuntimeError("未安装 Pandoc（请安装后加入 PATH，或改用其它引擎）")
+    src_dir = os.path.dirname(os.path.abspath(file_path)) or "."
+    with tempfile.TemporaryDirectory(prefix="_mdpd_") as td:
+        src_md = os.path.join(td, "input.md")
+        html_out = os.path.join(td, "output.html")
+        with open(src_md, "w", encoding="utf-8") as f:
+            f.write(md_text)
+        cmd = [
+            pandoc,
+            src_md,
+            "-t", "html5",
+            "--standalone",
+            "--embed-resources",
+            # 相对图片按**源文件所在目录**解析（我们把 md 复制到了临时目录）
+            f"--resource-path={src_dir}",
+            "--metadata", f"title={os.path.basename(file_path)}",
+            "-o", html_out,
+        ]
+        logger.info(f"执行 pandoc: {' '.join(cmd[:4])}... (超时 90s)")
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=90)
+        if result.returncode != 0 or not os.path.isfile(html_out):
+            raise RuntimeError(
+                f"pandoc 转换失败 (rc={result.returncode}): "
+                f"{(result.stderr or '').strip()[:300]}")
+        with open(html_out, "r", encoding="utf-8") as f:
+            html = f.read()
+    # pandoc 的输出是**新的** HTML 文档：样式、安全扫描、本地图片内联都要重做一遍
+    html = html.replace("</head>", f"<style>{_MD_PAGE_CSS}</style></head>", 1)
+    _scan_unsafe_html(html)
+    html = _inline_local_images(html, src_dir)
+    _convert_html_to_pdf(html, output_pdf, is_content=True)
+
+
+def _convert_markdown_to_pdf(file_path: str, output_pdf: str, md_engine: str = "auto") -> None:
+    """Markdown → HTML → PDF（S0-09：转换前做危险语法扫描 + 本地图片内联）。
+
+    `md_engine` 取值见 `MD_ENGINES`（Phase 0.3）：
+      · auto        —— 有公式用无头浏览器，没公式用 wkhtmltopdf（**改动前的老行为**）；
+      · wkhtmltopdf —— 一律 wkhtmltopdf（快，但没有公式渲染）；
+      · browser     —— 一律无头 Edge/Chrome（非公式时关掉脚本引擎，安全口径不变）；
+      · pandoc      —— pandoc 出自包含 HTML 再交给 wkhtmltopdf。
+    非法值按 auto；pandoc 未装、浏览器缺失、渲染失败都**回落 auto**（宁可慢一点也要出纸）。
+    """
     md_text = _read_text_auto(file_path)  # 与 TXT/CSV 一致的编码探测链（utf-8-sig → gbk → latin-1）
-
-    # Markdown → HTML（包含基本样式）
-    md_body = markdown.markdown(md_text, extensions=["tables", "fenced_code", "codehilite"])
-
-    html = f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<style>
-  body {{ font-family: "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 12pt; line-height: 1.8; max-width: 780px; margin: 0 auto; padding: 20px; color: #222; }}
-  pre {{ background: #f4f4f4; padding: 12px; border-radius: 4px; overflow-x: auto; }}
-  code {{ background: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-family: "Consolas", "Courier New", monospace; }}
-  table {{ border-collapse: collapse; width: 100%; }}
-  th, td {{ border: 1px solid #ccc; padding: 8px; text-align: left; }}
-  th {{ background: #eee; }}
-  img {{ max-width: 100%; }}
-</style>
-</head>
-<body>
-{md_body}
-</body>
-</html>"""
+    html = _md_html_document(md_text)
 
     _scan_unsafe_html(html)  # 先拒危险语法（file:/脚本/事件处理器…），再谈图片
     # 本地相对路径图片内联成 data: URI —— 必须做在转换**之前**（附录 A-7）
     html = _inline_local_images(html, os.path.dirname(os.path.abspath(file_path)))
+
+    engine = (md_engine or "auto").strip().lower()
+    if engine not in MD_ENGINES:
+        logger.warning(f"未知的 Markdown 引擎 {md_engine!r}，按自动处理")
+        engine = "auto"
+
+    if engine == "pandoc":
+        try:
+            _convert_md_via_pandoc(md_text, file_path, output_pdf)
+            logger.info(f"Markdown（Pandoc）→ PDF 完成: {output_pdf}")
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Pandoc 转换失败，回落到自动引擎：{e}")
+            engine = "auto"
+
+    if engine == "wkhtmltopdf":
+        _convert_html_to_pdf(html, output_pdf, is_content=True)
+        logger.info(f"Markdown（wkhtmltopdf）→ PDF 完成: {output_pdf}")
+        return
+
+    if engine == "browser":
+        try:
+            _convert_html_via_browser(html, output_pdf, math=_md_has_math(md_text))
+            logger.info(f"Markdown（无头浏览器）→ PDF 完成: {output_pdf}")
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"无头浏览器渲染失败，回落到 wkhtmltopdf（公式会保留原始 LaTeX 写法）：{e}")
+            _convert_html_to_pdf(html, output_pdf, is_content=True)
+            logger.info(f"Markdown（回落 wkhtmltopdf）→ PDF 完成: {output_pdf}")
+            return
 
     # 2026-11-13：含 LaTeX 公式时改走「无头浏览器 + 本地 KaTeX」；否则保持 wkhtmltopdf。
     if _md_has_math(md_text):
@@ -2670,9 +2882,25 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
             "（LibreOffice 不认页边距/缩放/打印范围设置）"
             f" ({os.path.basename(file_path)})")
     if ext in (".xls", ".xlsx") and not (from_cloud and not allow_cloud_com):
+        # 按「谁做的这份表」选引擎（2026-12-01）：WPS 生成的表格在 Excel 里会把 WPS 私有
+        # 公式重算成 `#NAME?`（反过来 Excel 的动态数组/表格对象在 WPS 里也会掉）。判据与
+        # Word 那条完全同源（`_read_office_last_editor`）；认不出/`.xls` ⇒ 空串 = 旧链不变。
+        _xlsx_prefer = ""
+        try:
+            _editor = _read_office_last_editor(file_path)
+            if _editor in ("wps", "excel"):
+                _xlsx_prefer = _editor
+                _label = "WPS 表格" if _editor == "wps" else "Microsoft Excel"
+                logger.info(
+                    f"表格引擎选择：来源={_label} ⇒ 优先 {_label}"
+                    f"（回退链 {'wps→libreoffice' if _editor == 'excel' else 'excel→libreoffice'}）"
+                    f" ({os.path.basename(file_path)})")
+        except Exception as _e:  # noqa: BLE001 —— 认不出来就走旧链，绝不因此转不了
+            logger.debug(f"表格来源识别失败（按旧引擎链）: {_e}")
         _convert_xlsx_to_pdf(file_path, output_pdf, from_cloud=from_cloud,
                              allow_cloud_com=allow_cloud_com,
-                             print_options=print_options)
+                             print_options=print_options,
+                             prefer_engine=_xlsx_prefer)
         return
 
     # ── 云端来源的 Office 文档：默认绝不交给 Word/WPS（S1-04）──
@@ -2975,7 +3203,8 @@ class UniversalConverter:
 
     def convert(self, file_path: str, output_pdf: str | None = None,
                 image_orientation: str = "auto", from_cloud: bool = False,
-                allow_cloud_com: bool = False, print_options=None) -> str:
+                allow_cloud_com: bool = False, print_options=None,
+                md_engine: str = "auto") -> str:
         """
         将文件转换为 PDF。
 
@@ -2997,6 +3226,8 @@ class UniversalConverter:
             print_options: **表格专用**的页面设置字典（`xlsx_printer` 模块 docstring）。
                 None（默认）⇒ 表格走旧行为（Excel 自己排版、旧缓存命中）；非 None ⇒ 表格
                 按面板版式在临时副本上应用 PageSetup，并纳入 PDF 缓存键。非表格格式忽略。
+            md_engine: **Markdown 专用**引擎（`MD_ENGINES`，Phase 0.3）。默认 `auto`
+                = 改动前的老行为；非法值按 auto。非 Markdown 格式忽略。
 
         Returns:
             生成的 PDF 文件路径
@@ -3082,6 +3313,9 @@ class UniversalConverter:
                     # S1-04：来源标记只影响 Office 转换引擎的选择（云端 → LibreOffice）
                     # 2026-10-26 方案 B：管理员自打单可按本机策略放行 COM（allow_cloud_com）
                     _call_office_convert()
+            elif convert_func is _convert_markdown_to_pdf:
+                # Phase 0.3：Markdown 引擎是可选项（缓存键里也带引擎，见 cloud_client）
+                convert_func(file_path, output_pdf, md_engine)
             else:
                 convert_func(file_path, output_pdf)
 

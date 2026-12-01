@@ -116,6 +116,12 @@ class Host:
     def _stack_gate(self, *a, **k):
         return ""
 
+    # Phase 0.1（2026-12-01）：真实 `_start_print_worker` 在忙判定之前多了一道
+    # 「表格版式改过还没重导」闸门（见 verify_xlsx_reconvert.py）。本桩没有任务与转换线程，
+    # 直接放行 —— 借用真实方法的桩在真实方法新增被调方法时要同步补上。
+    def _apply_render_dirty_gate(self, flat_jobs, tab_key, stack_entry, interactive):
+        return False
+
     def _sweep_staged_files(self, reason="", *a, **k):
         self.sweeps.append(str(reason))
 

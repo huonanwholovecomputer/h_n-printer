@@ -152,8 +152,9 @@ win._xlsx_margins["margin_top_cm"].setValue(2.5)
 opts = tab.jobs[0].xlsx_options
 check("改页边距 ⇒ 写进 xlsx_options", abs(opts.get("margin_top_cm", 0) - 2.5) < 1e-6, str(opts))
 check("写进去的正好是引擎认的那套键", set(opts) == set(XLSX_OPTION_KEYS), str(sorted(opts)))
-check("版式变了 ⇒ 旧缓存 PDF 作废（下次打印重转）", tab.jobs[0].cached_pdf == "",
-      tab.jobs[0].cached_pdf)
+check("版式变了 ⇒ 旧缓存 PDF **不作废**，只置 render_dirty（2026-12-01：等按钮/开打前再重导）",
+      tab.jobs[0].cached_pdf == r"C:\cache\old.pdf" and tab.jobs[0].render_dirty is True,
+      f"cached_pdf={tab.jobs[0].cached_pdf!r} dirty={tab.jobs[0].render_dirty}")
 check("非表格任务没被牵连", tab.jobs[1].xlsx_options == {} and tab.jobs[2].xlsx_options == {})
 
 print("\n=== ④ 多选：整片选区一起生效，但只作用于表格 ===")

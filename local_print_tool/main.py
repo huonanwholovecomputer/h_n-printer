@@ -498,11 +498,23 @@ def main():
     # 托盘没建起来（TrayController 失败）时照旧显示窗口 —— 否则启动后"哪都找不到"，
     # 进程还在跑、用户只能去任务管理器杀。
     _start_minimized = "--start-minimized" in sys.argv[1:]
+    # 布局取证（2026-12-01 现场：开机自启+后台静默后首次从托盘恢复出现渲染错乱）。
+    # 默认只在 --start-minimized 路径留证；HN_LAYOUT_DIAG=1 可手动强制。只读、不进 UI。
+    # 打包漏了模块也绝不能拦住启动：取不到就退化成空函数。
+    try:
+        from layout_diag import snapshot as _layout_snapshot
+    except Exception as _diag_err:
+        logger.warning(f"布局取证模块不可用（忽略）: {_diag_err}")
+        def _layout_snapshot(*_a, **_k):
+            return None
+    _layout_snapshot(window, "启动完成·show 之前")
     if _start_minimized and getattr(window, "_tray", None) is not None:
         window._minimize_to_tray()
+        _layout_snapshot(window, "收进托盘·从未 show")
         logger.info("以 --start-minimized 启动：已最小化到系统托盘")
     else:
         window.show()
+        _layout_snapshot(window, "直接 show")
         if _start_minimized:
             logger.warning("--start-minimized 无效（系统托盘不可用）：仍然显示主窗口")
 

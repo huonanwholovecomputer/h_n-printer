@@ -1354,6 +1354,11 @@ class _BusyWin:
     # 未开攒批 + 没有纸叠 → 直接放行到"忙"判定）。
     _stack_gate = gui.MainWindow._stack_gate
 
+    # Phase 0.1（2026-12-01）：`_start_print_worker` 在"忙"判定之前多了一道
+    # 「表格版式改过还没重导」闸门。本桩没有任务/标签页/转换线程，直接放行。
+    def _apply_render_dirty_gate(self, flat_jobs, tab_key, stack_entry, interactive):
+        return False
+
     def _stack_mode_on(self):
         return False
 

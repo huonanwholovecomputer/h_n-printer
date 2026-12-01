@@ -1507,6 +1507,16 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
             sheet_count = int(wb.Sheets.Count)
         except Exception:  # noqa: BLE001
             sheet_count = 0
+        # WPS 引擎专属：强制整簿重算一次（2026-12-01）。现场依据：WPS 生成的表格在 Excel
+        # 里被重算成 `#NAME?` 的根因是**公式缓存值来自 WPS**；用 WPS 自己导出时不重算，
+        # 打印的就可能是缓存值（含 `_xlfn.` 私有函数）。CalculateFull 失败（含老版本没有
+        # 该方法）绝不阻断导出 —— 只记日志，后面照常 ExportAsFixedFormat。
+        if engine == "wps":
+            try:
+                wb.Application.CalculateFull()
+                logger.info(f"{label}: 已强制整簿重算（CalculateFull，WPS）")
+            except Exception as _e:  # noqa: BLE001
+                logger.debug(f"{label}: CalculateFull 不可用（忽略）: {_e}")
         ws = wb.ActiveSheet
         sheet_name = ""
         try:
@@ -1650,6 +1660,21 @@ def _export_with_libreoffice(abs_src: str, abs_out: str, print_options=None) -> 
 # 对外唯一入口
 # ============================================================
 
+def _engine_chain(prefer_engine: str = "") -> list[str]:
+    """本次导出的引擎尝试顺序：首选（按来源识别出来）在前，其余按既有优先级。
+
+    2026-12-01：WPS 生成的表格交给 Excel 会把 WPS 私有公式/区域重算成 `#NAME?`，反之
+    Excel 的动态数组在 WPS 里也会掉 ⇒ 首选引擎由 `converter._read_xlsx_last_editor` 从
+    `docProps/app.xml` 认出来。**首选放在链首、其余照旧降级**（组内的相对顺序不变）：
+    首选不可用/失败时行为与改动前逐项一致，不会因为"来源认出来了"就少一条兜底。
+    """
+    order = list(ENGINE_ORDER)
+    prefer = str(prefer_engine or "")
+    if prefer and prefer in order:
+        order = [prefer] + [e for e in order if e != prefer]
+    return order
+
+
 def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
                   from_cloud: bool = False, allow_cloud_com: bool = False,
                   prefer_engine: str = "", print_options=None,
@@ -1710,9 +1735,11 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
             logger.info("引擎选择: LibreOffice（云端来源强制，跳过 Excel/WPS COM 以杜绝宏执行）"
                         f" ({os.path.basename(file_path)})")
         else:
-            order = list(ENGINE_ORDER)
-            if prefer in order:
-                order = [prefer] + [e for e in order if e != prefer]
+            order = _engine_chain(prefer)
+            if prefer and prefer in ENGINE_ORDER:
+                logger.info(f"表格引擎链: {' → '.join(engine_label(e) for e in order)}"
+                            f"（首选 {engine_label(prefer)}，按来源识别）"
+                            f" ({os.path.basename(file_path)})")
 
         errors: list[str] = []
         for eng in order:

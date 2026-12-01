@@ -190,15 +190,31 @@ _CACHE_ENGINE_SUFFIXABLE = ("word", "wps")
 # ⇒ `.doc` 的渲染**不是**与引擎无关，必须像 `.docx` 一样按引擎隔离，否则改了引擎
 # （或识别出作者是 WPS）之后仍会命中旧 Word 产物。
 _CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx")
+# Markdown 的 PDF 产物也随引擎变化（wkhtmltopdf 与 Chromium 的折行、断页、
+# 中文字体回退都不一样）⇒ 缓存 key 必须带引擎身份（Phase 0.3）。
+_CACHE_MD_EXTS = (".md", ".markdown", ".mdown", ".mkd")
+_CACHE_MD_ENGINES = ("wkhtmltopdf", "browser", "pandoc")   # auto 不加后缀（兼容老缓存）
+_CACHE_MD_TAGS = tuple("md" + e for e in _CACHE_MD_ENGINES)
 
 
-def cache_engine_for(source_ext_or_path: str, engine: str) -> str:
+def md_cache_tag(md_engine: str) -> str:
+    """Markdown 引擎 → 缓存后缀（`mdwkhtmltopdf` / `mdbrowser` / `mdpandoc`）。
+
+    `auto`（默认）与空值返回 ""：改动前落盘的 md 缓存继续命中，不白转一遍。
+    """
+    e = str(md_engine or "").strip().lower()
+    return ("md" + e) if e in _CACHE_MD_ENGINES else ""
+
+
+def cache_engine_for(source_ext_or_path: str, engine: str, md_engine: str = "") -> str:
     """缓存 key 的引擎后缀判定 —— 写侧 / 读侧 / 打印侧的**唯一**口径。
 
     规则：**`.doc` / `.docx` 且引擎 ∈ {word, wps}** 才返回引擎名（key 里加 `_e{engine}`），
     其余一律返回 ""。理由：这两种格式的渲染结果随引擎变化（docx 的 WPS 特殊布局、
     `.doc` 的 WPS 页脚文本框页码都会被 Word 渲染错），必须按引擎隔离缓存；
     图片/PDF/TXT 的渲染与引擎无关，加后缀只会让同一个文件在写侧与读侧算出不同的键。
+
+    `.md` 的另一维是 `md_engine`（Phase 0.3）：非 auto 返回 `md{engine}`（见 `md_cache_tag`）。
 
     这个函数存在的意义就是**杜绝判定漂移**：原先三处各写各的 ——
     写侧 `gui.py::_start_convert_worker` 只看 `job.engine`，读侧与打印侧却还看扩展名，
@@ -215,14 +231,18 @@ def cache_engine_for(source_ext_or_path: str, engine: str) -> str:
     """
     s = str(source_ext_or_path or "")
     ext = s.lower() if s.startswith(".") else os.path.splitext(s)[1].lower()
-    return engine if (ext in _CACHE_ENGINE_ISOLATED_EXTS
-                      and engine in _CACHE_ENGINE_SUFFIXABLE) else ""
+    if ext in _CACHE_ENGINE_ISOLATED_EXTS:
+        return engine if engine in _CACHE_ENGINE_SUFFIXABLE else ""
+    if ext in _CACHE_MD_EXTS:
+        return md_cache_tag(md_engine)
+    return ""
 
 
 def pdf_cache_key(source_md5: str, image_orientation: str = "", engine: str = "") -> str:
     """PDF 缓存 key：图片显式方向（landscape/portrait）时加方向后缀；docx 转换引擎
     （word/wps）不同渲染结果不同，必须按引擎分开缓存，否则改引擎后仍命中旧引擎 PDF
     （WPS 特殊布局被 Word 引擎转换的错误 PDF 会被永久复用）。其余用纯 MD5（向后兼容既有缓存）。
+    Markdown 引擎标签（`mdwkhtmltopdf` 等）同样追加，格式为 `{md5}_{tag}`。
 
     ⚠ 本函数**盲信**传入的 engine —— 调用方必须先用 cache_engine_for() 归一，
     否则会重演"写侧 _eword / 读侧无后缀、缓存永不命中"。"""
@@ -231,6 +251,8 @@ def pdf_cache_key(source_md5: str, image_orientation: str = "", engine: str = ""
         parts = f"{parts}_{image_orientation}"
     if engine in _CACHE_ENGINE_SUFFIXABLE:
         parts = f"{parts}_e{engine}"
+    elif engine in _CACHE_MD_TAGS:
+        parts = f"{parts}_{engine}"
     return parts
 
 

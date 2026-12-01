@@ -290,6 +290,14 @@ class PrintJob:
     bad_font_names: list[str] = field(default_factory=list)
     font_checked: bool = False   # 查过就不再重复查（含"这种格式查不出"也算查过）
     font_fp: str = ""            # 查的时候的系统字体指纹，变了要重查
+    # ── 表格版式「已改、待应用」（2026-12-01 用户需求）──
+    # 右侧面板改了页边距/方向/纸张/缩放/打印范围… 只把这里置 True，**不再**当场作废
+    # 旧 PDF 并重转：拖一下数字框就重导一次整表（大表几秒一次），还会在打印前一秒
+    # 把正在用的 PDF 换掉。真正的重导只发生在两处 —— 「⟳ 应用并重新转换」按钮、
+    # 或下一次「开始打印」（打印前静默先重导，见 `_apply_render_dirty_gate`）。
+    # 瞬态字段：**不进 to_dict()**。重启后没有"待应用"这回事，磁盘上的 PDF 就是
+    # 当前版本，持久化一个 True 只会让下次启动平白重导一遍。
+    render_dirty: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -873,10 +881,16 @@ DEFAULT_TASK_OPTIONS: dict = {
     "blank_tail": True,
     "simplex_enabled": False,       # 封面单独打印
     "simplex_pages": "",            # 封面单独打印的页（"1" / "1,16-23"）
+    # Markdown 转换引擎（Phase 0.3）：auto = 有公式用无头浏览器、没公式用 wkhtmltopdf
+    # （改动前的老行为）；其它取值见 converter.MD_ENGINES。
+    "md_engine": "auto",
 }
 
 TASK_OPTION_FITS = ("none", "sheet", "cols", "rows")
 TASK_OPTION_RANGES = ("active", "workbook", "ignore_area", "selection")
+# 与 converter.MD_ENGINES 同一份清单（那边是权威；这里之所以抄一份，是为了让
+# printer_config 不反向依赖 converter —— 两边相等由 tests/verify_md_engine_options.py 钉住）
+TASK_OPTION_MD_ENGINES = ("auto", "wkhtmltopdf", "browser", "pandoc")
 
 
 def _choice_or_default(value, choices, default: str) -> str:
@@ -954,6 +968,8 @@ def normalize_task_options(raw) -> dict:
         "blank_tail": _bool_or_default(src.get("blank_tail"), d["blank_tail"]),
         "simplex_enabled": _bool_or_default(src.get("simplex_enabled"), d["simplex_enabled"]),
         "simplex_pages": str(src.get("simplex_pages") or "")[:200],
+        "md_engine": _choice_or_default(src.get("md_engine"), TASK_OPTION_MD_ENGINES,
+                                        d["md_engine"]),
     }
 
 
