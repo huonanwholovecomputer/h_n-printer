@@ -125,6 +125,9 @@ def _close_only_hides(src):
                      "（ManualDuplexDialog.closeEvent 会把它解释成「跳过本任务」）")
     if "hide()" not in body:
         fails.append("_close_resident_windows 里没 hide()")
+    if "setattr(self, attr, None)" not in body:
+        fails.append("_close_resident_windows 没清空属性引用"
+                     "（取消退出后 _ensure_* 永远返回已 deleteLater 的死对象）")
     return fails
 
 
@@ -218,6 +221,113 @@ dup3.hide()
 gui.MainWindow._raise_resident_windows(stub2)
 check("不可见时不调 raise_（别把隐藏窗顶出来）", _raised == ["dup"], f"{_raised}")
 
+# ── B4. 退出收窗必须清引用（取消退出后还能重建常驻窗）─────────────────────
+# 2026-12-01 现场：closeEvent 先收窗、后问「攒批/打印中/未打印标签页」，三条取消路径
+# 从 event.ignore() 直接 return，进程还活着；属性里留着已 deleteLater 的壳子 ⇒ 2 秒心跳
+# 每轮抛 `StackQueueDialog already deleted`（当晚 137 条），翻纸窗再也立不起来。
+section("B4. 退出收窗后清引用：取消退出时 _ensure_* 才能重建")
+dup4 = gui.ManualDuplexDialog()
+stack4 = gui.StackQueueDialog()
+stub3 = _Stub()
+stub3._duplex_dialog = dup4
+stub3._stack_queue_dialog = stack4
+gui.MainWindow._close_resident_windows(stub3)
+check("收窗后 _duplex_dialog 清成 None（否则翻纸窗永远立不起来）",
+      stub3._duplex_dialog is None, f"{stub3._duplex_dialog!r}")
+check("收窗后 _stack_queue_dialog 清成 None（否则心跳每轮刷 already deleted）",
+      stub3._stack_queue_dialog is None, f"{stub3._stack_queue_dialog!r}")
+stub4 = _Stub()
+stub4._duplex_dialog = None
+stub4._stack_queue_dialog = None
+gui.MainWindow._close_resident_windows(stub4)      # 两个都 None 也得能跑（幂等）
+check("两个都 None 时再收一次不炸（幂等）",
+      stub4._duplex_dialog is None and stub4._stack_queue_dialog is None)
+
+# ── D. 静态（AST）：心跳不抛 + 三条取消路径都恢复服务 ─────────────────────
+section("D. 静态：2 秒心跳的对话框刷新在 try 内 / 取消退出会恢复服务")
+
+import ast  # noqa: E402
+
+
+def _mw_close_event(src):
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.ClassDef) and node.name == "MainWindow":
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name == "closeEvent":
+                    return item
+    return None
+
+
+_COMPOUND = (ast.If, ast.For, ast.While, ast.With, ast.Try)
+
+
+def _direct_names(node):
+    """只看这个分支自己那一层语句（不深入嵌套 if，否则外层壳子也会被当成取消分支）。"""
+    out = set()
+    for stmt in node.body:
+        if isinstance(stmt, _COMPOUND):
+            continue                    # 嵌套分支由它自己的 If 节点负责
+        for n in ast.walk(stmt):
+            if isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Attribute):
+                    out.add(f.attr)
+                elif isinstance(f, ast.Name):
+                    out.add(f.id)
+            elif isinstance(n, ast.Attribute):
+                out.add(n.attr)
+    return out
+
+
+def _tick_fails(src):
+    """`_stack_state_tick` 里碰常驻窗的调用必须在 try 内（定时器路径不许抛）。"""
+    fn = None
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.FunctionDef) and node.name == "_stack_state_tick":
+            fn = node
+            break
+    if fn is None:
+        return ["找不到 _stack_state_tick"]
+    guarded = set()
+    for t in ast.walk(fn):
+        if isinstance(t, ast.Try):
+            for child in ast.walk(t):
+                if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                    guarded.add(child.func.attr)
+    return [f"{target}() 没包在 try 里（退出中事件循环还活着 ⇒ already deleted 刷屏）"
+            for target in ("_sync_local_queue", "_sync_stack_button") if target not in guarded]
+
+
+def _cancel_fails(src):
+    """closeEvent 每条「取消退出」分支都必须恢复服务（托盘分支还没拆解，不用恢复）。"""
+    ce = _mw_close_event(src)
+    if ce is None:
+        return ["找不到 MainWindow.closeEvent"]
+    fails, found = [], 0
+    for node in ast.walk(ce):
+        if not isinstance(node, ast.If):
+            continue
+        called = _direct_names(node)
+        if "ignore" not in called or "_minimize_to_tray" in called:
+            continue                    # 托盘分支：event.ignore 后收进托盘，没拆解任何东西
+        found += 1
+        if "_restore_after_cancelled_exit" not in called:
+            fails.append("有一条取消退出的分支没调 _restore_after_cancelled_exit()"
+                         "（外部打印监视 / 助手接口 / 常驻窗不会回来）")
+        if "_force_quit" not in called:
+            fails.append("有一条取消退出的分支没复位 _force_quit")
+    if found != 3:
+        fails.append(f"取消退出的分支应有 3 条（攒批 / 打印中 / 未打印标签页），实际 {found}")
+    return fails
+
+
+f_tick = _tick_fails(SRC)
+check("D-a 心跳里 _sync_local_queue / _sync_stack_button 都在 try 内",
+      not f_tick, "；".join(f_tick))
+f_cancel = _cancel_fails(SRC)
+check("D-b 三条取消退出分支都 _restore_after_cancelled_exit + 复位 _force_quit",
+      not f_cancel, "；".join(f_cancel))
+
 # ── C. 变异自证 ───────────────────────────────────────────────────────────
 section("C. 变异自证：判据必须能红")
 mut1 = SRC.replace('super().__init__(None)\n        self.setWindowTitle("手动双面打印")',
@@ -239,6 +349,28 @@ mut3 = SRC.replace('                dlg.hide()\n                dlg.deleteLater(
 check("变异体 3 真的改到了源码（锚点存在）", mut3 != SRC)
 f3 = _close_only_hides(mut3)
 check("变异 3（退出改走 close()）→ 转红", bool(f3), "；".join(f3))
+
+# 变异 4：退出收窗只 hide、不清引用（复现 2026-12-01 的死引用循环）
+mut4 = SRC.replace("            setattr(self, attr, None)      # 死引用一律就地清掉，见上\n",
+                   "", 1)
+check("变异体 4 真的改到了源码（锚点存在）", mut4 != SRC)
+f4 = _close_only_hides(mut4)
+check("变异 4（不清死引用）→ 静态判据转红", bool(f4), "；".join(f4)[:120])
+
+# 变异 5：取消退出的分支不恢复服务（监视/接口停掉就再也不回来）
+mut5 = SRC.replace("                self._restore_after_cancelled_exit()\n", "", 1)
+check("变异体 5 真的改到了源码（锚点存在）", mut5 != SRC)
+f5 = _cancel_fails(mut5)
+check("变异 5（取消退出不恢复服务）→ D-b 转红", bool(f5), "；".join(f5)[:120])
+
+# 变异 6：心跳尾部两行刷回裸调用（死引用会在定时器里抛到 excepthook）
+mut6 = SRC.replace(
+    "        try:\n            self._sync_local_queue()\n            self._sync_stack_button()\n"
+    "        except Exception as e:\n            logger.debug(f\"攒批心跳刷新失败: {e}\")\n",
+    "        self._sync_local_queue()\n        self._sync_stack_button()\n", 1)
+check("变异体 6 真的改到了源码（锚点存在）", mut6 != SRC)
+f6 = _tick_fails(mut6)
+check("变异 6（心跳不包 try）→ D-a 转红", bool(f6), "；".join(f6)[:120])
 
 section("结果")
 print("常驻窗脱离主窗口验收: " + ("全部通过 ✅" if ok_all else "有失败 ❌"))

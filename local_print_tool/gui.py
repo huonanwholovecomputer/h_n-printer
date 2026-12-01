@@ -23545,9 +23545,18 @@ class MainWindow(QMainWindow):
         跳过/失败；只 hide 就已经能让「最后一个窗口关闭」成立，剩下交给进程退出。
         为什么必须收：它们已经不是主窗口的子对象，主窗口关掉不会带走它们 —— 托盘不可用时
         setQuitOnLastWindowClosed 没被置 False，留一个可见窗口在那儿事件循环就不退（进程僵着）。
+
+        ⚠ 收完必须把引用清成 None（2026-12-01 现场）：closeEvent 先收窗、后问
+        「攒批 / 打印中 / 未打印标签页」，三条取消路径都从 `event.ignore()` 直接 return，
+        进程继续活着。属性里若留着已 deleteLater 的壳子，`_ensure_*` 的「None 才新建」
+        就永远返回那个死对象 —— 2 秒心跳的 `_sync_stack_list_visible` 每轮抛
+        `RuntimeError: libshiboken: Internal C++ object (StackQueueDialog) already deleted`
+        （12-01 22:14~22:18 写了 137 条），翻纸窗也再也立不起来（现场 HN20261201-0049
+        第 1 趟打完 1 张纸，操作员拿不到「继续打第 2 趟」）。清空后 `_ensure_*` 才能重建。
         """
         for attr in ("_duplex_dialog", "_stack_queue_dialog"):
             dlg = getattr(self, attr, None)
+            setattr(self, attr, None)      # 死引用一律就地清掉，见上
             if dlg is None:
                 continue
             try:
@@ -23555,6 +23564,31 @@ class MainWindow(QMainWindow):
                 dlg.deleteLater()
             except (RuntimeError, AttributeError):
                 pass
+
+    def _restore_after_cancelled_exit(self):
+        """退出被取消（`event.ignore()` 之后）：把 closeEvent 早期拆掉的东西装回去。
+
+        为什么需要（2026-12-01 现场）：closeEvent 先收常驻窗、停外部打印监视与智能
+        助手接口，然后才问「攒批 / 打印中进行 / 未打印标签页」；操作员在问答里选「否（先
+        打完）/ 取消（继续打印）/ 去到这个标签页」时从 `event.ignore()` 直接 return，进程
+        照旧跑 —— 于是
+          · 外部打印监视与助手接口（127.0.0.1:10056）此后再也不会自己起来：外部作业全漏账，
+            智能助手控制口整段消失；
+          · 两个常驻窗已被 hide + deleteLater，攒批列表不出现，翻纸窗不出现 = 第 2 趟没人
+            能确认（纸会一直躺在出纸槽里，等 10 分钟闸门）。
+        这里按各自开关恢复：监视看 `external_watch_enabled`，助手接口看
+        `agent_api.is_enabled()`；两个常驻窗不预建（建了会当场弹出来），交给
+        `_ensure_*` 按需重建（`_close_resident_windows` 已把死引用清空）。
+        """
+        try:
+            self._restore_external_watch()
+        except Exception as e:
+            logger.warning(f"取消退出后恢复外部打印监视失败: {e}")
+        try:
+            self._start_agent_api(announce=False)
+        except Exception as e:
+            logger.warning(f"取消退出后恢复智能助手接口失败: {e}")
+        self._log("↩ 已取消退出：外部打印监视 / 智能助手接口已恢复，常驻提示窗按需重新出现")
 
     def _on_duplex_plan(self, sheets: int, estimate_sec: float):
         """批次开始播报「第 1 趟几张纸 / 预计多久」——常驻窗据此计时并按超时变色。"""
@@ -24156,10 +24190,17 @@ class MainWindow(QMainWindow):
             logger.debug(f"攒批排队兜底放行失败: {e}")
         # 本机队列（第三块）：复用这个 2 秒心跳刷新，**不新起定时器**；内容没变时
         # 对话框内部按签名早退，不会每 2 秒重建表格闪一下。
-        self._sync_local_queue()
         # 底栏读数（🖨 打印中 N · 排队 M）也要跟着走：只在状态变化时才刷的
         # `_sync_stack_button()` 在"一直打"的不变状态里不会动，读秒就会冻住。
-        self._sync_stack_button()
+        # ⚠ 这两步都在事件循环里碰常驻窗（`_sync_stack_list_visible` 直接摸对话框对象），
+        #   而退出流程已经 hide + deleteLater 过它们、取消退出又会让事件循环活下来
+        #   （2026-12-01：每 2 秒一条 `StackQueueDialog already deleted` 刷了 137 条）。
+        #   定时器路径绝不能抛 —— 降级成 debug，心跳下一轮照跑。
+        try:
+            self._sync_local_queue()
+            self._sync_stack_button()
+        except Exception as e:
+            logger.debug(f"攒批心跳刷新失败: {e}")
 
     def _on_remote_stack_mode(self, enable: bool, by: str = "",
                               intent_request_id: str | None = None):
@@ -29743,6 +29784,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 self._closing = False
                 self._force_quit = False  # 用户改主意不退了：别让 _quit_app 误判成"已经退出"
+                # 上面已经收了常驻窗、停了外部打印监视/助手接口 —— 不退出就得装回去
+                self._restore_after_cancelled_exit()
                 return
             # L2-2：先 cancel 再 wait（旧写法只 wait 后直接放弃，QThread 可能还在
             # 打印循环里；等不到就保留 inflight 痕迹，让下次启动提示人工核对）
@@ -29765,6 +29808,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 self._closing = False  # 用户选择不退出，恢复打印启动流程
                 self._force_quit = False  # 同上：取消退出时复位真退出标志
+                self._restore_after_cancelled_exit()
                 return
             if reply == QMessageBox.No:
                 # 取消打印并退出：置取消标志 + 等待线程结束（5s 超时后 terminate 兜底）
@@ -29850,6 +29894,8 @@ class MainWindow(QMainWindow):
                     event.ignore()
                     self._closing = False  # 用户选择不退出，恢复打印启动流程
                     self._force_quit = False  # 同上：取消退出时复位真退出标志
+                    # 「去到这个标签页 / 打开管理器 / 取消」都是取消退出：装回常驻窗与两个服务
+                    self._restore_after_cancelled_exit()
                     if _choice == "goto" and _unfinished:
                         self._goto_tab(_unfinished[0]["key"])
                     elif _choice == "manager":
