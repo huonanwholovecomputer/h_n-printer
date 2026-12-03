@@ -1423,6 +1423,16 @@ function migrateConfig(data) {
     if (!e || typeof e !== 'object') return;
     if (e.kind !== 'paper' && e.kind !== 'toner' && e.kind !== 'other') delete e.kind;
     e.units = Math.max(0, Math.round(+e.units || 0));
+    /* v7.34：旧耗材行迁移成 rated_pages = units（数字不改，只改语义），并打来源标记
+       'units'（= 待复核）；用户手改过就变 'manual'。 */
+    if (e.rated_pages != null) {
+      e.rated_pages = Math.max(0, Math.round(+e.rated_pages || 0));
+      if (e.rated_pages_source !== 'manual') e.rated_pages_source = 'units';
+    } else if (e.units > 0) {
+      e.rated_pages = e.units;
+      e.rated_pages_source = 'units';
+    }
+    e.ref_coverage = 5;
     /* v7.10：硒鼓「所属打印机」—— 旧数据没有这个字段是正常的（= 未指定，按全队页数摊销）。
        非法 ID 直接删掉（内联事件只认 safeId 白名单）；指向已删除机器的 ID 保留原值，
        由 consumableAmort 按「未指定」处理并在界面上显式提示（不静默改成 0 摊销）。 */
@@ -1488,6 +1498,9 @@ function sanitizeStore(data) {
       if (k === 'expenses') {
         if (r.kind !== 'paper' && r.kind !== 'toner' && r.kind !== 'other') delete r.kind;
         r.units = Math.max(0, Math.round(+r.units || 0));
+        if (r.rated_pages != null) r.rated_pages = Math.max(0, Math.round(+r.rated_pages || 0));
+        if (!(r.rated_pages > 0) && r.units > 0) { r.rated_pages = r.units; r.rated_pages_source = 'units'; }
+        r.ref_coverage = 5;
         /* v7.10：导入的「所属打印机」同样走 safeId 白名单（非法就删 = 未指定） */
         var _ip = safeId(r.printer_id);
         if (_ip) r.printer_id = _ip; else delete r.printer_id;
@@ -1586,7 +1599,7 @@ function getMember(id) { var m = getMembers().find(function (x) { return x.id ==
    新口径：采购照旧记在「采购支出」里（带类型 + 数量），但**购买当月不再全额计入**，
    而是按每月实际用量折成原价：
      · A4纸：本月实际出纸张数 × 每张成本（= 金额 ÷ 总张数）；
-     · 硒鼓：本月实际打印页数 × 每页成本（= 金额 ÷ 可打印页数，即"寿命损耗"）。
+     · 硒鼓：本月等效页数（覆盖率 5% = 1 等效页）× 每等效页成本（= 金额 ÷ 额定页数，即"寿命损耗"）。
    每月这笔摊销记在**采购人名下**（整笔钱是他先垫的）⇒ 结算时他按垫付收回、其他人按
    分摊出钱 —— 等价于"每月给采购者原价返还"。累计摊销严格封顶在采购价（整数分、
    按累计用量取整差，用完即停，不会多返一分）。
@@ -1634,6 +1647,20 @@ function expenseUnits(e) {
   var n = Math.round(+((e && e.units) || 0));
   return n > 0 ? n : 0;
 }
+/* v7.34（覆盖率 P4）：硒鼓的「理论寿命页数」——
+   商家标称页数（**覆盖率 5% 时**），摊销分母改用它；old 数据没有 rated_pages 时回落到 units
+   （语义迁移：旧 units 被当成「猜的实际页数」，现在当成「标称页数」，数字一个都不改）。
+   A4纸 仍用 units（总张数），不受影响。 */
+function expenseRatedPages(e) {
+  if (!e) return 0;
+  var n = Math.round(+(e.rated_pages != null ? e.rated_pages : e.units) || 0);
+  return n > 0 ? n : 0;
+}
+/* 厂商标称覆盖率的参照点，固定 5%（口径：等效标准页 = 覆盖率 5% 的一页）。 */
+function expenseRefCoverage(e) {
+  var n = +(e && e.ref_coverage);
+  return n > 0 ? n : 5;
+}
 /* 金额一律整数分：摊销行自带 amountCents（避免 cents/100 再 parseCents 的浮点尾差） */
 function expenseAmountCents(e) {
   if (e && e.amountCents != null) return Math.max(0, Math.round(e.amountCents));
@@ -1643,7 +1670,9 @@ function expenseAmountCents(e) {
    不满足的（尤其没填数量）不参与摊销 —— 由 calcMonth 按普通采购处理，页面上显式提示。 */
 function isAmortizableExpense(e) {
   if (!isConsumableExpense(e)) return false;
-  if (expenseUnits(e) <= 0 || expenseAmountCents(e) <= 0) return false;
+  /* v7.34：硒鼓看 rated_pages（旧数据由 units 迁移而来），A4纸仍看 units */
+  var n = expenseKind(e) === 'toner' ? expenseRatedPages(e) : expenseUnits(e);
+  if (n <= 0 || expenseAmountCents(e) <= 0) return false;
   if (!isDateStr(e.date) || !isMonthKey(monthKeyOf(e.date))) return false;
   return !!getMember(e.payer);
 }
@@ -1651,7 +1680,8 @@ function consumablePurchases() {
   return (STORE.records.expenses || []).filter(isAmortizableExpense);
 }
 function consumableUnitYuan(e) {
-  var n = expenseUnits(e);
+  /* v7.34：硒鼓单价按「元/等效页 @5%」算（分母 = rated_pages） */
+  var n = expenseKind(e) === 'toner' ? expenseRatedPages(e) : expenseUnits(e);
   return n > 0 ? expenseAmountCents(e) / n / 100 : 0;
 }
 
@@ -2385,6 +2415,9 @@ function monthRangeKeys(startKey, endKey) {
 }
 function consumableAmort(purchases, usageByMonth, targetKey) {
   var res = { rows: [], lots: [], byBuyer: {}, totalCents: 0, totalUnits: 0,
+              estimatedEquiv: 0,
+              /* v7.34：与旧口径（物理页）重算的差额，只展示 */
+              coverageAdjust: { count: 0, total: 0, items: [] },
               uncovered: { paper: {}, toner: {} },
               /* v7.10：硒鼓按「所属打印机」分桶摊销后多出来的两块 —— 单机桶摊不掉的量、
                  以及每台机自己的本月摊销额（给区块文案用）。旧数据全在 team 桶里，
@@ -2394,64 +2427,98 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
   var lots = [];
   (purchases || []).forEach(function (e) {
     var kind = expenseKind(e);
-    var units = expenseUnits(e);
+    /* v7.34：硒鼓的「数量」字段（units）保留原值 = 旧口径的物理页数，只用于「与旧口径重算的差额」；
+       真正的计量分母是 rated_pages。A4纸没有这个区分，units 就是张数。 */
+    var rawUnits = expenseUnits(e);
+    var units = kind === 'toner' ? expenseRatedPages(e) : rawUnits;
     var month = monthKeyOf(e.date);
     if (kind === 'other' || units <= 0 || !isMonthKey(month) || month > targetKey) return;
     lots.push({ id: String(e.id == null ? '' : e.id), kind: kind,
                 item: String(e.item == null ? '' : e.item), date: normDateStr(e.date),
                 payer: String(e.payer == null ? '' : e.payer),
-                priceCents: expenseAmountCents(e), units: units,
+                priceCents: expenseAmountCents(e), units: rawUnits,
+                /* v7.34：硒鼓摊销分母 = 商家标称页数（覆盖率 5% 时）；旧数据已迁移成 rated_pages=units */
+                ratedPages: kind === 'toner' ? expenseRatedPages(e) : units,
+                /* v7.34：'manual' = 用户按包装复核过；'units' = 从旧的「可打印页数」迁移来的猜测值，台账标「待复核」 */
+                ratedSource: String(e.rated_pages_source || 'units'),
+                refCoverage: expenseRefCoverage(e),
+                estimatedUnits: 0, measuredUnits: 0,
                 /* v7.10：这支硒鼓是给哪台打印机买的（空 = 未指定，走全队页数 = 旧口径）。
                    A4纸没有「属于哪台机」这回事，一律不带归属。 */
                 printerId: kind === 'toner' ? safeId(e.printer_id) : '',
-                remaining: units, consumed: 0, perMonth: {}, months: {}, order: lots.length });
+                remaining: kind === 'toner' ? expenseRatedPages(e) : units, consumed: 0, perMonth: {}, months: {}, order: lots.length });
   });
   if (!lots.length) return res;
   var self = res;
   /* 某类型某范围的逐日用量。printerId 为空 = 全队（旧口径），有值 = 该机自己的逐日页数。
-     ⚠ 单机口径只认 usage.pagesByDayPrinter（旧缓存/旧数据没有这个字段 ⇒ 空表，本月先不摊），
-     绝不回落到全队 pagesByDay —— 拿 1020 的页数去摊 M232 的鼓正是需求 A 要修的错误。 */
+     ⚠ 单机口径绝不回落到全队 —— 拿 1020 的页数去摊 M232 的鼓正是需求 A 要修的错误。
+     v7.34（覆盖率 P4）：硒鼓的分子改成**等效页**（equivByDay*，覆盖率实测折算）；
+       · 没采集覆盖率的页按 1 页 = 1 等效页估算（≈ 覆盖率 5%），记进 estimated 侧
+         （台账会标「其中 N 页未采集」，差额清单里标「估算」）；
+       · 旧缓存/老客户端没有 equiv 字段时整段回落到页数口径（同样算估算），零回归。 */
   function usageDayMap(kind, printerId) {
-    var out = {};
+    var total = {}, estimated = {};
+    function keyDay(k) {
+      var bar = k.indexOf('|');
+      if (printerId) {
+        if (bar <= 0 || k.slice(0, bar) !== printerId) return '';
+        return k.slice(bar + 1);
+      }
+      return bar > 0 ? '' : k;
+    }
     Object.keys(usageByMonth || {}).forEach(function (mk) {
       var u = usageByMonth[mk];
       if (!u || !isMonthKey(mk) || mk > targetKey) return;
       var dm = {};
-      if (printerId) {
-        var per = u.pagesByDayPrinter || {};
-        Object.keys(per).forEach(function (k) {
-          var bar = k.indexOf('|');
-          if (bar <= 0 || k.slice(0, bar) !== printerId) return;
-          var d1 = k.slice(bar + 1);
-          dm[d1] = (dm[d1] || 0) + (+per[k] || 0);
-        });
-      } else {
+      if (kind === 'paper') {
         var raw = u[CONSUMABLE_KIND[kind].field] || {};
-        Object.keys(raw).forEach(function (d1) { dm[d1] = (+raw[d1] || 0); });
-      }
-      /* 2026-11-15：硒鼓还要吃「打印失败」单的磨损页数（_usageFromOrders 的 pagesByDayWear /
-         pagesByDayPrinterWear）。只对 toner 生效；A4纸 的张数口径不动。
-         取消 / 放弃 / 被打回的单不在那两张表里（判据在 _usageFromOrders）。 */
-      if (kind === 'toner') {
-        var wear = printerId ? (u.pagesByDayPrinterWear || {}) : (u.pagesByDayWear || {});
+        Object.keys(raw).forEach(function (d1) { dm[d1] = (dm[d1] || 0) + (+raw[d1] || 0); });
+      } else {
+        var eqKey = printerId ? 'equivByDayPrinter' : 'equivByDay';
+        var estKey = printerId ? 'equivEstimatedByDayPrinter' : 'equivEstimatedByDay';
+        var eq = u[eqKey] || {}, est = u[estKey] || {};
+        if (Object.keys(eq).length || Object.keys(est).length) {
+          Object.keys(eq).forEach(function (k) {
+            var d = keyDay(k);
+            if (!d || monthKeyOf(d) !== mk) return;
+            dm[d] = (dm[d] || 0) + (+eq[k] || 0);
+          });
+          Object.keys(est).forEach(function (k) {
+            var d = keyDay(k);
+            if (!d || monthKeyOf(d) !== mk) return;
+            estimated[d] = (estimated[d] || 0) + (+est[k] || 0);
+          });
+        } else {
+          /* 旧口径回落：没有等效页数据时用页数（当 1 页 ≈ 1 等效页，全部记估算） */
+          var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});
+          Object.keys(per).forEach(function (k) {
+            var d = keyDay(k);
+            if (!d || monthKeyOf(d) !== mk) return;
+            dm[d] = (dm[d] || 0) + (+per[k] || 0);
+            estimated[d] = (estimated[d] || 0) + (+per[k] || 0);
+          });
+        }
+        /* 2026-11-15：硒鼓还要吃「打印失败」单的磨损页数 —— 失败单没有覆盖率数据
+           （print_runs 只在成功时写），一律按 1 页 = 1 等效页估算并计入估算侧。 */
+        var wk = printerId ? 'equivWearByDayPrinter' : 'equivWearByDay';
+        var wear = u[wk];
+        if (!wear || !Object.keys(wear).length) {
+          wear = printerId ? (u.pagesByDayPrinterWear || {}) : (u.pagesByDayWear || {});
+        }
         Object.keys(wear).forEach(function (k) {
-          var d2 = k;
-          if (printerId) {
-            var bar2 = k.indexOf('|');
-            if (bar2 <= 0 || k.slice(0, bar2) !== printerId) return;
-            d2 = k.slice(bar2 + 1);
-          }
-          if (monthKeyOf(d2) !== mk) return;
-          dm[d2] = (dm[d2] || 0) + (+wear[k] || 0);
+          var d = keyDay(k);
+          if (!d || monthKeyOf(d) !== mk) return;
+          dm[d] = (dm[d] || 0) + (+wear[k] || 0);
+          estimated[d] = (estimated[d] || 0) + (+wear[k] || 0);
         });
       }
       Object.keys(dm).forEach(function (d) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
         var n = Math.max(0, Math.round(+dm[d] || 0));
-        if (n > 0) out[d] = (out[d] || 0) + n;
+        if (n > 0) total[d] = (total[d] || 0) + n;
       });
     });
-    return out;
+    return { total: total, estimated: estimated };
   }
   ['paper', 'toner'].forEach(function (kind) {
     var list = lots.filter(function (l) { return l.kind === kind; })
@@ -2472,18 +2539,26 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
       var gone = !!pid && !printerById(pid);
       var scope = gone ? '' : pid;
       var pName = pid ? (printerNameOf(pid) || ('已删除的打印机 #' + pid)) : '';
-      var dayMap = usageDayMap(kind, scope);
+      var dayUsage = usageDayMap(kind, scope);
+      var dayMap = dayUsage.total, estMap = dayUsage.estimated || {};
       var firstDate = list[0].date;
       var days = Object.keys(dayMap).filter(function (d) { return d >= firstDate; }).sort();
       var queue = list.slice(), qi = 0, active = [];
       days.forEach(function (d) {
         while (qi < queue.length && queue[qi].date <= d) active.push(queue[qi++]);
-        var need = Math.round(dayMap[d] || 0), mk = d.slice(0, 7);
+        var dayTotal = Math.round(dayMap[d] || 0);
+        var need = dayTotal, mk = d.slice(0, 7);
+        /* v7.34：当天「未采集覆盖率」的估算量，按 FIFO 取走比例分摊到 lot.estimatedUnits */
+        var estDay = Math.min(dayTotal, Math.max(0, Math.round(estMap[d] || 0)));
         for (var i = 0; i < active.length && need > 0; i++) {
           var lot = active[i];
           if (lot.remaining <= 0) continue;
           var take = Math.min(lot.remaining, need);
+          var estTake = dayTotal > 0 ? Math.round(estDay * take / dayTotal) : 0;
           lot.remaining -= take; lot.consumed += take; need -= take;
+          lot.measuredUnits += Math.max(0, take - estTake);
+          lot.estimatedUnits += Math.min(take, estTake);
+          if (self.estimatedEquiv != null && kind === 'toner') self.estimatedEquiv += Math.min(take, estTake);
           lot.perMonth[mk] = (lot.perMonth[mk] || 0) + take;
         }
         /* 摊不掉的量：全队桶记老的 uncovered（区块提示照旧），单机桶单独记 uncoveredPrinter */
@@ -2495,20 +2570,30 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
       });
       list.forEach(function (lot) {
         var months = monthRangeKeys(monthKeyOf(lot.date), targetKey);
-        var cum = 0, prevCents = 0;
+        var cum = 0, prevCents = 0, prevLegacy = 0;
+        /* v7.34：分母 —— 硒鼓 = 商家标称页数 ratedPages（覆盖率 5% 时）；A4纸仍用总张数 */
+        var denom = kind === 'toner' ? lot.ratedPages : lot.units;
+        /* v7.34：旧口径（分母 = 物理页/张数）多算一遍，只为算「本次重算比旧口径变动多少」——
+           绝不再用这个数计费，只进差额清单（coverage_adjust），让历史金额变动可见。 */
+        var legacyDenom = Math.max(1, lot.units);
         months.forEach(function (mk) {
           cum += (lot.perMonth[mk] || 0);
-          var cents = Math.round(lot.priceCents * cum / lot.units);
-          lot.months[mk] = { units: lot.perMonth[mk] || 0, cents: cents - prevCents, cumUnits: cum };
+          var cents = Math.round(lot.priceCents * cum / denom);
+          var legacyCents = Math.round(lot.priceCents * cum / legacyDenom);
+          lot.months[mk] = { units: lot.perMonth[mk] || 0, cents: cents - prevCents, cumUnits: cum,
+                             legacy: legacyCents - prevLegacy };
           prevCents = cents;
+          prevLegacy = legacyCents;
         });
-        var tm = lot.months[targetKey] || { units: 0, cents: 0, cumUnits: 0 };
-        var unitYuan = lot.priceCents / lot.units / 100;
+        var tm = lot.months[targetKey] || { units: 0, cents: 0, cumUnits: 0, legacy: 0 };
+        var unitYuan = lot.priceCents / denom / 100;
         var label = CONSUMABLE_KIND[kind].label, unit = CONSUMABLE_KIND[kind].unit;
+        /* v7.34：硒鼓的计量单位从「页」改成「等效页 @5%」—— 它不再等于物理页数 */
+        var unitText = (kind === 'toner') ? '等效页 @5%' : unit;
         if (tm.cents > 0) {
-          var item = label + '摊销（本月 ' + tm.units + ' ' + unit + '）';
-          if (scope) item = label + '摊销（按 ' + pName + ' 本月 ' + tm.units + ' ' + unit + '）';
-          else if (gone) item = label + '摊销（本月 ' + tm.units + ' ' + unit + ' · 原所属打印机已删除，按全队）';
+          var item = label + '摊销（本月 ' + tm.units + ' ' + unitText + '）';
+          if (scope) item = label + '摊销（按 ' + pName + ' 本月 ' + tm.units + ' ' + unitText + '）';
+          else if (gone) item = label + '摊销（本月 ' + tm.units + ' ' + unitText + ' · 原所属打印机已删除，按全队）';
           self.rows.push({ id: 'amort:' + lot.id, kind: lot.kind, lotId: lot.id, payer: lot.payer,
                            printerId: scope, printerMissing: gone,
                            item: item, cents: tm.cents, units: tm.units, purchaseItem: lot.item });
@@ -2516,9 +2601,14 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         self.lots.push({ id: lot.id, kind: lot.kind, label: label,
                          item: lot.item, date: lot.date, payer: lot.payer,
                          priceCents: lot.priceCents, units: lot.units,
-                         unit: unit, unitYuan: unitYuan,
+                         unit: unit, unitText: unitText,
+                         ratedPages: kind === 'toner' ? lot.ratedPages : 0,
+                         refCoverage: lot.refCoverage, ratedSource: lot.ratedSource,
+                         estimatedUnits: lot.estimatedUnits, measuredUnits: lot.measuredUnits,
+                         unitYuan: unitYuan,
                          usedUnits: tm.cumUnits, chargedCents: prevCents,
                          remainingCents: Math.max(0, lot.priceCents - prevCents),
+                         remainingUnits: Math.max(0, denom - tm.cumUnits),
                          monthUnits: tm.units, monthCents: tm.cents,
                          printerId: scope, printerRequested: pid || '',
                          printerMissing: gone, printerName: pName,
@@ -2531,6 +2621,17 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         self.totalCents += tm.cents;
         self.totalUnits += tm.units;
         if (tm.cents > 0 && lot.payer) self.byBuyer[lot.payer] = (self.byBuyer[lot.payer] || 0) + tm.cents;
+        /* v7.34：差额清单 —— 与旧口径（分母=物理页）的差异，只用于展示，不改任何计费/转账 */
+        var _adj = (tm.cents || 0) - (tm.legacy || 0);
+        if (_adj !== 0) {
+          self.coverageAdjust.count += 1;
+          self.coverageAdjust.total += _adj;
+          self.coverageAdjust.items.push({
+            id: lot.id, kind: lot.kind, label: label, item: lot.item, date: lot.date,
+            payer: lot.payer, cents: tm.cents, legacy: tm.legacy, diff: _adj,
+            estimated: (lot.estimatedUnits || 0) > 0
+          });
+        }
       });
     });
   });
@@ -2556,13 +2657,21 @@ function _validTransfers(m) {
        pagesByClient:{client_id:n} }
    opts.amort（v7.9，可选）—— 长期耗材本月摊销（{ rows, lots, ... }，见 consumableAmort）。
    两者都不传（历史遗留调用/脚本）⇒ 完全走旧口径：均摊 + 零折旧 + 耗材整笔计入，零回归。 */
+/* v7.36：点「+ 添加采购项」会立即落一条 0 元占位行；一个字都没填时它不该进结算页
+   （以前会凭空多一行「新采购 ¥0.00」、多算一笔采购）。记账表单里仍保留，可继续编辑。 */
+function _isBlankExpense(e) {
+  if (!e || e.virtual) return false;
+  return expenseAmountCents(e) === 0
+    && !(parseInt(e.units, 10) > 0)
+    && String(e.item || '').trim() === '新采购';
+}
 function calcMonth(m, opts) {
   opts = opts || {};
   var usage = opts.usage || null;
   /* v7.9：长期耗材 —— 能摊销的整笔采购不计入本月，改为 opts.amort.rows 里的本月摊销行
      （记在采购人名下）。amort 一旦传入就按新口径处理，哪怕 rows 是空（用量还没取到）：
      页面上有明确的加载/失败提示，绝不在"看起来正常"的数字里偷偷把购买月撑爆。 */
-  var exps = (m.expenses || []).slice();
+  var exps = (m.expenses || []).filter(function (e) { return !_isBlankExpense(e); });   // v7.36：0 元占位行不进结算
   var amort = opts.amort || null;
   if (amort) {
     exps = exps.filter(function (e) { return !isAmortizableExpense(e); });
@@ -3812,6 +3921,7 @@ var _scopeMembers = null;   // null=全部成员；否则 { 'member:<id>' / 'ope
 var _scopeSources = null;   // null=全部来源；否则 { wechat / app / local : true } 子集（空集=无匹配）
 var _scopeCache = {};       // 口径缓存：key(start_end) -> data（手动刷新时清空）
 var _scopeDataKey = null;   // 当前口径缓存键（防过期响应）
+var _scopeReqSeq = 0;       // v7.36：口径请求序号（同一口径被连续请求时，只认最后一枚响应）
 var _scopeFailedKey = null; // 最近一次查询失败的口径键（失败落地错误态重试，不自动死循环重拉）
 /* 展示方式（局部控件）状态 */
 var _cloudChartView = 'revenue';          // 'revenue' | 'ops' 图表分组
@@ -4007,11 +4117,24 @@ function _mergeExternalOrders(data, ext) {
   if (!data) return data;
   var add = (ext || []).filter(function (o) { return o && o.source === 'external'; });
   _externalOrderIds = {};
+  /* v7.36：幂等 —— 缓存命中后补合并 / 迟到的重试都会再并同一批外部行，
+     已在这份数据里的行绝不能插第二遍（否则明细与收益双计）。
+     同时把「已存在的外部行」也登记进 _externalOrderIds，供后续识别/订正使用。 */
+  var seen = {};
+  (data.orders || []).forEach(function (o) {
+    if (!o) return;
+    if (o.external || String(o.order_id || '').indexOf('ext:') === 0) {
+      seen[String(o.order_id)] = true;
+      _externalOrderIds[String(o.order_id)] = true;
+      _externalOrderIds[_externalRowKey(o.order_id)] = true;
+    }
+  });
+  add = add.filter(function (o) { return !seen[String(o.order_id)]; });
   add.forEach(function (o) {
     _externalOrderIds[String(o.order_id)] = true;
     _externalOrderIds[_externalRowKey(o.order_id)] = true;
   });
-  if (!add.length) return data;                        // 没有外部行：原样返回，一个字节都不动
+  if (!add.length) return data;                        // 没有新外部行：原样返回，一个字节都不动
   add.sort(function (a, b) { return _extRowBefore(a, b) ? -1 : (_extRowBefore(b, a) ? 1 : 0); });
   var out = (data.orders || []).slice();
   add.forEach(function (row) {
@@ -4026,17 +4149,19 @@ function _mergeExternalOrders(data, ext) {
 }
 /* 外部订单**单独取、单独到**（两段式）：云端/本地订单先按原样画出来，外部订单到了再并进去重绘。
    这样外部账本一坏（500/挂住/后端还没部署）只是「这次没有外部订单」，绝不会拖住或清空明细。 */
+var _extMergeSeq = 0;   // v7.36：每次取数一枚序号，迟到的旧响应直接作废（防跨口径合并）
 function _startExternalMerge(range, reqKey) {
-  _externalPending = null;
+  var seq = ++_extMergeSeq;
   _fetchExternalOrders(range).then(function (ext) {
+    if (seq !== _extMergeSeq) return;                            // 已有更新的一次取数：丢弃
     if (_scopeDataKey !== reqKey) return;                        // 口径已切换：丢弃
-    if (_cloudData && _cloudData.orders) {                       // 订单已渲染：并入后重绘
-      _cloudData = _mergeExternalOrders(_cloudData, ext);
-      _scopeCache[reqKey] = _cloudData;
-      _renderScopeViews();
-    } else {
-      _externalPending = { key: reqKey, orders: ext };           // 云端还没到：等它的 then 合并
+    if (_cloudLoading || !_cloudData) {                          // 云端还没到 / 正在刷新：挂起等 then 合并
+      _externalPending = { key: reqKey, orders: ext };
+      return;
     }
+    _cloudData = _mergeExternalOrders(_cloudData, ext);          // 幂等合并（缓存命中重复调用安全）
+    _scopeCache[reqKey] = _cloudData;
+    _renderScopeViews();
   });
 }
 function _takePendingExternal(reqKey) {
@@ -4053,20 +4178,28 @@ function fetchScopeData(force) {
   if (force) { _scopeCache = {}; _scopeFailedKey = null; }
   if (!force && _scopeDataKey === key && (_cloudData || _cloudLoading)) return;   // 当前口径已有数据或请求中
   if (!force && _scopeCache[key]) {                                               // 缓存命中
-    _cloudData = _scopeCache[key]; _scopeDataKey = key; _renderScopeViews(); return;
+    _cloudData = _scopeCache[key]; _scopeDataKey = key;
+    _cloudLoading = false;                                                        // v7.36：命中缓存必须收掉 loading（否则切月往返后永远转圈）
+    _cloudDataFetchedAt = _cloudDataFetchedAt || new Date().toTimeString().substring(0, 8);
+    _renderScopeViews();
+    _startExternalMerge(range, key);                                              // v7.36：缓存命中也要补合并外部单（合并在函数内幂等）
+    return;
   }
   var reqKey = key;
+  var seq = ++_scopeReqSeq;
   var statuses = selectedStatuses();
   var params = 'start_date=' + encodeURIComponent(range.start) + '&end_date=' + encodeURIComponent(range.end) + '&status=' + encodeURIComponent(statuses.join(','));
   _cloudLoading = true;
   _scopeDataKey = key;
+  _cloudData = null;            // v7.36：新口径在飞时不许保留旧口径数据（否则迟到/先到的外部单会被并进旧口径缓存）
   _cloudDataFetchedAt = null;   // 旧数据作废，等新数据返回后再显示同步时间
   _renderScopeViews();
   _startExternalMerge(range, reqKey);   // v7.3：外部监视订单并行取，到了再并入（不阻塞本请求）
   fetch('/api/proxy/admin/statistics/revenue?' + params, { headers: apiHeaders() })
     .then(function (r) { return r.json(); })
     .then(function (data) {
-      if (_scopeDataKey !== reqKey) return;                      // 口径已切换，丢弃过期响应
+      if (seq !== _scopeReqSeq || _scopeDataKey !== reqKey) return;   // 口径已切换 / 有更新的请求：丢弃过期响应
+
       _cloudLoading = false;
       if (data && data.success) {
         _cloudData = _mergeExternalOrders(data.data, _takePendingExternal(reqKey));
@@ -4078,7 +4211,7 @@ function fetchScopeData(force) {
       _renderScopeViews();
     })
     .catch(function (err) {
-      if (_scopeDataKey !== reqKey) return;
+      if (seq !== _scopeReqSeq || _scopeDataKey !== reqKey) return;
       _cloudLoading = false; _cloudData = null; _scopeFailedKey = reqKey;
       toast('❌ 请求失败: ' + err.message, 'error'); _renderScopeViews();
     });
@@ -4748,6 +4881,16 @@ function _orderMoney(o, excludeSelf) {
   m.record = m.paid + m.receivable;   // 云端收益记录 = 已入账 + 应收未收（合并口径）
   return m;
 }
+/* 附加服务费的计费基数（v7.36）：后端派送费按「有效子任务费合计」计
+   （app.py: delivery_fee = sub_sum × pct），不是按订单总额。订单总额里已含附加费本身，
+   拿它乘百分比会把派送费再乘一遍（每单多算 extra×pct）。 */
+function _serviceBaseCents(o) {
+  var sum = 0;
+  (o.files || []).forEach(function (f) {
+    if (f.status === 'sent' || !_EXCLUDE_STATUS[f.status]) sum += parseCents(f.total_price);
+  });
+  return sum;
+}
 /* 订单名义金额（展示口径，v6.5）：放弃/取消/打回/失败的整单金额不再显示为 ¥0.00。
    金额列显示订单本身金额（父订单 total_price，含派送/加急/首页等附加服务费）；
    total_price 缺失或为 0 时退回「全部子任务费合计」（后端放弃预留单时会补记 total_price，
@@ -4790,6 +4933,13 @@ function _fileSheets(f) {
   if (pg <= 0) return 0;
   var per = (f.duplex === 'off') ? 1 : 2;   // 缺省按双面（与后端 order_files.duplex 默认 'on' 一致）
   return Math.ceil(pg / per) * (f.copies || 1);
+}
+/* 文件行「页数」展示（v7.36）：与订单行同口径 —— 含份数。
+   后端下发 total_pages（= 有效页 × 份数）；缺失时按每份页数 × 份数兜底。 */
+function _fileTotalPages(f) {
+  var tp = f && f.total_pages;
+  if (typeof tp === 'number' && isFinite(tp)) return tp;
+  return _filePages(f) * (parseInt(f && f.copies, 10) || 1);
 }
 function _orderSheets(o) {
   var s = { total: 0, single: 0, duplex: 0 };
@@ -6087,7 +6237,7 @@ function _renderOrderListHTML() {
         if (o.remark) {
           h += '<div class="order-remark" title="订单备注">📝 备注：' + _hlText(o.remark, _ordersSearchQuery()) + '</div>';
         }
-        h += '<div class="file-grid file-sub-head"><span class="fn">📄 文件名</span><span>金额</span><span>份数</span><span title="有效打印页数（按页码范围折算）">页数</span><span title="有效纸张张数（按页码范围折算，含份数）">张数</span><span>单/双面</span><span>状态</span></div>';
+        h += '<div class="file-grid file-sub-head"><span class="fn">📄 文件名</span><span>金额</span><span>份数</span><span title="有效打印页数（按页码范围折算，含份数，与订单行同口径）">页数</span><span title="有效纸张张数（按页码范围折算，含份数）">张数</span><span>单/双面</span><span>状态</span></div>';
         // v7.27：这一单是不是"整单都没有云端文件副本"（= 本机手动打印的本地单）。
         // 本地单上报 /api/local_orders 时 file_id 一律为 NULL，所以整单都点不出云端预览；
         // 反过来，只要单里有一个文件带 file_id（云端上传过），其余行也不该降级去查本机
@@ -6142,17 +6292,20 @@ function _renderOrderListHTML() {
             + '>📄 ' + _hlText(f.file_name, _ordersSearchQuery()) + (f.is_free ? ' <span class="bound-badge yes">免费</span>' : '') + '</span>';
           h += '<span style="font-weight:700;color:' + revColor + '"><span class="price-copy" title="点击复制价格" onclick="event.stopPropagation();openPriceMenu(event,\'' + oidS + '\',' + _fi + ')">' + RMB(parseCents(f.total_price)) + '</span></span>';
           h += '<span>' + f.copies + '份</span>';
-          // 页数 = **有效打印页数**（折页码范围）；括号注明文件本身共几页（两者不同才标）。
-          // 例：2 页的 Word 只打第 1 页 → 「1页 (共2页)」，与金额 ¥0.30（单面 1 页）一致。
+          // v7.36：页数与订单行同口径 —— **含份数**（此前这里用每份页数，2 份时 4+4 ≠ 订单行 12）。
+          // tooltip 写清「每份多少页 / 共几份 / 文件原页数 / 页码范围」，避免「共10页」被读成打出来 10 页。
           var _effPg = _filePages(f);
+          var _copies = parseInt(f.copies, 10) || 1;
           var _totPg = f.page_count || 0;
-          var _pgTip = '文件共 ' + _totPg + ' 页' + (f.page_range
-            ? ' · 页码范围 ' + esc(f.page_range) + '（实际打印 ' + _effPg + ' 页）' : '');
-          h += '<span title="' + _pgTip + '">' + _effPg + '页'
-            + ((_totPg && _effPg !== _totPg)
+          var _rowPg = _fileTotalPages(f);
+          var _pgTip = '本行合计 ' + _rowPg + ' 页（含 ' + _copies + ' 份）· 每份 ' + _effPg + ' 页'
+            + (f.page_range ? ' · 页码范围 ' + esc(f.page_range) : '')
+            + (_totPg ? ' · 文件共 ' + _totPg + ' 页' : '');
+          h += '<span title="' + _pgTip + '">' + _rowPg + '页'
+            + (_totPg && _effPg !== _totPg
               ? ' <span style="color:var(--muted)">(共' + _totPg + '页)</span>' : '')
             + '</span>';
-          h += '<span>' + _fileSheets(f) + '张</span>';
+          h += '<span title="有效纸张张数（含 ' + _copies + ' 份，按页码范围折算）">' + _fileSheets(f) + '张</span>';
           h += '<span>' + (f.duplex === 'off' ? '单面' : '双面') + '</span>';
           h += '<span><span class="tag ' + esc(statusClass(f.status)) + '" title="' + esc(_statusTip(f, f.status)) + '">' + esc(statusLabel(f.status)) + '</span></span>';
           h += '</div>';
@@ -6277,6 +6430,25 @@ function _orderFinalCents(o) {
 var PRICE_FALLBACK_SIMPLEX = 0.30;
 var PRICE_FALLBACK_DUPLEX = 0.40;
 var _priceRulesCache = null;
+/* 云端模式断网时，用**上一次从云端拿到的价格**，而不是本地 STORE 里的老默认 0.2/0.3。
+   2026-12-02 现场：设备离线后页面按 0.2/0.3 展示，与云端 0.3/0.4 对不上账。 */
+var _CLOUD_PRICE_CACHE_KEY = 'finance_cloud_pricing_cache';
+function _saveCloudPriceCache(p) {
+  try {
+    if (p && (Number(p.simplex_price) > 0 || Number(p.duplex_price) > 0)) {
+      localStorage.setItem(_CLOUD_PRICE_CACHE_KEY, JSON.stringify(p));
+    }
+  } catch (e) {}
+}
+function _loadCloudPriceCache() {
+  try {
+    var raw = localStorage.getItem(_CLOUD_PRICE_CACHE_KEY);
+    if (!raw) return null;
+    var obj = JSON.parse(raw);
+    if (obj && (Number(obj.simplex_price) > 0 || Number(obj.duplex_price) > 0)) return obj;
+  } catch (e) {}
+  return null;
+}
 function _setPriceRules(p) {
   p = p || {};
   var sp = Number(p.simplex_price), dp = Number(p.duplex_price);
@@ -6287,6 +6459,12 @@ function _setPriceRules(p) {
 }
 function _priceRules() {
   if (!_priceRulesCache) {
+    if (FINANCE_MODE === 'cloud') {
+      // 云端模式的权威只在服务器：本地 STORE.config.pricing 可能是 0.2/0.3 老默认，
+      // 不能拿来计价 —— 用上次云端成功的价格，再没有就按 0.30/0.40 兜底。
+      _setPriceRules(_loadCloudPriceCache());
+      return _priceRulesCache;
+    }
     var p = (STORE.config && STORE.config.pricing) || {};
     var sp = Number(p.simplex_price), dp = Number(p.duplex_price);
     if ((isFinite(sp) && sp > 0) || (isFinite(dp) && dp > 0)) _setPriceRules(p);
@@ -6298,12 +6476,16 @@ function _priceRules() {
 function _loadPriceRules() {
   if (FINANCE_MODE !== 'cloud') { _setPriceRules((STORE.config && STORE.config.pricing) || null); return; }
   if (_cloudPricing) { _setPriceRules(_cloudPricing); return; }
+  // 请求还没回来就先拿上次成功的价格把口径定住，避免这一瞬间按 0.2/0.3 算价
+  var cached = _loadCloudPriceCache();
+  if (cached) _setPriceRules(cached);
   fetch('/api/proxy/pricing', { headers: apiHeaders() })
     .then(function (r) { return r.json(); })
     .then(function (res) {
       if (!(res && res.success)) return;
       _cloudPricing = res.pricing || {};
       _setPriceRules(_cloudPricing);
+      _saveCloudPriceCache(_cloudPricing);
     })
     .catch(function () {});
 }
@@ -7813,6 +7995,14 @@ function _usageEmpty(key) {
               与 pagesByDay / pagesByDayPrinter 分开存，免得把用量统计的 KPI 顶高；
               amort 的 toner 分支会把这两张表并进去。 */
            pagesByDayWear: {}, pagesByDayPrinterWear: {},
+           /* v7.34（覆盖率 P4）：等效标准页（覆盖率 5% = 1 页）—— 硒鼓摊销的分子。
+              equivByDay* 是实测折算；equivEstimatedByDay* 是「没采集覆盖率的页」按 1 页 = 1 等效页
+              的估算部分（台账标「其中 N 页未采集」，差额清单标「估算」）；
+              equivWearByDay* 是打印失败单的磨损（失败单没有覆盖率数据，全部算估算）。 */
+           equivByDay: {}, equivByDayPrinter: {},
+           equivEstimatedByDay: {}, equivEstimatedByDayPrinter: {},
+           equivWearByDay: {}, equivWearByDayPrinter: {},
+           equivPages: 0, equivByPrinter: {}, equivByMember: {},
            waste: 0, wasteOrders: 0, wasteByMember: {}, wasteUnattributed: 0,
            wasteSheets: {}, wasteTotal: 0, wasteManualCount: 0, wasteUnattributedSheets: 0 };
 }
@@ -7829,6 +8019,21 @@ function _filePagesOf(f) {
   var n = +f.total_pages;
   if (!(n >= 0)) n = (+f.effective_pages || +f.page_count || 0) * (+f.copies || 1);
   return Math.max(0, Math.round(n || 0));
+}
+/* v7.34（覆盖率 P4）：一张子文件的「等效标准页」（覆盖率 5% = 1 页）。
+   · 后端有 coverage_equiv / coverage_pages（来自 print_runs）⇒ 实测等效 + 未采集部分按 1 页估算；
+   · 没有（老客户端 / 失败单 / 云端没回传）⇒ 整份按 1 页 = 1 等效页估算，下游台账会标「估算」。
+   注意：等效页是「可加守恒量」，重打/补打是新的 run，会自然多吃一次墨 —— 不要按页数乘份数再算一遍。 */
+function _fileEquivOf(f) {
+  var pages = _filePagesOf(f);
+  var covPages = Math.max(0, Math.round(+((f && f.coverage_pages) || 0)));
+  var eq = +((f && f.coverage_equiv) || 0);
+  if (!isFinite(eq) || eq < 0) eq = 0;
+  if (covPages > 0 || eq > 0) {
+    if (!(eq > 0)) eq = covPages;                       // 有覆盖页数但没等效（老数据）：1 页 = 1 等效页
+    return { equiv: eq, estimated: Math.max(0, pages - covPages), measured: covPages, pages: pages };
+  }
+  return { equiv: pages, estimated: pages, measured: 0, pages: pages };
 }
 /* v7.11（B1）：**一张订单「正常用量」页数/张数的唯一出处**。
    以前「结算用量统计」(_usageFromOrders) 与「打印机折旧」tab 的逐单表各写一遍
@@ -7903,15 +8108,38 @@ function _usageFromOrders(orders) {
       var wday = _fmtDate(o.created_at);
       if (wday) u.pagesByDayWear[wday] = (u.pagesByDayWear[wday] || 0) + wearPages;
       var wp = printerForOrder(o);
+      if (wday) {
+        /* v7.34：失败单没有覆盖率数据（print_runs 只写成功单）⇒ 1 页 = 1 等效页、全部算估算 */
+        u.equivWearByDay[wday] = (u.equivWearByDay[wday] || 0) + wearPages;
+      }
       if (wp && wday) {
         var wk = wp.id + '|' + wday;
         u.pagesByDayPrinterWear[wk] = (u.pagesByDayPrinterWear[wk] || 0) + wearPages;
+        u.equivWearByDayPrinter[wk] = (u.equivWearByDayPrinter[wk] || 0) + wearPages;
       }
     }
     /* 多取回来的终态单不参与正常用量（见 NORMAL_EXCLUDED_STATUSES 的注释：旧口径零回归） */
     if (nu.excluded) return;
     if (!pages && !sheets) return;
     u.pages += pages; u.sheets += sheets; u.files += nf; u.orders += 1;
+    /* v7.34（覆盖率 P4）：「等效标准页」—— 硒鼓摊销的分子。只在真正打出来的 sent 子文件上算；
+       没采集覆盖率的页按 1 页 = 1 等效页估算，单独记估算侧（台账/差额清单要标出来）。 */
+    var eqSum = 0, eqEst = 0;
+    (o.files || []).forEach(function (f) {
+      if (String((f && f.status) || '') !== 'sent') return;
+      var fe = _fileEquivOf(f);
+      eqSum += fe.equiv;
+      eqEst += fe.estimated;
+    });
+    if (eqSum > 0) {
+      u.equivPages += eqSum;
+      var eqDay = _fmtDate(o.created_at);
+      if (eqDay) {
+        u.equivByDay[eqDay] = (u.equivByDay[eqDay] || 0) + eqSum;
+        u.equivEstimatedByDay[eqDay] = (u.equivEstimatedByDay[eqDay] || 0) + eqEst;
+      }
+      if (mid) u.equivByMember[mid] = (u.equivByMember[mid] || 0) + eqSum;
+    }
     /* v7.9：逐日用量（采购月份中途买入的耗材只吃购买日之后的用量） */
     var day = _fmtDate(o.created_at);
     if (day) {
@@ -7933,6 +8161,14 @@ function _usageFromOrders(orders) {
     if (day && pages) {
       var dk = p.id + '|' + day;
       u.pagesByDayPrinter[dk] = (u.pagesByDayPrinter[dk] || 0) + pages;
+    }
+    if (eqSum > 0) {
+      u.equivByPrinter[p.id] = (u.equivByPrinter[p.id] || 0) + eqSum;
+      if (day) {
+        var eqk = p.id + '|' + day;
+        u.equivByDayPrinter[eqk] = (u.equivByDayPrinter[eqk] || 0) + eqSum;
+        u.equivEstimatedByDayPrinter[eqk] = (u.equivEstimatedByDayPrinter[eqk] || 0) + eqEst;
+      }
     }
     if (mid) {
       var k = mid + '|' + p.id;
@@ -7972,6 +8208,27 @@ function wasteSheetsOf(key, memberId, u) {
   if (v !== null) return v;
   return wasteEstimateOf(u, memberId);
 }
+/* v7.34：某成员「用得最多」的打印机 —— 手动废纸并进硒鼓磨损时的归属。
+   优先级：该成员逐机页数最多 → 全机页数最多 → 台账里唯一的在役机 → 空（只进全队、计未归属）。
+   平手按 id 字典序取小，保证同一输入重算结果确定（差额清单要求可复现）。 */
+function _memberTopPrinterId(u, memberId) {
+  if (!u || !memberId) return '';
+  var best = '', bestN = 0;
+  Object.keys(u.pagesByMemberPrinter || {}).forEach(function (k) {
+    var bar = k.indexOf('|');
+    if (bar <= 0 || k.slice(0, bar) !== memberId) return;
+    var pid = k.slice(bar + 1), n = +u.pagesByMemberPrinter[k] || 0;
+    if (n > bestN || (n === bestN && n > 0 && (!best || pid < best))) { best = pid; bestN = n; }
+  });
+  if (best) return best;
+  Object.keys(u.pagesByPrinter || {}).forEach(function (pid) {
+    var n = +u.pagesByPrinter[pid] || 0;
+    if (n > bestN || (n === bestN && n > 0 && (!best || pid < best))) { best = pid; bestN = n; }
+  });
+  if (best) return best;
+  var active = getPrinters().filter(function (p) { return String(p.status || 'active') === 'active'; });
+  return active.length === 1 ? active[0].id : '';
+}
 /* 把「人工优先 / 留空用预估」的废纸并进本月用纸量。
    ⚠ 必须在 ensureUsage 算完 undatedSheets **之后**调用：废纸是额外的纸，
    算进「逐日抓不到 creation 时间」的差额里会让 undated 提示变成假警报。
@@ -8009,6 +8266,57 @@ function _applyWasteToUsage(u, key) {
   total += u.wasteUnattributedSheets;
   u.wasteManualCount = manual;
   u.wasteTotal = total;
+  /* v7.34（§7.0 用户口径：「手动纠正的，全部自动计入这个用户使用的最多的打印机的名下即可」）：
+     手填废纸 > 预估的那部分差额，纸是被打废的 = 鼓确实被磨了，但失败单的 wearPages 只覆盖
+     「试过没成」的子文件；手填更大的部分在此之前完全没进硒鼓。这里把 excess 补进等效页磨损：
+       · 只补差额（失败单已有的磨损不重复计）；
+       · 归属 = 该成员用得最多的打印机；没有则全机最多，再退唯一在役机；仍没有只进全队并计未归属；
+       · 1 张 = 1 等效页（下界：双面废纸物理页更多）；
+       · 日期与 A4 纸同口径（当月最后一天），幂等（先撤回上次的 _wasteWearAdd）。 */
+  var prevWear = u._wasteWearAdd;
+  if (prevWear) {
+    Object.keys(prevWear.team || {}).forEach(function (d) {
+      if (u.equivWearByDay[d] != null) {
+        u.equivWearByDay[d] = Math.max(0, (u.equivWearByDay[d] || 0) - prevWear.team[d]);
+        if (!u.equivWearByDay[d]) delete u.equivWearByDay[d];
+      }
+    });
+    Object.keys(prevWear.printers || {}).forEach(function (k) {
+      if (u.equivWearByDayPrinter[k] != null) {
+        u.equivWearByDayPrinter[k] = Math.max(0, (u.equivWearByDayPrinter[k] || 0) - prevWear.printers[k]);
+        if (!u.equivWearByDayPrinter[k]) delete u.equivWearByDayPrinter[k];
+      }
+    });
+  }
+  u._wasteWearAdd = null;
+  u.wasteWearTotal = 0;
+  u.wasteWearUnattributed = 0;
+  var lastDayW = (_usageMonthRange(key) || {}).end || '';
+  if (lastDayW) {
+    var wearAdd = { team: {}, printers: {} };
+    var wearTotal = 0, wearUnattr = 0;
+    members.forEach(function (mem) {
+      var manualV = wasteManualOf(key, mem.id);
+      if (manualV === null) return;                  // 留空 = 用预估，舍弃差额为 0
+      var est = wasteEstimateOf(u, mem.id);
+      var excess = Math.max(0, Math.round(manualV) - est);
+      if (excess <= 0) return;
+      var pid = _memberTopPrinterId(u, mem.id);
+      if (pid) {
+        var wk = pid + '|' + lastDayW;
+        u.equivWearByDayPrinter[wk] = (u.equivWearByDayPrinter[wk] || 0) + excess;
+        wearAdd.printers[wk] = (wearAdd.printers[wk] || 0) + excess;
+      } else {
+        u.equivWearByDay[lastDayW] = (u.equivWearByDay[lastDayW] || 0) + excess;
+        wearAdd.team[lastDayW] = (wearAdd.team[lastDayW] || 0) + excess;
+        wearUnattr += excess;
+      }
+      wearTotal += excess;
+    });
+    u._wasteWearAdd = wearAdd;
+    u.wasteWearTotal = wearTotal;
+    u.wasteWearUnattributed = wearUnattr;
+  }
   if (total > 0) {
     u.sheets += total;
     var range = _usageMonthRange(key);
@@ -8266,12 +8574,294 @@ function paperStatsSectionHTML(r, m) {
   h += '</div>';
   return h;
 }
+/* ── v7.36（§6.2）：覆盖率与耗材 ─────────────────────────────────────────
+   数据来源只有一个：本月 usage 里的 equiv*（等效页 = Σ覆盖率 / 5%）与 pages*，
+   由 _usageFromOrders 按 print_runs 现算，这里绝不重算一遍。
+   四张卡：① 本月概览（均覆盖率 / 等效页 / 总页数 / 估算占比）
+          ② 按打印机（均覆盖率 / 等效页 / 余量预估，联动长期耗材台账）
+          ③ 按成员（等效页 / 均覆盖率）
+          ④ 趋势（最近 14 天等效页条形 + 均覆盖率）
+   口径说明：等效页只表示"按 5% 覆盖率折算了多少标准页"，不是物理页数；
+   估算页 = 没有覆盖率数据的页（老客户端 / 非 GDI 路径），一律按 5% 记，必须标出来。 */
+function _covPct(equiv, pages) {
+  /* 等效页 = Σ(cov_milli)/50；均覆盖率 = Σ(cov_milli)/页数/10 = equiv*5/pages（%） */
+  return (pages > 0) ? (equiv * 5 / pages) : 0;
+}
+function _covFmtPct(v) {
+  if (!isFinite(v) || v <= 0) return '0.0%';
+  return (v >= 10 ? v.toFixed(1) : v.toFixed(2)) + '%';
+}
+function coverageStatsSectionHTML(r, m) {
+  var key = m.key;
+  var u = r.usage || usageOfMonth(key) || null;
+  var ustate = usageStateOfMonth(key);
+  var h = '<div class="section" id="coverageStatsSection"><h2>📊 覆盖率与耗材 <span class="hint">'
+    + '（等效页 = 按覆盖率 5% 折算的标准页；没有覆盖率数据的页一律按 5% 估算并标「估算」）</span></h2>';
+  if (ustate === 'loading') {
+    h += '<div style="color:var(--muted);font-size:.85rem"><span class="loading-spin"></span>本月覆盖率统计中…</div></div>';
+    return h;
+  }
+  var pages = Math.max(0, Math.round(+((u && u.pages) || 0)));
+  var equiv = Math.max(0, +((u && u.equivPages) || 0));
+  var eqDay = (u && u.equivEstimatedByDay) || {};
+  var estEquiv = 0;
+  Object.keys(eqDay).forEach(function (d) { estEquiv += Math.max(0, +eqDay[d] || 0); });
+  if (!pages) {
+    h += '<div style="color:var(--muted);font-size:.85rem">本月还没有可统计覆盖率的打印（'
+      + (u ? '订单里没有采集到墨量数据' : '用量还没取到') + '）。老客户端打印的页不会补采，按 5% 估算出现在摊销里。</div></div>';
+    return h;
+  }
+  var avg = _covPct(equiv, pages);
+  var estRatio = equiv > 0 ? (estEquiv / equiv) : 0;
+  /* 环比上月：上月用量可能还没取过（usageOfMonth 返回 null），取不到就不编数字。 */
+  var prevU = usageOfMonth(prevMonthKey(key));
+  var momText = '';
+  if (prevU && (+prevU.equivPages > 0) && (+prevU.pages > 0)) {
+    var prevAvg = _covPct(+prevU.equivPages, +prevU.pages);
+    var delta = avg - prevAvg;
+    if (Math.abs(delta) >= 0.005) {
+      momText = ' · 环比 ' + (delta > 0 ? '+' : '−') + Math.abs(delta).toFixed(2) + ' 个百分点';
+    }
+  }
+  var cardStyle = 'flex:1 1 180px;min-width:170px;border:1px solid var(--line,#e2e2e2);border-radius:10px;padding:10px 12px;background:var(--card,#fff)';
+  var lblStyle = 'font-size:.76rem;color:var(--muted);margin-bottom:4px';
+  var bigStyle = 'font-size:1.15rem;font-weight:700';
+  h += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">';
+  /* ① 本月概览 */
+  h += '<div style="' + cardStyle + '"><div style="' + lblStyle + '">本月概览</div>'
+    + '<div style="' + bigStyle + '">均覆盖率 ' + _covFmtPct(avg) + '</div>'
+    + '<div style="font-size:.8rem;margin-top:4px">等效页 <b>' + fmtInt(Math.round(equiv)) + '</b> · 总页数 ' + fmtInt(pages) + '</div>'
+    + '<div style="font-size:.78rem;color:var(--muted);margin-top:2px">估算页占比 ' + _covFmtPct(estRatio * 100) + momText + '</div></div>';
+  /* ② 按打印机：余量取长期耗材台账（同一个月，不另算） */
+  var lots = (r.amort && r.amort.lots) || [];
+  var pids = {};
+  Object.keys((u && u.equivByPrinter) || {}).forEach(function (p) { pids[p] = 1; });
+  Object.keys((u && u.equivByDayPrinter) || {}).forEach(function (k) { var i = k.indexOf('|'); if (i > 0) pids[k.slice(0, i)] = 1; });
+  var pidList = Object.keys(pids);
+  h += '<div style="' + cardStyle + '"><div style="' + lblStyle + '">按打印机</div>';
+  if (!pidList.length) {
+    h += '<div style="font-size:.8rem;color:var(--muted)">本月没有归属到具体打印机的页</div>';
+  } else {
+    h += '<div style="font-size:.79rem;line-height:1.5">';
+    pidList.forEach(function (pid) {
+      var p = getPrinters().filter(function (x) { return String(x.id) === String(pid); })[0];
+      var pe = +(((u.equivByPrinter || {})[pid]) || 0);
+      var pp = +(((u.pagesByPrinter || {})[pid]) || 0);
+      var rem = '';
+      lots.forEach(function (lot) {
+        if (lot.kind === 'toner' && String(lot.printerId || '') === String(pid) && +lot.remainingUnits > 0) {
+          rem = ' · 余量约 ' + fmtInt(Math.round(+lot.remainingUnits)) + ' 等效页';
+        }
+      });
+      h += '<div>' + esc(p ? (p.name || p.id) : pid) + '：均覆盖率 ' + _covFmtPct(_covPct(pe, pp))
+        + ' · 等效 ' + fmtInt(Math.round(pe)) + ' 页' + rem + '</div>';
+    });
+    h += '</div>';
+  }
+  h += '</div>';
+  /* ③ 按成员 */
+  h += '<div style="' + cardStyle + '"><div style="' + lblStyle + '">按成员</div>';
+  var anyMem = false, hMem = '<div style="font-size:.79rem;line-height:1.5">';
+  getMembers().forEach(function (mem) {
+    var me = +(((u.equivByMember || {})[mem.id]) || 0);
+    var mp = +(((u.pagesByMember || {})[mem.id]) || 0);
+    if (me <= 0 && mp <= 0) return;
+    anyMem = true;
+    hMem += '<div><span style="color:' + sanitizeColor(MC(mem.id)) + ';font-weight:600">' + esc(mem.name) + '</span>'
+      + '：等效 ' + fmtInt(Math.round(me)) + ' 页 · 均覆盖率 ' + _covFmtPct(_covPct(me, mp)) + '</div>';
+  });
+  hMem += '</div>';
+  h += anyMem ? hMem : '<div style="font-size:.8rem;color:var(--muted)">本月没有归属到成员的页</div>';
+  h += '</div>';
+  /* ④ 趋势：最近 14 天（等效页条形长度按最大值归一化，均覆盖率随行） */
+  var days = Object.keys((u && u.equivByDay) || {}).sort();
+  var lastDays = days.slice(-14);
+  h += '<div style="' + cardStyle + '"><div style="' + lblStyle + '">趋势（最近 14 个有打印的日期）</div>';
+  if (!lastDays.length) {
+    h += '<div style="font-size:.8rem;color:var(--muted)">本月还没有逐日数据</div>';
+  } else {
+    var maxEq = 0;
+    lastDays.forEach(function (d) { maxEq = Math.max(maxEq, +((u.equivByDay || {})[d]) || 0); });
+    h += '<div style="font-size:.78rem;line-height:1.45">';
+    lastDays.forEach(function (d) {
+      var de = +((u.equivByDay || {})[d]) || 0;
+      var dp = +((u.pagesByDay || {})[d]) || 0;
+      var w = maxEq > 0 ? Math.max(2, Math.round(de / maxEq * 100)) : 0;
+      h += '<div style="display:flex;align-items:center;gap:6px" title="' + esc(d) + ' 等效 ' + de.toFixed(1) + ' 页">'
+        + '<span style="width:34px;color:var(--muted)">' + esc(String(d).slice(5)) + '</span>'
+        + '<span style="display:inline-block;height:8px;border-radius:4px;background:var(--accent,#4c9aff);width:' + w + '%;max-width:110px"></span>'
+        + '<span style="color:var(--muted)">' + de.toFixed(1) + ' 等效 · ' + _covFmtPct(_covPct(de, dp)) + '</span></div>';
+    });
+    h += '</div>';
+  }
+  h += '</div>';
+  h += '</div>';
+  if (estRatio > 0.10) {
+    h += '<div style="font-size:.8rem;color:var(--orange);margin-top:4px">⚠ 本月约 ' + _covFmtPct(estRatio * 100)
+      + ' 的等效页没有真实覆盖率数据，按 5% 估算（老客户端、Sumatra 兜底或失败单）。该月硒鼓金额偏「标准量」口径，待补采后会更准。</div>';
+  } else if (estEquiv > 0) {
+    h += '<div style="font-size:.78rem;color:var(--muted);margin-top:4px">其中 ' + _covFmtPct(estRatio * 100) + ' 的等效页按 5% 估算（主要在失败单磨损）。</div>';
+  }
+  /* 本周卡片（§6.3）：与月报同一套判据，只把窗口换成 ISO 周；一键导出 Markdown。 */
+  var wrange = _isoWeekRange(0);
+  var wagg = _coverageWeekAgg(wrange);
+  var wavg = _covPct(wagg.equiv, wagg.pages);
+  var westRatio = wagg.equiv > 0 ? (wagg.est / wagg.equiv) : 0;
+  h += '<div style="margin-top:10px;padding:8px 10px;border:1px dashed var(--line,#e2e2e2);border-radius:8px;font-size:.8rem">'
+    + '<b>本周</b> <span style="color:var(--muted)">' + esc(wrange.key) + '（' + esc(wrange.start) + ' ~ ' + esc(wrange.end) + '）</span>'
+    + ' · 页数 ' + fmtInt(wagg.pages)
+    + ' · 等效 ' + wagg.equiv.toFixed(1) + ' 页'
+    + ' · 均覆盖率 ' + _covFmtPct(wavg)
+    + ' · 估算占比 ' + _covFmtPct(westRatio * 100)
+    + (wagg.wearEquiv > 0 ? ' · 失败单磨损 ' + wagg.wearEquiv.toFixed(1) + ' 等效页（估算）' : '')
+    + ' <button type="button" class="btn" style="margin-left:6px;padding:2px 8px;font-size:.75rem" onclick="exportCoverageWeek()">导出本周 Markdown</button>'
+    + '</div>';
+  h += '<div style="margin-top:6px;font-size:.78rem;color:var(--muted)">等效页算法：逐页覆盖率（1 − 灰度均值）÷ 5%，与页数等权平均；硒鼓摊销分母用采购单上的「额定页数（覆盖率 5% 时）」，分子用本月等效页。</div>';
+  h += '</div>';
+  return h;
+}
+/* ── v7.36（§6.3）：覆盖率周报 ──────────────────────────────────────────
+   仓库原本没有任何周报实现，这是新增件。口径与月报完全同源：
+   ① 只看 `_orderNormalUsage` 的正常用量（sent 子文件），失败单磨损单独一行；
+   ② 等效页 = Σ覆盖率/5，估算页按 1 页 = 1 等效页并标「估算」；
+   ③ 周键 = ISO 周 YYYY-Www（周一起始），按本地日期归周（与后端 equivByWeek 一致）；
+   ④ 导出 Markdown 用固定字段、无表情符号，方便直接粘进别处。 */
+function _isoWeekKeyOf(d) {
+  var t = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  var back = (t.getDay() + 6) % 7;                 // 周一 = 0
+  t.setDate(t.getDate() - back);
+  var thu = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 3);
+  var y = thu.getFullYear();
+  var jan1 = new Date(y, 0, 1);
+  var week = Math.floor((thu - jan1) / 86400000 / 7) + 1;
+  return y + '-W' + String(week).padStart(2, '0');
+}
+function _isoWeekRange(offsetWeeks) {
+  var nowD = new Date();
+  var monday = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate());
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7) + (offsetWeeks || 0) * 7);
+  var sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+  /* 注意：_fmtDate 只接受字符串（内部是 substring），这里必须自己格式化 Date。 */
+  var fmt = function (d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  return { start: fmt(monday), end: fmt(sunday), key: _isoWeekKeyOf(monday), monday: monday };
+}
+/* 本周（或指定 ISO 周）统计：与月报同一套判据，只是把订单按日期窗口筛一遍。 */
+function _coverageWeekAgg(range) {
+  var agg = { pages: 0, sheets: 0, equiv: 0, est: 0, wearEquiv: 0, orders: 0,
+              byPrinter: {}, byMember: {} };
+  var orders = (_cloudData && _cloudData.orders) || [];
+  var start = range.start, end = range.end;
+  (orders || []).forEach(function (o) {
+    var day = _fmtDate(o.created_at);
+    if (!day || day < start || day > end) return;
+    var mid = '';
+    var mk = _orderMemberKey(o);
+    if (mk.indexOf('member:') === 0) mid = mk.slice(7);
+    var nu = _orderNormalUsage(o);
+    if (nu.wearPages > 0) agg.wearEquiv += nu.wearPages;   // 失败单磨损：1 页 = 1 等效页（估算）
+    if (nu.excluded || (!nu.pages && !nu.sheets)) return;
+    var eqSum = 0, eqEst = 0;
+    (o.files || []).forEach(function (f) {
+      if (String((f && f.status) || '') !== 'sent') return;
+      var fe = _fileEquivOf(f);
+      eqSum += fe.equiv; eqEst += fe.estimated;
+    });
+    agg.pages += nu.pages; agg.sheets += nu.sheets; agg.orders += 1;
+    agg.equiv += eqSum; agg.est += eqEst;
+    /* 周报只做「看一眼」的聚合，不走 printerForOrder 的归属推断（那会触发绑定/用法异步刷新，
+       在渲染期调用会让结算页反复进 loading）。直接用订单上已带的 printer_id 归机台。 */
+    var pid = safeId(o.printer_id) || safeId((STORE.config.orderPrinterMap || {})[_orderKeyOf(o)]);
+    if (pid) {
+      var bp = agg.byPrinter[pid] || (agg.byPrinter[pid] = { pages: 0, equiv: 0, name: printerNameOf(pid) });
+      bp.pages += nu.pages; bp.equiv += eqSum;
+    }
+    if (mid) {
+      var bm = agg.byMember[mid] || (agg.byMember[mid] = { pages: 0, equiv: 0 });
+      bm.pages += nu.pages; bm.equiv += eqSum;
+    }
+  });
+  return agg;
+}
+function _covWeekMarkdown() {
+  var range = _isoWeekRange(0);
+  var agg = _coverageWeekAgg(range);
+  var avg = _covPct(agg.equiv, agg.pages);
+  var estRatio = agg.equiv > 0 ? (agg.est / agg.equiv) : 0;
+  var pct = function (v) { return isFinite(v) ? v.toFixed(2) + '%' : '0.00%'; };
+  var lines = [];
+  lines.push('# 覆盖率周报 ' + range.key + '（' + range.start + ' ~ ' + range.end + '）');
+  lines.push('');
+  lines.push('## 1. 本周概览');
+  lines.push('- 页数: ' + fmtInt(agg.pages));
+  lines.push('- 等效页: ' + agg.equiv.toFixed(1));
+  lines.push('- 均覆盖率: ' + pct(avg));
+  lines.push('- 估算页占比: ' + pct(estRatio * 100) + (estRatio > 0 ? '（按 5% 估算）' : ''));
+  lines.push('- 失败单磨损: ' + agg.wearEquiv.toFixed(1) + ' 等效页（估算）');
+  lines.push('');
+  lines.push('## 2. 按打印机');
+  var pkeys = Object.keys(agg.byPrinter);
+  if (!pkeys.length) lines.push('- 无');
+  pkeys.forEach(function (pid) {
+    var b = agg.byPrinter[pid];
+    lines.push('- ' + b.name + ': 等效 ' + b.equiv.toFixed(1) + ' 页, 均覆盖率 ' + pct(_covPct(b.equiv, b.pages)));
+  });
+  lines.push('');
+  lines.push('## 3. 按成员');
+  var anyMem = false;
+  getMembers().forEach(function (mem) {
+    var b = agg.byMember[mem.id];
+    if (!b) return;
+    anyMem = true;
+    lines.push('- ' + mem.name + ': 等效 ' + b.equiv.toFixed(1) + ' 页, 均覆盖率 ' + pct(_covPct(b.equiv, b.pages)));
+  });
+  if (!anyMem) lines.push('- 无');
+  lines.push('');
+  lines.push('## 4. 硒鼓余量');
+  var r = calcMonthWithUsage(currentKey);
+  var lots = (r.amort && r.amort.lots) || [];
+  var rem = 0, rated = 0;
+  lots.forEach(function (lot) {
+    if (lot.kind !== 'toner') return;
+    rem += Math.max(0, +lot.remainingUnits || 0);
+    rated += Math.max(0, +lot.ratedPages || 0);
+  });
+  lines.push('- 台账剩余: ' + Math.round(rem) + ' 等效页');
+  lines.push('- 本周消耗: ' + (agg.equiv + agg.wearEquiv).toFixed(1) + ' 等效页');
+  if (avg > 0) lines.push('- 按本周均覆盖率，剩余还能打约 ' + Math.round(rem * 5 / avg) + ' 张');
+  lines.push('');
+  lines.push('口径：等效页 = 覆盖率 / 5%（覆盖率 5% 时 1 页 = 1 等效页）；未采集覆盖率的页按 5% 估算；' +
+             '失败单磨损按 1 页 = 1 等效页计入硒鼓、不计入正常页数。');
+  return lines.join('\n');
+}
+function exportCoverageWeek() {
+  var md;
+  try { md = _covWeekMarkdown(); } catch (e) { toast('生成周报失败：' + e.message, 'error'); return; }
+  var done = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(md).then(function () { /* 复制成功不再打扰 */ });
+      done = true;
+    }
+  } catch (e) { /* 复制失败退回下载 */ }
+  try {
+    var blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = '覆盖率周报_' + _isoWeekRange(0).key + '.md';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  } catch (e) {
+    if (!done) { toast('导出失败：' + e.message, 'error'); return; }
+  }
+  toast(done ? '✅ 周报已复制到剪贴板，并已下载 Markdown 文件。' : '✅ 周报已下载 Markdown 文件。', 'success');
+}
 function consumableAmortSectionHTML(r, m) {
   var am = (r && r.amort) ? r.amort : null;
   var state = am && am.state ? am.state : 'none';
   var raw = (m.expenses || []).filter(isConsumableExpense);
   var pending = raw.filter(function (e) { return !isAmortizableExpense(e); });
-  var h = '<div class="section" id="consumableSection"><h2>🧾 长期耗材摊销 <span class="hint">（A4纸按张 / 硒鼓按页 · 采购时先垫整笔，结算只认本月用掉的部分）</span></h2>';
+  var h = '<div class="section" id="consumableSection"><h2>🧾 长期耗材摊销 <span class="hint">（A4纸按张 / 硒鼓按等效页 · 采购时先垫整笔，结算只认本月用掉的部分）</span></h2>';
   /* ⚠ 早退条件必须同时看「本月有没有耗材采购」与「有没有摊销批次」：
      购买月之后的月份，本月 expenses 里当然没有那笔采购，但 r.amort.lots 里还挂着
      它（按「最早采购月 → 结算月」重算）—— 只看 raw.length 会让购买月之后的**每个月**
@@ -8290,6 +8880,21 @@ function consumableAmortSectionHTML(r, m) {
         }).join('；')
       + '</div>';
   }
+  /* v7.34（§7.2）：覆盖率口径让历史金额变动必须可见 —— 只展示「与旧口径（分母=物理页）相比
+     本月多了/少了多少」，不改任何一笔计费，也不碰 m.transfers。 */
+  var _cadj = (am && am.coverageAdjust) ? am.coverageAdjust : null;
+  if (_cadj && _cadj.count > 0) {
+    var _sign = _cadj.total >= 0 ? '+' : '−';
+    h += '<div class="cov-adjust-banner" style="font-size:.82rem;background:rgba(255,193,7,.10);border-left:3px solid var(--yellow, #e0a800);padding:8px 10px;margin-bottom:10px">'
+      + '📐 本月有 <b>' + _cadj.count + ' 笔</b>长期耗材摊销因覆盖率口径重算，较旧口径（按物理页）合计 <b class="' + (_cadj.total >= 0 ? 'pos' : 'neg') + '">' + _sign + RMB(Math.abs(_cadj.total)) + '</b>'
+      + (_cadj.items.some(function (x) { return x.estimated; }) ? '，其中含估算页' : '')
+      + '<div style="margin-top:4px;font-size:.78rem;color:var(--muted)">'
+      + _cadj.items.map(function (x) {
+          var d = (x.diff >= 0 ? '+' : '−') + RMB(Math.abs(x.diff));
+          return esc(String(x.item || x.label)) + '：旧 ¥' + (x.legacy / 100).toFixed(2) + ' → 新 ¥' + (x.cents / 100).toFixed(2) + '（' + d + '）' + (x.estimated ? ' · 含估算' : '');
+        }).join('<br>')
+      + '</div></div>';
+  }
   if (state === 'loading' || state === 'failed') {
     h += '<div style="font-size:.85rem;color:' + (state === 'failed' ? 'var(--neg)' : 'var(--muted)') + '">'
       + (state === 'failed'
@@ -8302,27 +8907,56 @@ function consumableAmortSectionHTML(r, m) {
     h += '<div class="table-wrap"><table><thead><tr><th>耗材</th><th>所属打印机</th><th>采购（日期 · 金额 · 采购人）</th><th>总量</th><th>单价</th><th>累计使用</th><th>已摊销</th><th>本月用量</th><th>本月摊销</th><th>剩余未摊销</th></tr></thead><tbody>';
     am.lots.forEach(function (d) {
       var buyer = getMember(d.payer);
+      var isToner = d.kind === 'toner';
+      var _uNow = usageOfMonth(m.key) || {};
+      /* v7.34：当前覆盖率 —— 等效页 × 5% ÷ 物理页数（0 = 没数据，余量按 5% 基准显示） */
+      var scopePages = isToner ? (d.scope === 'printer'
+        ? (+((_uNow.pagesByPrinter || {})[d.printerId]) || 0) : (+_uNow.pages || 0)) : 0;
+      var scopeEquiv = isToner ? (d.scope === 'printer'
+        ? (+((_uNow.equivByPrinter || {})[d.printerId]) || 0) : (+_uNow.equivPages || 0)) : 0;
+      var avgPct = scopePages > 0 ? (scopeEquiv * 5 / scopePages) : 0;
+      var pctUsed = (isToner && d.ratedPages > 0) ? (d.usedUnits / d.ratedPages * 100) : 0;
       h += '<tr><td style="font-weight:700">' + esc(d.label) + (d.item ? '<div style="font-size:.72rem;color:var(--muted);font-weight:400">' + esc(d.item) + '</div>' : '') + '</td>';
       /* v7.10：这支耗材按哪台机的用量摊销（硒鼓）；A4纸 / 未指定硒鼓 = 全队用量（旧口径） */
       if (d.kind === 'toner' && d.scope === 'printer') {
         h += '<td style="font-size:.8rem;white-space:nowrap">🖨 ' + esc(d.printerName || d.printerId)
-          + '<div style="font-size:.72rem;color:var(--muted)">按该机本月 ' + fmtInt(d.monthUnits) + ' 页摊</div></td>';
+          + '<div style="font-size:.72rem;color:var(--muted)">按该机本月 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
       } else if (d.kind === 'toner' && d.printerMissing) {
         h += '<td style="font-size:.8rem;color:var(--orange);white-space:nowrap">⚠ 原所属打印机已删除'
-          + '<div style="font-size:.72rem;color:var(--muted)">按全队 ' + fmtInt(d.monthUnits) + ' 页摊</div></td>';
+          + '<div style="font-size:.72rem;color:var(--muted)">按全队 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
       } else if (d.kind === 'toner') {
-        h += '<td style="font-size:.8rem;color:var(--muted);white-space:nowrap">未指定<div style="font-size:.72rem">按全队本月 ' + fmtInt(d.monthUnits) + ' 页摊</div></td>';
+        h += '<td style="font-size:.8rem;color:var(--muted);white-space:nowrap">未指定<div style="font-size:.72rem">按全队本月 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
       } else {
         h += '<td style="font-size:.8rem;color:var(--muted);white-space:nowrap">—<div style="font-size:.72rem">A4纸按全队 ' + fmtInt(d.monthUnits) + ' 张摊</div></td>';
       }
       h += '<td style="font-size:.8rem;white-space:nowrap">' + esc(d.date) + ' · ' + RMB(d.priceCents) + '<div style="font-size:.72rem;color:var(--muted)">' + esc(buyer ? buyer.name : d.payer) + '</div></td>';
-      h += '<td>' + fmtInt(d.units) + ' ' + d.unit + '</td>';
-      h += '<td style="white-space:nowrap">¥' + d.unitYuan.toFixed(4) + '/' + d.unit + '</td>';
-      h += '<td>' + fmtInt(d.usedUnits) + ' ' + d.unit + '</td>';
+      /* 总量：硒鼓显示「理论寿命 @5%」，并给旧数据一个「待复核」提示（迁移来的数字是猜的） */
+      if (isToner) {
+        h += '<td>' + fmtInt(d.ratedPages) + ' 等效页'
+          + '<div style="font-size:.72rem;color:var(--muted)">理论 · 覆盖率 5% 时'
+          + (d.ratedSource === 'units' ? ' <span class="tag y" style="font-size:.68rem" title="这行是从旧的「可打印页数」迁移来的，那个数是当初按实际使用猜的 —— 请按硒鼓包装上的标称页数（覆盖率 5% 时）复核">待复核</span>' : '')
+          + '</div></td>';
+        h += '<td style="white-space:nowrap">¥' + d.unitYuan.toFixed(4) + '/等效页</td>';
+        h += '<td>' + fmtInt(d.usedUnits) + ' 等效页 <span style="color:var(--muted);font-size:.75rem">(' + pctUsed.toFixed(1) + '%)</span>'
+          + (d.estimatedUnits > 0 ? '<div style="font-size:.72rem;color:var(--orange)">其中 ' + fmtInt(d.estimatedUnits) + ' 页未采集覆盖率，按 5% 估算</div>' : '')
+          + '</td>';
+      } else {
+        h += '<td>' + fmtInt(d.units) + ' ' + d.unit + '</td>';
+        h += '<td style="white-space:nowrap">¥' + d.unitYuan.toFixed(4) + '/' + d.unit + '</td>';
+        h += '<td>' + fmtInt(d.usedUnits) + ' ' + d.unit + '</td>';
+      }
       h += '<td>' + RMB(d.chargedCents) + '</td>';
-      h += '<td>' + fmtInt(d.monthUnits) + ' ' + d.unit + '</td>';
+      h += '<td>' + fmtInt(d.monthUnits) + ' ' + (isToner ? '等效页' : d.unit) + '</td>';
       h += '<td class="neg" style="font-weight:700">' + (d.monthCents > 0 ? RMB(d.monthCents) : '<span style="color:var(--muted)">¥0.00</span>') + '</td>';
-      h += '<td>' + (d.remainingCents > 0 ? RMB(d.remainingCents) : '<span class="tag g">已摊销完</span>') + '</td></tr>';
+      h += '<td>' + (d.remainingCents > 0 ? RMB(d.remainingCents) : '<span class="tag g">已摊销完</span>');
+      if (isToner) {
+        var _rem = Math.max(0, d.remainingUnits | 0);
+        var _sheetsLeft = (avgPct > 0) ? Math.round(_rem * 5 / avgPct) : _rem;
+        h += '<div style="font-size:.72rem;color:var(--muted)">剩余 ≈ ' + fmtInt(_rem) + ' 等效页'
+          + (avgPct > 0 ? ' ≈ ' + fmtInt(_sheetsLeft) + ' 张（按当前覆盖率 ' + avgPct.toFixed(2) + '%）' : '（还没有本月覆盖率数据）')
+          + '</div>';
+      }
+      h += '</td></tr>';
     });
     h += '<tr class="tfoot"><td>本月摊销合计</td><td colspan="7" style="color:var(--muted)">已计入上方「采购明细」的采购支出</td><td class="neg" style="font-weight:800">' + RMB(am.totalCents) + '</td><td></td></tr>';
     h += '</tbody></table></div>';
@@ -8397,6 +9031,17 @@ function consumableAmortSectionHTML(r, m) {
 }
 
 /* ==================== TAB: 收支清算 ==================== */
+
+/* v7.36：采购口径文案（摊不动 / 未取到 两件事分开说）—— 独立成函数是为了让
+   renderDash 只留编排（verify_settlement_invariants.mjs 的 B3 对主函数长度有预算）。 */
+function _basisLabelOf(r) {
+  var u = r.usage;
+  var orphan = !!(u && ((u.unattributedPages || 0) > 0 || (u.unattributedSheets || 0) > 0));
+  if (r.useUsage) return '按用量分摊 · ' + (r.sheetsTotal > 0 ? '出纸 ' + fmtInt(r.sheetsTotal) + ' 张 / ' : '') + fmtInt(r.usageTotal) + ' 页';
+  if (r.basis === 'usage') return orphan ? '均摊（用量未归属成员）' : '均摊（未取到用量）';
+  return '均摊 · ' + r.memberCount + ' 人';
+}
+
 function renderDash() {
   var el = $('#tab-dash');
   /* v7.32：下面那次 el.innerHTML 会整块换掉 DOM，正在输入的废纸格会连同刚敲的字一起消失
@@ -8452,9 +9097,9 @@ function renderDash() {
   /* 本月盈亏（团队）= Σ(应得收入 − 采购应摊 − 设备折旧)。折旧是非现金成本，必须在这里扣掉，
      否则"赚了多少"会虚高（打印机越用越旧，那部分价值是实打实消耗掉的）。 */
   var totalPL = r.view.totals.totalPL;   /* v7.11-C：团队合计也只许从 view 读 */
-  var basisLabel = r.useUsage
-    ? ('按用量分摊 · ' + (r.sheetsTotal > 0 ? '出纸 ' + fmtInt(r.sheetsTotal) + ' 张 / ' : '') + fmtInt(r.usageTotal) + ' 页')
-    : (r.basis === 'usage' ? '均摊（未取到用量）' : ('均摊 · ' + r.memberCount + ' 人'));
+  /* v7.36：用量取到了但一页都没归到成员（订单没绑定成员 / 本地单没所属人）时，
+     不能再说「未取到用量」—— 数据在，只是摊不到人。两种文案分开写。 */
+  var basisLabel = _basisLabelOf(r);
   /* v7.9：采购支出里含多少「长期耗材本月摊销」—— 购买月不再整笔计入，这一行让人一眼对上 */
   var amortSub = (r.amort && r.amort.totalCents > 0) ? (' · 含耗材摊销 ' + RMB(r.amort.totalCents)) : '';
   /* v7.15：删除「本月结论」卡 —— 结论类文案（谁该给谁 / 为什么是这个数 / 临时口径提示）
@@ -8477,6 +9122,8 @@ function renderDash() {
                dashExpenseHTML(r, basisLabel) + dashShareHTML(r), false);
   h += secFold('paper', { title: '🧻 用纸统计', hint: '正常出纸 + 废纸', sum: FS.paper },
                paperStatsSectionHTML(r, m), false);
+  h += secFold('coverage', { title: '📊 覆盖率与耗材', hint: '等效页 · 估算占比', sum: FS.coverage },
+               coverageStatsSectionHTML(r, m), false);
   h += secFold('amort', { title: '🧾 长期耗材摊销', hint: FS.amortHint, sum: FS.amort },
                consumableAmortSectionHTML(r, m), false);
   h += secFold('dep', { title: '🖨️ 设备折旧', hint: '非现金成本', sum: FS.dep },
@@ -8631,6 +9278,21 @@ function _foldSums(r, m) {
   return {
     expense: RMB(t.totalExp) + ' · ' + (r.expenses || []).length + ' 笔',
     paper: '正常 ' + fmtInt(normalSheets) + ' 张 · 废纸 ' + fmtInt(u.wasteTotal || 0) + ' 张',
+    /* 📊 覆盖率与耗材：摘要行只复述块内「① 本月概览」的两个数（等效页 / 均覆盖率），
+       不另算一套 —— 与 coverageStatsSectionHTML 同源（u.pages / u.equivPages）。
+       没取到用量 / 本月无打印时如实说，绝不假装 0 页。 */
+    coverage: (function () {
+      if (usageStateOfMonth(m.key) === 'loading') return '统计中…';
+      var cp = Math.max(0, Math.round(+((u && u.pages) || 0)));
+      var ce = Math.max(0, +((u && u.equivPages) || 0));
+      if (!cp) return '本月无覆盖率数据';
+      var estDay = (u && u.equivEstimatedByDay) || {};
+      var estEq = 0;
+      Object.keys(estDay).forEach(function (d) { estEq += Math.max(0, +estDay[d] || 0); });
+      var estRatio = ce > 0 ? (estEq / ce) : 0;
+      return '等效 ' + fmtInt(Math.round(ce)) + ' 页 · 均覆盖率 ' + _covFmtPct(_covPct(ce, cp))
+        + (estRatio > 0 ? (' · 估算 ' + _covFmtPct(estRatio * 100)) : '');
+    })(),
     amort: (amort.totalCents > 0 ? ('本月 ' + RMB(amort.totalCents) + ' · ' + lots.length + ' 批') : '本月 ¥0.00 · 无在摊批次'),
     amortHint: amortHint,
     /* 只写团队成本（= KPI 本月盈亏里被扣掉的那笔折旧）；损耗费是成员之间互相补的，单列不混算 */
@@ -8710,8 +9372,13 @@ function dashBannerHTML(r, m, ustate) {
       + (r.basis === 'usage' ? '、采购分摊已临时退回均摊' : '')
       + '。<span class="sub">（口径不会被写死，重试成功后自动改为真实值）</span></span><button class="btn sm" onclick="retryUsage()">重试</button></div>';
   } else if (r.basis === 'usage' && r.basisFallback) {
-    h += '<div class="alert-banner"><span class="msg">ℹ️ 已选「按用量分摊」，但本月用量为 0 页 ⇒ 本次按均摊计算。'
-      + '<span class="sub">录了订单 / 绑定成员后会自动改回按用量。</span></span></div>';
+    var _orphanPg = (r.usage && (r.usage.unattributedPages || 0)) || 0;
+    h += '<div class="alert-banner"><span class="msg">ℹ️ 已选「按用量分摊」，但'
+      + (_orphanPg > 0
+          ? '本月 <b>' + fmtInt(_orphanPg) + ' 页</b>用量没归到任何成员（订单没绑定成员）⇒ 本次按均摊计算。'
+            + '<span class="sub">把订单绑定到成员（本地单补上所属人）后会自动改回按用量。</span>'
+          : '本月用量为 0 页 ⇒ 本次按均摊计算。<span class="sub">录了订单 / 绑定成员后会自动改回按用量。</span>')
+      + '</span></div>';
   }
   /* v7.9：长期耗材摊销的取数状态（要回溯到最早采购月，第一次进页会多拉几个月）。
      未就绪时**暂按整笔采购计入**（旧口径）—— 宁可购买月暂时偏高，也不让整笔钱在
@@ -9311,7 +9978,8 @@ function printerUsageSectionHTML(orders) {
      s_i   i 的服务得分（单项封顶 scoreCap）           k    投资分成比例
      P₁ = round(I·k) 投资回报池                        P₂ = I − P₁ 服务回报池
      R_i   应得收入 = 分摊(P₁, 等权) + 分摊(P₂, 按 s 加权)
-     A_i   采购应摊 = 分摊(E, 权重)；权重 = 均摊时全 1，按用量时各人**实际出纸页数**
+     A_i   采购应摊 = 分摊(E, 权重)；权重 = 均摊时全 1；按用量时逐笔按类别取
+           （A4 纸＝张数 / 指定机器的硒鼓＝那台机的页数 / 其它＝全队页数）
      D_i   设备折旧 = 每台机（本月页数 × 每页成本）按人分摊；每页成本 = 价格 ÷ 寿命页数
      N_i   建议转账 = (R_i − I_i) + (E_i − A_i)        T_i 实收−实付（真实转账）
      B_i   应得盈亏 = R_i − A_i − D_i                 C_i 实际盈亏 = I_i + T_i − E_i − D_i
@@ -9380,7 +10048,7 @@ function settleFormulaHTML(r) {
   h += '<div class="table-wrap"><table><thead><tr><th style="width:34px">步</th><th style="width:22%">量</th><th>公式</th><th>含义 / 守恒</th></tr></thead><tbody>';
   h += '<tr><td>1</td><td>收入池 <code>P₁ / P₂</code></td><td><code>P₁ = round(I·k)</code>、<code>P₂ = I − P₁</code></td><td>投资池按比例取整，余数全进服务池；<code>P₁ + P₂ = Σ代收</code></td></tr>';
   h += '<tr><td>2</td><td>应得收入 <code>Rᵢ</code></td><td><code>Rᵢ = 分摊(P₁, 等权) + 分摊(P₂, 按 sᵢ 加权)</code></td><td><code>ΣRᵢ = I</code>；服务分全为 0 时退化为等权均分</td></tr>';
-  h += '<tr><td>3</td><td>采购应摊 <code>Aᵢ</code></td><td><code>Aᵢ = 分摊(E, 权重)</code></td><td><code>ΣAᵢ = E</code>；<b>权重 = 均摊时全 1，按用量时各人本月出纸页数</b>；<b>E = 普通采购 + 长期耗材本月摊销</b></td></tr>';
+  h += '<tr><td>3</td><td>采购应摊 <code>Aᵢ</code></td><td><code>Aᵢ = 分摊(E, 权重)</code></td><td><code>ΣAᵢ = E</code>；<b>权重 = 均摊时全 1；按用量时逐笔按类别取：A4 纸按张数、指定了机器的硒鼓按那台机的页数、其它按全队页数</b>（废纸只进用纸量、不进张数权重）；<b>E = 普通采购 + 长期耗材本月摊销</b></td></tr>';
   h += '<tr><td>4</td><td>设备折旧 <code>Dᵢ</code></td><td><code>Dᵢ = Σ_团队共担机 (该机本月页数_i × 每页成本)</code></td><td><code>ΣDᵢ = D</code>；每页成本 = 价格 ÷ 寿命页数；<b>非现金成本</b></td></tr>';
   h += '<tr><td>5</td><td>损耗费 <code>Wᵢ</code></td><td><code>Wᵢ = Σ_收损耗费机 (收到的补偿ᵢ − 付给所有者的ᵢ)</code></td><td><b><code>ΣWᵢ ≡ 0</code></b>；使用者为负、所有者为正；只有"购买款已付过"的机器才有</td></tr>';
   h += '<tr><td>6</td><td>建议转账 <code>Nᵢ</code></td><td><code>Nᵢ = (Rᵢ − Iᵢ) + (Eᵢ − Aᵢ) + Wᵢ</code></td><td>即页面「收入调整 + 垫付差额 ± 损耗费」；<b><code>ΣNᵢ ≡ 0</code></b></td></tr>';
@@ -9690,7 +10358,7 @@ function renderEntry() {
   h += lockBarHTML('expense');
   var disabled = unlocked.expense ? '' : ' disabled';
   /* v7.9：类型是常驻枚举（普通采购 / A4纸 / 硒鼓）。选了长期耗材就多出「数量」列：
-     A4纸填总张数、硒鼓填可打印页数 —— 结算只按每月实际用掉的量摊销，购买月不再整笔计入。 */
+     A4纸填总张数、硒鼓填额定页数（覆盖率 5% 时的等效页）—— 结算只按每月实际用掉的等效量摊销，购买月不再整笔计入。 */
   var hasConsumable = m.expenses.some(isConsumableExpense);
   h += '<div class="table-wrap"><table class="exp-table' + (hasConsumable ? ' has-qty' : '') + '"><thead><tr><th>日期</th><th class="l">项目</th><th>类型</th>'
     + (hasConsumable ? '<th>数量</th><th>所属打印机</th>' : '')
@@ -9712,9 +10380,12 @@ function renderEntry() {
         h += '<td style="color:var(--muted)">—</td>';
       } else {
         var ck = CONSUMABLE_KIND[kind];
-        h += '<td class="exp-qty"><div class="exp-qty-line"><input type="number" step="1" min="0" value="' + (units || '') + '" placeholder="' + (kind === 'paper' ? '总张数' : '可打印页数') + '" style="width:84px" onchange="updExp(\'' + eid + '\',\'units\',+this.value)"' + disabled + '><span class="exp-unit">' + ck.unit + '</span></div>';
+        /* v7.34：硒鼓输入的是「额定页数」（覆盖率 5% 时的等效页），不是实际页数 */
+        var qtyVal = kind === 'toner' ? expenseRatedPages(e) : units;
+        var qtyUnit = kind === 'toner' ? '等效页' : ck.unit;
+        h += '<td class="exp-qty"><div class="exp-qty-line"><input type="number" step="1" min="0" value="' + (qtyVal || '') + '" placeholder="' + (kind === 'paper' ? '总张数' : '额定页数') + '" style="width:84px" onchange="updExp(\'' + eid + '\',\'units\',+this.value)"' + disabled + '><span class="exp-unit">' + qtyUnit + '</span></div>';
         /* 这两行小字绝对定位（.exp-qty-note），别再改回普通 div：会让本格变高、把输入框顶上去 */
-        if (units > 0) h += '<div class="exp-qty-note" style="color:var(--muted)">单价 ¥' + consumableUnitYuan(e).toFixed(4) + '/' + ck.unit + '</div>';
+        if (qtyVal > 0) h += '<div class="exp-qty-note" style="color:var(--muted)">单价 ¥' + consumableUnitYuan(e).toFixed(4) + '/' + qtyUnit + '</div>';
         else h += '<div class="exp-qty-note" style="color:var(--orange)">填数量后按月摊销</div>';
         h += '</td>';
       }
@@ -9734,7 +10405,8 @@ function renderEntry() {
   h += '</tbody></table></div>';
   h += '<button class="btn sm" style="margin-top:10px" onclick="addExp()"' + disabled + '>+ 添加采购项</button>';
   h += '<div style="margin-top:8px;font-size:.8rem;color:var(--muted)">长期耗材：<b>A4纸</b>填<b>总张数</b>（如 5 包 × 500 = 2500 张）、<b>硒鼓</b>填<b>可打印页数</b>（如 1600 页）。填好后这笔采购<b>不再在购买当月全额计入</b>，而是按每月实际用量摊销、逐月返还给采购人 —— 详情见「收支清算 → 长期耗材摊销」。'
-    + '<br><b>硒鼓的「所属打印机」</b>：硒鼓是按打印机买的（买给 HP M232 的鼓装不到 HP 1020 上），所以在那一列选这台机 —— 这支鼓<b>只按这台机本月页数</b>摊销；留「未指定」则按<b>全队页数</b>摊（旧口径）。A4纸不分机器，恒按全队用纸量摊。</div>';
+    + '<br><b>硒鼓的「所属打印机」</b>：硒鼓是按打印机买的（买给 HP M232 的鼓装不到 HP 1020 上），所以在那一列选这台机 —— 这支鼓<b>只按这台机本月等效页</b>摊销；留「未指定」则按<b>全队等效页</b>摊（旧口径）。A4纸不分机器，恒按全队用纸量摊。'
+    + '<br><b>硒鼓的「额定页数」</b>按硒鼓包装上的标称页数填（厂商标注的都是覆盖率 5% 时的页数）；旧数据是按实际使用猜的，已标「待复核」，请按包装复核一次。</div>';
   h += '</div>';
 
   /* ── 代收收入 ── */
@@ -9827,7 +10499,13 @@ function updExp(id, field, val) {
   var r = STORE.records.expenses.find(function (x) { return x.id === id; });
   if (!r) return;
   if (field === 'amount') r[field] = Math.max(0, +val || 0);
-  else if (field === 'units') r[field] = Math.max(0, Math.round(+val || 0));
+  else if (field === 'units') {
+    var nUnits = Math.max(0, Math.round(+val || 0));
+    r[field] = nUnits;
+    /* v7.34：硒鼓的分母是「额定页数（覆盖率 5% 时）」—— 用户手工改过就标记 manual，
+       表里不再显示「待复核」；units 同步写一份，旧版本客户端/旧导出仍认这个字段。 */
+    if (r.kind === 'toner') { r.rated_pages = nUnits; r.rated_pages_source = 'manual'; r.ref_coverage = 5; }
+  }
   else r[field] = val;
   save();
   handleDateMove(r);
@@ -9868,9 +10546,9 @@ function expPrinterCellHTML(e, eid, kind, disabled) {
   h += '</select>';
   /* 小字只写「怎么摊」这一个结论 —— 机器名就在上面的下拉里，重复一遍会把本格挤爆、
      再跨列压到「数量 / 金额」上（完整口径挂在 title，鼠标悬停可见）。 */
-  if (gone) h += '<div class="exp-qty-note" style="color:var(--orange)" title="台账里已经没有这台机了 → 暂按全队页数摊，请重新选">⚠ 台账没这台机，按全队摊</div>';
-  else if (pid) h += '<div class="exp-qty-note" style="color:var(--muted)" title="只按「' + esc(pname) + '」本月页数摊">按这台机页数摊</div>';
-  else h += '<div class="exp-qty-note" style="color:var(--muted)" title="未指定机器 ⇒ 按全队本月页数摊">按全队页数摊</div>';
+  if (gone) h += '<div class="exp-qty-note" style="color:var(--orange)" title="台账里已经没有这台机了 → 暂按全队等效页摊，请重新选">⚠ 台账没这台机，按全队摊</div>';
+  else if (pid) h += '<div class="exp-qty-note" style="color:var(--muted)" title="只按「' + esc(pname) + '」本月等效页摊">按这台机等效页摊</div>';
+  else h += '<div class="exp-qty-note" style="color:var(--muted)" title="未指定机器 ⇒ 按全队本月等效页摊">按全队等效页摊</div>';
   return h + '</td>';
 }
 /* v7.10：改硒鼓的所属打印机。空 = 未指定（旧口径）。不需要让用量失效：
@@ -10220,14 +10898,17 @@ function fetchLocalScopeData(force) {
   if (force) { _scopeCache = {}; _scopeFailedKey = null; }
   var params = 'start_date=' + encodeURIComponent(range.start) + '&end_date=' + encodeURIComponent(range.end);
   var reqKey = _scopeRangeKey();
+  var seq = ++_scopeReqSeq;      // v7.36：与云端同一套过期判据
   _cloudLoading = true;
   _scopeDataKey = reqKey;        // 与云端模式同一套「口径失效」判据（外部订单的迟到合并也认它）
+  _cloudData = null;             // v7.36：本地/云端共用一个 _cloudData，新口径在飞时不许留着旧口径数据
   _cloudDataFetchedAt = null;
   _renderScopeViews();
   _startExternalMerge(range, reqKey);   // v7.3：本地模式同样合并外部监视订单（两段式，失败静默）
   fetch('/api/local/orders?' + params, { headers: apiHeaders() })
     .then(function (r) { return r.json(); })
     .then(function (data) {
+      if (seq !== _scopeReqSeq || _scopeDataKey !== reqKey) return;   // 口径已切换 / 有更新的请求：丢弃
       _cloudLoading = false;
       if (data && data.success && data.data) {
         /* v7.24：老版本后端（≤4.6.13）的 /api/local/orders 不带 files_count ⇒ 明细「文件」列
@@ -10242,7 +10923,10 @@ function fetchLocalScopeData(force) {
       } else { _cloudData = null; _scopeFailedKey = reqKey; }
       _renderScopeViews();
     })
-    .catch(function () { _cloudLoading = false; _cloudData = null; _scopeFailedKey = reqKey; _renderScopeViews(); });
+    .catch(function () {
+      if (seq !== _scopeReqSeq || _scopeDataKey !== reqKey) return;
+      _cloudLoading = false; _cloudData = null; _scopeFailedKey = reqKey; _renderScopeViews();
+    });
 }
 function _scopeRangeKey() { var r = _scopeRange(); return r ? (r.start + '_' + r.end) : ''; }
 
@@ -10341,11 +11025,11 @@ function _renderCloudShared() {
   h += '<div class="hero-card c-blue"><div class="top-row"><span class="ico">📄</span></div>';
   h += '<div class="num">' + fmtInt(fagg.pages || 0) + '</div>';
   h += '<div class="lbl">总页数</div>';
-  h += '<div class="sub">' + fmtInt(fagg.allFiles) + ' 个文件 · ' + fmtInt(fagg.orders) + ' 单</div></div>';
+  h += '<div class="sub">' + fmtInt(fagg.allFiles) + ' 个文件 · ' + fmtInt(fagg.orders) + ' 单 · 含取消/失败单</div></div>';
   h += '<div class="hero-card c-purple"><div class="top-row"><span class="ico">🖨</span></div>';
   h += '<div class="num">' + fmtInt(fagg.sheets || 0) + '</div>';
   h += '<div class="lbl">纸张张数</div>';
-  h += '<div class="sub">' + fmtInt(fagg.singleSheets || 0) + ' 张单面 · ' + fmtInt(fagg.duplexSheets || 0) + ' 张双面</div></div>';
+  h += '<div class="sub">' + fmtInt(fagg.singleSheets || 0) + ' 张单面 · ' + fmtInt(fagg.duplexSheets || 0) + ' 张双面 · 含取消/失败单</div></div>';
   h += '</div>';
 
   /* ---- 趋势分析（v6.0：与全页同一口径，不再独立拉数；指标切换为模块内局部控件） ---- */
@@ -10379,14 +11063,20 @@ function _renderCloudShared() {
   h += '</div>';
   h += '</div>';
 
-  var svcCounts = { 加急: fagg.urgency, 派送: fagg.delivery, 封面: fagg.cover, 自动打印: fagg.autoPrint, 预约: fagg.scheduled };
-  var svcRev = { 加急: 0, 派送: 0, 封面: 0, 自动打印: 0, 预约: 0 };   // 收益贡献（分）：加急费/封面费直计，派送按云端收益记录×百分比估算
+  // v7.36：订单数与收益贡献必须同口径 —— 都只算未取消/未失败的接单（自打单本就不参与）。
+  // 以前订单数取 fagg（含取消单），条形高度与悬停收益互相矛盾。
+  var svcCounts = { 加急: 0, 派送: 0, 封面: 0, 自动打印: 0, 预约: 0 };
+  var svcRev = { 加急: 0, 派送: 0, 封面: 0, 自动打印: 0, 预约: 0 };   // 收益贡献（分）：与「云端收益记录」同口径
   filteredOrders.forEach(function (o) {
     if (o.is_admin_print) return;   // v5.1：自打订单的服务费不计入收益贡献
-    var m = _orderMoney(o, true);
-    if (o.urgency && o.urgency !== '低') svcRev['加急'] += parseCents(o.urgency_price || 0);
-    if (o.delivery_enabled) svcRev['派送'] += Math.round(m.record * ((o.delivery_percentage || 0) / 100));
-    if (o.cover_page) svcRev['封面'] += parseCents(o.cover_page_price || 0);
+    if (_EXCLUDE_STATUS[o.status]) return;   // v7.36：取消/放弃/打回/失败的整单不谈收益
+    if (o.auto_print) svcCounts['自动打印']++;
+    if (o.schedule_mode && o.schedule_mode !== 'now') svcCounts['预约']++;
+    if (o.urgency && o.urgency !== '低') { svcCounts['加急']++; svcRev['加急'] += parseCents(o.urgency_price || 0); }
+    // v7.36：派送基数 = 有效子任务费合计（与后端 sub_sum 一致），不再用含附加费的订单总额
+    if (o.delivery_enabled) { svcCounts['派送']++; svcRev['派送'] += Math.round(_serviceBaseCents(o) * ((o.delivery_percentage || 0) / 100)); }
+    // v7.36：后端按「封面费 × 封面页数」计费；接口只下发 bool 时按 1 份计（页面已标「估算」）
+    if (o.cover_page) { svcCounts['封面']++; svcRev['封面'] += parseCents(o.cover_page_price || 0) * Math.max(1, parseInt(o.cover_page_count, 10) || 1); }
   });
   var fileDuplex = { 单面: 0, 双面: 0 };   // v6.2：按实际纸张张数统计（此前误按文件数计数，标签却显示「张」）
   filteredOrders.forEach(function (o) {
@@ -10404,7 +11094,7 @@ function _renderCloudShared() {
     deviceAgg[k].revenue += _orderMoney(o, true).record;
   });
   h += '<div id="cloud-view-ops" class="chart-grid"' + (_cloudChartView !== 'ops' ? ' style="display:none"' : '') + '>';
-  h += '<div class="section"><h2>⚡ 附加服务构成 <span class="hint">（含该服务的订单数 · 悬停看收益贡献）</span></h2><div class="chart-wrap"><canvas id="cloud-chart-svc"></canvas></div></div>';
+  h += '<div class="section"><h2>⚡ 附加服务构成 <span class="hint">（含该服务的订单数 · 悬停看收益贡献（估算））</span></h2><div class="chart-wrap"><canvas id="cloud-chart-svc"></canvas></div></div>';
   h += '<div class="section"><h2>🖨 单双面构成 <span class="hint">（按纸张张数）</span></h2><div class="chart-wrap"><canvas id="cloud-chart-duplex"></canvas></div></div>';
   h += '<div class="section"><h2>🖨️ 接单设备比例 <span class="hint">（按订单数 · 悬停看收益）</span></h2><div class="chart-wrap"><canvas id="cloud-chart-device"></canvas></div></div>';
   h += '</div>';
@@ -11132,6 +11822,7 @@ function savePricing() {
     .then(function (res) {
       if (res && res.success) {
         _cloudPricing = res.pricing || p;
+        _saveCloudPriceCache(_cloudPricing);
         toast('✅ 打印价格已保存到云端，全端生效', 'success');
       } else if (!_writeAuthProblem(res)) {
         toast('❌ ' + ((res && res.message) || '保存失败'), 'error');
@@ -13082,7 +13773,7 @@ function renderAbout() {
     + '⑤ 想换回估算口径点「⇄」即可（会解除冻结的历史折旧，寿命页数保留可再改）。</p>' +
     '<p style="margin-top:10px">v7.9：<b>长期耗材按用量摊销</b>（A4纸 / 硒鼓）—— '
     + '① 「手动记账 → 采购支出」新增<b>类型</b>列（常驻枚举：普通采购 / A4纸 / 硒鼓）：'
-    + '选 A4纸 填<b>总张数</b>、选硒鼓 填<b>可打印页数</b>，之后多出「数量」列与实时单价；'
+    + '选 A4纸 填<b>总张数</b>、选硒鼓 填<b>额定页数（覆盖率 5% 时）</b>，之后多出「数量」列与实时单价；'
     + '老记录没有类型时按项目名自动识别（A4纸 / 打印纸 / 复印纸 → A4纸；硒鼓 / 碳粉 / 墨粉 / 墨盒 → 硒鼓）。'
     + '② 长期耗材的<b>整笔采购不再在购买当月全额计入</b>，改为按每月实际用量折原价摊销：'
     + 'A4纸 = 本月出纸张数 × 每张成本，硒鼓 = 本月打印页数 × 每页成本（即"寿命损耗"）；'

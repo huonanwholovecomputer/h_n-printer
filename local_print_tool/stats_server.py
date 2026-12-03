@@ -1525,6 +1525,26 @@ def _strip_token_from_query(query: str) -> str:
     return urllib.parse.urlencode(qs)
 
 
+def _refresh_pricing_cache_from_local(data) -> None:
+    """print_data.json 保存后，把其中的 config.pricing 镜像进「价格兜底缓存」。
+
+    2026-12-02：本地模式下操作员在「收支统计 → 设置」里改价，本地工具主界面标签以前
+    要等最多 300 秒（且云端模式断网时干脆永远不更新）。现在保存即镜像，GUI 的
+    mtime 巡检（`gui._maybe_resync_pricing`）一秒内就能看到并刷新。
+
+    失败只记日志：财务数据已经保存成功，缓存只是计价/显示的加速通路，不能反过来让保存失败。
+    """
+    try:
+        cfg = data.get("config") if isinstance(data, dict) else None
+        pricing = cfg.get("pricing") if isinstance(cfg, dict) else None
+        if not isinstance(pricing, dict):
+            return
+        import pricing_cache
+        pricing_cache.save(_paths.get_app_data_dir(), pricing, "local")
+    except Exception as e:                                # noqa: BLE001
+        logger.warning("刷新价格兜底缓存失败（数据已保存）: %s", type(e).__name__)
+
+
 def load_local_data_file() -> dict | None:
     """读取本地收支数据文件（print_data.json），供 GUI 归属下拉同步成员名单。
     文件不存在或内容损坏时返回 None。与 HTTP 读写共用 _DATA_FILE_LOCK。"""
@@ -2309,6 +2329,8 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                                              headers={"Content-Type": "application/json",
                                                       "X-Printer-Token": self.token})
             out = _extract_proxy_body(resp)
+            if target_path.endswith("/pricing") and isinstance(out, dict) and out.get("success"):
+                self._mirror_cloud_pricing(payload)
             self._send_json(out, resp.status_code)
             self._audit_proxy_write(target_path, payload, out, resp.status_code)
         except Exception as e:
@@ -2319,6 +2341,28 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                 self._audit_proxy_write(target_path, None, {"success": False}, 502)
             except Exception:
                 pass
+
+    def _mirror_cloud_pricing(self, payload) -> None:
+        """云端改价成功 → 写「价格兜底缓存」+ 落一个改价标记，供本地工具秒级跟上。
+
+        云端的 pricing.json 是权威；本机经「收支统计 → 设置」改价后，如果只等 GUI 每
+        60 秒轮询 /api/pricing，操作员会以为“改了没生效”（2026-12-02 现场）。标记文件
+        `pricing_touch.json` 只用来触发 GUI 的 mtime 巡检（gui._maybe_resync_pricing）。
+        失败只记日志：云端已经保存成功，镜像失败最多让本机晚一分钟显示。
+        """
+        try:
+            import pricing_cache
+            data_dir = _paths.get_app_data_dir()
+            pricing = payload.get("pricing") if isinstance(payload, dict) else None
+            if isinstance(pricing, dict):
+                pricing_cache.save(data_dir, pricing, "cloud")
+            touch = os.path.join(data_dir, "pricing_touch.json")
+            tmp = touch + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(str(int(time.time())))
+            os.replace(tmp, touch)
+        except Exception as e:                                # noqa: BLE001
+            logger.warning("镜像云端改价失败（云端已保存）: %s", type(e).__name__)
 
     def _audit_proxy_write(self, target_path: str, payload, result, status: int) -> None:
         """把经本机代理的财务写操作记进只读审计日志（时间/模块/字段/前后值摘要）。
@@ -2622,6 +2666,10 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                 files = []
                 total_page_count = 0
                 total_sheet_count = 0
+                cov_pages_sum = 0
+                cov_weighted = 0.0
+                cov_equiv_sum = 0.0
+                cov_est_sum = 0
                 try:
                     fdata = json.loads(files_json) if files_json else []
                     for f in fdata or []:
@@ -2655,9 +2703,21 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                             "sheets": per_sheets,
                             "total_pages": eff * copies,
                             "total_sheets": per_sheets * copies,
+                            # 覆盖率（2026-12-02 墨量计划）：与云端 revenue 同构。
+                            # 本地 files_json 里还没有这些键（老单 / 未采到）⇒ 0，前端显示「—」。
+                            "coverage_avg": round(float(f.get("coverage_avg") or 0), 2),
+                            "coverage_equiv": round(float(f.get("coverage_equiv") or 0), 2),
+                            "coverage_pages": int(f.get("coverage_pages") or 0),
+                            "coverage_estimated_pages": int(f.get("coverage_estimated_pages") or 0),
                         })
                         total_page_count += eff * copies
                         total_sheet_count += per_sheets * copies
+                        _cov_pages = int(f.get("coverage_pages") or 0)
+                        if _cov_pages > 0:
+                            cov_pages_sum += _cov_pages
+                            cov_weighted += _cov_pages * float(f.get("coverage_avg") or 0)
+                            cov_equiv_sum += float(f.get("coverage_equiv") or 0)
+                            cov_est_sum += int(f.get("coverage_estimated_pages") or 0)
                 except Exception:
                     files = []
                 orders.append({
@@ -2669,6 +2729,12 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                     # v7.24：与云端 revenue 同构 —— 订单明细表的「文件」列直接读 files_count，
                     # 本地单此前缺这个键 ⇒ 离线模式整列显示 undefined（云端接口 app.py 一直有）。
                     "files_count": len(files),
+                    # 覆盖率（2026-12-02 墨量计划）：与云端 orders[] 同构，均覆盖按页数加权
+                    "coverage_avg": round(cov_weighted / cov_pages_sum, 2) if cov_pages_sum else 0.0,
+                    "coverage_equiv": round(cov_equiv_sum, 2),
+                    "coverage_pages": cov_pages_sum,
+                    "coverage_estimated_pages": cov_est_sum,
+                    "coverage_source": "gdi" if cov_pages_sum else "",
                     "owner_name": owner_name or "",
                     "is_admin_print": bool(is_admin_print),
                     "source": "local",
@@ -2883,6 +2949,8 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                 data_file = getattr(self, "_data_file", _DEFAULT_DATA_FILE)
                 os.makedirs(os.path.dirname(data_file), exist_ok=True)
                 self._fin().write_data(data)
+                # 2026-12-02：本地改价立刻镜像到价格兜底缓存 → 主界面标签 1 秒内跟上
+                _refresh_pricing_cache_from_local(data)
             except PermissionError as e:
                 # 只读保护：绝不覆盖（这是 S1-05 的核心承诺）
                 logger.error("拒绝覆盖财务数据：%s", e)

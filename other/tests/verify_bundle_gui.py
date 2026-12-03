@@ -17,7 +17,11 @@
 7. 清空列表 ⇒ 集合落盘清掉；撤回清空 ⇒ 集合回来；
 8. 持久化：重启后集合还在；`tab_bundles.json` 与 `print_config.json` 冲突时**前者为准**；
 9. 计费不变：捆绑前后 `_update_total_cost` 的总价一分不差；
-10. 变异自证：把 `_move_jobs` 的"集合整体"那两段拆掉 ⇒ GUI 那几条必须变红。
+10. 变异自证：把 `_move_jobs` 的"集合整体"那两段拆掉 ⇒ GUI 那几条必须变红；
+11. 撤销：不连续捆绑聚块改过的顺序，`Ctrl+Z` 与集合**一起**还原、`Ctrl+Y` 一起回来（2026-12-02）。
+12. 标签颜色：每组集合颜色互不相同且两两 RGB 距离 ≥ `BUNDLE_COLOR_MIN_DISTANCE`；色条画的
+    就是这个颜色；颜色随 `tab_bundles.json` 落盘、重启读回一致；旧数据自动补色并写回；
+    手改成 `rgba(...)` 的坏颜色回落主题蓝、不崩（2026-12-02）。
 
     python other/tests/verify_bundle_gui.py     # exit 0 = 全绿
 """
@@ -216,7 +220,126 @@ check("解绑落盘（store 里没有这一组了）",
       tab_bundles.bundles_for(win._bundles, "1") == [],
       json.dumps(tab_bundles.bundles_for(win._bundles, "1"), ensure_ascii=False)[:80])
 
-# ══════════════ ③ 拒绝 ══════════════
+# ══════════════ ②b 撤销：顺序与集合一起还原 ══════════════
+print("\n②b 撤销：不连续捆绑后一次 Ctrl+Z 连顺序一起还原")
+_j = _jobs(5)
+_names_before = _names(_j)
+seed(_j, select_rows=[0, 3])
+win._bundle_selected()
+_now = win._get_current_jobs()
+check("前提：聚块确实改变了顺序（第 4 行文件被挪到第 2 行）",
+      _names(_now) != _names_before and _names(_now)[:2] == ["b0.pdf", "b3.pdf"],
+      str(_names(_now)))
+win._on_shortcut_undo()
+app.processEvents()
+_after = win._get_current_jobs()
+check("★ 撤销一次：顺序回到原样（旧口径这里只解绑、顺序永远回不去）",
+      _names(_after) == _names_before, str(_names(_after)))
+check("★ 撤销一次：集合一并解开", all(not b for b in _bids(_after)), str(_bids(_after)))
+check("撤销只消耗一条历史（没有半成品 order 条目）",
+      not win._edit_undo_stack, str(len(win._edit_undo_stack)))
+win._on_shortcut_redo()
+app.processEvents()
+_again = win._get_current_jobs()
+check("反撤销：顺序与集合一起回来（集合仍连续）",
+      _names(_again) == ["b0.pdf", "b3.pdf", "b1.pdf", "b2.pdf", "b4.pdf"]
+      and win._bundle_row_span(_again, _bids(_again)[0]) == (0, 1),
+      f"{_names(_again)} / {_bids(_again)}")
+
+# ══════════════ ②c 颜色：不同集合不同色、不许相近、落盘回读 ══════════════
+print("\n②c 颜色：三组集合三色、两两拉开、写盘回读不变")
+
+
+def _icon_hex(row):
+    """表格第 row 行左侧色条的像素颜色（#RRGGBB）。"""
+    img = win._table.item(row, win.COL_FILE).icon().pixmap(3, 14).toImage()
+    return img.pixelColor(1, 7).name().upper()
+
+
+def _select_rows(rows):
+    win._table.clearSelection()
+    for r in rows:
+        win._table.selectionModel().select(
+            win._table.model().index(r, 0),
+            QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    app.processEvents()
+
+
+j = _jobs(6)
+seed(j, select_rows=[0, 1])
+win._bundle_selected()
+app.processEvents()
+_select_rows([3, 4])
+win._bundle_selected()
+app.processEvents()
+_select_rows([5, 2])          # 不连续：第 6 行 + 第 3 行（会聚块）
+win._bundle_selected()
+app.processEvents()
+
+_now = win._get_current_jobs()
+_bids_now = _bids(_now)
+_uniq = []
+for b in _bids_now:
+    if b and b not in _uniq:
+        _uniq.append(b)
+check("准备就绪：三组集合", len(_uniq) == 3, str(_bids_now))
+_colors = [tab_bundles.color_of(b) for b in _uniq]
+check("每组都有颜色", all(_colors), str(_colors))
+check("三组颜色互不相同", len(set(_colors)) == 3, str(_colors))
+_pair_min = min(tab_bundles.color_distance(a, b)
+                for i, a in enumerate(_colors) for b in _colors[i + 1:])
+check("★ 任意两组颜色都不相近（RGB 距离 ≥ 阈值）",
+      _pair_min >= tab_bundles.BUNDLE_COLOR_MIN_DISTANCE,
+      f"{_pair_min:.0f} ≥ {tab_bundles.BUNDLE_COLOR_MIN_DISTANCE} / {_colors}")
+
+_ok_icon = True
+for b in _uniq:
+    head = win._bundle_row_span(_now, b)[0]
+    _ok_icon = _ok_icon and _icon_hex(head) == tab_bundles.color_of(b)
+    _ok_icon = _ok_icon and not win._table.item(head, win.COL_FILE).icon().isNull()
+check("表格色条用的就是这组自己的颜色", _ok_icon,
+      f"{[_icon_hex(win._bundle_row_span(_now, b)[0]) for b in _uniq]} / {_colors}")
+_tip = win._table.item(win._bundle_row_span(_now, _uniq[0])[0], win.COL_FILE).toolTip()
+check("tooltip 里写明了标签颜色（不用猜色号）",
+      "标签颜色：" in _tip, _tip[:80])
+check("tooltip 文案里没有 markdown 星号", "*" not in _tip)
+
+_store_colors = [e.get("color") for e in tab_bundles.bundles_for(win._bundles, "1")]
+check("store 里也带着颜色", _store_colors == _colors, f"{_store_colors} / {_colors}")
+tab_bundles.save(win._config_path, win._bundles)
+_back = tab_bundles.bundles_for(tab_bundles.load(win._config_path), "1")
+check("★ 写盘再读回：颜色一分不差",
+      [e.get("color") for e in _back] == _colors,
+      f"{[e.get('color') for e in _back]} / {_colors}")
+
+# 旧数据没有 color：读表时补一个（并尽量不与同页其它组撞色），下次落盘带上
+j2 = _jobs(4)
+seed(j2, select_rows=[0, 1])
+win._bundle_selected()
+app.processEvents()
+for _e in win._bundles["tabs"]["1"]["bundles"]:
+    _e.pop("color", None)
+win._rebuild_table()
+app.processEvents()
+_old_bid = _bids(win._get_current_jobs())[0]
+check("旧数据（没 color）⇒ 色条照样有颜色",
+      not win._table.item(0, win.COL_FILE).icon().isNull()
+      and bool(tab_bundles.color_of(_old_bid)),
+      tab_bundles.color_of(_old_bid))
+win._save_bundles()
+check("补出来的颜色被写进 tab_bundles.json",
+      all(e.get("color") for e in tab_bundles.bundles_for(win._bundles, "1")),
+      str([e.get("color") for e in tab_bundles.bundles_for(win._bundles, "1")]))
+
+# 颜色被人手改成非法值：不崩、回落成缓存里的合法色（再不行就是主题蓝）
+for _e in win._bundles["tabs"]["1"]["bundles"]:
+    _e["color"] = "rgba(0, 0, 0, 1)"
+win._rebuild_table()
+app.processEvents()
+check("非法颜色不崩、色条仍在",
+      not win._table.item(0, win.COL_FILE).icon().isNull(),
+      _icon_hex(0))
+
 print("\n③ 拒绝：单文件 / 已捆绑 / 混选 / 冻结 / 打印中 / 云端单")
 _j = _jobs(5)
 seed(_j, select_rows=[0])

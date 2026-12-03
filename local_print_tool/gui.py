@@ -45,6 +45,7 @@ from PySide6.QtGui import (
     QIcon,
     QPixmap,
     QPainter,
+    QPen,
     QShortcut,
     QKeySequence,
     QDesktopServices,
@@ -117,6 +118,7 @@ import duplex_stack  # 攒批模式（多任务合并翻纸）的纸叠账本（
 import blank_split  # 「空白页率」判定与拆单口径（2026-11-23 用户需求，见 blank_split.py）
 import duplex_remedy  # 手动双面「半成品」补救台账：跳过/超时/第 2 趟失败后补打第 2 趟（见 duplex_remedy.py）
 import pdf_printer  # L2-1：stage 判据用 is_partial / PARTIAL_MARKER（模块级；也修好 4480 处的 NameError）
+import ink_coverage  # 墨量覆盖率：逐面灰度均值 → 等效标准页（2026-12-02 覆盖率计划）
 import safe_confirm  # 危险确认统一口径：默认按钮永不是「执行」（见 safe_confirm.py）
 import print_watch   # 外部打印监视（绕过本工具的作业：只检测+记账，不阻断，见 print_watch.py）
 import order_thumbs  # 本地订单首页缩略图（结算页"略缩图"；本地单没有云端 file_id，见 order_thumbs.py）
@@ -132,6 +134,7 @@ import retention  # 本地副本生命周期：保留期清理 / 攒批 .keep �
 import tab_bundles  # 标签页内的「集合」（捆绑）：独立文件持久化，见 tab_bundles.py（2026-12-01 Phase 2）
 import speed_estimate  # 「这一单还要出多久」的估算（下一单闸门用，见 speed_estimate.py）
 import paths    # 用户数据目录（攒批批次目录 duplex_stack_dir 在这里）
+import pricing_cache  # 云端定价的本地兜底缓存（离线/断网时按云端最后一版计价，见 pricing_cache.py）
 import font_check  # 字体缺失检测（查源文件用到的字体、本机缺哪些，见 font_check.py）
 import font_cloud  # 云端字体库客户端：清单缓存/匹配/排队上报/下载校验（见 font_cloud.py）
 import cloud_font_dialog  # ☁ 云端字体库窗口（列表/一键装/上传向导，见 cloud_font_dialog.py）
@@ -1079,6 +1082,20 @@ class ManualDuplexDialog(QDialog):
         self._title.setFont(_f)
         lay.addWidget(self._title)
 
+        # 2026-12-02 用户要求：这个常驻窗必须交代**正在打的是哪一单**（一次翻纸可能连着
+        # 打好几单 —— 云端单、本地临时单混在一起，光看文件名分不清谁是谁）。号码由 worker
+        # 的 duplex_order 信号按批次送进来；空串 = 不知道（取号失败/旧批次）⇒ 整行藏掉，
+        # 不留「订单号：」这种空壳（操作员会以为号丢了）。
+        self._order = QLabel("")
+        self._order.setObjectName("duplexOrderLabel")
+        _of = self._order.font()
+        _of.setBold(True)
+        self._order.setFont(_of)
+        self._order.setWordWrap(True)
+        self._order.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._order.hide()
+        lay.addWidget(self._order)
+
         self._status = QLabel("")
         self._status.setWordWrap(True)
         _sf = self._status.font()
@@ -1460,6 +1477,20 @@ class ManualDuplexDialog(QDialog):
         self._pass1_tick()
 
     # ── 状态切换（全部由 worker 信号 / 本窗按钮驱动）──
+
+    def set_order_number(self, order_number: str) -> None:
+        """在窗口顶部显示**本批正在打印的订单号**（2026-12-02 用户要求）。
+
+        order_number：云端号 `HN<日期>-<序号>` 或本地临时号 `HN<日期>-L<序号>`；一批里
+        并了多个订单时由调用方用「、」连好再传进来。空串 = 不知道（取号失败 / 旧批次 /
+        补救台账里没记）⇒ 整行隐藏，**不**留「订单号：」空壳。
+
+        常驻窗是复用的，所以这个号码必须跟着批次走：每次 announce/announce_waiting/
+        begin_remedy 之前都会由主线程重新写一遍（见 MainWindow._on_duplex_order）。
+        """
+        text = str(order_number or "").strip()
+        self._order.setText(f"订单号：{text}" if text else "")
+        self._order.setVisible(bool(text))
 
     def _apply_batch_params(self, sheets, estimate_sec, gate_ratio, gate_extra):
         """本批的张数/预估/放行策略（announce 与 announce_waiting 共用同一份，别两处各写一套）。"""
@@ -3903,10 +3934,15 @@ class DefaultTaskOptionsDialog(QDialog):
         self._duplex.setCurrentIndex(0 if opts["duplex"] == "on" else 1)
         self._duplex.setToolTip("默认按双面还是单面打印；单页文件仍强制单面（单页双面硬闸门）")
         f1.addRow("单/双面：", self._duplex)
-        self._duplex_mode = _combo(["长边翻转", "短边翻转"])
+        # 三态：自动 / 长边 / 短边。自动 = 按每个文件自己解析出的页面方向推导
+        # （横 → 短边、竖/未知 → 长边）；选长边/短边才把这一单钉死。
+        self._duplex_mode = _combo(["自动（按页面方向）", "长边翻转", "短边翻转"])
         _disable_combo_wheel(self._duplex_mode)
-        self._duplex_mode.setCurrentIndex(0 if opts["duplex_mode"] == "long-edge" else 1)
-        self._duplex_mode.setToolTip("双面时的翻转方向（装订在长边还是短边）")
+        self._duplex_mode.setCurrentIndex(
+            {"long-edge": 1, "short-edge": 2}.get(str(opts["duplex_mode"] or ""), 0))
+        self._duplex_mode.setToolTip(
+            "双面时的翻转方向。自动 = 横向文件用短边翻转、纵向（或方向未知）用长边翻转；"
+            "选长边/短边则不再按页面方向推导（单面打印时本项无效）")
         f1.addRow("双面模式：", self._duplex_mode)
         lay.addWidget(g1)
 
@@ -4085,7 +4121,8 @@ class DefaultTaskOptionsDialog(QDialog):
         try:
             d = DEFAULT_TASK_OPTIONS
             self._duplex.setCurrentIndex(0 if d["duplex"] == "on" else 1)
-            self._duplex_mode.setCurrentIndex(0 if d["duplex_mode"] == "long-edge" else 1)
+            self._duplex_mode.setCurrentIndex(
+                {"long-edge": 1, "short-edge": 2}.get(str(d["duplex_mode"] or ""), 0))
             self._paper.setCurrentIndex(_index_of(PAPER_SIZES, d["paper"]))
             self._orientation.setCurrentIndex(_index_of(ORIENTATION_VALUES, d["orientation"]))
             for key, sp in self._margin_spins.items():
@@ -4113,7 +4150,8 @@ class DefaultTaskOptionsDialog(QDialog):
         dpi_choices = (0, 200, 300, 400, 600)
         out = {
             "duplex": "on" if self._duplex.currentIndex() == 0 else "off",
-            "duplex_mode": "long-edge" if self._duplex_mode.currentIndex() == 0 else "short-edge",
+            "duplex_mode": ("", "long-edge", "short-edge")[
+                min(2, max(0, self._duplex_mode.currentIndex()))],
             "paper": PAPER_SIZES[max(0, self._paper.currentIndex())],
             "orientation": ORIENTATION_VALUES[max(0, self._orientation.currentIndex())],
             "header_cm": round(float(self._header.value()), 2),
@@ -4782,8 +4820,16 @@ class CloudSettingsPage(SettingsPage):
 
     title = "云端连接"
 
+    # 后台网络结果的回程通道（2026-12-02 现场）：worker 线程里既不能碰控件、
+    # 也不能用 QTimer.singleShot —— 普通 threading.Thread 没有 Qt 事件循环，
+    # 那个「下一轮事件」回调永远不会执行。只有 Signal.emit 是线程安全的。
+    token_issued = Signal(str, list, str)   # (token, scopes, error)
+    claim_hint_ready = Signal(object)       # 云端设备列表取回后的接单状态缓存
+
     def __init__(self, win, parent: QWidget | None = None):
         super().__init__(win, parent)
+        self.token_issued.connect(self._on_device_token_issued)
+        self.claim_hint_ready.connect(self._on_claim_hint_ready)
         self._tm = getattr(win, "_theme_manager", None)
         cfg = win._config
         box = QVBoxLayout(self)
@@ -4833,6 +4879,15 @@ class CloudSettingsPage(SettingsPage):
         self.api_input = QLineEdit(cfg.cloud_api_url)
         self.api_input.setPlaceholderText("https://your-server.com")
         box.addWidget(self.api_input)
+
+        # 地址体检就在输入框下面说清楚：出厂默认值 your-server.com 是模板占位域名，
+        # 2026-12-02 现场就是它让云端对着不存在的服务器反复 SSL 报错（界面上没痕迹）。
+        self.api_warn = QLabel("")
+        self.api_warn.setWordWrap(True)
+        self.api_warn.setStyleSheet("color: #c0392b; font-size: 12px;")
+        box.addWidget(self.api_warn)
+        self.api_input.textChanged.connect(self._refresh_api_warn)
+        self._refresh_api_warn()
 
         box.addWidget(QLabel("WebSocket 地址："))
         self.ws_input = QLineEdit(cfg.cloud_ws_url)
@@ -4897,6 +4952,19 @@ class CloudSettingsPage(SettingsPage):
             "font_auto_install": bool(self.font_auto_install.isChecked()),
         }
 
+    def _refresh_api_warn(self) -> None:
+        """API 地址体检提示：空/占位值/协议不对时在输入框下面说清楚。"""
+        try:
+            import printer_config as _pc
+            problem = _pc.cloud_url_problem(self.api_input.text())
+        except Exception:
+            problem = ""
+        try:
+            self.api_warn.setText(("⚠ " + problem) if problem else "")
+            self.api_warn.setVisible(bool(problem))
+        except Exception:
+            pass
+
     def save(self) -> bool:
         return self._win._apply_cloud_settings(self)
 
@@ -4944,6 +5012,12 @@ class CloudSettingsPage(SettingsPage):
             pass          # 页面已随窗口销毁
 
     def _refresh_claim_hint(self) -> None:
+        """后台线程里拉设备列表，结果用信号回 GUI 线程。
+
+        2026-12-02 现场：这里原来是 ``QTimer.singleShot(0, self._fill_claim_hint)``，
+        但本方法被 ``threading.Thread`` 调起，普通线程没有 Qt 事件循环 ⇒ 回调永远
+        不执行，接单提示一直停在初始化时的旧文案。
+        """
         try:
             client = self._win._cloud_client
             if client is None:
@@ -4952,13 +5026,19 @@ class CloudSettingsPage(SettingsPage):
             if not data:
                 return
             claiming_count = sum(1 for d in data.get("devices", []) if d.get("is_active"))
-            self._win._cloud_printer_state_cache = {
+            self.claim_hint_ready.emit({
                 "claiming_count": claiming_count,
                 "is_active": bool(client.take_orders),
-            }
-            QTimer.singleShot(0, self._fill_claim_hint)
+            })
         except Exception:
             pass
+
+    def _on_claim_hint_ready(self, state: dict) -> None:
+        try:
+            self._win._cloud_printer_state_cache = state
+            self._fill_claim_hint()
+        except RuntimeError:
+            pass          # 页面已随窗口销毁
 
     def _issue_device_token(self) -> None:
         client = self._win._cloud_client
@@ -4975,31 +5055,44 @@ class CloudSettingsPage(SettingsPage):
                 tok, scopes = client.request_device_token(scopes=("print", "admin"))
             except Exception as e:      # noqa: BLE001
                 err = str(e)
-
-            def _done():
+            if tok:
+                # 服务端签发即轮换（旧 token 当场失效），而明文只返回这一次 ⇒
+                # 先落盘再回界面：用户这期间关掉设置窗，新 token 也不会丢。
                 try:
-                    self.issue_btn.setEnabled(True)
-                    if err:
-                        self.device_tok_label.setText(f"❌ 签发失败：{err}")
-                        return
                     self._win._config.cloud_device_token = tok
-                    client.device_token = tok
-                    try:
-                        self._win._save_config(sync_ui=False)
-                    except Exception as e:
-                        logger.warning(f"保存本机 token 失败: {e}")
-                    self.device_tok_label.setText(
-                        f"✅ 已签发并切换本机 token（scopes={','.join(scopes) or 'print'}），正在重连…")
-                    try:
-                        client.stop()
-                        client.start()
-                    except Exception as e:
-                        logger.warning(f"切换本机 token 后重连失败: {e}")
-                except RuntimeError:
-                    pass                  # 窗口已关闭、控件已销毁
-            QTimer.singleShot(0, _done)
+                    self._win._config.save(self._win._config_path)
+                except Exception as e:  # noqa: BLE001
+                    err = f"保存本机 token 失败：{e}"
+            # 2026-12-02 现场：这里原用 QTimer.singleShot(0, _done) 排队回 GUI，
+            # worker 线程没有 Qt 事件循环 ⇒ 回调永远不跑，界面永久卡在
+            # 「⏳ 正在签发本机 token…」（按钮也一直灰着）。必须走 Signal。
+            self.token_issued.emit(tok, list(scopes), err)
 
         threading.Thread(target=_net, daemon=True).start()
+
+    def _on_device_token_issued(self, tok: str, scopes: list, err: str) -> None:
+        try:
+            self.issue_btn.setEnabled(True)
+            if not tok:
+                self.device_tok_label.setText(f"❌ 签发失败：{err or '服务端没有返回 token'}")
+                return
+            client = self._win._cloud_client
+            if client is not None:
+                client.device_token = tok
+            if err:
+                self.device_tok_label.setText(
+                    f"⚠ 已签发并切换本机 token，但{err}；重启后需要重新签发")
+            else:
+                self.device_tok_label.setText(
+                    f"✅ 已签发并切换本机 token（scopes={','.join(scopes) or 'print'}），正在重连…")
+            if client is not None:
+                try:
+                    client.stop()
+                    client.start()
+                except Exception as e:
+                    logger.warning(f"切换本机 token 后重连失败: {e}")
+        except RuntimeError:
+            pass                  # 窗口已关闭、控件已销毁
 
 
 _SETTINGS_PAGES = (
@@ -5989,6 +6082,12 @@ class PrintWorker(QThread):
     duplex_stage = Signal(object)
     # 第 1 趟的「张数 + 预计秒数」（2026-10）：常驻窗据此显示计时器并按超时变色。
     duplex_plan = Signal(int, float)
+    # 本批正在打印的「订单号」（2026-12-02 用户要求）：常驻翻纸窗顶部要能看见这一批是哪一单
+    # （一次翻纸连着打好几单、云端单与本地 -L 临时单混在一起时，光看文件名分不清）。
+    # payload = 订单号文本（一批多个订单用「、」连接）；空串 = 不知道 ⇒ 那一行隐藏。
+    # 发在 duplex_waiting / duplex_announce 之前，窗口一出现就带着号；攒批第 1 趟不发
+    # （攒批不走这个窗，见 _on_stack_announce）。
+    duplex_order = Signal(str)
     # 上一个任务的纸还在出（打印队列没排空）→ 常驻窗进「等待上一个任务」态：立窗但**不计时**。
     # 队列排空之后才发 duplex_announce，第 1 趟计时从那一刻从 0 起跑。
     duplex_waiting = Signal(str)
@@ -6049,6 +6148,7 @@ class PrintWorker(QThread):
         blank_split_interactive: bool = False,
         blank_split_ask: bool = True,
         blank_split_threshold: float = blank_split.THRESHOLD_MANUAL,
+        coverage_enabled: bool = True,
         parent=None,
     ):
         super().__init__(parent)
@@ -6098,6 +6198,9 @@ class PrintWorker(QThread):
         self._blank_split_interactive = bool(blank_split_interactive)
         self._blank_split_ask = bool(blank_split_ask)     # 「超过阈值时先问一句」
         self._blank_threshold = float(blank_split_threshold or blank_split.THRESHOLD_MANUAL)
+        # 墨量覆盖率（2026-12-02 覆盖率计划 P1）：GDI 逐面渲染时顺手测灰度均值。
+        # False ⇒ 一律不给 pdf_printer 传 sink（零测量开销）。采集异常绝不外抛。
+        self._coverage_enabled = bool(coverage_enabled)
         # 回执：worker 发信号 → 主线程弹框 → confirm_blank_split()/confirm_split_pickup()
         self._split_ask_event = threading.Event()
         self._split_ask_reply = ""
@@ -6590,7 +6693,17 @@ class PrintWorker(QThread):
                 groups[-1].append(rec)
             else:
                 groups.append([rec])
-        for grp in groups:
+        for gi, grp in enumerate(groups, 1):
+            # 诊断日志（只落文件）：分组边界 = 纸序的边界，现场"顺序不对"多半是这里合错了组
+            try:
+                _names = "、".join(
+                    str((r.get("job") and getattr(r["job"], "display_name", "")) or "")
+                    or os.path.basename(str(r.get("path") or "")) for r in grp)
+                logger.info(f"[顺序] 打印分组 第{gi}/{len(groups)}组 "
+                            f"idx {grp[0]['idx']}-{grp[-1]['idx']} "
+                            f"参数={str(grp[0].get('key'))[:120]}：{_names}")
+            except Exception:
+                pass
             # 逐文件结果（不是整组一个）：组里可能有"读不出页数"被排除在合并之外的文件，
             # 它们必须被单独报成败 —— 整组一个结果会让它们被静默丢掉却报成功。
             res, pad_sides = self._print_merged_group(grp, offset_sides, total_sides)
@@ -6755,6 +6868,7 @@ class PrintWorker(QThread):
                 self.log_message.emit(
                     f"  ⚠ 合并页数不符：实际 {n_merged} 页 / 各任务合计 {len(task_ref)} 面"
                     f"—— 已按实际页数打印，请核对页码范围与份数")
+            _cov = self._new_coverage()
             ok, msg = print_pdf(
                 pdf_path=merged,
                 printer_name=self._printer_name,
@@ -6772,6 +6886,7 @@ class PrintWorker(QThread):
                 paper=self._paper_for([r.get("job") for r in mergeable]),
                 scale_mode=self._scale_mode,
                 scale_percent=self._scale_percent,
+                coverage_sink=_cov,
             )
             if ok:
                 self.log_message.emit(f"  ✓ {msg}")
@@ -6789,6 +6904,32 @@ class PrintWorker(QThread):
                            if _prec is not None else
                            "半成品台账没记上，请人工核对该组文件已出纸多少再决定"))
             out = {i: (ok, msg) for i in merged_ids}
+            # 覆盖率：一个合并作业只测出一条页序列，按"段"切回各文件（同一 run_id + seq）。
+            # 失败不挂（打了一半的页不代表整份文件的覆盖率）。
+            if ok and _cov is not None:
+                try:
+                    _pos = 0
+                    _per: dict[int, list[int]] = {}
+                    _blank_per: dict[int, int] = {}
+                    for _i, (_rec, _pgs) in enumerate(segs):
+                        _n = len(_pgs)
+                        _chunk = _cov.pages[_pos:_pos + _n]
+                        _pos += _n
+                        _per.setdefault(_rec["idx"], []).extend(_chunk)
+                        if blank_after[_i]:
+                            _blank_per[_rec["idx"]] = _blank_per.get(_rec["idx"], 0) + 1
+                    for _rec in mergeable:
+                        _jb = _rec.get("job")
+                        if _jb is None:
+                            continue
+                        _pp = _per.get(_rec["idx"], [])
+                        if _pp:
+                            _jb.coverage = ink_coverage.make_result(
+                                _cov.run_id, _pp, _blank_per.get(_rec["idx"], 0), "gdi")
+                        else:
+                            _jb.coverage = ink_coverage.unmeasured(_cov.run_id)
+                except Exception:
+                    pass
             if solo:
                 # 读不出页数的那些**单独打、单独报**（绝不能因为"没并进合并件"就当它成功了）。
                 # ⚠ 必须**单独包一层 try**：合并件此刻已经把纸打出来了，若这里抛异常又被外层
@@ -6875,6 +7016,33 @@ class PrintWorker(QThread):
                                f"正在打印: {page_seq}/{len(task_ref)}面{idx}")
         return _on_side
 
+    # ── 墨量覆盖率（2026-12-02 覆盖率计划 P1）────────────────────────────
+    # 口径唯一：测量只发生在 pdf_printer._print_pdf_native 的逐面循环里；这里只负责
+    # ① 开一个 collector ② 打完把结果挂回 job.coverage ③ 合并作业按任务切分。
+    def _new_coverage(self):
+        """按配置开一个 collector；关掉/构造失败一律 None（绝不打断打印）。"""
+        if not getattr(self, "_coverage_enabled", True):
+            return None
+        try:
+            return ink_coverage.CoverageCollector()
+        except Exception:
+            return None
+
+    def _attach_coverage(self, job, collector, source: str | None = None) -> None:
+        """把 collector 的结果挂到 job 上；一次都没测到 ⇒ source=unmeasured。"""
+        if job is None or collector is None:
+            return
+        try:
+            if getattr(collector, "calls", 0) <= 0:
+                job.coverage = ink_coverage.unmeasured(collector.run_id)
+            else:
+                job.coverage = collector.result(source)
+        except Exception:
+            try:
+                job.coverage = ink_coverage.unmeasured()
+            except Exception:
+                pass
+
     def _print_one_job(self, print_path: str, job: PrintJob, copies: int, orientation: str,
                        dpi: int, job_progress, duplex: str | None = None,
                        duplex_mode: str | None = None, page_range: str | None = None,
@@ -6917,7 +7085,8 @@ class PrintWorker(QThread):
             duplex_mode = getattr(job, "duplex_mode", "") or self._duplex_mode
         if page_range is None:
             page_range = getattr(job, "page_range", "") or ""
-        return print_pdf(
+        _cov = self._new_coverage()
+        _ok, _msg = print_pdf(
             pdf_path=print_path,
             printer_name=self._printer_name,
             copies=copies,
@@ -6930,7 +7099,10 @@ class PrintWorker(QThread):
             paper=self._paper_for([job]),
             scale_mode=self._scale_mode,
             scale_percent=self._scale_percent,
+            coverage_sink=_cov,
         )
+        self._attach_coverage(job, _cov)
+        return _ok, _msg
 
     def _rotate_for_job(self, job: PrintJob) -> bool:
         """本任务第 2 趟要不要旋转 180°：纸路径实测值 × 装订方向（长边补偿/短边不补偿）。"""
@@ -7099,6 +7271,25 @@ class PrintWorker(QThread):
             + warn
         )
 
+    @staticmethod
+    def _duplex_order_text_of(items) -> str:
+        """本批涉及哪些订单号（去重、按出现顺序，多个用「、」连）—— 翻纸窗顶部那一行。
+
+        items: [(idx, job, print_path, temp_pdf)]。云端单是 `HN<日期>-<序号>`，本地临时单是
+        `HN<日期>-L<序号>`，**都照原样显示**（别把 -L 过滤掉：操作员当场比对的可能就是他
+        手上那张本地单）。没号 / 空批 ⇒ 空串（窗口据此隐藏那一行）。
+        """
+        nums: list[str] = []
+        for it in items or []:
+            try:
+                _job = it[1]
+            except (TypeError, IndexError):
+                continue
+            num = str(getattr(_job, "order_number", "") or "").strip()
+            if num and num not in nums:
+                nums.append(num)
+        return "、".join(nums)
+
     def _wait_previous_output(self, pending: int = 0) -> dict:
         """等**上一个任务**的纸出完（打印队列排空）再开打本批第 1 趟。
 
@@ -7252,6 +7443,18 @@ class PrintWorker(QThread):
         # 本批只有一个 DEVMODE：整批都是表格/图片才套用全局纸张，混合批次走驱动默认纸
         # （Word/PDF 用自己的页面设置，见 `_paper_for`）。第 1/2 趟与半成品台账同源。
         _batch_paper = self._paper_for([it[1] for it in items])
+        # 诊断日志（只落文件）：合批的纸序就是 items 的顺序，第 2 趟按这个顺序取纸
+        try:
+            logger.info(f"[顺序] 手动双面合批 文件数={len(items)} 整批旋转={rotate}")
+            for _pos, (_idx, _job, _p, _t) in enumerate(items, 1):
+                _nm = (str(getattr(_job, "display_name", "") or "")
+                       or os.path.basename(str(_p or "")))
+                logger.info(f"[顺序]   {_pos}. idx={_idx}「{_nm}」"
+                            f"页数={getattr(_job, 'page_count', 0)} "
+                            f"份数={getattr(_job, 'copies', 1)} "
+                            f"范围={getattr(_job, 'page_range', '') or '全部'}")
+        except Exception:
+            pass
         merged = os.path.join(tempfile.gettempdir(),
                               f"hn_duplex_batch_{os.getpid()}_{int(time.time() * 1000)}.pdf")
         try:
@@ -7261,6 +7464,7 @@ class PrintWorker(QThread):
 
             # 合并后的页码是**同一份文档**的连续页码：每个文件按自己的页码范围取页，再整体偏移
             file_plans, off = [], 0
+            _item_pages: list[list[int]] = []
             singles: list[str] = []
             mixed: list[str] = []
             for _idx, job, path, _t in items:
@@ -7299,6 +7503,7 @@ class PrintWorker(QThread):
                     file_plans.extend(manual_duplex.file_plans_for_pages(
                         _lbl, [off + x for x in sel], dup,
                         [off + x for x in sorted(sx)], file_rot))
+                _item_pages.append([off + x for x in sel])
                 off += n
 
             plan = manual_duplex.plan_passes(file_plans, copies=1, first=p.first,
@@ -7393,6 +7598,10 @@ class PrintWorker(QThread):
             _p2_ok, _p2_msg = self._wait_prev_pass2_gate()
             if not _p2_ok:
                 return False, _p2_msg, 0
+            # 订单号要在窗口出现之前送到（2026-12-02 用户要求：翻纸窗显示正在打印的订单号）。
+            # 位置放在上一批第 2 趟确认**之后**：确认态问的是上一批，那一行此时留着上一批的
+            # 号才对；确认完轮到本批，这里才换成新号。
+            self.duplex_order.emit(self._duplex_order_text_of(items))
             _announce_txt = self._duplex_announce_text(items, plan, rotate, tray_foreign, singles)
             # ★ 上一个任务还在出纸（打印队列没排空）⇒ 常驻窗先进「等待」态、**不计时**；
             #   队列排空才发 duplex_announce → 第 1 趟计时从 0 起跑。等待时长因此既不进
@@ -7429,6 +7638,8 @@ class PrintWorker(QThread):
             # 传给渲染层的"整趟默认"：rotate 显式给了就照它（旧口径），否则用档案里
             # 纸路径实测值 —— 逐面表（plan.pass_rotate）才是真正生效的那一份。
             _rot_arg = bool(rotate) if rotate is not None else bool(p.second_rotate_180)
+            # 覆盖率：两趟共用一个 collector（PDF 页号在两趟之间不重叠，同页重复只记第一次）
+            _cov = self._new_coverage()
             _t_pass1 = time.perf_counter()
             self._pass_state = "第 1 趟进行中"
             _stage("pass1", f"第 1 趟打印中（{plan.sheet_count} 张纸）")
@@ -7438,7 +7649,8 @@ class PrintWorker(QThread):
                                         landscape_fill=bool(getattr(p, "landscape_fill", True)),
                                         paper=_batch_paper,
                                         scale_mode=self._scale_mode,
-                                        scale_percent=self._scale_percent)
+                                        scale_percent=self._scale_percent,
+                                        coverage_sink=_cov)
             if not ok1:
                 # 🔴-B5（2026-11-10 体检）：第 1 趟**失败**时也要推台账 —— 驱动可能已经
                 # 送出/弹出前几页（一部分纸在槽里、一部分没出），而这一支原来直接 return，
@@ -7588,7 +7800,8 @@ class PrintWorker(QThread):
                                         landscape_fill=bool(getattr(p, "landscape_fill", True)),
                                         paper=_batch_paper,
                                         scale_mode=self._scale_mode,
-                                        scale_percent=self._scale_percent)
+                                        scale_percent=self._scale_percent,
+                                        coverage_sink=_cov)
             if not ok2:
                 _stage("pass2_failed",
                        f"第二趟失败（{msg2}），纸是半成品，已记入半成品补救")
@@ -7601,6 +7814,14 @@ class PrintWorker(QThread):
                 return False, f"手动双面第 2 趟失败: {msg2}（第 1 趟已打出）", plan.total_sides
             # 两趟都打完 ⇒ 清掉中间态，结算页回到「已完成」
             _stage("")
+            if _cov is not None:
+                try:
+                    for (_idx, _job, _p, _t), _ch in zip(
+                            items, _cov.split_by_page_lists(_item_pages)):
+                        _job.coverage = (_ch if _ch["pages"]
+                                         else ink_coverage.unmeasured(_cov.run_id))
+                except Exception:
+                    pass
             return True, (f"手动双面完成（{len(items)} 个文件 / {plan.sheet_count} 张纸 / 2 趟，"
                           f"只翻一次纸）"), plan.total_sides
         finally:
@@ -7656,6 +7877,7 @@ class PrintWorker(QThread):
 
         paths: list[str] = []
         plans: list[dict] = []
+        _stack_item_pages: list[list[int]] = []
         off = 0
         if cover_pdf and os.path.isfile(cover_pdf):
             # 封面页 = 独立单面纸：第 1 趟打它本身，第 2 趟给一个空白槽（消耗这张纸的背面）
@@ -7704,6 +7926,7 @@ class PrintWorker(QThread):
                             "file_pages": [x - off for x in _pages_seg],
                             "duplex": bool(_seg_dup),
                         })
+                _stack_item_pages.append([off + x for x in sel])
                 off += n
 
             ok, mmsg = _pp.merge_pdfs(paths, self._stack_out_pdf)
@@ -7760,6 +7983,7 @@ class PrintWorker(QThread):
                 return _on_side
 
             map1 = [(s.label, s.page) for s in plan.first_pass]
+            _cov = self._new_coverage()
             _t_pass1 = time.perf_counter()
             ok1, msg1 = print_plan_pass(plan, self._stack_out_pdf, self._printer_name, 1,
                                         second_rotate_180=self._stack_rotate,
@@ -7767,7 +7991,8 @@ class PrintWorker(QThread):
                                         landscape_fill=bool(getattr(p, "landscape_fill", True)),
                                         paper=_stack_paper,
                                         scale_mode=self._scale_mode,
-                                        scale_percent=self._scale_percent)
+                                        scale_percent=self._scale_percent,
+                                        coverage_sink=_cov)
             if self._cancelled:
                 self.stack_entry_done.emit(self._stack_seq, False, "已取消", n1)
                 return False, "已取消", n1
@@ -7775,6 +8000,18 @@ class PrintWorker(QThread):
                 self.stack_entry_done.emit(self._stack_seq, False,
                                            f"攒批第 1 趟失败: {msg1}", n1)
                 return False, f"攒批第 1 趟失败: {msg1}", n1
+
+            # 覆盖率（第 1 趟）：按文件切回各自 run。第 2 趟由整叠那里另测（同一 PDF 的
+            # 另一批页），两边 run_id 不同，云端按 (order,file,run_id) 各存一行。
+            if _cov is not None:
+                try:
+                    for _m, (_idx, _job, _p, _t), _ch in zip(
+                            meta, items, _cov.split_by_page_lists(_stack_item_pages)):
+                        _job.coverage = (_ch if _ch["pages"]
+                                         else ink_coverage.unmeasured(_cov.run_id))
+                        _m["coverage"] = _job.coverage
+                except Exception:
+                    pass
 
             if self._stack_more_ahead():
                 # 后面还排着别的单 ⇒ **不在这里等物理出纸**：立刻把这一单交出去，
@@ -7930,8 +8167,8 @@ class PrintWorker(QThread):
         块 = 一个集合（捆绑）的成员，或者一个普通文件自己。两条目的：
           ① 集合的成员在打印顺序里挨在一起 —— 否则"整块"只在列表里成立，纸叠上是散的；
           ② 单面块尽量排到前面 —— 单面块打完就是成品，可以先取走，不用等双面那叠。
-        排序口径只有一份：`blank_split.plan_blocks`（单面块按 文件数↓、页数↓、名字↑；
-        双面块保持原相对顺序）。读不出页数就原样不动：宁可顺序不变，也不要瞎排。
+        排序口径只有一份：`blank_split.plan_blocks`（单面块整体置顶，块与块之间保持列表
+        原序；双面块保持原相对顺序）。读不出页数就原样不动：宁可顺序不变，也不要瞎排。
         """
         recs = list(pending or ())
         if len(recs) < 2:
@@ -7959,6 +8196,17 @@ class PrintWorker(QThread):
             return recs
         if [id(r) for r in ordered] != [id(r) for r in recs]:
             self.log_message.emit(f"  ▤ 块规划：{blank_split.describe_plan(planned)}")
+            # 诊断日志（只落文件）：块规划改了纸序，前后各记一遍名字序列
+            try:
+                def _nm(rec):
+                    _job = rec.get("job")
+                    return (str(getattr(_job, "display_name", "") or "")
+                            or os.path.basename(str(rec.get("path") or "")))
+                logger.info("[顺序] 块规划重排（单面块整体提前；块内保持列表顺序，集合不劈开）")
+                logger.info("[顺序]   重排前：" + "、".join(_nm(r) for r in recs))
+                logger.info("[顺序]   重排后：" + "、".join(_nm(r) for r in ordered))
+            except Exception:
+                pass
         return ordered
 
     def _ask_blank_split(self, stat, hint: str) -> tuple[str, bool]:
@@ -9545,6 +9793,8 @@ class DropTableWidget(QTableWidget):
         self._press_pos = None          # 按下时的视口坐标
         self._moving = False            # 已进入移动模式
         self._move_index = -1           # 当前插入下标（-1 = 不画线）
+        self._move_pos = None           # 移动模式下的鼠标视口坐标（跟随鼠标的拖拽牌用）
+        self._drag_names = []           # 本次拖动的文件显示名（进入移动模式那刻定格）
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -9587,6 +9837,8 @@ class DropTableWidget(QTableWidget):
         self._press_pos = None
         self._moving = False
         self._move_index = -1
+        self._move_pos = None
+        self._drag_names = []
         try:
             self.unsetCursor()
             self.viewport().update()
@@ -9636,6 +9888,11 @@ class DropTableWidget(QTableWidget):
                 self._press_row = row
                 self._press_pos = pos
         super().mousePressEvent(event)
+        # Ctrl+点击已选中的行会被 Qt 在本函数里反选掉；那一下之后就不该再当拖动起点。
+        if self._press_row >= 0 and not any(
+                i.row() == self._press_row for i in self.selectedIndexes()):
+            self._press_row = -1
+            self._press_pos = None
 
     def mouseMoveEvent(self, event):
         if (self._reorder_enabled and self._press_row >= 0
@@ -9650,15 +9907,27 @@ class DropTableWidget(QTableWidget):
                 if moved >= QApplication.startDragDistance():
                     self._moving = True
                     self.setCursor(Qt.ClosedHandCursor)
+                    # 多选拖动：把整片选区定格成一张"拖拽牌"，松手后整块一起落地。
+                    # 名字在进入移动模式这一刻取，拖动途中不再随鼠标下的行变化。
+                    self._drag_names = [
+                        self.item(r, 0).text() if self.item(r, 0) is not None else ""
+                        for r in sorted({i.row() for i in self.selectedIndexes()})
+                    ]
             if self._moving:
+                self._move_pos = pos
                 index = self.drop_target_index(self.rowAt(pos.y()), pos.y())
-                if index != self._move_index:
-                    self._move_index = index
-                    self.viewport().update()
+                self._move_index = index
+                self.viewport().update()
                 # 移动模式下**不**把鼠标移动交给基类：否则会拖框选中一整片、还可能触发
                 # 自动滚动把落点甩飞。松手时统一按插入下标落地。
                 event.accept()
                 return
+            # 还没越过阈值也**不能**交回基类：QAbstractItemView 在按下后的第一个 MouseMove
+            # 就会把"多选中的一行"扩成鼠标经过的那一片（现场：选 1/3/5 拖 3，5px 后只剩 3），
+            # 选区一塌，后面的 _selected_rows() 就只拖得动一行。点选/拖框那一类手势的
+            # _press_row 是 -1，不会走到这里，原行为不受影响。
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -9679,6 +9948,7 @@ class DropTableWidget(QTableWidget):
         painter = None
         try:
             painter = QPainter(self.viewport())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             pen = painter.pen()
             pen.setWidth(2)
             try:
@@ -9688,14 +9958,88 @@ class DropTableWidget(QTableWidget):
             painter.setPen(pen)
             y = self._move_line_y(self._move_index)
             painter.drawLine(0, y, max(0, self.viewport().width() - 1), y)
+            if self._moving:
+                self._paint_drag_ghost(painter)
         except Exception as e:            # 画一条线失败绝不能打断拖动或打印
             logger.debug("拖拽插入线绘制失败（忽略）: %s", e)
         finally:
             if painter is not None:
                 try:
                     painter.end()
-                except Exception:
+                except RuntimeError:
                     pass
+
+    def _paint_drag_ghost(self, painter: QPainter) -> None:
+        """跟随鼠标的「拖拽牌」：几张叠起来的卡片 + 文件数 + 前几个文件名。
+
+        多选拖动时只画一条插入线，操作员看不出「另外几个文件也跟着走」；这块小牌子就是
+        把整片选区"抓在手里"的视觉反馈。纯绘制，不接事件、不影响命中。
+        """
+        if self._move_pos is None:
+            return
+        names = [str(n) for n in (self._drag_names or []) if str(n)]
+        count = len(names)
+        if count <= 0:
+            return
+        vw, vh = self.viewport().width(), self.viewport().height()
+        if vw < 80 or vh < 60:
+            return
+        card_w = max(150, min(280, vw - 24))
+        line_h = 17
+        shown = names[:3]
+        card_h = 12 + 20 + line_h * len(shown) + (line_h if count > len(shown) else 0) + 10
+        x = min(max(4, self._move_pos.x() + 16), max(4, vw - card_w - 6))
+        y = min(max(4, self._move_pos.y() + 18), max(4, vh - card_h - 6))
+
+        try:
+            base = self.palette().highlight().color()
+        except (AttributeError, RuntimeError):
+            base = Qt.blue
+        # 卡片本体用窗口色打底 + 主题高亮描边，保证深色/浅色主题都看得清
+        body = self.palette().window().color()
+        body.setAlpha(242)
+        border = base
+        border.setAlpha(230)
+        text = self.palette().windowText().color()
+
+        # 先画后面两层"叠起来的卡片"，暗示这一把抓了好几个文件
+        for depth, offset in ((2, 8), (1, 4)):
+            shadow = body
+            shadow.setAlpha(140 if depth == 2 else 190)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(shadow)
+            painter.drawRoundedRect(x + offset, y + offset, card_w, card_h, 7, 7)
+
+        painter.setPen(QPen(border, 1.4))
+        painter.setBrush(body)
+        painter.drawRoundedRect(x, y, card_w, card_h, 7, 7)
+
+        painter.setPen(text)
+        head_font = QFont(painter.font())
+        head_font.setBold(True)
+        painter.setFont(head_font)
+        head = f"拖动 {count} 个文件"
+        if count > 1:
+            head += "（整块一起移动）"
+        painter.drawText(x + 10, y + 8, card_w - 20, 20,
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(head, Qt.ElideRight, card_w - 20))
+
+        body_font = QFont(painter.font())
+        body_font.setBold(False)
+        painter.setFont(body_font)
+        fm = painter.fontMetrics()
+        ty = y + 32
+        for name in shown:
+            painter.drawText(x + 10, ty, card_w - 20, line_h,
+                             Qt.AlignLeft | Qt.AlignVCenter,
+                             fm.elidedText(name, Qt.ElideMiddle, card_w - 20))
+            ty += line_h
+        if count > len(shown):
+            painter.setPen(text.lighter(130) if text.lightness() < 128 else text.darker(130))
+            painter.drawText(x + 10, ty, card_w - 20, line_h,
+                             Qt.AlignLeft | Qt.AlignVCenter,
+                             f"… 另外 {count - len(shown)} 个")
 
 
 # ============================================================
@@ -10696,6 +11040,37 @@ class UpdateChannelDialog(QDialog):
 # 主窗口
 # ============================================================
 
+
+def repair_landscape_duplex_modes(tabs) -> int:
+    """一次性修复：把「横版 + 双面 + 不是短边」的既有 job 改成短边翻转。
+
+    为什么需要（2026-12-02 现场）：旧版把「默认任务参数」**整份**落盘，里面带着与出厂默认
+    同值的 `duplex_mode="long-edge"`；加文件逻辑是「配置里有值就优先」，于是「按页面方向
+    推导」被永久短路 —— 横向 2 页 PDF 落成「双面(长边)」，第 2 趟背面方向就是错的。
+    配置侧的迁移（`PrinterConfig.load`）只管**以后**新增的文件；已经躺在标签页里的 job
+    是历史值，只能就地改。只在迁移标记触发的那一次启动里调用。
+
+    边界：冻结标签页（已上报订单的账目快照）**一个字段都不许动**；单面、竖版、方向未知、
+    已经是短边的行都不动。操作员之后仍可在编辑面板里改回长边。
+
+    返回改了多少行（供日志）。抽成模块级函数是为了能被验收脚本直接驱动（不用起整个窗口）。
+    """
+    fixed = 0
+    try:
+        for tab in (tabs or {}).values():
+            if getattr(tab, "frozen", False):
+                continue
+            for job in (getattr(tab, "jobs", None) or []):
+                if (str(getattr(job, "duplex", "off")) == "on"
+                        and str(getattr(job, "orientation", "") or "").lower() == "landscape"
+                        and str(getattr(job, "duplex_mode", "") or "") != "short-edge"):
+                    job.duplex_mode = "short-edge"
+                    fixed += 1
+    except Exception:
+        logger.warning("启动修复：横向文件的双面模式改写失败", exc_info=True)
+    return fixed
+
+
 class MainWindow(QMainWindow):
     """HN 本地打印工具 — 主窗口"""
 
@@ -10762,6 +11137,15 @@ class MainWindow(QMainWindow):
         self._copy_total_btn: Optional[QPushButton] = None
         self._copy_total_timer: Optional[QTimer] = None
         self._all_printed = False  # 是否已完成全部打印
+
+        # ── 顺序/集合/选中的诊断日志状态（2026-12-02）──
+        # 见 `_order_dbg_*`：`_order_dbg_suppress` 在表格重建/恢复选区期间压掉瞬态
+        # selectionChanged（否则一次重建会连发十几条"取消选中"，真变化反而淹没）；
+        # `_order_dbg_prev_sel` 是上一次选中快照（算新增/取消/位置变化）；
+        # `_order_dbg_table_sig` 是上一次表格的 (标签页, 文件对象序列)，用来看"文件位置变了"。
+        self._order_dbg_suppress = 0
+        self._order_dbg_prev_sel = []      # 空列表 = "还没有选中"，第一次点选才算新增
+        self._order_dbg_table_sig = None
 
         # ── 文件日志 ──
         # 日志目录统一在 %APPDATA%\HN打印工具\logs（安装覆盖不丢日志）
@@ -10854,6 +11238,25 @@ class MainWindow(QMainWindow):
                     self._config.active_tab = next(iter(self._config.tabs))
                 self._save_config(sync_ui=False)
                 self._file_logger.info("启动清理：已移除 %d 个已完成订单标签页", removed_count)
+
+        # ── 启动修复：旧版"整份落盘"的默认任务参数把横向文件钉成了长边翻转 ──
+        # （2026-12-02 现场：横向 2 页 PDF 显示「双面(长边)」→ 第 2 趟背面方向不对）
+        # 配置侧迁移在 PrinterConfig.load 里做（把 duplex_mode 恢复成"自动"），但已经
+        # 躺在标签页里的 job 是历史值，只能就地改：**横版 + 双面 + 不是短边** ⇒ 短边。
+        # 只动未锁定的标签页（冻结页 = 已上报订单快照，任何字段都不许改），且只做一次
+        # （迁移标记随配置落盘）；操作员之后仍可在编辑面板改回长边。
+        if getattr(self._config, "duplex_mode_migrated_now", False):
+            self._config.duplex_mode_migrated_now = False
+            _fixed = repair_landscape_duplex_modes(self._config.tabs)
+            if _fixed:
+                self._file_logger.info("启动修复：%d 个横向文件的双面模式改为短边翻转"
+                                       "（旧配置把长边翻转钉死了）", _fixed)
+                try:
+                    self._log(f"ℹ 已把 {_fixed} 个横向文件的双面模式改为「短边翻转」"
+                              f"（旧版默认参数把长边钉死了；需要长边可在编辑面板改回）")
+                except Exception:
+                    pass
+                self._save_config(sync_ui=False)
 
         # ── 启动迁移：旧版遗留在 %TEMP% 的云端任务文件 → 暂存目录 ──
         # 必须早于 CloudClient.start()（它会清掉 %TEMP% 下 24h 以上的 hn_cloud_*，
@@ -11011,10 +11414,14 @@ class MainWindow(QMainWindow):
             self._front_timer = QTimer(self)
             self._front_timer.timeout.connect(self._on_bring_to_front_request)
             self._front_timer.start(500)
-        # 价格周期校验：借每秒定时器节流（每 300s 一次），与云端 pricing.json / 本地配置比对，
+        # 价格周期校验：借每秒定时器节流（每 60s 一次云端 / 300s 一次本地），与云端 pricing.json
+        # 比对；价格来源文件一变（_maybe_resync_pricing 的 mtime 巡检）就立即重同步，不靠轮询。
         # 网络请求在后台线程执行（_sync_pricing(from_thread=True)），不卡界面
         self._pricing_check_counter: int = 0
         self._pricing_changed_flag: bool = False  # _sync_pricing 发现价格变化 → 主线程打日志
+        self._pricing_source: str = ""            # 本次价格的来源（日志里说清楚是云端/缓存/本地）
+        self._pricing_watch_mtime: dict = {}       # 价格来源文件的 mtime 基线（变了就重同步）
+        self._pricing_resync_at: float = 0.0       # 上次因文件变化重同步的时刻（3s 冷却）
         # 打印启动守卫：取号/上报期间禁止再次触发开始打印（防止 processEvents 等待窗口内的重入）
         self._print_starting: bool = False
         # 窗口关闭守卫：打印启动的 processEvents 等待期间窗口可能被关闭，置位后中止后续流程
@@ -11824,6 +12231,24 @@ class MainWindow(QMainWindow):
         # 持久化唯一 ID：同机多实例共用 hostname 会冲突，追加随机后缀并落盘
         client_id = _get_persistent_client_id()
 
+        # 地址体检（2026-12-02 现场）：配置被重置成模板值时，CloudClient 会对着
+        # `your-server.com` 反复 SSL 报错、永不成功。这里直接不连，并说清楚原因 ——
+        # 本地/离线打印照常，改好地址保存后自动重连。
+        try:
+            import printer_config as _pc
+            _api = _pc.normalize_cloud_api_url(self._config.cloud_api_url)
+            _ws = _pc.normalize_cloud_ws_url(self._config.cloud_ws_url, _api)
+            _problem = _pc.cloud_url_problem(_api)
+        except Exception:
+            _api, _ws, _problem = self._config.cloud_api_url, self._config.cloud_ws_url, ""
+        if _problem:
+            logger.warning(f"⚠ 云端已启用，但地址不可用：{_problem}；本次以本地订单模式运行（不连接云端）")
+            self._cloud_client = None
+            self._cloud_task_window = None
+            return
+        self._config.cloud_api_url = _api
+        self._config.cloud_ws_url = _ws
+
         self._cloud_client = CloudClient(
             api_url=self._config.cloud_api_url,
             ws_url=self._config.cloud_ws_url,
@@ -11985,13 +12410,38 @@ class MainWindow(QMainWindow):
         try:
             old_enabled = bool(self._config.cloud_enabled)
             old_token = self._config.cloud_token
-            self._config.cloud_api_url = page.api_input.text().strip()
-            self._config.cloud_ws_url = page.ws_input.text().strip()
+            enabled = bool(page.cloud_switch.isChecked())
+            # 2026-12-02 现场：配置被截断退回出厂默认后，API 地址就是模板占位值
+            # your-server.com，云端对着一个不存在的域名反复重连（SSL 自签证书报错），
+            # 界面上却只显示「已保存」。能在这里拦住，就别再让它落盘。
+            import printer_config as _pc
+            api_url = _pc.normalize_cloud_api_url(page.api_input.text())
+            ws_url = _pc.normalize_cloud_ws_url(page.ws_input.text(), api_url)
+            problem = _pc.cloud_url_problem(api_url)
+            if enabled and problem:
+                QMessageBox.warning(self, "云端地址不可用", problem + "\n\n本次没有保存任何改动。")
+                return False
+            if enabled and not ws_url:
+                QMessageBox.warning(
+                    self, "云端地址不可用",
+                    "WebSocket 地址为空，且无法由 API 地址推导 —— 云端连接会一直失败。\n\n"
+                    "请填 wss://hn-space.cn 这种地址，或把 API 地址填好后留空这里（自动推导）。")
+                return False
+            # 规范后的地址回填到输入框（补 https://、去掉 ws 写成 https、空值自动推导），
+            # 让用户看得见"实际要连哪个地址"。
+            if page.api_input.text().strip() != api_url or page.ws_input.text().strip() != ws_url:
+                page.api_input.setText(api_url)
+                page.ws_input.setText(ws_url)
+            self._config.cloud_api_url = api_url
+            self._config.cloud_ws_url = ws_url
             self._config.cloud_token = page.token_input.text().strip()
             # S1-01：换了全局 token ⇒ 旧的本机专用 token 不再可信，清掉并按新 token 重新自签
             if self._config.cloud_token != old_token:
                 self._config.cloud_device_token = ""
-            self._config.cloud_enabled = bool(page.cloud_switch.isChecked())
+            self._config.cloud_enabled = enabled
+            if problem:
+                # 云端关着：地址可以留着空/占位，但要留一句话，免得下次启用时又踩同一个坑
+                self._log(f"ℹ 云端已关闭，地址仍是空/占位值（{problem}）—— 启用云端前必须先填真实地址")
             self._config.cloud_font_auto_upload = bool(
                 getattr(page, "font_auto_upload", None) is not None
                 and page.font_auto_upload.isChecked())
@@ -13794,6 +14244,10 @@ class MainWindow(QMainWindow):
 
         # 选中行变化 → 右侧编辑面板同步
         self._table.selectionModel().selectionChanged.connect(self._on_table_selection)
+        # 顺序排查（2026-12-02）：同一个信号再挂一个**只写日志**的槽。不改
+        # `_on_table_selection` 的既有行为（它同步右侧编辑面板），选中/取消/位置变化
+        # 统一落到文件日志的 `[顺序]` 前缀（见 `_order_dbg_selection_event`）。
+        self._table.selectionModel().selectionChanged.connect(self._order_dbg_selection_event)
         # 右键菜单
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._on_table_context_menu)
@@ -15036,23 +15490,36 @@ class MainWindow(QMainWindow):
                 _pc.CONFIG_LOAD_ERRORS.clear()      # 只讲一次
             except Exception:
                 pass
-            self._log("⚠ 配置文件有问题，本次启动已改用默认配置：")
+            _recovered = any("已从备份恢复" in str(n) for n in notes)
+            self._log("⚠ 配置文件有问题，本次启动" +
+                      ("已从备份恢复：" if _recovered else "已改用默认配置："))
             for n in notes[:5]:
                 self._log("   · " + str(n))
             if len(notes) > 5:
                 self._log(f"   · …另有 {len(notes) - 5} 条")
             try:
                 self.statusBar().showMessage(
-                    "⚠ 配置已退回默认值（价格/打印机可能不对，请核对后重新保存）", 30000)
+                    ("⚠ 配置读取异常，已从备份恢复（请顺手核对价格/打印机）" if _recovered
+                     else "⚠ 配置已退回默认值（价格/打印机可能不对，请核对后重新保存）"), 30000)
             except Exception:
                 pass
             _detail = "\n".join(str(n) for n in notes[:8])
-            QMessageBox.warning(
-                self, "配置被重置了",
-                "启动时读不出配置文件，已改用默认配置：价格、打印机、纸张设置都回到了默认值。\n\n"
-                f"{_detail}\n\n"
-                "损坏的原文件已经另存为 .corrupt-<时间戳>（与配置文件同目录），需要的话可以找回来。"
-            )
+            if _recovered:
+                QMessageBox.warning(
+                    self, "配置读取异常",
+                    "启动时读不出配置文件，已用同目录的 print_config.json.bak"
+                    "（上一份可用配置）恢复。\n"
+                    "价格、打印机、纸张、云端地址应当都还在；建议顺手核对一眼。\n\n"
+                    f"{_detail}\n\n"
+                    "损坏的原文件已经另存为 .corrupt-<时间戳>（与配置文件同目录），需要的话可以找回来。"
+                )
+            else:
+                QMessageBox.warning(
+                    self, "配置被重置了",
+                    "启动时读不出配置文件，已改用默认配置：价格、打印机、纸张设置都回到了默认值。\n\n"
+                    f"{_detail}\n\n"
+                    "损坏的原文件已经另存为 .corrupt-<时间戳>（与配置文件同目录），需要的话可以找回来。"
+                )
         except Exception as e:
             try:
                 logger.warning(f"检查配置读取错误失败: {e}")
@@ -15353,20 +15820,36 @@ class MainWindow(QMainWindow):
 
     def _rebuild_table(self):
         """用当前标签页的 jobs 重建表格。"""
-        self._table.setRowCount(0)
-        # 表格换了主人（切页/新建/拖入/云端重建都会走这里）⇒ 编辑面板立刻"无主"。
-        # 只 setRowCount(0) 是不可靠的：本来就没选中行时它**不发** selectionChanged，
-        # 面板就会保留上一个标签页的范围文本（2026-11-02 用户报的"已锁定标签页里
-        # 出现第二个标签页的 2-31"）。所以这里显式清一刀。
-        self._clear_edit_panel()
-        self._sync_edit_enabled(False)
-        # 集合索引必须在填行**之前**建好：`_fill_table_row` 靠它判断"这一行是不是集合首行"
-        self._refresh_bundle_index()
-        for job in self._get_current_jobs():
-            self._add_table_row(job)
-        self._update_total_cost()
-        # 重建后立刻同步「此刻能不能拖动排序」（冻结/在飞/排队/云端单会变）
-        self._sync_reorder_enabled()
+        # 顺序排查（2026-12-02）：重建前后对比文件序列，顺序变了就记一条（附调用点）。
+        # 重建期间 selectionChanged 会连发（清空 + 逐行重填），用 suppress 压掉瞬态，
+        # 结束再把"此刻真实选中"记为基线，免得下一次用户点选要跟一个假状态比。
+        _prev_order = getattr(self, "_order_dbg_table_sig", None)
+        self._order_dbg_suppress = int(getattr(self, "_order_dbg_suppress", 0) or 0) + 1
+        try:
+            self._table.setRowCount(0)
+            # 表格换了主人（切页/新建/拖入/云端重建都会走这里）⇒ 编辑面板立刻"无主"。
+            # 只 setRowCount(0) 是不可靠的：本来就没选中行时它**不发** selectionChanged，
+            # 面板就会保留上一个标签页的范围文本（2026-11-02 用户报的"已锁定标签页里
+            # 出现第二个标签页的 2-31"）。所以这里显式清一刀。
+            self._clear_edit_panel()
+            self._sync_edit_enabled(False)
+            # 集合索引必须在填行**之前**建好：`_fill_table_row` 靠它判断"这一行是不是集合首行"
+            self._refresh_bundle_index()
+            for job in self._get_current_jobs():
+                self._add_table_row(job)
+            self._update_total_cost()
+            # 重建后立刻同步「此刻能不能拖动排序」（冻结/在飞/排队/云端单会变）
+            self._sync_reorder_enabled()
+        finally:
+            self._order_dbg_suppress = max(
+                0, int(getattr(self, "_order_dbg_suppress", 1) or 1) - 1)
+            try:
+                self._order_dbg_table_sig = (str(self._current_tab or ""),
+                                             tuple(self._get_current_jobs() or ()))
+            except Exception:
+                self._order_dbg_table_sig = None
+            self._order_dbg_note_selection()
+        self._order_dbg_table_changed(_prev_order)
 
     def _add_table_row(self, job: PrintJob):
         """添加一行到表格。"""
@@ -16286,7 +16769,7 @@ class MainWindow(QMainWindow):
                 _is_head = _grp[0] == id(job)
                 name_item.setText(("🧷 " + _base) if _is_head else ("\u3000\u3000" + _base))
                 try:
-                    name_item.setIcon(self._bundle_marker_icon())
+                    name_item.setIcon(self._bundle_marker_icon(_bid))
                 except Exception:
                     pass
                 if _is_head:
@@ -16546,16 +17029,25 @@ class MainWindow(QMainWindow):
                 self._log("ℹ 单面文件已经排在最前面，而且本来就是一块")
                 return False
         before_bids = dict(bid_of)
-        new_bid = tab_bundles.new_id()
+        order_before = [id(j) for j in jobs]
+        new_bid = tab_bundles.new_id(
+            tab_bundles.colors_in_use(self._bundles, str(getattr(self, "_current_tab", "") or "")))
         for job in simplex:
             job.bundle_id = new_bid
         after_bids = {id(j): self._bundle_bid(j) for j in jobs}
+        self._order_dbg(f"单面优先 选出单面文件 {len(simplex)}个（新集合 {new_bid}）："
+                        + self._order_dbg_join(
+                            [self._order_dbg_item(j, i) for i, j in enumerate(jobs)
+                             if id(j) in picked]))
+        # 顺序不单独记历史：否则一次点击压两条（order + bundle），Ctrl+Z 只能退一半。
+        # 顺序快照并进下面那条集合历史，撤销时“顺序 + 集合”一起还原。
         changed_order = (self._apply_job_order(new_jobs, kind="order", before=None,
-                                               record=True) if
+                                               record=False, source="单面优先") if
                          [id(j) for j in new_jobs] != [id(j) for j in jobs] else True)
         if changed_order:
             self._commit_bundle_change(
                 new_jobs, "bundle", before_bids, after_bids,
+                order_before=order_before,
                 log_text=(f"🧷 已把 {len(simplex)} 个单面文件排到最前并捆成一个集合"
                           f"（Ctrl+Z 可撤销）"))
             self._update_blank_rate(new_jobs)
@@ -18075,18 +18567,242 @@ class MainWindow(QMainWindow):
         if sm is None or model is None:
             return
         wanted = set(selected_ids or ())
-        sm.clearSelection()
-        jobs = self._get_current_jobs()
-        first_row = -1
-        for r, job in enumerate(jobs):
-            if id(job) in wanted:
-                if first_row < 0:
-                    first_row = r
-                sm.select(model.index(r, 0),
-                          QItemSelectionModel.Select | QItemSelectionModel.Rows)
-        if first_row >= 0:
-            # 当前行落到块首：接着按 ↑↓ 是"从块首继续走"，与用户直觉一致
-            sm.setCurrentIndex(model.index(first_row, 0), QItemSelectionModel.NoUpdate)
+        # 恢复过程会逐行 select ⇒ 每次都是一次 selectionChanged。不压掉的话日志里会先
+        # 刷一片"取消选中"再刷一片"选中"，真正有用的只剩最后那句；这里压掉瞬态，
+        # 结束时统一记一条「恢复选中」（行号已经是移动后的新位置）。
+        self._order_dbg_suppress = int(getattr(self, "_order_dbg_suppress", 0) or 0) + 1
+        try:
+            sm.clearSelection()
+            jobs = self._get_current_jobs()
+            first_row = -1
+            for r, job in enumerate(jobs):
+                if id(job) in wanted:
+                    if first_row < 0:
+                        first_row = r
+                    sm.select(model.index(r, 0),
+                              QItemSelectionModel.Select | QItemSelectionModel.Rows)
+            if first_row >= 0:
+                # 当前行落到块首：接着按 ↑↓ 是"从块首继续走"，与用户直觉一致
+                sm.setCurrentIndex(model.index(first_row, 0), QItemSelectionModel.NoUpdate)
+        finally:
+            self._order_dbg_suppress = max(
+                0, int(getattr(self, "_order_dbg_suppress", 1) or 1) - 1)
+            self._order_dbg_note_selection()
+        self._order_dbg_restored(wanted)
+
+    # ──────── 顺序/集合/选中的诊断日志（2026-12-02）────────
+    # 现场排查「打印顺序不对 / 集合被劈开 / 选中的到底是哪几个文件」时，只看 GUI 日志
+    # 分不清行号与前后变化，所以这里统一写 `[顺序]` 前缀，**只落文件**
+    # （%APPDATA%\HN打印工具\logs\YYYY-MM-DD.log）：一次多选会连发十几条，塞进面板
+    # 会把真正的错误顶上去。任何一条日志失败都不许影响排序/选中本身。
+    _ORDER_DBG_MAX_ITEMS = 20
+
+    def _order_dbg(self, msg: str) -> None:
+        """写一条顺序诊断日志（`[顺序]` 前缀，只进文件，不进 GUI 面板）。"""
+        try:
+            self._file_logger.info(f"[顺序] {msg}")
+        except Exception:
+            pass        # 诊断日志绝不能让排序/选中本身失败
+
+    @staticmethod
+    def _order_dbg_name(job) -> str:
+        """诊断日志里的文件名（显示名优先，空则路径基名）。"""
+        try:
+            return (str(getattr(job, "display_name", "") or "").strip()
+                    or os.path.basename(str(getattr(job, "file_path", "") or ""))
+                    or "未命名")
+        except Exception:
+            return "未命名"
+
+    def _order_dbg_item(self, job, row: int) -> str:
+        """`第N行「名字」〔集合 b-xxx〕`（行号 1-based，给操作员看的行号）。"""
+        bid = self._bundle_bid(job)
+        return (f"第{int(row) + 1}行「{self._order_dbg_name(job)}」"
+                + (f"〔集合 {bid}〕" if bid else ""))
+
+    def _order_dbg_join(self, items) -> str:
+        """把若干项拼成一行；过多时截断（全选 100 个文件也不至于刷出整屏）。"""
+        items = list(items or ())
+        if not items:
+            return "（无）"
+        cap = int(self._ORDER_DBG_MAX_ITEMS)
+        text = "；".join(items[:cap])
+        if len(items) > cap:
+            text += f"；…（共 {len(items)} 项）"
+        return text
+
+    def _order_dbg_selection_snapshot(self) -> list:
+        """当前选中的 `[(id(job), row, name, bundle_id)]`（行号升序）。"""
+        try:
+            jobs = self._get_current_jobs()
+            rows = self._selected_rows()
+        except Exception:
+            return []
+        out = []
+        for r in rows:
+            if 0 <= r < len(jobs):
+                job = jobs[r]
+                out.append((id(job), r, self._order_dbg_name(job), self._bundle_bid(job)))
+        return out
+
+    def _order_dbg_note_selection(self) -> None:
+        """记下"此刻的选中"作为下一次比较的基线（不写日志）。"""
+        try:
+            self._order_dbg_prev_sel = self._order_dbg_selection_snapshot()
+        except Exception:
+            self._order_dbg_prev_sel = None
+
+    def _order_dbg_restored(self, wanted) -> None:
+        """记录一次「重建/移动后恢复选中」的结果（选中跟随文件，行号可能已经变了）。"""
+        try:
+            wanted = set(wanted or ())
+            if not wanted:
+                return
+            jobs = self._get_current_jobs()
+            rows = self._selected_rows()
+            got = [self._order_dbg_item(jobs[r], r) for r in rows if 0 <= r < len(jobs)]
+            self._order_dbg(f"恢复选中 标签页={self._current_tab} "
+                            f"要求{len(wanted)}个 实际{len(got)}个："
+                            f"{self._order_dbg_join(got)}")
+        except Exception:
+            logger.debug("顺序日志：恢复选中记录失败", exc_info=True)
+
+    def _order_dbg_selection_event(self, *_args) -> None:
+        """选中/取消选中事件（挂在 `selectionChanged` 上的独立诊断槽）。
+
+        只记录「这次操作变了什么」：新增了哪几个文件（第几行）、取消了哪几个、
+        当前选区是哪几个、以及**还选着的文件行号有没有变**（重建/移动后）。
+        """
+        try:
+            if int(getattr(self, "_order_dbg_suppress", 0) or 0) > 0:
+                return              # 表格重建/恢复选中的瞬态事件：压掉
+            cur = self._order_dbg_selection_snapshot()
+            prev = getattr(self, "_order_dbg_prev_sel", None)
+            self._order_dbg_prev_sel = cur
+            if prev is None:
+                return              # 启动后第一次：只建基线，不刷"新增全部"
+            prev_by_id = {item[0]: item for item in prev}
+            cur_by_id = {item[0]: item for item in cur}
+            added = [item for jid, item in cur_by_id.items() if jid not in prev_by_id]
+            removed = [item for jid, item in prev_by_id.items() if jid not in cur_by_id]
+            moved = []
+            for jid, item in cur_by_id.items():
+                old = prev_by_id.get(jid)
+                if old is not None and int(old[1]) != int(item[1]):
+                    moved.append(f"「{item[2]}」第{int(old[1]) + 1}行→第{int(item[1]) + 1}行")
+            if not added and not removed and not moved:
+                return
+            try:
+                total = len(self._get_current_jobs())
+            except Exception:
+                total = 0
+            parts = [f"选中变更 标签页={self._current_tab} 已选{len(cur)}/{total}个"]
+            if added:
+                parts.append("选中：" + self._order_dbg_join(
+                    [f"第{int(item[1]) + 1}行「{item[2]}」"
+                     + (f"〔集合 {item[3]}〕" if item[3] else "") for item in added]))
+            if removed:
+                parts.append("取消：" + self._order_dbg_join(
+                    [f"第{int(item[1]) + 1}行「{item[2]}」"
+                     + (f"〔集合 {item[3]}〕" if item[3] else "") for item in removed]))
+            if moved:
+                parts.append("位置变化：" + self._order_dbg_join(moved))
+            if cur:
+                parts.append("当前：" + self._order_dbg_join(
+                    [f"第{int(item[1]) + 1}行「{item[2]}」"
+                     + (f"〔集合 {item[3]}〕" if item[3] else "") for item in cur]))
+            self._order_dbg(" | ".join(parts))
+        except Exception:
+            logger.debug("顺序日志：选中事件记录失败", exc_info=True)
+
+    def _order_dbg_bundles(self, jobs, tab_key: str = "") -> None:
+        """把每个集合的成员行号/名字/是否连续写进日志（不连续 = 集合已被劈开）。"""
+        try:
+            where = (f"标签页={tab_key} " if tab_key else "")
+            groups: dict = {}
+            for i, job in enumerate(jobs or ()):
+                bid = self._bundle_bid(job)
+                if bid:
+                    groups.setdefault(bid, []).append((i, job))
+            for bid, members in groups.items():
+                rows = [int(i) for i, _j in members]
+                contiguous = (rows[-1] - rows[0] + 1 == len(rows)) if rows else True
+                names = "、".join(f"「{self._order_dbg_name(j)}」" for _i, j in members)
+                self._order_dbg(
+                    f"  集合 {where}{bid}：第{rows[0] + 1}-{rows[-1] + 1}行 {len(rows)}个 {names}"
+                    + ("" if contiguous else " ⚠ 不连续（集合已被劈开）"))
+        except Exception:
+            logger.debug("顺序日志：集合检查失败", exc_info=True)
+
+    def _order_dbg_print_plan(self, jobs, tab_key: str, note: str = "") -> None:
+        """打印开始前把「这一单按什么顺序打」逐行写进日志（纸序问题的第一现场）。"""
+        try:
+            jobs = list(jobs or ())
+            self._order_dbg(f"开始打印 标签页={tab_key} 文件数={len(jobs)}"
+                            + (f" {note}" if note else ""))
+            for pos, job in enumerate(jobs, 1):
+                dup = str(getattr(job, "duplex", "off") or "off")
+                dup_txt = "双面" if dup != "off" else "单面"
+                rng = str(getattr(job, "page_range", "") or "") or "全部"
+                bid = self._bundle_bid(job)
+                self._order_dbg(
+                    f"  {pos}. 「{self._order_dbg_name(job)}」 页数={job.page_count} "
+                    f"份数={job.copies} 范围={rng} {dup_txt}"
+                    + (f" 集合={bid}" if bid else ""))
+            self._order_dbg_bundles(jobs)
+        except Exception:
+            logger.debug("顺序日志：打印计划记录失败", exc_info=True)
+
+    def _order_dbg_table_changed(self, prev) -> None:
+        """表格重建后核对：同一标签页的文件顺序有没有变（变了就是"文件位置变化"）。"""
+        try:
+            if not prev:
+                return
+            key = str(getattr(self, "_current_tab", "") or "")
+            if str(prev[0] or "") != key:
+                return              # 换标签页不是"顺序变化"
+            old = list(prev[1] or ())
+            jobs = list(self._get_current_jobs() or ())
+            old_ids = [id(j) for j in old]
+            new_ids = [id(j) for j in jobs]
+            if old_ids == new_ids:
+                return
+            old_set = set(old_ids)
+            new_set = set(new_ids)
+            added = [self._order_dbg_item(j, i) for i, j in enumerate(jobs)
+                     if id(j) not in old_set]
+            removed = [self._order_dbg_item(j, i) for i, j in enumerate(old)
+                       if id(j) not in new_set]
+            common = old_set & new_set
+            moved = []
+            old_pos = {jid: i for i, jid in enumerate(old_ids)}
+            for i, job in enumerate(jobs):
+                jid = id(job)
+                if jid in common and old_pos.get(jid) != i:
+                    moved.append(f"「{self._order_dbg_name(job)}」"
+                                 f"第{old_pos[jid] + 1}行→第{i + 1}行")
+            if not added and not removed and not moved:
+                return
+            where = ""
+            try:
+                import traceback
+                frames = traceback.extract_stack(limit=8)
+                if len(frames) >= 3:
+                    fr = frames[-3]
+                    where = f"{os.path.basename(fr.filename)}:{fr.lineno} {fr.name}"
+            except Exception:
+                pass
+            parts = [f"表格重建 标签页={key} 顺序变化 {len(old)}→{len(jobs)}个"
+                     + (f"（{where}）" if where else "")]
+            if added:
+                parts.append("新增：" + self._order_dbg_join(added))
+            if removed:
+                parts.append("移除：" + self._order_dbg_join(removed))
+            if moved:
+                parts.append("位置变化：" + self._order_dbg_join(moved))
+            self._order_dbg(" | ".join(parts))
+        except Exception:
+            logger.debug("顺序日志：表格重建审计失败", exc_info=True)
 
     # ──────── 文件顺序：拖动 / 右键 / Ctrl+↑↓ / 撤销（Phase 1，2026-12-01）────────
     def _reorder_block_reason(self) -> str:
@@ -18172,12 +18888,14 @@ class MainWindow(QMainWindow):
         return rest[:pos] + block + rest[pos:]
 
     def _apply_job_order(self, new_jobs, kind: str = "order", before=None,
-                         record: bool = True) -> bool:
+                         record: bool = True, source: str = "") -> bool:
         """把排好的新顺序落地（**唯一入口**：拖动 / 右键 / Ctrl+↑↓ / 撤销都走这里）。
 
         校验只允许"同一批对象换顺序"：长度或成员只要变了一个，就拒绝并记日志 ——
         排序代码算错绝不能顺手把文件列表改了（列表丢了就再也找不回来）。
+        `source` 只进诊断日志（"这次是谁改的顺序"），不影响任何行为。
         """
+        src = str(source or "")
         tab = self._config.tabs.get(self._current_tab)
         if tab is None:
             return False
@@ -18185,17 +18903,40 @@ class MainWindow(QMainWindow):
         new_jobs = [j for j in (new_jobs or []) if j is not None]
         if len(new_jobs) != len(old) or {id(j) for j in new_jobs} != {id(j) for j in old}:
             self._log("⚠ 排序结果与当前文件列表对不上，已忽略（列表没有改动）")
+            old_set = {id(j) for j in old}
+            new_set = {id(j) for j in new_jobs}
+            missing = [self._order_dbg_name(j) for j in old if id(j) not in new_set]
+            extra = [self._order_dbg_name(j) for j in new_jobs if id(j) not in old_set]
+            self._order_dbg(
+                f"排序被拒 方式={src or '未知'} 类型={kind} "
+                f"结果{len(new_jobs)}个/当前{len(old)}个 | "
+                f"少了：{self._order_dbg_join(missing)} | "
+                f"多了：{self._order_dbg_join(extra)}")
             return False
         before_ids = [id(j) for j in (old if before is None else before)]
         after_ids = [id(j) for j in new_jobs]
         if before_ids == after_ids:
+            self._order_dbg(f"排序请求 方式={src or '未知'} 类型={kind} "
+                            f"顺序未变化（文件数 {len(old)}）")
             return False        # 顺序没变：不写配置、不记历史（否则 Ctrl+Z 要按很多下才动）
+        old_pos = {id(j): i for i, j in enumerate(old)}
         keep = {id(j) for j in self._selected_jobs()}
         self._set_current_jobs(list(new_jobs))
         self._rebuild_table()
         self._restore_selection(keep)
         self._update_total_cost()
         self._sync_edit_enabled(bool(keep))
+        # ── 诊断日志：改了谁、从哪里到哪里、选中的文件跟着落到哪一行 ──
+        moved = [f"「{self._order_dbg_name(j)}」第{old_pos[id(j)] + 1}行→第{i + 1}行"
+                 for i, j in enumerate(new_jobs) if old_pos.get(id(j)) != i]
+        self._order_dbg(f"排序落地 方式={src or '未知'} 类型={kind} "
+                        f"文件数={len(new_jobs)} 标签页={self._current_tab}")
+        self._order_dbg("  位置变化：" + self._order_dbg_join(moved))
+        kept = [self._order_dbg_item(j, i) for i, j in enumerate(new_jobs)
+                if id(j) in keep]
+        if kept:
+            self._order_dbg("  选中随文件：" + self._order_dbg_join(kept))
+        self._order_dbg_bundles(new_jobs)
         if record:
             self._push_edit_history({"action": str(kind or "order"),
                                      "tab": str(self._current_tab),
@@ -18230,7 +18971,8 @@ class MainWindow(QMainWindow):
             if last >= len(jobs) - 1:
                 return False
             target = last + 2       # 「插到下一行的后面」= 原下标 last+2 之前
-        return self._apply_job_order(self._move_jobs(jobs, ids, target))
+        return self._apply_job_order(self._move_jobs(jobs, ids, target),
+                                     source=("上移" if delta < 0 else "下移"))
 
     def _move_selected_to_edge(self, which: str) -> bool:
         """选中块整体移到最顶 / 最底（右键「⤒ 移到顶部 / ⤓ 移到底部」）。"""
@@ -18249,7 +18991,8 @@ class MainWindow(QMainWindow):
         jobs = self._get_current_jobs()
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
         target = 0 if str(which) == "top" else len(jobs)
-        return self._apply_job_order(self._move_jobs(jobs, ids, target))
+        return self._apply_job_order(self._move_jobs(jobs, ids, target),
+                                     source=("移到顶部" if str(which) == "top" else "移到底部"))
 
     def _on_internal_move(self, row: int, target_index: int) -> None:
         """表格内部拖动松手：把选中块插到 `target_index`（下标已换算好上下半）。"""
@@ -18268,7 +19011,7 @@ class MainWindow(QMainWindow):
             return
         jobs = self._get_current_jobs()
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
-        self._apply_job_order(self._move_jobs(jobs, ids, int(target_index)))
+        self._apply_job_order(self._move_jobs(jobs, ids, int(target_index)), source="拖动")
 
     def _sync_reorder_enabled(self) -> None:
         """把「此刻能不能改顺序」同步给表格（拖动被禁用时不会进移动模式、不留插入线）。"""
@@ -18309,11 +19052,22 @@ class MainWindow(QMainWindow):
         """
         try:
             filled = 0
+            restored = []
             for key, tab in (self._config.tabs or {}).items():
-                filled += tab_bundles.apply_to_jobs(self._bundles, str(key),
-                                                    list(getattr(tab, "jobs", []) or []))
+                added = tab_bundles.apply_to_jobs(self._bundles, str(key),
+                                                  list(getattr(tab, "jobs", []) or []))
+                if added:
+                    restored.append(str(key))
+                filled += added
             if filled:
                 logger.info(f"集合：从 tab_bundles.json 恢复 {filled} 个文件的分组")
+                # 集合是“打印顺序”的一部分：启动时恢复了哪些集合、在几行，写进诊断日志
+                for key in restored:
+                    tab = self._config.tabs.get(key)
+                    jobs = list(getattr(tab, "jobs", []) or [])
+                    self._order_dbg(f"启动恢复集合 标签页={key} 文件数={len(jobs)} "
+                                    f"恢复文件数={sum(1 for j in jobs if self._bundle_bid(j))}")
+                    self._order_dbg_bundles(jobs, tab_key=key)
         except Exception as e:
             logger.warning(f"集合恢复失败（按无集合启动）: {e}")
 
@@ -18325,7 +19079,12 @@ class MainWindow(QMainWindow):
             return ""
 
     def _bundle_members(self, jobs, bid: str) -> list:
-        """在 `jobs` 里取某集合的成员（按列表序；只返回**连续**的那一段）。"""
+        """在 `jobs` 里取某集合的成员（按列表序，取**全部**成员）。
+
+        注意：这是纯 id 过滤，**不校验连续**。所有「保持集合连续」的移动/捆绑入口
+        （`_move_jobs` 的落点规则、`_bundle_reason_for_partial`）已经保证成员挨着；
+        这里再按"只取连续一段"去截断，反而会在索引过期时把成员数算少。
+        """
         bid = str(bid or "")
         if not bid:
             return []
@@ -18346,6 +19105,19 @@ class MainWindow(QMainWindow):
         except Exception:
             groups = {}
         self._bundle_groups = groups
+        # 集合 id → 颜色：从 store 读一次（顺带让 tab_bundles 把旧数据的颜色补进缓存）。
+        # 表格每画一行都查色条，不能每行都去解析整个 store。
+        colors: dict[str, str] = {}
+        try:
+            for entry in tab_bundles.bundles_for(
+                    self._bundles, str(getattr(self, "_current_tab", "") or "")):
+                bid = str(entry.get("id") or "")
+                color = tab_bundles.normalize_color(entry.get("color"))
+                if bid and color:
+                    colors[bid] = color
+        except Exception:
+            colors = {}
+        self._bundle_colors = colors
 
     def _bundle_row_span(self, jobs, bid: str) -> tuple[int, int]:
         """某集合在 `jobs` 里占的行区间 `(首行, 末行)`；不存在 ⇒ `(-1, -1)`。"""
@@ -18354,18 +19126,39 @@ class MainWindow(QMainWindow):
             return (-1, -1)
         return (pos[0], pos[-1])
 
-    def _bundle_strip_color(self) -> "QColor":
-        """集合左侧色条颜色（深/浅两套主题各一个，与爱马仕黄区分开）。"""
+    def _bundle_color(self, bid: str) -> str:
+        """集合 id 的颜色（内存缓存优先，其次 rebuild 时从 store 读的那份）。"""
+        try:
+            return (tab_bundles.color_of(bid)
+                    or (getattr(self, "_bundle_colors", {}) or {}).get(str(bid or ""), ""))
+        except Exception:
+            return ""
+
+    def _bundle_strip_color(self, bid: str = "") -> "QColor":
+        """集合左侧色条颜色。
+
+        有 `bid` 且这个集合带颜色 ⇒ 用它自己的颜色（2026-12-02：不同集合不同色）；
+        没有颜色（旧数据/颜色坏了）⇒ 沿用主题蓝，保持加颜色之前的观感。
+        """
+        rgb = tab_bundles.color_rgb(self._bundle_color(bid)) if bid else None
         try:
             dark = bool(self._theme_manager
                         and self._theme_manager.effective_theme == MODE_DARK)
         except Exception:
             dark = False
+        if rgb:
+            try:
+                # 深色主题下 #2E7D32 这种深色 3px 竖条几乎看不见 ⇒ 提亮一档（色相不变，
+                # 组与组之间照样拉得开）。
+                color = QColor(*rgb)
+                return color.lighter(135) if dark else color
+            except Exception:
+                pass
         return QColor("#4FC3F7") if dark else QColor("#1565C0")
 
-    def _bundle_marker_icon(self):
+    def _bundle_marker_icon(self, bid: str = ""):
         """集合行的左侧色条图标（3×14 实心竖条；按颜色缓存，不给每行重画位图）。"""
-        color = self._bundle_strip_color()
+        color = self._bundle_strip_color(bid)
         key = color.name()
         cache = getattr(self, "_bundle_icon_cache", None)
         if cache is None:
@@ -18381,9 +19174,14 @@ class MainWindow(QMainWindow):
         return icon
 
     def _bundle_tip(self, jobs, bid: str) -> str:
-        """集合行的 tooltip：说清它是什么、怎么解开、为什么整体移动。"""
+        """集合行的 tooltip：说清它是什么、什么颜色、怎么解开、为什么整体移动。"""
         members = self._bundle_members(jobs, bid)
+        color_line = ""
+        name = tab_bundles.color_name(self._bundle_color(bid))
+        if name:
+            color_line = f"标签颜色：{name}\n"
         return (f"\n\n🧷 集合 · {len(members)} 个文件\n"
+                f"{color_line}"
                 "整块移动、整块打印；空白页率拆单也不会把它切开。\n"
                 "右键选中其中任意一个 →「解绑集合」即可拆开。")
 
@@ -18446,23 +19244,36 @@ class MainWindow(QMainWindow):
         if tab is None:
             return False
         jobs = list(getattr(tab, "jobs", []) or [])
+        order_before = [id(j) for j in jobs]
         ids = {id(jobs[r]) for r in rows if 0 <= r < len(jobs)}
         before = {id(j): self._bundle_bid(j) for j in jobs}
         first = min(rows)
         if max(rows) - first + 1 != len(rows):
-            # 不连续：先聚成一块（落在首个选中位置之后，与排序的聚合口径一致），再捆
+            # 不连续：先聚成一块（落在首个选中位置之后，与排序的聚合口径一致），再捆。
+            # 注意：这一步**会改列表顺序**，快照必须在移动之前抓（order_before），
+            # 否则撤销时回不到原样（2026-12-02 实测：撤销只解绑、顺序永远回不去）。
             jobs = self._move_jobs(jobs, ids, first)
             self._set_current_jobs(list(jobs))
+            try:
+                self._order_dbg(
+                    f"捆绑聚块 方式=捆绑 不连续 {len(ids)}个 第{first + 1}行 → "
+                    f"第{[i for i, j in enumerate(jobs) if id(j) in ids][0] + 1}行")
+                self._order_dbg("  聚块后：" + self._order_dbg_join(
+                    [self._order_dbg_item(j, i) for i, j in enumerate(jobs)
+                     if id(j) in ids]))
+            except Exception:
+                logger.debug("顺序日志：捆绑聚块记录失败", exc_info=True)
         block = [j for j in jobs if id(j) in ids]
         if len(block) < tab_bundles.MIN_MEMBERS:
             self._log("🧷 不能捆绑：选中的文件里有一半已经不在列表里了")
             return False
-        bid = tab_bundles.new_id()
+        bid = tab_bundles.new_id(tab_bundles.colors_in_use(self._bundles, str(key or "")))
         for job in block:
             job.bundle_id = bid
         return self._commit_bundle_change(jobs, "bundle", before,
                                           {id(j): self._bundle_bid(j) for j in jobs},
-                                          f"🧷 已把 {len(block)} 个文件捆成集合")
+                                          order_before=order_before,
+                                          log_text=f"🧷 已把 {len(block)} 个文件捆成集合")
 
     def _unbundle_selected(self) -> int:
         """把选区内涉及的所有集合**整体**解绑（右键落在成员上 = 作用于整组）。"""
@@ -18494,15 +19305,51 @@ class MainWindow(QMainWindow):
         return len(bids)
 
     def _commit_bundle_change(self, jobs: list, kind: str, before: dict, after: dict,
-                              log_text: str = "") -> bool:
-        """落地一次「成员关系」改动：写配置 → 重建表格 → 恢复选中 → 记一条可撤销历史。"""
+                              log_text: str = "", order_before: list | None = None) -> bool:
+        """落地一次「成员关系」改动：写配置 → 重建表格 → 恢复选中 → 记一条可撤销历史。
+
+        `order_before`：改动**之前**的 job id 顺序（不连续选区捆绑会先聚块 ⇒ 顺序也变了）。
+        传进来就一起记进历史，撤销时顺序与集合同时回退；不传视为顺序没变。
+        """
         key = self._current_tab
         keep = [id(j) for j in jobs if before.get(id(j), "") != after.get(id(j), "")]
+        order_after = [id(j) for j in jobs]
+        order_before_ids = list(order_before) if order_before else list(order_after)
+        moved = 0
+        try:
+            _old_pos = {jid: i for i, jid in enumerate(order_before_ids)}
+            moved = sum(1 for i, jid in enumerate(order_after)
+                        if jid in _old_pos and _old_pos[jid] != i)
+        except Exception:
+            moved = 0
+        # ── 诊断日志：哪个文件从"无集合"进了哪个集合（或反过来），各自在第几行 ──
+        try:
+            changed_bids: list[str] = []
+            detail = []
+            for i, job in enumerate(jobs):
+                old_bid = str(before.get(id(job), "") or "")
+                new_bid = str(after.get(id(job), "") or "")
+                if old_bid == new_bid:
+                    continue
+                for bid in (old_bid, new_bid):
+                    if bid and bid not in changed_bids:
+                        changed_bids.append(bid)
+                detail.append(f"「{self._order_dbg_name(job)}」第{i + 1}行 "
+                              f"{old_bid or '无集合'}→{new_bid or '无集合'}")
+            self._order_dbg(f"集合变动 类型={kind} 标签页={key} "
+                            f"集合 {len(changed_bids)}个 涉及文件 {len(keep)}个 "
+                            f"顺序变动 {moved}处"
+                            + (f"（{log_text}）" if log_text else ""))
+            for line in detail:
+                self._order_dbg("  " + line)
+        except Exception:
+            logger.debug("顺序日志：集合变动记录失败", exc_info=True)
         self._set_current_jobs(list(jobs))
         self._rebuild_table()
         self._restore_selection(keep)
         self._update_total_cost()
         self._sync_edit_enabled(bool(jobs))
+        self._order_dbg_bundles(jobs, tab_key=key)
         if log_text:
             self._log(log_text)
         self._push_edit_history({
@@ -18512,12 +19359,19 @@ class MainWindow(QMainWindow):
             "jobs": list(jobs),
             "bundle_before": dict(before),
             "bundle_after": dict(after),
+            "order_before": order_before_ids,
+            "order_after": order_after,
             "rows": list(self._selected_rows()),
         })
         return True
 
     def _apply_bundle_entry(self, entry: dict, invert: bool = False) -> bool:
-        """撤销/反撤销一次捆绑或解绑（只改 `bundle_id`，顺序与成员一个都不动）。"""
+        """撤销/反撤销一次捆绑或解绑：`bundle_id` 与**顺序**一起回退。
+
+        为什么带顺序：不连续选区捆绑时要先聚块，那一步会改列表顺序；只回退 id 的话
+        Ctrl+Z 之后顺序永远回不到原样（2026-12-02 实测）。老历史没有 order_* 快照，
+        就只回退集合、顺序不动（与旧行为一致）。
+        """
         key = str(entry.get("tab") or "")
         if not self._goto_tab(key):
             self._log(f"🧷 标签页 {key} 已经不见了，无法撤销")
@@ -18531,19 +19385,42 @@ class MainWindow(QMainWindow):
         if not any(jid in present for jid in snap):
             self._log("🧷 这些文件已经不在列表里了，无法撤销")
             return False
+        # ① 顺序：只有目标快照与当前清单**完全一一对应**时才重排（多一个少一个都会套错）
+        target = [jid for jid in
+                  (entry.get("order_before" if invert else "order_after") or [])
+                  if jid in present]
+        order_now = [id(j) for j in jobs]
+        order_moved = 0
+        if len(target) == len(jobs) and set(target) == present:
+            _pos = {jid: i for i, jid in enumerate(target)}
+            jobs.sort(key=lambda j: _pos[id(j)])
+            order_moved = sum(1 for i, jid in enumerate([id(j) for j in jobs])
+                              if order_now[i] != jid)
+        # ② 集合成员关系
         touched = []
-        for job in jobs:
+        detail = []
+        for i, job in enumerate(jobs):
             if id(job) not in snap:
                 continue
             bid = str(snap[id(job)] or "")
-            if self._bundle_bid(job) != bid:
+            old = self._bundle_bid(job)
+            if old != bid:
                 job.bundle_id = bid
                 touched.append(id(job))
-        if not touched:
+                detail.append(f"「{self._order_dbg_name(job)}」第{i + 1}行 "
+                              f"{old or '无集合'}→{bid or '无集合'}")
+        if not touched and not order_moved:
             return True
         self._set_jobs_of_tab(key, jobs)
+        self._order_dbg(("集合撤销" if not invert else "集合反撤销")
+                        + f" 标签页={key} 文件 {len(touched)}个 顺序回退 {order_moved}处")
+        for line in detail:
+            self._order_dbg("  " + line)
+        self._order_dbg_bundles(jobs, tab_key=key)
         self._log(("↶ 已撤销" if not invert else "↶ 已反撤销")
-                  + f"集合改动（{len(touched)} 个文件，标签页 {key}）")
+                  + f"集合改动（{len(touched)} 个文件"
+                  + (f"，顺序回退 {order_moved} 处" if order_moved else "")
+                  + f"，标签页 {key}）")
         return True
 
     def _bundle_reason_for_partial(self, rows: list[int]) -> str:
@@ -19939,34 +20816,53 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_cover_page_price_label') and self._cover_page_price_label:
             self._cover_page_price_label.setText(f"{self._config.cover_page_price:.2f} 元")
 
-    def _sync_pricing(self, from_thread: bool = False):
+    def _sync_pricing(self, from_thread: bool = False, cache_dir: str | None = None):
         """从价格权威源同步打印价格到 self._config（含本地标签页的首页价）。
 
-        - 云端模式（cloud_enabled）：读取服务器 pricing.json（/api/pricing 无需鉴权），
-          小程序/APP 计费显示、后端计价、本地打印首页共用同一份价格。
-        - 本地模式：读取收支统计本地配置 print_data.json 的 config.pricing
-          （在「收支统计 → 设置」中维护）。
+        权威顺序（2026-12-02 现场：断网后价格跳回 0.2/0.3，与云端 0.3/0.4 对不上账）：
+          1. 云端模式：服务器 pricing.json（/api/pricing 无需鉴权）—— 成功即顺手写一份
+             本地兜底缓存 pricing_cache.json；
+          2. 云端连不上（离线/后端挂了）：用兜底缓存里**上一次云端成功的价格**，
+             不再缩回 print_config 里可能已经过期的旧值；
+          3. 本地模式：兜底缓存（云端最后一版 / 本机在「收支统计 → 设置」里最后一次保存的价）
+             → 没有就退回 print_data.json 的 config.pricing。
 
-        同步失败/字段缺失时保留现有 print_config.json 缓存值，不打断启动。
-        from_thread=True 表示在后台线程调用（如连线同步），仅更新配置并保存，
+        全都拿不到时保留现有 print_config.json 缓存值，不打断启动。
+        from_thread=True 表示在后台线程调用（启动 / 连线同步 / 每秒巡检），仅更新配置并保存，
         UI 刷新经 _pricingSynced 信号回主线程。"""
         try:
+            data_dir = cache_dir or paths.get_app_data_dir()
             new_pricing: dict | None = None
+            source = ""
             if self._config.cloud_enabled and self._cloud_client and self._cloud_client.api_url:
                 try:
                     resp = http_requests.get(f"{self._cloud_client.api_url}/api/pricing", timeout=8)
                     data = resp.json() if resp.ok else {}
                     if data.get("success") and isinstance(data.get("pricing"), dict):
                         new_pricing = data["pricing"]
+                        source = "云端"
                 except Exception:
                     pass
+                if new_pricing:
+                    self._persist_pricing_cache(data_dir, new_pricing, "cloud")
+                else:
+                    cached = pricing_cache.load_with_meta(data_dir)
+                    if cached:
+                        new_pricing = cached["pricing"]
+                        source = f"云端兜底缓存（{cached['fetched_at'] or '时间未知'} 同步）"
             else:
-                # 本地模式：读收支统计本地配置（价格在「收支统计 → 设置」中维护）
-                local = load_local_data_file()
-                if local and isinstance(local.get("config"), dict):
-                    p = local["config"].get("pricing")
-                    if isinstance(p, dict):
-                        new_pricing = p
+                cached = pricing_cache.load_with_meta(data_dir)
+                if cached:
+                    new_pricing = cached["pricing"]
+                    source = f"价格兜底缓存（{cached['fetched_at'] or '时间未知'}）"
+                if not new_pricing:
+                    # 缓存还没有（从没用过云端 / 本机首次运行）→ 读收支统计本地配置
+                    local = load_local_data_file()
+                    if local and isinstance(local.get("config"), dict):
+                        p = local["config"].get("pricing")
+                        if isinstance(p, dict) and pricing_cache.normalize(p):
+                            new_pricing = p
+                            source = "本地收支配置"
             if not new_pricing:
                 return
 
@@ -20006,6 +20902,7 @@ class MainWindow(QMainWindow):
                     if abs((tab.cover_page_price or 0) - self._config.cover_page_price) > 1e-9:
                         changed = True
                         tab.cover_page_price = self._config.cover_page_price
+            self._pricing_source = source
             if changed:
                 # from_thread=True 时本方法跑在价格同步后台线程 → 显式禁止读 UI 控件
                 self._save_config(sync_ui=not from_thread)
@@ -20017,6 +20914,72 @@ class MainWindow(QMainWindow):
                 self._on_pricing_synced()
         except Exception as e:
             logger.debug(f"同步打印价格失败: {e}")
+
+    def _persist_pricing_cache(self, data_dir: str, pricing: dict, source: str) -> None:
+        """写兜底缓存，但**内容没变就不写**，并把写后的 mtime 记成巡检基线。
+
+        不这么做会形成自激循环：云端同步 → 写 pricing_cache.json → 下一秒巡检到 mtime 变了
+        → 再同步 → 再写……每 3 秒打一次后端，纯属自残。"""
+        try:
+            if pricing_cache.normalize(pricing) == (pricing_cache.load(data_dir) or {}):
+                return
+            pricing_cache.save(data_dir, pricing, source)
+            path = pricing_cache.cache_path(data_dir)
+            try:
+                self._pricing_watch_mtime[path] = os.path.getmtime(path)
+            except OSError:
+                pass
+        except Exception as e:
+            logger.debug(f"写价格兜底缓存失败: {e}")
+
+    def _pricing_source_files(self) -> list[str]:
+        """价格来源文件：一变就该重同步（不用等 300 秒轮询）。
+
+        - `pricing_cache.json`：云端同步成功写的兜底缓存，也是本地模式下主界面价的第一来源；
+        - `pricing_touch.json`：经本机「收支统计」页改云端价格后，本地服务写的“改过了”标记；
+        - 本地模式再盯 `print_data.json`（页面在本地模式下把价格存在这里）。
+        """
+        data_dir = paths.get_app_data_dir()
+        files = [pricing_cache.cache_path(data_dir)]
+        if self._config.cloud_enabled:
+            files.append(os.path.join(data_dir, "pricing_touch.json"))
+        else:
+            try:
+                from stats_server import _DEFAULT_DATA_FILE
+                files.append(_DEFAULT_DATA_FILE)
+            except Exception:
+                pass
+        return files
+
+    def _maybe_resync_pricing(self):
+        """每秒巡检：价格来源文件一改就重同步（本地/云端改价不再靠 300 秒轮询）。
+
+        首次见到某个文件只记基线、不触发；触发后至少隔 3 秒才允许下一次，避免
+        页面连续保存时起一串后台线程。"""
+        try:
+            now = time.time()
+            if now - getattr(self, "_pricing_resync_at", 0.0) < 3.0:
+                return
+            watch = getattr(self, "_pricing_watch_mtime", None)
+            if watch is None:
+                watch = self._pricing_watch_mtime = {}
+            changed = False
+            for path in self._pricing_source_files():
+                try:
+                    mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
+                except OSError:
+                    mtime = 0.0
+                if watch.get(path) != mtime:
+                    if path in watch:        # 首次只是记基线，不触发
+                        changed = True
+                    watch[path] = mtime
+            if not changed:
+                return
+            self._pricing_resync_at = now
+            threading.Thread(target=self._sync_pricing, kwargs={"from_thread": True},
+                             daemon=True).start()
+        except Exception:
+            pass
 
     def _on_pricing_synced(self):
         """（主线程）价格同步完成后刷新只读价格标签、地点/优先级下拉与标签页显示。"""
@@ -20043,7 +21006,8 @@ class MainWindow(QMainWindow):
             self._refresh_tab_display()
             if getattr(self, '_pricing_changed_flag', False):
                 self._pricing_changed_flag = False
-                source = "云端" if self._config.cloud_enabled else "本地"
+                source = getattr(self, "_pricing_source", "") or (
+                    "云端" if self._config.cloud_enabled else "本地")
                 self._log(f"🔄 价格已与{source}配置同步: "
                           f"单面 {self._config.simplex_price:.2f} | 双面 {self._config.duplex_price:.2f} | "
                           f"首页费 {self._config.cover_page_price:.2f}")
@@ -22511,7 +23475,8 @@ class MainWindow(QMainWindow):
         if len(snap) != len(jobs_now) or any(i not in by_id for i in snap):
             self._log("↶ 文件列表已经变了，不能撤销这次排序")
             return False
-        self._apply_job_order([by_id[i] for i in snap], record=False)
+        self._apply_job_order([by_id[i] for i in snap], record=False,
+                              source=("撤销排序" if invert else "反撤销排序"))
         self._log(f"↶ 已{'撤销' if invert else '反撤销'}排序（标签页 {key}）")
         return True
 
@@ -22592,6 +23557,8 @@ class MainWindow(QMainWindow):
         if 0 <= idx < len(flat_jobs):
             job = flat_jobs[idx]
             self._report_job_result(job, success, message)
+            if success:
+                self._upload_local_coverage(job)
             # 2026-11-19：本地单在云端没有 file_id，结算页的缩略图只能由本机渲染
             self._queue_order_thumb(job)
 
@@ -22763,6 +23730,9 @@ class MainWindow(QMainWindow):
         _what = "整单重打" if mode == "reprint" else "补打第 2 趟"
         try:
             _dlg = self._ensure_duplex_dialog()
+            # 补救态也要交代是哪一单（2026-12-02 用户要求）：号码从台账记录里的
+            # items[].order_number 取；老记录没记号 ⇒ 空串 ⇒ 那一行藏掉。
+            _dlg.set_order_number("、".join(self._remedy_order_numbers(rec)))
             _dlg.begin_remedy(
                 f"正在准备{_what}……出纸槽和纸盘都留给这一叠，别插别的打印任务。",
                 what=_what, sheets=int(rec.get("sheet_count") or 0),
@@ -23044,9 +24014,63 @@ class MainWindow(QMainWindow):
                 report_cfg["owner_name"] = owner_name
             # v24.1：归属标记随打印回报（管理员可在机位勾选/取消），后端同步 orders
             report_cfg["is_admin_print"] = bool(is_admin_print)
+            # 墨量覆盖率（2026-12-02）：本次真实打印的逐页灰度均值；无测量时后端会跳过。
+            _covr = getattr(job, "coverage", None)
+            if isinstance(_covr, dict) and _covr.get("run_id"):
+                report_cfg["coverage"] = _covr
             self._cloud_client.report_success(task_id, report_cfg)
         else:
             self._cloud_client.report_fail(task_id, message)
+
+    def _upload_local_coverage(self, job) -> None:
+        """本地单：打印成功后把本次覆盖率补报给云端（2026-12-02 覆盖率计划 P1）。
+
+        走独立端点 `/api/local_order_metrics`，**不重发** `/api/local_orders`（那会改订单
+        状态/金额）。只报"真测到页"的 run；未测（Sumatra/xlsx）不报，后端算估算值。
+        失败只记日志：覆盖率是统计口径，绝不能影响打印成功路径。
+        """
+        try:
+            cov = getattr(job, "coverage", None)
+            if not isinstance(cov, dict) or not cov.get("pages"):
+                return
+            if int(getattr(job, "task_id", 0) or 0):
+                return                      # 云端单走 report_success 的 coverage 字段
+            num = str(getattr(job, "order_number", "") or "").strip()
+            if not num or "-L" in num.upper() or num.startswith("LOCAL-"):
+                return                      # 本地临时号云端没有这行
+            client = self._cloud_client
+            api_url = (getattr(client, "api_url", "") or "").rstrip("/")
+            if not client or not api_url:
+                return
+            name = (job.display_name or os.path.basename(job.file_path or ""))
+            printed_at = str(getattr(job, "finished_at", "") or "")
+            if not printed_at:
+                printed_at = time.strftime("%Y-%m-%d %H:%M:%S")
+            payload = {
+                "order_number": num,
+                "client_id": getattr(client, "client_id", "") or "",
+                "files": [{
+                    "file_name": name,
+                    "page_count": int(getattr(job, "page_count", 0)
+                                      or len(cov.get("pages") or [])),
+                    "copies": max(1, int(getattr(job, "copies", 1) or 1)),
+                    "run_id": str(cov.get("run_id") or ""),
+                    "printed_at": printed_at,
+                    "cov_milli": ",".join(str(int(x)) for x in (cov.get("pages") or [])),
+                    "source": str(cov.get("source") or "gdi"),
+                }],
+            }
+            resp = http_requests.post(
+                f"{api_url}/api/local_order_metrics",
+                headers=auth_headers(getattr(client, "auth_token", ""),
+                                     getattr(client, "client_id", "")),
+                json=payload, timeout=5)
+            if not (resp.ok and (resp.json() or {}).get("success")):
+                logger.warning("覆盖率上报失败: %s → HTTP %s %s", num,
+                               getattr(resp, "status_code", "?"),
+                               str(getattr(resp, "text", "") or "")[:200])
+        except Exception as e:
+            logger.warning("覆盖率上报异常: %s: %s", type(e).__name__, e)
 
     def _report_local_order_failed(self, job, message: str = ""):
         """本地单打印失败 → 把云端那笔「已完成」回落成「失败」（后台线程，不挡 GUI）。
@@ -23294,8 +24318,13 @@ class MainWindow(QMainWindow):
             except Exception:
                 logger.debug("表格版式默认值变化后作废旧 PDF 失败", exc_info=True)
             self._save_config()
+            # 双面模式也念出来：旧版在这里只念「双面/单面」，用户看不出翻转轴被钉成了什么，
+            # 而"横向文件走了长边翻转"正是这个字段的现场问题（2026-12-02）。
+            _dm_label = {"long-edge": "长边翻转", "short-edge": "短边翻转"}.get(
+                str(vals.get("duplex_mode") or ""), "自动（按页面方向）")
             self._log(f"⚙ 默认任务参数已保存：纸张 {self._config.paper_size}"
                       f"／{'双面' if vals.get('duplex') == 'on' else '单面'}"
+                      f"·{_dm_label}"
                       f"／{ORIENTATION_LABELS[_index_of(ORIENTATION_VALUES, vals.get('orientation'))]}"
                       f"／页边距 {vals.get('margin_left_cm')}cm（下一批打印生效）")
             for _tk, _rows in sorted(_stale.items()):
@@ -23594,6 +24623,23 @@ class MainWindow(QMainWindow):
         """批次开始播报「第 1 趟几张纸 / 预计多久」——常驻窗据此计时并按超时变色。"""
         self._duplex_plan_info = (int(sheets or 0), float(estimate_sec or 0.0))
 
+    def _on_duplex_order(self, text: str):
+        """本批正在打印的订单号（2026-12-02 用户要求）→ 翻纸窗顶部那一行。
+
+        窗口是常驻复用的，所以号码跟着批次走：先存下来（窗口可能还没建，等
+        announce/announce_waiting 建窗时再补上去），已有窗口就当场刷新。
+        空串（取号失败 / 旧批次）⇒ 那一行藏掉，不留「订单号：」空壳。
+        """
+        self._duplex_order_text = str(text or "").strip()
+        dlg = getattr(self, "_duplex_dialog", None)
+        if dlg is None:
+            return
+        try:
+            dlg.set_order_number(self._duplex_order_text)
+        except (AttributeError, RuntimeError):
+            # 测试桩/旧对象没有这个方法：号码已经存下，建窗时照样会补上，不必打断批次
+            pass
+
     def _on_duplex_waiting(self, text: str):
         """上一个任务的纸还在出 → 常驻窗先立起来，但**不计时**（等队列排空才从 0 起跑）。
 
@@ -23609,6 +24655,11 @@ class MainWindow(QMainWindow):
             dlg.set_speed_hint(prof.speed_summary())
         except Exception:
             dlg.announce_waiting(text, sheets=sheets, estimate_sec=est)
+        try:
+            # 窗口可能是刚建出来的（duplex_order 先到、当时还没有窗口）⇒ 这里补一次号码
+            dlg.set_order_number(getattr(self, "_duplex_order_text", ""))
+        except (AttributeError, RuntimeError):
+            pass
         self._show_duplex_dialog(dlg)
 
     def _on_duplex_announce(self, text: str):
@@ -23622,6 +24673,11 @@ class MainWindow(QMainWindow):
             dlg.set_speed_hint(prof.speed_summary())
         except Exception:
             dlg.announce(text, sheets=sheets, estimate_sec=est)
+        try:
+            # 新批次的订单号（duplex_order 先到；窗口可能是这次才建出来的）
+            dlg.set_order_number(getattr(self, "_duplex_order_text", ""))
+        except (AttributeError, RuntimeError):
+            pass
         self._show_duplex_dialog(dlg)
 
     def _on_duplex_speed_sample(self, sheets: int, seconds: float):
@@ -26922,6 +27978,9 @@ class MainWindow(QMainWindow):
         self._save_config()
         self._refresh_tab_display()
         self._log(f"🔒 标签页 {target_key} 已固定，打印完成后不可编辑")
+        # 诊断日志：这一单**按什么顺序、哪些集合**打（纸序问题的第一现场；只落文件）
+        self._order_dbg_print_plan(flat_jobs, target_key,
+                                   note=("攒批" if stack_entry else ""))
         # 立即禁用「开始打印」按钮：取号/上报的等待窗口内用户也能看到打印已开始
         self._btn_start.setEnabled(False)
 
@@ -27034,6 +28093,8 @@ class MainWindow(QMainWindow):
                              and not bool(getattr(self._printer_profile(), "auto_duplex", False))),
             blank_split_threshold=self._config.blank_split_threshold(
                 bool(getattr(self._printer_profile(), "auto_duplex", False))),
+            # 墨量覆盖率（老配置没有这个键 ⇒ 开）
+            coverage_enabled=bool(getattr(self._config, "coverage_enabled", True)),
         )
         worker.progress.connect(self._on_progress)
         worker.log_message.connect(self._log)
@@ -27053,6 +28114,8 @@ class MainWindow(QMainWindow):
             self._on_stack_announce if stack_entry else self._on_duplex_announce)
         worker.duplex_finished.connect(self._on_duplex_finished)
         worker.duplex_plan.connect(self._on_duplex_plan)
+        # 本批订单号 → 翻纸窗顶部（2026-12-02 用户要求；攒批不走这个窗，收了也只存着）
+        worker.duplex_order.connect(self._on_duplex_order)
         # v7.28：手动双面「走到哪一趟」→ 云端显示层（结算页状态标签用）
         worker.duplex_stage.connect(self._on_duplex_stage)
         # 「上一个任务还在出纸」→ 常驻窗的等待态（不计时）。攒批第 1 趟不发这个信号
@@ -28698,9 +29761,11 @@ class MainWindow(QMainWindow):
             if st["target_ts"] and now >= st["target_ts"] and not st["frozen"] and not st["delayed_sent"]:
                 self._freeze_scheduled_order(order_id, st["pending"])
 
-        # 价格周期校验（节流 300s）：云端/本地配置可能被改，定时拉取保证单价始终一致
+        # 价格巡检：来源文件（兜底缓存 / 云端改价标记 / 本地 print_data.json）一变就立即重同步；
+        # 另外保留周期校验——云端 60s 一次（别的设备改价）、本地 300s 一次兜底。
+        self._maybe_resync_pricing()
         self._pricing_check_counter += 1
-        if self._pricing_check_counter >= 300:
+        if self._pricing_check_counter >= (60 if self._config.cloud_enabled else 300):
             self._pricing_check_counter = 0
             try:
                 threading.Thread(
@@ -29975,6 +31040,13 @@ class MainWindow(QMainWindow):
         self._run_pending_update_install()
 
         # 走到这里说明「确认退出」的收尾确实跑完了（_quit_app 据此判断 close() 是否生效）
+        # 运行标记：这次是正常退出 —— 下次启动不再报「上一次没有正常退出」
+        try:
+            from run_state import end_run
+
+            end_run(paths.get_app_data_dir())
+        except Exception as e:
+            logger.warning(f"清除运行标记失败: {e}")
         self._close_done = True
         super().closeEvent(event)
 

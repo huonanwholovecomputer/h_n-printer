@@ -124,7 +124,10 @@ print("\n=== ③ 默认任务参数对话框：默认值就是「旧行为」 ==
 dlg = _gui.DefaultTaskOptionsDialog(win, options={}, paper_size="", theme_manager=None)
 v = dlg.values()
 check("默认 A4", v["paper"] == "A4", v["paper"])
-check("默认双面 + 长边翻转", v["duplex"] == "on" and v["duplex_mode"] == "long-edge")
+# 2026-12-02：出厂默认的双面模式改成「自动（按页面方向）」= 空串。
+# 这不是放松口径——竖版文件走最终生效值时仍然落在长边；只有横向文件才改成短边。
+check("默认双面 + 双面模式自动（竖版最终仍落长边）",
+      v["duplex"] == "on" and v["duplex_mode"] == "")
 check("默认四边页边距 1cm", [v["margin_top_cm"], v["margin_bottom_cm"],
                              v["margin_left_cm"], v["margin_right_cm"]] == [1.0] * 4, str(v))
 check("默认页眉页脚 0", v["header_cm"] == 0.0 and v["footer_cm"] == 0.0)
@@ -225,8 +228,8 @@ check("旧配置（空 dict）⇒ paper_size A4", fresh.paper_size == "A4", fres
 check("旧配置 ⇒ 没配过默认任务参数（xlsx 不接管版式 = 旧行为）",
       fresh.task_options_customized() is False and fresh.xlsx_print_options() is None)
 _opts = fresh.task_options()
-check("旧配置 ⇒ 边距 1cm / 页眉页脚 0 / 水平居中 / 所有列一页 / 纵向 / 双面",
-      _opts["duplex"] == "on" and _opts["duplex_mode"] == "long-edge"
+check("旧配置 ⇒ 边距 1cm / 页眉页脚 0 / 水平居中 / 所有列一页 / 纵向 / 双面 / 双面模式自动",
+      _opts["duplex"] == "on" and _opts["duplex_mode"] == ""
       and [_opts["margin_top_cm"], _opts["margin_bottom_cm"],
            _opts["margin_left_cm"], _opts["margin_right_cm"]] == [1.0] * 4
       and _opts["header_cm"] == 0.0 and _opts["footer_cm"] == 0.0

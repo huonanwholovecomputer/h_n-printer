@@ -287,7 +287,13 @@ def blocks_from(entries) -> list[Block]:
 
 
 def plan_blocks(stat: Stat, blocks) -> list[Block]:
-    """按块规划排序：单面块置顶（文件数多 → 页数多 → 名字字典序），双面块保持原相对顺序。
+    """按块规划排序：单面块**整体**置顶，块与块之间保持**列表里的先后**（2026-12-02 改）。
+
+    旧口径在置顶之后又按「文件数↓、页数↓、名字↑」重排单面块，与计划文档的不变量
+    「文件列表从上到下就是打印顺序」直接冲突：操作员把 C 排在 E 前面，纸序却按页数
+    变成 E 在前，现场只表现为"顺序莫名其妙"（2026-12-02 用 `[顺序]` 日志实测复现）。
+    现在只做一件结构性的事 —— 单面块整体提到双面块之前；单面块内部、双面块内部都按
+    列表原序，集合块也跟着自己的位置走（集合仍整块、不会被劈开）。
 
     `stat` 目前只用于日志/上层判断（保留参数是为了让调用点"同一份口径"显式传进来，
     将来要按空白张数细分时不必改签名）。
@@ -295,7 +301,8 @@ def plan_blocks(stat: Stat, blocks) -> list[Block]:
     items = list(blocks or ())
     single = [b for b in items if b.simplex_only]
     other = [b for b in items if not b.simplex_only]
-    single.sort(key=lambda b: (-b.file_count, -b.page_count, b.label))
+    # 不能再 sort：`blocks_from` 产出的就是列表原序，单面块之间也必须保持原序，
+    # 否则"列表顺序 = 打印顺序"这条不变量就不成立了。
     return single + other
 
 

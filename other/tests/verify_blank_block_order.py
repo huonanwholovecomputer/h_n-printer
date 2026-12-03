@@ -13,12 +13,13 @@
   ⑥ 弹窗机型化：自动双面机型**不再拆单**（也没有翻纸这回事），人工翻纸机型维持"先问一句"。
 
 本脚本钉住：
-  1) 纯逻辑：同一 `block_id` 合成一块、首次出现次序、`simplex_only`、三条排序键（含并列）；
+  1) 纯逻辑：同一 `block_id` 合成一块、首次出现次序、`simplex_only`、单面块整体置顶
+     且块与块之间保持列表原序（2026-12-02 修正：旧口径会按文件数/页数重排）；
   2) 数纸口径不受 `block_id` 影响（同一批文件加不加集合 id，张数/空白数完全一样）；
   3) 拆单按块切：带双面的集合整块留在后面，不劈开；全是单面的集合整块进单面组；
   4) 自动双面机型不拆单、不弹框（与阈值无关）；人工翻纸机型照旧可拆；
-  5) `_apply_block_order`：块成员挨在一起、单面块置顶、读不出页数时原样不动；
-  6) GUI 按钮：把单面文件排到最前并捆成一块、Ctrl+Z 两次还原（先撤捆绑、再撤顺序）、
+  5) `_apply_block_order`：块成员挨在一起、单面块整体置顶且块内保序、读不出页数时原样不动；
+  6) GUI 按钮：把单面文件排到最前并捆成一块、**一次** Ctrl+Z 把顺序与集合一起还原、
      页数未知/冻结/混着双面的集合都不动；
   7) 静态接线 + 变异自证（把"按块切"退回"逐文件切" ⇒ 混合集合必被劈开）。
 
@@ -94,14 +95,14 @@ check("块名取第一份文件的名字", _blocks[0].label == "a", _blocks[0].l
 
 check("空输入 ⇒ 空列表", blank_split.blocks_from([]) == [])
 
-# 排序：单面块置顶，键 =（文件数↓, 页数↓, 名字↑）
+# 排序：单面块**整体置顶**，块与块之间保持列表原序（2026-12-02 修正旧的三条排序键）
 _ents2 = [
     E("d1", tuple(range(1, 6)), duplex=True),                  # 双面块（原位置最前）
     E("s1", (1, 2), duplex=False, block_id="S1"),
     E("s2", (1, 2, 3), duplex=False, block_id="S1"),           # S1 = 2 文件 / 5 页
     E("d2", (1, 2, 3), duplex=True),
     E("s3", (1, 2), duplex=False, block_id="S3"),              # 1 文件 / 2 页
-    E("s4", (1, 2), duplex=False, block_id="S4"),              # 并列：名字 S3 < S4 < S5
+    E("s4", (1, 2), duplex=False, block_id="S4"),
     E("s5", (1, 2), duplex=False, block_id="S5"),
     E("solo", (1,), duplex=False),                             # 独块、单面、1 文件 / 1 页
 ]
@@ -110,18 +111,26 @@ _plan = blank_split.plan_blocks(_stat2, blank_split.blocks_from(_ents2))
 check("★ 单面块全部置顶（双面块一个都不许插在前面）",
       [b.simplex_only for b in _plan] == [True] * 5 + [False, False],
       str([(b.id or b.label, b.simplex_only) for b in _plan]))
-check("★ 排序键①文件数↓：2 个文件的集合排第一",
-      _plan[0].id == "S1" and _plan[0].file_count == 2, str(_plan[0]))
-check("★ 排序键②页数↓：文件数并列时页数多的在前",
-      _plan[1].file_count == 1 and _plan[1].page_count == 2, str(_plan[1]))
-check("★ 排序键③名字↑：文件数与页数都并列时按首文件名升序（S3 → S4 → S5）",
-      [_plan[i].label for i in (1, 2, 3)] == ["s3", "s4", "s5"],
-      str([_plan[i].label for i in (1, 2, 3)]))
-check("独块（无集合）也参与单面置顶，页数最少 ⇒ 排最后一位单面块",
-      _plan[4].label == "solo", str(_plan[4].label))
-check("双面块保持原相对顺序（d1 在 d2 前）",
+check("★ 单面块之间保持列表原序（S1 → S3 → S4 → S5 → solo，不再按文件数/页数重排）",
+      [_plan[i].label for i in range(5)] == ["s1", "s3", "s4", "s5", "solo"],
+      str([_plan[i].label for i in range(5)]))
+check("★ 双面块保持原相对顺序（d1 在 d2 前）",
       [_plan[5].label, _plan[6].label] == ["d1", "d2"],
       str([_plan[5].label, _plan[6].label]))
+# 决定性判据：单面块里"1 个文件的独块"排在"2 个文件的集合"前面时，旧口径会把集合提走
+_ents3 = [
+    E("z", (1,), duplex=False),
+    E("m1", (1, 2), duplex=False, block_id="M1"),
+    E("m2", (1, 2), duplex=False, block_id="M1"),
+    E("dx", (1, 2, 3), duplex=True),
+]
+_plan3 = blank_split.plan_blocks(blank_split.summarize(_ents3),
+                                 blank_split.blocks_from(_ents3))
+check("★ 页数少的独块不会被文件数多的集合挤到后面（列表顺序 = 纸序）",
+      [b.label for b in _plan3] == ["z", "m1", "dx"],
+      str([b.label for b in _plan3]))
+check("★ 单面块置顶仍然生效（双面块 dx 排最后）",
+      _plan3[-1].label == "dx" and _plan3[-1].simplex_only is False, str(_plan3[-1]))
 
 _desc = blank_split.describe_plan(_plan)
 check("describe_plan 一行说清（块数 + 集合数 + 单面块置顶数）",
@@ -265,10 +274,66 @@ _r2 = rec(1, make_job(P3, "off", 3, "n 单面3页", bundle_id="B6"), P3)
 _r3 = rec(2, make_job(P2, "off", 2, "o 单面2页"), P2)
 _r4 = rec(3, make_job(P5, "off", 5, "p 单面5页", bundle_id="B6"), P5)
 _out = _w6._apply_block_order([_r1, _r2, _r3, _r4], [])
-check("★ 单面块置顶且块成员挨在一起（B6 的 n、p 连续，双面 m 最后）",
+check("★ 单面块整体置顶、块内保列表序（B6 的 n、p 仍按 n→p，双面 m 最后）",
       [r["idx"] for r in _out] == [1, 3, 2, 0], str([r["idx"] for r in _out]))
 check("块规划只在真正改了顺序时才写日志",
       any("块规划" in s for s in _logs6), str(_logs6[-2:]))
+
+# 3f-2) 诊断日志（只落文件）：块规划重排前后各记一遍名字序列
+import logging as _logging  # noqa: E402
+import gui as _g3  # noqa: E402
+
+
+class _Cap(_logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+_cap = _Cap()
+_old_level = _g3.logger.level
+_g3.logger.setLevel(_logging.DEBUG)   # 没起 MainWindow 时 root 还是 WARNING，info 会被过滤
+_g3.logger.addHandler(_cap)
+try:
+    _w6b = make_worker()
+    _rb1 = rec(0, make_job(P7, "on", 7, "m 双面7页"), P7)
+    _rb2 = rec(1, make_job(P3, "off", 3, "n 单面3页"), P3)
+    _rb3 = rec(2, make_job(P2, "off", 2, "o 单面2页"), P2)
+    _w6b._apply_block_order([_rb1, _rb2, _rb3], [])
+finally:
+    _g3.logger.removeHandler(_cap)
+_seq = [s for s in _cap.lines if s.startswith("[顺序] 块规划重排")]
+check("★ 块规划重排 ⇒ 文件日志里有一行「[顺序] 块规划重排」", bool(_seq), str(_cap.lines[:3]))
+check("日志带「重排前 / 重排后」两条名字序列（现场照这条核对纸序）",
+      any("重排前" in s and "m 双面7页" in s for s in _cap.lines)
+      and any("重排后" in s and "n 单面3页" in s for s in _cap.lines),
+      str([s for s in _cap.lines if "重排" in s]))
+
+# 3f-3) 打印分组日志：按「连续同参数」切组，日志逐组报边界与参数
+_w8 = make_worker()
+_w8._print_merged_group = lambda grp, o, t: (
+    {r["idx"]: (True, "ok") for r in grp}, 0)
+_w8._sheets_of_job = lambda *a, **k: 0
+_w8._arm_prev_output_watch = lambda recs: None
+_p1 = rec(0, make_job(P3, "off", 3, "g1"), P3)
+_p2 = rec(1, make_job(P3, "off", 3, "g2"), P3)
+_p3 = rec(2, make_job(P7, "on", 7, "g3"), P7)
+for _r, _k in ((_p1, ("off", 1)), (_p2, ("off", 1)), (_p3, ("on", 1))):
+    _r["key"] = _k
+_cap2 = _Cap()
+_g3.logger.addHandler(_cap2)
+try:
+    _w8._print_grouped([_p1, _p2, _p3], 0, 3)
+finally:
+    _g3.logger.removeHandler(_cap2)
+    _g3.logger.setLevel(_old_level)
+check("★ 打印分组 ⇒ 两组各一行「[顺序] 打印分组 第i/2组 idx a-b」",
+      any("打印分组 第1/2组 idx 0-1" in s for s in _cap2.lines)
+      and any("打印分组 第2/2组 idx 2-2" in s for s in _cap2.lines),
+      str([s for s in _cap2.lines if "打印分组" in s]))
 
 _w7 = make_worker()
 _r5 = rec(0, make_job("", "on", 0, "q 页数未知"), "")     # 读不出页数（没有文件）
@@ -354,22 +419,18 @@ check("双面文件之间保持原相对顺序", _names(_now)[2:] == ["dup7.pdf"
       str(_names(_now)[2:]))
 check("返回 True（真的送进了撤销历史）", _ok_click is True, str(_ok_click))
 
-# 撤销：#1 撤捆绑、#2 撤顺序
+# 撤销：现在只有一条历史（顺序 + 集合一起回退），一次 Ctrl+Z 就回到原样
 win._on_shortcut_undo()
 app.processEvents()
-_after_undo1 = win._get_current_jobs()
-check("撤销一次：只解开集合（顺序还没动）",
-      _names(_after_undo1) == ["s25.pdf", "s3.pdf", "dup7.pdf", "dup9.pdf"]
-      and not any(_bids(_after_undo1)), f"{_names(_after_undo1)} / {_bids(_after_undo1)}")
-win._on_shortcut_undo()
-app.processEvents()
-_after_undo2 = win._get_current_jobs()
-check("★ 再撤销一次：顺序回到原样", _names(_after_undo2) == _names(_jobs),
-      str(_names(_after_undo2)))
-win._on_shortcut_redo()
+_after_undo = win._get_current_jobs()
+check("★ 撤销一次：顺序与集合**一起**回到原样",
+      _names(_after_undo) == _names(_jobs) and not any(_bids(_after_undo)),
+      f"{_names(_after_undo)} / {_bids(_after_undo)}")
+check("★ 撤销一次后历史栈里不再留半成品（旧口径会剩一条 order）",
+      not win._edit_undo_stack, str(len(win._edit_undo_stack)))
 win._on_shortcut_redo()
 app.processEvents()
-check("反撤销两次 ⇒ 又回到「单面在前 + 成一块」",
+check("反撤销一次 ⇒ 又回到「单面在前 + 成一块」",
       _names(win._get_current_jobs()) == ["s25.pdf", "s3.pdf", "dup7.pdf", "dup9.pdf"]
       and _bids(win._get_current_jobs())[0] == _bids(win._get_current_jobs())[1] != "",
       str(_bids(win._get_current_jobs())))

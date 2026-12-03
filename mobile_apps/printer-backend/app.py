@@ -3817,6 +3817,52 @@ def init_db():
     except sqlite3.OperationalError:
         pass  # 字段已存在
 
+    # v29 迁移（2026-12-02 墨量覆盖率计划）：打印明细表 print_runs + orders 聚合缓存列。
+    #   口径：每个「一次真实打印」一行（补打/重打各一行，绝不 UPDATE 旧行）。
+    #   cov_milli = 逐页千分比，"9,12,0" 逗号分隔（整数，落库体积小）。
+    #   file_key  = md5(文件名.strip().lower())：本地单 order_files.id 每次上报都会变
+    #               （DELETE+重插），只能靠订单号 + 文件名归一找文件（硬规矩 16）。
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS print_runs (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id        INTEGER NOT NULL,
+                order_file_id   INTEGER NOT NULL DEFAULT 0,
+                file_key        TEXT    NOT NULL DEFAULT '',
+                client_run_id   TEXT    NOT NULL DEFAULT '',
+                printed_at      TEXT    NOT NULL DEFAULT '',
+                pages           INTEGER NOT NULL DEFAULT 0,
+                blanks          INTEGER NOT NULL DEFAULT 0,
+                cov_milli       TEXT    NOT NULL DEFAULT '',
+                avg_cov         REAL    NOT NULL DEFAULT 0,
+                equiv5          REAL    NOT NULL DEFAULT 0,
+                estimated_pages INTEGER NOT NULL DEFAULT 0,
+                source          TEXT    NOT NULL DEFAULT 'gdi',
+                measured_at     TEXT    NOT NULL DEFAULT '',
+                UNIQUE(order_id, order_file_id, file_key, client_run_id)
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_print_runs_order ON print_runs(order_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_print_runs_day ON print_runs(printed_at)")
+        _cols = [r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()]
+        _added_cov = False
+        for _c, _ddl in (
+            ("coverage_avg",    "REAL DEFAULT 0"),
+            ("coverage_equiv",  "REAL DEFAULT 0"),
+            ("coverage_pages",  "INTEGER DEFAULT 0"),
+            ("coverage_source", "TEXT DEFAULT ''"),
+        ):
+            if _c not in _cols:
+                conn.execute(f"ALTER TABLE orders ADD COLUMN {_c} {_ddl}")
+                _added_cov = True
+        conn.commit()
+        if _added_cov:
+            print("  已添加 orders.coverage_* 聚合缓存列（墨量覆盖率）")
+    except sqlite3.OperationalError as _e:
+        print(f"  [WARN] 覆盖率迁移失败: {_e}")
+
     # v28 迁移：order_files 添加 last_operator_client 列（**上次**领取该子任务的设备）。
     #   背景（🔴-D3）：事件处理器的归属校验写成「operator_client 为空即放行」，而
     #   operator_client 会被**断线回滚**（on_disconnect）与**孤儿回收**
@@ -6064,6 +6110,99 @@ def _get_event_client_id():
 
 
 @sio_event("print_success")
+def _coverage_key(name: str) -> str:
+    """文件名归一键（与服务端缩略图/本地单口径同源：md5(name.strip().lower())）。"""
+    return hashlib.md5((name or "").strip().lower().encode("utf-8")).hexdigest()
+
+
+def _coverage_norm(cov):
+    """客户端 coverage 载荷 → (milli[], blanks, source)；非法载荷返回 (None, 0, '')。
+
+    客户端值只当日志：avg/equiv5 一律由服务端按 pages 重算（防止旧客户端/脏数据）。
+    """
+    if not isinstance(cov, dict):
+        return None, 0, ""
+    raw = cov.get("pages")
+    if not isinstance(raw, list):
+        return None, 0, ""
+    milli = []
+    for v in raw:
+        try:
+            milli.append(max(0, min(1000, int(v))))
+        except (TypeError, ValueError):
+            milli.append(0)
+    if not milli:
+        return None, 0, ""
+    try:
+        blanks = max(0, int(cov.get("blanks") or 0))
+    except (TypeError, ValueError):
+        blanks = 0
+    source = "gdi" if str(cov.get("source") or "gdi") != "unmeasured" else "gdi"
+    return milli, blanks, source
+
+
+def _record_coverage(conn, order_id: int, order_file_id: int, file_key: str,
+                     coverage, measured_at: str = "") -> bool:
+    """插一行 print_runs（幂等：同一 run 重复上报不翻倍），并重算订单聚合。
+
+    ⚠ 只插入、绝不 UPDATE 旧行：补打/重打是**另一次真实打印**，各算各的耗材。
+    """
+    milli, blanks, source = _coverage_norm(coverage)
+    if not milli or not order_id:
+        return False
+    run_id = str((coverage or {}).get("run_id") or "").strip()
+    if not run_id:
+        return False                      # 没有幂等键就不敢插（重放会翻倍）
+    pages = len(milli)
+    avg = round(sum(milli) / pages / 10.0, 2)
+    equiv = round(sum(milli) / 50.0, 2)
+    printed_at = str((coverage or {}).get("printed_at") or "") or datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S")
+    if not measured_at:
+        measured_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur = conn.execute(
+            "INSERT INTO print_runs (order_id, order_file_id, file_key, client_run_id,"
+            " printed_at, pages, blanks, cov_milli, avg_cov, equiv5, estimated_pages,"
+            " source, measured_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(order_id, order_file_id, file_key, client_run_id) DO NOTHING",
+            (int(order_id), int(order_file_id or 0), str(file_key or ""), run_id,
+             printed_at, pages, int(blanks or 0), ",".join(str(v) for v in milli),
+             avg, equiv, 0, source, measured_at),
+        )
+        inserted = bool(getattr(cur, "rowcount", 0))
+    except sqlite3.Error as e:
+        print(f"  [WARN] 写覆盖率明细失败 order={order_id}: {e}")
+        return False
+    _refresh_order_coverage(conn, int(order_id))
+    return inserted
+
+
+def _refresh_order_coverage(conn, order_id: int) -> None:
+    """按明细重算 orders.coverage_* 缓存（均覆盖按页数加权，等效页直接求和）。"""
+    try:
+        rows = conn.execute(
+            "SELECT pages, avg_cov, equiv5, source FROM print_runs WHERE order_id = ?",
+            (int(order_id),),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    total_pages = sum(int(r["pages"] or 0) for r in rows)
+    if not rows or total_pages <= 0:
+        conn.execute(
+            "UPDATE orders SET coverage_avg = 0, coverage_equiv = 0,"
+            " coverage_pages = 0, coverage_source = '' WHERE id = ?", (int(order_id),))
+        return
+    weighted = sum(float(r["avg_cov"] or 0) * int(r["pages"] or 0) for r in rows)
+    equiv = sum(float(r["equiv5"] or 0) for r in rows)
+    conn.execute(
+        "UPDATE orders SET coverage_avg = ?, coverage_equiv = ?, coverage_pages = ?,"
+        " coverage_source = ? WHERE id = ?",
+        (round(weighted / total_pages, 2), round(equiv, 2), total_pages, "gdi",
+         int(order_id)),
+    )
+
+
 def on_print_success(data):
     """打印成功 -- 更新子任务状态为 sent，并聚合父订单状态"""
     task_id = data.get("task_id")
@@ -6087,7 +6226,7 @@ def on_print_success(data):
     # —— operator_client 被断线回滚清空后**完全放行**，任何注册设备都能把别人的任务标 sent。
     conn = get_db()
     row = conn.execute(
-        "SELECT order_id, operator_client, file_id FROM order_files WHERE id = ?", (task_id,)
+        "SELECT order_id, operator_client, file_id, file_name FROM order_files WHERE id = ?", (task_id,)
     ).fetchone()
     ok, own = _subtask_ownership(task_id, client_id, conn=conn)
     if not ok:
@@ -6144,6 +6283,15 @@ def on_print_success(data):
                     "UPDATE orders SET owner_name = ? WHERE id = ?",
                     (owner_name, row["order_id"]),
                 )
+    # 覆盖率（2026-12-02 墨量计划）：与状态更新同一事务落明细。设备离线/旧客户端不带
+    # coverage 字段 ⇒ 静默跳过（绝不能因为它少一个字段就让成功回报失败）。
+    try:
+        _cov_payload = data.get("coverage")
+        if row and _cov_payload:
+            _record_coverage(conn, row["order_id"], task_id,
+                             _coverage_key(row["file_name"]), _cov_payload)
+    except Exception as _cov_err:      # noqa: BLE001 —— 覆盖率是旁路，绝不阻断回执
+        print(f"  [WARN] 记录覆盖率失败（已忽略）: {_cov_err}")
     conn.commit()
     conn.close()
 
@@ -11857,6 +12005,7 @@ def get_order_detail(order_id):
                o.schedule_mode, o.scheduled_at, o.schedule_frozen,
                o.owner_name, o.is_admin_print, o.remark, o.print_started_at,
                o.received_client, o.target_client,
+               o.coverage_avg, o.coverage_equiv, o.coverage_pages, o.coverage_source,
                o.manual_status_by, o.manual_status_at
         FROM orders o
         WHERE o.id = ? AND o.openid = ?
@@ -11884,9 +12033,35 @@ def get_order_detail(order_id):
     ).fetchall()
 
     if of_rows:
+        # 覆盖率（2026-12-02 墨量计划）：按 file_key 归一到子任务行（硬规矩 16）。
+        cov_by_key = {}
+        cov_est_total = 0
+        try:
+            for cr in conn.execute(
+                    """SELECT file_key, SUM(pages) AS cov_pages,
+                              SUM(pages * avg_cov) AS cov_weighted,
+                              SUM(equiv5) AS cov_equiv,
+                              SUM(estimated_pages) AS cov_est
+                       FROM print_runs WHERE order_id = ?
+                       GROUP BY file_key""", (order_id,)).fetchall():
+                cp = int(cr["cov_pages"] or 0)
+                cov_est_total += int(cr["cov_est"] or 0)
+                cov_by_key[cr["file_key"]] = {
+                    "avg": round(float(cr["cov_weighted"] or 0) / cp, 2) if cp else 0.0,
+                    "equiv": round(float(cr["cov_equiv"] or 0), 2),
+                    "pages": cp,
+                    "estimated": int(cr["cov_est"] or 0),
+                }
+        except Exception as _cov_e:
+            print("[WARN] 订单详情读覆盖率失败（已忽略）: %s" % _cov_e)
         files = []
         for of_row in of_rows:
             f = dict(of_row)
+            _ck = cov_by_key.get(_coverage_key(f.get("file_name") or "")) or {}
+            f["coverage_avg"] = _ck.get("avg", 0.0)
+            f["coverage_equiv"] = _ck.get("equiv", 0.0)
+            f["coverage_pages"] = _ck.get("pages", 0)
+            f["coverage_estimated_pages"] = _ck.get("estimated", 0)
             # 关联 files 表获取文件大小和类型
             if f["file_id"]:
                 frow = conn.execute("SELECT size, original_name, saved_name FROM files WHERE id = ?",
@@ -11928,6 +12103,12 @@ def get_order_detail(order_id):
         order["total_copies"] = total_copies
         order["total_pages"] = total_pages
         order["total_sheets"] = total_sheets
+        # 覆盖率（小程序/APP 订单详情展示用；0 = 没测过，前端显示「—」）
+        order["coverage_avg"] = round(float(order.get("coverage_avg") or 0), 2)
+        order["coverage_equiv"] = round(float(order.get("coverage_equiv") or 0), 2)
+        order["coverage_pages"] = int(order.get("coverage_pages") or 0)
+        order["coverage_source"] = str(order.get("coverage_source") or "")
+        order["coverage_estimated_pages"] = cov_est_total
         # 2026-11-23（用户口径）：页数未回报时的金额只是临时价，不许展示/复制。
         order["price_pending"] = _order_price_pending(files)
         # 用聚合状态
@@ -11971,6 +12152,11 @@ def get_order_detail(order_id):
         order["total_sheets"] = legacy_st["total_sheets"]
         # 老单没有子任务行 → 没有失败原因可汇总（字段照给，前端不用判 undefined）
         order["status_reason"] = ""
+        order["coverage_avg"] = 0.0
+        order["coverage_equiv"] = 0.0
+        order["coverage_pages"] = 0
+        order["coverage_source"] = ""
+        order["coverage_estimated_pages"] = 0
 
     # 关联临时许可密钥（每个订单消费的密钥）
     user_conn = get_user_db()
@@ -12746,6 +12932,177 @@ def local_order_status():
     print(f"  [LOCAL-FAIL] 本地订单 {order_number} #{order_id} {old_status} → failed（{reason}）")
     return jsonify({"success": True, "changed": True, "order_id": order_id,
                     "previous_status": old_status, "status": "failed"})
+
+
+@app.route("/api/local_order_metrics", methods=["POST"])
+def local_order_metrics():
+    """本地打印工具上报「这次打印的墨量覆盖率」明细（2026-12-02 覆盖率计划）。
+
+    请求体：{"order_number": "HN20261202-0003", "client_id": "...",
+             "files": [{"file_name": "a.pdf", "page_count": 3, "copies": 1,
+                        "run_id": "uuid", "printed_at": "...",
+                        "cov_milli": "91,12,0", "source": "gdi"}]}
+    · 只允许本地单（source 为空/local、openid='local'）；云端单走 print_success 的 coverage 字段。
+    · 幂等键 = (order_id, order_file_id, file_key, run_id)：离线队列重放不会翻倍。
+    · file_key = md5(file_name.strip().lower())：本地单 order_files.id 每次上报都 DELETE+重插，
+      行 id 会变（硬规矩 16），只能靠订单号 + 文件名归一找文件。
+    · page_count 缺省时按上报页数兜底；长度超过 page_count×copies 一律截断（客户端脏数据）。
+    畸形请求体一律 fail-closed：未认证 403 / 带 token 400，绝不 500。
+    """
+    try:
+        data = request.get_json(silent=True)
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        data = {}
+    token = _get_printer_token() or str(data.get("token") or "")
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+
+    order_number = data.get("order_number")
+    if not isinstance(order_number, str):
+        return jsonify({"success": False, "message": "缺少 order_number"}), 400
+    order_number = order_number.strip()
+    if not order_number or len(order_number) > 64:
+        return jsonify({"success": False, "message": "order_number 不合法"}), 400
+    files = data.get("files")
+    if not isinstance(files, list) or not files or len(files) > 200:
+        return jsonify({"success": False, "message": "files 不合法"}), 400
+
+    def _milli_list(raw):
+        if isinstance(raw, str):
+            parts = [p for p in raw.split(",") if p.strip() != ""]
+        elif isinstance(raw, (list, tuple)):
+            parts = list(raw)
+        else:
+            return None
+        out = []
+        for p in parts:
+            try:
+                out.append(max(0, min(1000, int(float(p)))))
+            except (TypeError, ValueError):
+                return None
+        return out or None
+
+    inserted = 0
+    with db_lock:
+        conn = get_db_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id, openid, source FROM orders WHERE order_number = ?",
+                (order_number,),
+            ).fetchone()
+            if not row:
+                conn.rollback()
+                return jsonify({"success": True, "changed": False, "inserted": 0,
+                                "message": "订单不存在（可能还没上报成功）"})
+            order_id = int(row["id"])
+            if not (str(row["openid"] or "") == "local"
+                    or str(row["source"] or "") in ("", "local")):
+                conn.rollback()
+                try:
+                    app.logger.warning(
+                        "local_order_metrics 忽略云端订单: %s source=%s",
+                        order_number, row["source"])
+                except Exception:
+                    pass
+                return jsonify({"success": True, "changed": False, "inserted": 0,
+                                "ignored": True, "message": "该订单属于云端订单，已忽略"})
+            # 订单内文件按归一键建索引（一次查询，避免每文件一条 SQL）
+            by_key = {}
+            for fr in conn.execute(
+                    "SELECT id, file_name, page_count, copies FROM order_files WHERE order_id = ?",
+                    (order_id,)).fetchall():
+                by_key[_coverage_key(fr["file_name"])] = fr
+            for item in files:
+                if not isinstance(item, dict):
+                    continue
+                fname = item.get("file_name")
+                if not isinstance(fname, str) or not fname.strip() or len(fname) > 255:
+                    continue
+                run_id = str(item.get("run_id") or "").strip()
+                if not run_id or len(run_id) > 64:
+                    continue
+                milli = _milli_list(item.get("cov_milli"))
+                if not milli:
+                    continue
+                fkey = _coverage_key(fname)
+                frow = by_key.get(fkey)
+                try:
+                    copies = max(1, int(item.get("copies") or (frow["copies"] if frow else 1)))
+                except (TypeError, ValueError):
+                    copies = 1
+                try:
+                    page_count = int(item.get("page_count") or (frow["page_count"] if frow else 0))
+                except (TypeError, ValueError):
+                    page_count = 0
+                limit = (page_count * copies) if (page_count > 0 and copies > 0) else len(milli)
+                if limit > 0:
+                    milli = milli[:limit]
+                cov = {
+                    "run_id": run_id,
+                    "pages": milli,
+                    "blanks": item.get("blanks") or 0,
+                    "printed_at": item.get("printed_at") or "",
+                    "source": "gdi" if str(item.get("source") or "") != "unmeasured" else "gdi",
+                }
+                if _record_coverage(conn, order_id, int(frow["id"]) if frow else 0, fkey, cov):
+                    inserted += 1
+                else:
+                    # 已存在的 run（离线队列重放）只做聚合兜底，不算新增
+                    _refresh_order_coverage(conn, order_id)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    print(f"  [COVERAGE] 本地订单 {order_number} #{order_id} 覆盖率明细 +{inserted}")
+    return jsonify({"success": True, "changed": bool(inserted),
+                    "order_id": order_id, "inserted": inserted})
+
+
+@app.route("/api/order_file/<int:order_file_id>/coverage", methods=["GET"])
+def order_file_coverage(order_file_id):
+    """单个子任务的覆盖率明细（结算页「第 3 页 8.4%」用）。
+
+    鉴权与结算页其它本地接口一致：打印机 token（X-Printer-Token / ?token=）；
+    小程序端不需要逐页明细，所以不再挂 @login_required（结算页本地页没有用户会话）。
+    """
+    token = _get_printer_token()
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    conn = get_db()
+    try:
+        fr = conn.execute(
+            "SELECT id, order_id, file_name FROM order_files WHERE id = ?",
+            (order_file_id,)).fetchone()
+        if not fr:
+            return jsonify({"success": False, "message": "文件不存在"}), 404
+        rows = conn.execute(
+            "SELECT client_run_id, printed_at, pages, blanks, cov_milli, avg_cov,"
+            " equiv5, source FROM print_runs"
+            " WHERE order_id = ? AND (order_file_id = ? OR file_key = ?)"
+            " ORDER BY id",
+            (fr["order_id"], order_file_id, _coverage_key(fr["file_name"])),
+        ).fetchall()
+    finally:
+        conn.close()
+    runs = []
+    for r in rows:
+        try:
+            milli = [int(v) for v in (r["cov_milli"] or "").split(",") if v != ""]
+        except ValueError:
+            milli = []
+        runs.append({
+            "run_id": r["client_run_id"], "printed_at": r["printed_at"],
+            "pages": int(r["pages"] or 0), "blanks": int(r["blanks"] or 0),
+            "cov_milli": milli, "avg_cov": r["avg_cov"], "equiv5": r["equiv5"],
+            "source": r["source"],
+        })
+    return jsonify({"success": True, "file_id": order_file_id,
+                    "file_name": fr["file_name"], "runs": runs})
 
 
 # ── 手动双面中间态（2026-11-19 用户要求）──────────────────────────────────────
@@ -15798,7 +16155,8 @@ def admin_statistics_revenue():
                    o.received_client, o.target_client,
                    o.manual_status_by, o.manual_status_at,
                    o.manual_user_by, o.manual_user_at,
-                   o.duplex_stage, o.duplex_note
+                   o.duplex_stage, o.duplex_note,
+                   o.coverage_avg, o.coverage_equiv, o.coverage_pages, o.coverage_source
             FROM orders o
             WHERE o.created_at >= ? AND o.created_at <= ?
               AND o.status IN ({status_placeholders})
@@ -15809,6 +16167,36 @@ def admin_statistics_revenue():
     # 收集所有订单 ID 用于批量查询子文件
     order_ids = [r["id"] for r in order_rows]
     files_by_order = {}
+    # 文件级覆盖率（按 file_key 归一，硬规矩 16：本地单 order_files.id 不可靠）
+    # ⚠ 必须先于文件循环算好：循环里要用它填 coverage_*（曾把这段放在循环后面，
+    #   空订单列表时还会 UnboundLocalError）。
+    cov_by_file = {}
+    cov_by_order = {}
+    if order_ids:
+        of_placeholders = ",".join("?" for _ in order_ids)
+        cov_rows = conn.execute(
+            f"""SELECT order_id, file_key,
+                       SUM(pages) AS cov_pages,
+                       SUM(pages * avg_cov) AS cov_weighted,
+                       SUM(equiv5) AS cov_equiv,
+                       SUM(estimated_pages) AS cov_est
+                FROM print_runs
+                WHERE order_id IN ({of_placeholders})
+                GROUP BY order_id, file_key""",
+            order_ids,
+        ).fetchall()
+        for cr in cov_rows:
+            cp = int(cr["cov_pages"] or 0)
+            est = int(cr["cov_est"] or 0)
+            cov_by_file[(cr["order_id"], cr["file_key"])] = {
+                "avg": round(float(cr["cov_weighted"] or 0) / cp, 2) if cp else 0.0,
+                "equiv": round(float(cr["cov_equiv"] or 0), 2),
+                "pages": cp,
+                "estimated": est,
+            }
+            acc = cov_by_order.setdefault(cr["order_id"], {"pages": 0, "estimated": 0})
+            acc["pages"] += cp
+            acc["estimated"] += est
     if order_ids:
         of_placeholders = ",".join("?" for _ in order_ids)
         of_rows = conn.execute(
@@ -15874,6 +16262,16 @@ def admin_statistics_revenue():
                 "sheets": _st["sheets"],
                 "total_pages": _st["total_pages"],
                 "total_sheets": _st["total_sheets"],
+                # 文件级覆盖率（顺序按文件归一键匹配；没测过 → 0/0，前端显示「—」）
+                "coverage_avg": cov_by_file.get(
+                    (oid, _coverage_key(of_row["file_name"])), {}).get("avg", 0.0),
+                "coverage_equiv": cov_by_file.get(
+                    (oid, _coverage_key(of_row["file_name"])), {}).get("equiv", 0.0),
+                "coverage_pages": cov_by_file.get(
+                    (oid, _coverage_key(of_row["file_name"])), {}).get("pages", 0),
+                # 其中未测页（老客户端/兜底打印），前端据此显示「~」与占比
+                "coverage_estimated_pages": cov_by_file.get(
+                    (oid, _coverage_key(of_row["file_name"])), {}).get("estimated", 0),
             })
 
     # 全部子任务费用合计（含被排除状态；订单级附加服务费 = 父订单 total_price − 全部子任务费）
@@ -15977,6 +16375,14 @@ def admin_statistics_revenue():
             # 与各文件 total_pages/total_sheets 完全同源，保证「订单行 = 文件行之和」，也与金额口径一致。
             "total_page_count": sum(f["total_pages"] for f in files),
             "total_sheet_count": sum(f["total_sheets"] for f in files),
+            # 覆盖率（2026-12-02 墨量计划）：orders 缓存列，明细见 /api/order_file/<id>/coverage。
+            # 无数据一律 0/''，前端显示「—」（不能把"没测"显示成"0% 墨量"）。
+            "coverage_avg": round(float(row["coverage_avg"] or 0), 2),
+            "coverage_equiv": round(float(row["coverage_equiv"] or 0), 2),
+            "coverage_pages": int(row["coverage_pages"] or 0),
+            "coverage_source": str(row["coverage_source"] or ""),
+            "coverage_estimated_pages": int(
+                (cov_by_order.get(row["id"]) or {}).get("estimated", 0)),
             "revenue": round(paid_revenue, 2),
             "receivable": round(receivable, 2),
             "free_files": free_files,

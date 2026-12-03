@@ -980,6 +980,20 @@ function orderTotalsText(o) {
   };
 }
 
+/* 墨量覆盖率文案（2026-12-02 墨量计划，与小程序/结算页同一口径）：
+   avg = 均覆盖率（%），equiv = 等效标准页（5% 覆盖率页），pages = 已采集页数，
+   estimated = 未测、按 5% 折的页数 ⇒ 有估算时前缀 ~；没测过写「—」。 */
+function coverageLineOf(avg, equiv, pages, estimated) {
+  const p = Number(pages) || 0;
+  if (!(p > 0)) return '—';
+  const a = Number(avg) || 0;
+  const e = Number(equiv) || 0;
+  const tilde = (Number(estimated) || 0) > 0 ? '~' : '';
+  let s = '覆盖率 ' + tilde + a.toFixed(1) + '%';
+  if (e > 0) s += ' · 等效 ' + tilde + (Math.round(e * 10) / 10).toFixed(1) + ' 页';
+  return s;
+}
+
 function normalizeOrder(o) {
   // 2026-11-23（用户口径）：页数没回齐的单，后端金额只是按 1 页兜底的临时价 → 不显示、不许复制
   o.pricePending = !!o.price_pending;
@@ -1007,6 +1021,8 @@ function normalizeOrder(o) {
       f.effectivePages = eff;
       f.totalSheets = typeof f.total_sheets === 'number' ? f.total_sheets : (perSheets * copies);
       f.pagesLine = copies + ' 份 × ' + eff + ' 页';
+      f.coverageLine = coverageLineOf(f.coverage_avg, f.coverage_equiv,
+        f.coverage_pages, f.coverage_estimated_pages);
     });
     o.isExcel = o.files.length > 0 && o.files.every(f => f.isExcel);
     const totalSheets = typeof o.total_sheets === 'number'
@@ -1021,6 +1037,8 @@ function normalizeOrder(o) {
   o.statPages = totalsText.pages;
   o.statCopies = totalsText.copies;
   o.statSheets = totalsText.sheets;
+  o.coverageLine = coverageLineOf(o.coverage_avg, o.coverage_equiv,
+    o.coverage_pages, o.coverage_estimated_pages);
   return o;
 }
 
@@ -1097,6 +1115,7 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
         </view>
         <view class="detail-file-right">
           <text class="detail-file-copies">${f.pagesLine} | ${f.totalSheets} 张</text>
+          ${f.coverageLine && f.coverageLine !== '—' ? `<text class="detail-file-range">${esc(f.coverageLine)}</text>` : ''}
           <text class="detail-file-range">${f.duplex === 'on' ? '双面' : '单面'}</text>
           ${f.page_range ? `<text class="detail-file-range">范围: ${esc(f.page_range)}</text>` : ''}
           ${f.simplex_pages ? `<text class="detail-file-range">单面页: ${esc(f.simplex_pages)}</text>` : ''}
@@ -1147,6 +1166,7 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
         <view class="detail-row"><text class="detail-label">合计页数</text><text class="detail-value">${o.statPages}</text></view>
         <view class="detail-row"><text class="detail-label">合计份数</text><text class="detail-value">${o.statCopies}</text></view>
         <view class="detail-row"><text class="detail-label">合计张数</text><text class="detail-value">${o.statSheets}</text></view>
+        <view class="detail-row"><text class="detail-label">墨量覆盖率</text><text class="detail-value">${esc(o.coverageLine || '—')}</text></view>
       </view>
       ${licenseRows}
       ${(o.files && o.files.length) ? `<view class="detail-section"><view class="detail-section-title">文件列表 (${o.files.length})${o.files.length > 5 ? '<text class="detail-files-hint">· 列表可上下滑动</text>' : ''}</view><view class="detail-files-scroll">${fileRows}</view></view>` : ''}

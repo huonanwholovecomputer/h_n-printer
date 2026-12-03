@@ -711,12 +711,25 @@ class CloudClient(QObject):
         payload = {"client_id": self.client_id, "label": (label or self.device_name)[:64]}
         if scopes:
             payload["scopes"] = list(scopes)
-        try:
-            resp = http_requests.post(
+
+        def _post(tok_: str):
+            return http_requests.post(
                 f"{self.api_url}/api/printer/token/create",
-                headers=auth_headers(tok), json=payload, timeout=10)
+                headers=auth_headers(tok_), json=payload, timeout=10)
+
+        try:
+            resp = _post(tok)
         except Exception as e:
             raise DeviceTokenError(f"签发请求失败: {e}") from e
+        if resp.status_code in (401, 403) and self.device_token and self.token:
+            # 2026-12-02 现场：服务端「签发即轮换」，上一枚本机 token 当场失效；
+            # 客户端若没接住新 token（例如界面卡住、设置窗被关），再点「重新签发」
+            # 就会拿这枚死 token 去请求 → 永远 403，按钮变成死路。
+            # 用全局迁移 token（有 admin scope）再试一次，把这条路走通。
+            try:
+                resp = _post(self.token)
+            except Exception as e:
+                raise DeviceTokenError(f"签发请求失败: {e}") from e
         try:
             data = resp.json()
         except Exception:

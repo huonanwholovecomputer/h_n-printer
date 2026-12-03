@@ -44,6 +44,8 @@ import logging
 import os
 import shutil
 import tempfile
+import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -63,12 +65,116 @@ from pdf_printer import (
 
 logger = logging.getLogger(__name__)
 
-# 最近一次「配置读坏了、已退回默认值」的说明（🟡8，2026-11-10 体检）。
-# 为什么需要：`load()` 读到坏 JSON 时会改名成 .corrupt-<ts> 再返回一份默认配置 ——
-# 价格、打印机、纸张、双面档案全回到默认。以前只写一条 logger.warning，界面上
-# 什么都没有：操作员看到的是「今天价格不对」，而不是「配置被重置了」。
+# 最近一次「配置读坏了」的说明（🟡8，2026-11-10 体检）。
+# 为什么需要：`load()` 读到坏 JSON 时会改名成 .corrupt-<ts>，然后（2026-12-02 起）
+# 先用同目录 .bak 恢复、没有备份才退回默认值 —— 价格、打印机、纸张、双面档案都可能
+# 变回默认。以前只写一条 logger.warning，界面上什么都没有：操作员看到的是
+# 「今天价格不对」，而不是「配置被重置了」。
 # GUI 启动后把这里的内容念给用户听，念完清空（避免每次重画都弹）。
 CONFIG_LOAD_ERRORS: list[str] = []
+
+
+# ---- 云端地址体检 + 配置备份（2026-12-02 现场）--------------------------------
+# 现场：某台机器的 print_config.json 被外部截成 0 字节 → load() 退回出厂默认 →
+# 默认 API 地址恰恰是模板占位值 https://your-server.com → 云端对着不存在的域名反复
+# 重连、报「自签证书」SSL 错误，界面上却看不出"这是个假地址"。
+# 两道闸门：① 保存云端设置时拒绝空地址/占位地址；② 每次落盘留一份 .bak，
+# 文件被写坏时先回退到上一份可用配置，而不是整体退回出厂默认值（价格/打印机全变）。
+PLACEHOLDER_CLOUD_HOST = "your-server.com"
+CONFIG_BACKUP_SUFFIX = ".bak"
+CONFIG_BACKUP_REFRESH_SECONDS = 600.0
+
+
+def normalize_cloud_api_url(url: str) -> str:
+    """规范云端 API 地址：去两端空白、补协议头、去尾部斜杠。"""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    return raw.rstrip("/")
+
+
+def cloud_url_problem(api_url: str) -> str:
+    """云端 API 地址体检：返回空串 = 可用；否则返回一句中文原因（直接给用户看）。"""
+    raw = normalize_cloud_api_url(api_url)
+    if not raw:
+        return "API 地址为空：启用云端功能时必须填写后端地址（例如 https://hn-space.cn）。"
+    if PLACEHOLDER_CLOUD_HOST in raw.lower():
+        return ("API 地址还是模板里的占位值 your-server.com —— 这个域名不是你的服务器，"
+                "填上去只会反复连不上（现场表现为 SSL 自签证书错误）。"
+                "请改成实际部署的后端地址，例如 https://hn-space.cn。")
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError as e:
+        return f"API 地址解析失败：{e}"
+    if parts.scheme not in ("http", "https"):
+        return f"API 地址的协议 {parts.scheme}:// 不支持：请用 https:// 或 http://。"
+    if not parts.netloc:
+        return "API 地址缺少主机名（例如 https://hn-space.cn）。"
+    return ""
+
+
+def derive_ws_url(api_url: str) -> str:
+    """由 API 地址推出 WebSocket 地址（https→wss / http→ws，只取协议 + 主机）。"""
+    raw = normalize_cloud_api_url(api_url)
+    if not raw or PLACEHOLDER_CLOUD_HOST in raw.lower():
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    scheme = "wss" if parts.scheme == "https" else "ws"
+    return f"{scheme}://{parts.netloc}"
+
+
+def normalize_cloud_ws_url(ws_url: str, api_url: str = "") -> str:
+    """规范 WebSocket 地址：空值/占位值 ⇒ 由 API 地址推导；http(s):// ⇒ ws(s)://。"""
+    raw = (ws_url or "").strip()
+    if not raw or PLACEHOLDER_CLOUD_HOST in raw.lower():
+        return derive_ws_url(api_url)
+    low = raw.lower()
+    if low.startswith("https://"):
+        raw = "wss://" + raw[len("https://"):]
+    elif low.startswith("http://"):
+        raw = "ws://" + raw[len("http://"):]
+    elif not (low.startswith("ws://") or low.startswith("wss://")):
+        raw = "wss://" + raw
+    return raw.rstrip("/")
+
+
+def config_backup_path(path: str) -> str:
+    """配置文件旁边的「上一份可用配置」路径。"""
+    return path + CONFIG_BACKUP_SUFFIX
+
+
+def _refresh_config_backup(path: str,
+                           min_interval: float = CONFIG_BACKUP_REFRESH_SECONDS) -> str:
+    """把刚写好的配置复制一份到 .bak（节流：默认 10 分钟内不重复复制）。
+
+    GUI 每次改动都会 save()，不节流会把这块小文件反复写一遍；10 分钟足够新 ——
+    覆盖的正是「运行中某次落盘之后被外部截断」这种事故。
+    """
+    bak = config_backup_path(path)
+    try:
+        if time.time() - os.path.getmtime(bak) < min_interval:
+            return bak
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(bak) or ".", suffix=".baktmp")
+    os.close(fd)
+    try:
+        shutil.copyfile(path, tmp)
+        os.replace(tmp, bak)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return bak
 
 
 # ---- 订单归属默认占位名（仅遗留兼容） ----
@@ -303,6 +409,12 @@ class PrintJob:
     # 集合成员在 `tab.jobs` 里**永远是连续的一块**（顺序不落字段：列表序就是真相），
     # 移动/复制/删除都保证这条，落盘靠 `tab_bundles.py`（独立文件是权威，见该模块文档）。
     bundle_id: str = ""
+    # ── 墨量覆盖率（2026-12-02 覆盖率计划 P1）──
+    # 本次打印实测结果（`ink_coverage.CoverageCollector.result()` 的形状）：
+    # {"run_id","pages":[*‰按页序],"blanks","avg","equiv5","source"}。
+    # 瞬态：**不进 to_dict()** —— 它是"这一次真的送进打印机"的事实，重启后补报/重打的
+    # 是另一次打印，必须重新测；持久化旧值只会让离线队列把上一次的覆盖率再报一遍。
+    coverage: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -859,7 +971,10 @@ def effective_paper(paper, file_paths) -> str:
 # 将所有列调整为一页 / 双面 + 长边翻转 / 纵向 —— 与用户口径逐项对应。
 DEFAULT_TASK_OPTIONS: dict = {
     "duplex": "on",                 # "on" | "off"
-    "duplex_mode": "long-edge",     # "long-edge" | "short-edge"
+    # "" = 自动：按页面方向推导（横 → 短边翻转、竖/未知 → 长边翻转，见
+    # gui._duplex_mode_for_orientation）。横版 A4 的装订边在短边，长边翻转的背面会歪 90°
+    # （2026-12-02 现场：横向 PDF 默认长边）。操作员显式选「长边/短边翻转」才会钉死。
+    "duplex_mode": "",              # "" | "long-edge" | "short-edge"
     "paper": DEFAULT_PAPER_SIZE,
     "orientation": "portrait",      # "portrait" | "landscape"
     "margin_top_cm": 1.0,
@@ -947,6 +1062,8 @@ def normalize_task_options(raw) -> dict:
     d = DEFAULT_TASK_OPTIONS
     return {
         "duplex": _choice_or_default(src.get("duplex"), ("on", "off"), d["duplex"]),
+        # "" 是合法值（自动/按方向推导）；手改坏的值也回落成 ""（自动），
+        # 绝不悄悄钉成某一种翻转轴 —— 那正是 2026-12-02 那次现场问题的形态。
         "duplex_mode": _choice_or_default(src.get("duplex_mode"),
                                           ("long-edge", "short-edge"), d["duplex_mode"]),
         "paper": normalize_paper_size(src.get("paper")),
@@ -1611,6 +1728,9 @@ class PrinterConfig:
     duplex_mode: str = "long-edge"    # 'simplex' | 'long-edge' | 'short-edge'
     render_dpi: int = 0               # 全局默认渲染 DPI；0 = 自动（设备原生 1:1，零重采样，推荐）
     dpi_auto_migrated: bool = True    # 一次性迁移标记：旧版默认 400 → 自动 0（见 load）
+    # 一次性迁移标记：旧版「默认任务参数」整份落盘，"duplex_mode":"long-edge" 与出厂默认
+    # 同值 ⇒ 分不清「从没动过」和「显式选过长边」，一律改回自动（按页面方向推导）。
+    task_options_duplex_auto_migrated: bool = True
     keep_temp_pdf: bool = False
     # S2-03：Office 转换沙箱（默认 False）。开启后本地 .doc/.docx 的 Word/WPS COM 转换
     # 改到 Job Object 隔离 worker 执行（office_sandbox.py）；失败/超时拒转，不回退。
@@ -1689,6 +1809,11 @@ class PrinterConfig:
     # 勾上后本地工具订阅本机 spooler 作业事件，把"绕过本工具"的打印记进 external_prints.json。
     # 默认 False：老配置文件没有这个键 ⇒ 保持关，且不影响其他默认值。
     external_watch_enabled: bool = False
+    # ---- 墨量覆盖率采集（2026-12-02 覆盖率计划 P1）----
+    # 默认 True：GDI 逐面渲染时顺手算灰度均值（600dpi A4 约 20~40ms/页），只用于
+    # 统计/耗材估算，**不参与定价**。关掉就是在 pdf_printer 里完全不测（sink=None）。
+    # 老配置没有这个键 ⇒ True。
+    coverage_enabled: bool = True
     # ---- 纸张大小（2026-11 用户需求 #11c；2026-11-13 收窄为**仅表格 / 图片**）----
     # 打印时经 `effective_paper()` 判定：整批都是表格/图片才把它交给打印管线
     # （PrintWorker → pdf_printer.print_pdf / print_plan_pass 的 paper=）；
@@ -1788,6 +1913,7 @@ class PrinterConfig:
             "duplex_mode": self.duplex_mode,
             "render_dpi": self.render_dpi,
             "dpi_auto_migrated": self.dpi_auto_migrated,
+            "task_options_duplex_auto_migrated": self.task_options_duplex_auto_migrated,
             "keep_temp_pdf": self.keep_temp_pdf,
             "conversion_sandbox": self.conversion_sandbox,
             "simplex_price": self.simplex_price,
@@ -1825,6 +1951,7 @@ class PrinterConfig:
             # 「打印列表」窗口是否自动弹出（老配置没有这个键 ⇒ True，零回归）
             "print_list_auto_show": self.print_list_auto_show,
             "external_watch_enabled": self.external_watch_enabled,
+            "coverage_enabled": self.coverage_enabled,
             # 纸张大小 + 默认任务参数（老配置没有这两个键 ⇒ A4 / {}，零回归）
             "paper_size": normalize_paper_size(self.paper_size),
             "default_task_options": dict(self.default_task_options or {}),
@@ -1864,6 +1991,8 @@ class PrinterConfig:
             duplex_mode=data.get("duplex_mode", "long-edge"),
             render_dpi=_num_or_default(data.get("render_dpi"), 0, int),
             dpi_auto_migrated=bool(data.get("dpi_auto_migrated", False)),
+            task_options_duplex_auto_migrated=bool(
+                data.get("task_options_duplex_auto_migrated", False)),
             keep_temp_pdf=bool(data.get("keep_temp_pdf", False)),
             conversion_sandbox=bool(data.get("conversion_sandbox", False)),
             simplex_price=_num_or_default(data.get("simplex_price"), 0.2, float),
@@ -1911,6 +2040,8 @@ class PrinterConfig:
             print_list_auto_show=_bool_or_default(data.get("print_list_auto_show"), True),
             # 外部打印监视（老配置没有这个键 → 关，零回归）
             external_watch_enabled=_bool_or_default(data.get("external_watch_enabled"), False),
+            # 墨量覆盖率采集（老配置没有这个键 → 开）
+            coverage_enabled=_bool_or_default(data.get("coverage_enabled"), True),
             # 纸张大小（老配置没有这个键 → A4；坏值/不在白名单 → A4，不抛异常）
             paper_size=normalize_paper_size(_paper_raw),
             # 默认任务参数（老配置没有这个键 → 空 dict = 从未配置 ⇒ 引擎维持旧行为；
@@ -1952,6 +2083,13 @@ class PrinterConfig:
             except OSError:
                 pass
             raise
+        # 留一份「上一份可用配置」：外部（安全软件/磁盘异常/断电）把这文件截成 0 字节时，
+        # 下次 load 能先回退到 .bak，而不是整体退回出厂默认值（2026-12-02 现场）。
+        # 备份失败不影响主流程 —— 配置本身已经落盘。
+        try:
+            _refresh_config_backup(path)
+        except OSError as e:
+            logger.warning(f"配置备份写入失败（配置本身已保存）: {e}")
         # 独立档案写在配置文件落盘之后：即使这里失败，print_config.json（含镜像）已是
         # 新版本，下一轮 load/save 还能把独立文件补回来。失败只记日志不抛 —— 配置文件
         # 保存是主流程（GUI 每次改动都调），不能因为档案文件被占用/无权限就整体失败。
@@ -1961,9 +2099,31 @@ class PrinterConfig:
             logger.warning(f"打印机档案独立存储写入失败（配置已保存，档案以其镜像为准）: {e}")
 
     @classmethod
-    def load(cls, path: str) -> "PrinterConfig":
-        """从 JSON 文件加载配置；文件不存在则创建默认配置并保存，损坏则返回默认配置。
+    def _load_config_backup(cls, path: str) -> "PrinterConfig | None":
+        """读同目录的 .bak（上一份可用配置）并像正常配置一样解析。
 
+        不存在 / 读不出 / 结构不对（非 dict）一律返回 None —— 调用方据此退回默认配置。
+        """
+        bak = config_backup_path(path)
+        if not os.path.exists(bak):
+            return None
+        try:
+            with open(bak, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return None
+            cfg = cls.from_dict(data)
+            _merge_profiles_on_load(cfg, path)
+            return cfg
+        except Exception as e:
+            logger.warning(f"配置备份也无法使用 ({bak}): {e}")
+            return None
+
+    @classmethod
+    def load(cls, path: str) -> "PrinterConfig":
+        """从 JSON 文件加载配置；文件不存在则创建默认配置并保存。
+
+        损坏时先用同目录的 `.bak`（上一份可用配置）恢复，没有可用备份才返回默认配置。
         档案（printer_profiles）的加载规则见 _merge_profiles_on_load：独立文件为权威，
         旧配置里的同名键只作兼容兜底，缺独立文件时一次性迁移 —— 也就是「配置文件被
         旧版整体重写/被写坏」都不该带走机器能力事实。
@@ -1996,6 +2156,28 @@ class PrinterConfig:
                     cfg.save(path)
                 except Exception as e2:
                     logger.warning(f"配置迁移落盘失败（下次启动会重试）: {e2}")
+            # 一次性迁移（2026-12-02）：旧版把「默认任务参数」**整份**落盘，里面带着
+            # duplex_mode="long-edge"；而现在的加文件逻辑是「配置里有值就优先」⇒ 这个与
+            # 出厂默认同值的键把「按页面方向推导」永久短路，横向 PDF 也成了长边翻转
+            # （现场：横向 2 页 PDF 显示「双面(长边)」）。
+            # 判据：只有 short-edge 能证明是操作员在旧对话框里**主动**选的（它是非默认项），
+            # long-edge/空 都可能只是旧版落的默认 ⇒ 一律恢复成「自动」。
+            # 迁移标记随配置落盘 ⇒ 之后操作员显式选长边不会被再次改写。
+            if not cfg.task_options_duplex_auto_migrated:
+                _dm = str((cfg.default_task_options or {}).get("duplex_mode") or "")
+                _dm_changed = bool(_dm and _dm != "short-edge")
+                if _dm_changed:
+                    cfg.default_task_options["duplex_mode"] = ""
+                    cfg.duplex_mode_migrated_now = True
+                    logger.info("配置迁移: 默认任务参数 duplex_mode %r → 自动（按页面方向）", _dm)
+                cfg.task_options_duplex_auto_migrated = True
+                # 只在**真的改到了值**时写盘：没人钉过翻转轴的配置（绝大多数）读一次不该产生
+                # 任何写入 —— 独立档案/零写盘是 verify_printer_profile_store.py 钉住的不变量。
+                if _dm_changed:
+                    try:
+                        cfg.save(path)
+                    except Exception as e2:
+                        logger.warning(f"配置迁移落盘失败（下次启动会重试）: {e2}")
             return cfg
         except (json.JSONDecodeError, OSError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"加载配置失败 ({path}): {e}，将使用默认配置")
@@ -2007,6 +2189,27 @@ class PrinterConfig:
                 logger.warning(f"已保留损坏配置为: {backup_path}")
             except Exception as e2:
                 logger.warning(f"备份损坏配置失败: {e2}")
+
+            # ① 先试「上一份可用配置」（.bak）：现场那次 0 字节截断若走这条路，价格/
+            #    打印机/云端地址都还在，而不是整体退回出厂默认值（连带 your-server.com）。
+            recovered = cls._load_config_backup(path)
+            if recovered is not None:
+                try:
+                    recovered.save(path)      # 用备份重建主文件，后续读写都正常
+                    logger.warning(f"已从配置备份恢复: {config_backup_path(path)}")
+                except Exception as e3:
+                    logger.warning(f"用备份重建配置文件失败（内存里先按备份运行）: {e3}")
+                try:
+                    CONFIG_LOAD_ERRORS.append(
+                        f"配置文件读取失败，已从备份恢复：{path}（{e}）；"
+                        f"备份文件：{config_backup_path(path)}；"
+                        f"损坏的原文件已另存为：{backup_path or '（备份失败，原文件可能已被覆盖）'}"
+                    )
+                except Exception:
+                    pass
+                return recovered
+
+            # ② 没有可用备份 ⇒ 退回出厂默认（档案仍从独立文件读回：机器能力事实不丢）
             broken = cls()
             # 配置文件被写坏 ≠ 档案没了：档案独立存活，照样读回来（否则一次手改坏配置
             # 就把"这台机器不支持自动双面"的事实变成"未确认"，双面又走驱动虚报路径）

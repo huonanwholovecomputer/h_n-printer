@@ -435,9 +435,35 @@ def main():
     except Exception as e:
         logger.warning(f"用户数据目录迁移失败（将按新目录空配置启动）: {e}")
 
+    # ── 运行标记：上次没正常退出就留一条 WARNING（2026-12-02 配置被截成 0 字节那次）──
+    # 标记文件刻意独立于 print_config.json：配置被写坏时它还能提供「这次是异常退出」
+    # 的证据，把「配置被截断」和「崩溃/断电/强杀」在日志里连起来。
+    try:
+        from run_state import begin_run
+
+        _prev_run = begin_run(paths.get_app_data_dir())
+        if _prev_run:
+            logger.warning(
+                "⚠ 上一次运行没有正常退出（启动于 %s，pid=%s）：崩溃/断电/被任务管理器强杀都可能；"
+                "若这次配置或订单不对劲，先看日志再动手，别急着改配置。",
+                _prev_run.get("started_at") or "?", _prev_run.get("pid") or "?")
+    except Exception as e:
+        logger.warning(f"写入运行标记失败（不影响使用）: {e}")
+
     # 检查依赖
     missing = check_dependencies()
     app = QApplication(sys.argv)
+
+    # ── 弹窗窗口状态守卫（2026-12-02 现场）──
+    # 「自检」提示框被强制最小化后缩成屏幕底部的小悬浮标题条；被强制最大化则铺满整屏、
+    # 内容散在四角。QDialog 本来就不该有最小化/最大化状态，这里在应用层统一还原。
+    # 必须早于 MainWindow / 任何 QMessageBox（下面的「缺少依赖」提示也要受保护）。
+    try:
+        from window_state_guard import install as _install_dialog_window_state_guard
+
+        _install_dialog_window_state_guard(app)
+    except Exception as _wsg_err:
+        logger.warning(f"弹窗窗口状态守卫安装失败（忽略，不影响启动）: {_wsg_err}")
 
     # ── Qt 自带文案中文化（确认框的 Yes/No/Cancel、标准按钮、右键菜单、补录框）──
     # 必须在建任何 QWidget 之前装：Qt 在控件构造时就取了翻译，晚装不会重译已建好的控件。

@@ -19,6 +19,9 @@
   ⑥ 1 页硬闸门优先：单页双面请求 → duplex=off（`_effective_duplex` / 单页归一化）。
   ⑦ 多文件同单方向不一致：逐文件各自推导，打印侧逐面生效（`rotate_second_for`
      长边补偿第 2 趟 180°、短边不补偿）。
+  ⑧ 「默认任务参数 → 双面模式」是三态（自动/长边/短边），且旧版整份落盘的
+     `"long-edge"` 必须被一次性迁移清成「自动」—— 否则它把方向推导永久短路，
+     横向文件也会落成长边翻转（2026-12-02 现场）。
 
     python tests/verify_duplex_short_edge.py     # exit 0 = 全绿
 """
@@ -234,6 +237,121 @@ check("第 2 趟方向逐面生效：长边补偿 180°、短边不补偿",
 check("_rotate_for_job 与 manual_duplex 同口径",
       win._rotate_for_job(jobP) is True and win._rotate_for_job(jobL) is False,
       (win._rotate_for_job(jobP), win._rotate_for_job(jobL)))
+
+print()
+print("⑧ 「默认任务参数 → 双面模式」三态 + 旧配置一次性迁移（2026-12-02 现场）")
+import json as _json  # noqa: E402
+
+from printer_config import DEFAULT_TASK_OPTIONS as _DTO  # noqa: E402
+from printer_config import PrinterConfig  # noqa: E402
+from printer_config import normalize_task_options as _norm  # noqa: E402
+
+check("★ 出厂默认 = 自动（空串），不再是长边", _DTO["duplex_mode"] == "", _DTO["duplex_mode"])
+check("归一化：空串保留为「自动」", _norm({})["duplex_mode"] == "")
+check("归一化：显式长边/短边都保留",
+      _norm({"duplex_mode": "long-edge"})["duplex_mode"] == "long-edge"
+      and _norm({"duplex_mode": "short-edge"})["duplex_mode"] == "short-edge")
+check("★ 归一化：手改坏的值回落成「自动」（绝不猜一种翻转轴）",
+      _norm({"duplex_mode": "bogus"})["duplex_mode"] == "",
+      _norm({"duplex_mode": "bogus"})["duplex_mode"])
+
+_dlg = gui.DefaultTaskOptionsDialog(options=dict(_DTO))
+check("默认任务参数对话框：双面模式三选一", _dlg._duplex_mode.count() == 3,
+      _dlg._duplex_mode.count())
+check("默认任务参数对话框：「自动」默认选中（索引 0）", _dlg._duplex_mode.currentIndex() == 0)
+_map = {}
+for _i in (0, 1, 2):
+    _dlg._duplex_mode.setCurrentIndex(_i)
+    _map[_i] = _dlg.values()["duplex_mode"]
+check("★ 三态写回：0 → 自动(空串) / 1 → 长边 / 2 → 短边",
+      _map == {0: "", 1: "long-edge", 2: "short-edge"}, _map)
+_dlg_short = gui.DefaultTaskOptionsDialog(options={**_DTO, "duplex_mode": "short-edge"})
+check("旧配置里的短边仍显示成短边（不会被当成自动）",
+      _dlg_short._duplex_mode.currentIndex() == 2)
+_dlg_long = gui.DefaultTaskOptionsDialog(options={**_DTO, "duplex_mode": "long-edge"})
+check("旧配置里的长边照样显示成长边（显示不撒谎）",
+      _dlg_long._duplex_mode.currentIndex() == 1)
+
+# ── 真配置迁移：旧版把整份默认参数落盘，里面带着与出厂默认同值的 "long-edge" ──
+_cfg_path = os.path.join(_SANDBOX, "legacy_duplex_cfg.json")
+_legacy_opts = dict(_DTO)
+_legacy_opts.update({"duplex_mode": "long-edge", "margin_top_cm": 0.5})
+_j_land = PrintJob(file_path=os.path.join(_SANDBOX, "land.pdf"), duplex="on",
+                   duplex_mode="long-edge", orientation="landscape", page_count=2)
+_j_frozen = PrintJob(file_path=os.path.join(_SANDBOX, "frozen.pdf"), duplex="on",
+                     duplex_mode="long-edge", orientation="landscape", page_count=2)
+_j_port = PrintJob(file_path=os.path.join(_SANDBOX, "port.pdf"), duplex="on",
+                   duplex_mode="long-edge", orientation="portrait", page_count=2)
+with open(_cfg_path, "w", encoding="utf-8") as _f:
+    _json.dump({
+        "printer_name": "Fake Print",
+        "dpi_auto_migrated": True,
+        "task_options_duplex_auto_migrated": False,
+        "default_task_options": _legacy_opts,
+        "tabs": {
+            "1": {"jobs": [_j_land.to_dict()]},
+            "2": {"jobs": [_j_frozen.to_dict()], "frozen": True},
+            "3": {"jobs": [_j_port.to_dict()]},
+        },
+    }, _f, ensure_ascii=False)
+
+_cfg = PrinterConfig.load(_cfg_path)
+check("★ 迁移后：默认参数 duplex_mode = 自动(空串)",
+      _cfg.default_task_options["duplex_mode"] == "",
+      _cfg.default_task_options["duplex_mode"])
+check("迁移只改这一项：真正的自定义（页边距 0.5）保留",
+      abs(float(_cfg.default_task_options["margin_top_cm"]) - 0.5) < 1e-9,
+      _cfg.default_task_options["margin_top_cm"])
+with open(_cfg_path, encoding="utf-8") as _f:
+    _saved = _json.load(_f)
+check("迁移标记已落盘（下次启动不再迁移）",
+      _saved.get("task_options_duplex_auto_migrated") is True,
+      _saved.get("task_options_duplex_auto_migrated"))
+check("迁移触发一次性「修既有 job」信号",
+      getattr(_cfg, "duplex_mode_migrated_now", False) is True)
+
+_n = gui.repair_landscape_duplex_modes(_cfg.tabs)
+check("★ 启动修复：未冻结页里的横版双面 → 短边",
+      _cfg.tabs["1"].jobs[0].duplex_mode == "short-edge",
+      _cfg.tabs["1"].jobs[0].duplex_mode)
+check("★ 启动修复：冻结页（已上报订单快照）一个字段都不动",
+      _cfg.tabs["2"].jobs[0].duplex_mode == "long-edge",
+      _cfg.tabs["2"].jobs[0].duplex_mode)
+check("启动修复：竖版不动", _cfg.tabs["3"].jobs[0].duplex_mode == "long-edge",
+      _cfg.tabs["3"].jobs[0].duplex_mode)
+check("启动修复：只改 1 行", _n == 1, _n)
+
+# 零写盘不变量：没人钉过翻转轴的配置（绝大多数现场）读一次不许产生写入 ——
+# 上面那条迁移只在"真的改到了值"时才落盘（否则 verify_printer_profile_store.py 的
+# 「合并读取零写盘 / 迁移只写一次」会红）。
+_cfg_zp = os.path.join(_SANDBOX, "legacy_duplex_zp.json")
+with open(_cfg_zp, "w", encoding="utf-8") as _f:
+    _json.dump({"printer_name": "Fake Print", "dpi_auto_migrated": True,
+                "task_options_duplex_auto_migrated": False,
+                "default_task_options": {"margin_top_cm": 0.5},
+                "tabs": {"1": {"jobs": []}}}, _f, ensure_ascii=False)
+with open(_cfg_zp, "rb") as _f:
+    _zp_before = _f.read()
+_zp_cfg = PrinterConfig.load(_cfg_zp)
+with open(_cfg_zp, "rb") as _f:
+    _zp_after = _f.read()
+check("★ 没钉翻转轴的配置：load 不写盘（零写盘不变量）",
+      _zp_before == _zp_after and _zp_cfg.task_options_duplex_auto_migrated is True,
+      f"{len(_zp_before)}B → {len(_zp_after)}B")
+
+# 二次加载：标记已置位 ⇒ 只做一次；之后操作员主动选回长边不被改写
+_cfg.save(_cfg_path)
+with open(_cfg_path, encoding="utf-8") as _f:
+    _data2 = _json.load(_f)
+_data2["default_task_options"]["duplex_mode"] = "long-edge"
+with open(_cfg_path, "w", encoding="utf-8") as _f:
+    _json.dump(_data2, _f, ensure_ascii=False)
+_cfg2 = PrinterConfig.load(_cfg_path)
+check("★ 迁移只做一次：之后显式选的长边不被改写",
+      _cfg2.default_task_options["duplex_mode"] == "long-edge",
+      _cfg2.default_task_options["duplex_mode"])
+check("二次加载不再触发修复信号",
+      not getattr(_cfg2, "duplex_mode_migrated_now", False))
 
 print()
 print("=" * 60)

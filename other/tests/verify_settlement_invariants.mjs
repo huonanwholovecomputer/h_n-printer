@@ -493,8 +493,8 @@ try {
                     'dashIncomeHTML', 'dashPLHTML', 'dashAdvanceHTML', 'dashRedistHTML', 'dashTransferHTML'];
 
   /* B1 「正常用量」只剩一个实现：_orderNormalUsage()，结算侧与打印机折旧页共用 */
-  chk('B1 源码：正常用量口径只剩 _orderNormalUsage() 一处实现（定义 + 2 个调用点）',
-      (src.match(/_orderNormalUsage\(/g) || []).length === 3
+  chk('B1 源码：正常用量口径只剩 _orderNormalUsage() 一处实现（定义 + 3 个调用点：结算侧 / 折旧页 / 覆盖率周报）',
+      (src.match(/_orderNormalUsage\(/g) || []).length === 4
       && /function _orderNormalUsage\(o\) \{/.test(src),
       { calls: (src.match(/_orderNormalUsage\(/g) || []).length });
   chk('B1 源码：结算侧取数 _usageFromOrders() 不再自己遍历子文件算页',
@@ -781,18 +781,18 @@ try {
         .filter((n) => typeof window[n] !== 'function'),
     };
   });
-  chk('v7.12/14 十二个明细区都折成了折叠块（……/垫付/结算公式/计算过程/重分配/转账/实际盈亏）',
-      fold.n === 12 && fold.keys.join(',') === 'expense,paper,amort,dep,income,pl,advance,formula,calc,redist,transfer,realpl',
+  chk('v7.12/14 十三个明细区都折成了折叠块（……/覆盖率/垫付/结算公式/计算过程/重分配/转账/实际盈亏）',
+      fold.n === 13 && fold.keys.join(',') === 'expense,paper,coverage,amort,dep,income,pl,advance,formula,calc,redist,transfer,realpl',
       fold.keys);
   chk('v7.12 默认全部收起（收敛态才叫"抓得住重点"）', fold.open === 0 && fold.aria === true, JSON.stringify({ open: fold.open, aria: fold.aria }));
   chk('v7.12 收起态 body 高度都是 0（不是靠 overflow 视觉隐藏）', fold.bodyH.every((h) => h < 1), fold.bodyH);
   chk('v7.12 收起后整页 < 1600px（改版前 4987px：结论卡 + KPI + 10 行摘要就够看完；v7.15 删卡后只会更短）',
       fold.height > 0 && fold.height < 1600, fold.height + 'px');
   chk('v7.12 标题上移到摘要行（块内 h2 隐藏，但仍留在 DOM 里给脚本按文案查）', fold.h2hidden);
-  chk('v7.12 工具条写着「已收起 N / 12 块」且与实际一致',
-      fold.hasBar && /已收起 12 \/ 12 块/.test(fold.count), fold.count);
-  chk('v7.12/14 每块摘要行都写了这一块最该看的数（12 块全非空）',
-      Object.keys(fold.sums).length === 12 && Object.keys(fold.sums).every((k) => (fold.sums[k] || '').length > 2),
+  chk('v7.12 工具条写着「已收起 N / 13 块」且与实际一致',
+      fold.hasBar && /已收起 13 \/ 13 块/.test(fold.count), fold.count);
+  chk('v7.12/14 每块摘要行都写了这一块最该看的数（13 块全非空）',
+      Object.keys(fold.sums).length === 13 && Object.keys(fold.sums).every((k) => (fold.sums[k] || '').length > 2),
       fold.sums);
   chk('v7.12 摘要行数字与 view/usage 同源（采购总额 / 团队折旧 / 损耗费单列 / 已录转账）',
       String(fold.sums.expense || '').indexOf('300.00') >= 0 && /^团队/.test(String(fold.sums.dep || ''))
@@ -830,14 +830,14 @@ try {
     count: (document.querySelector('#foldCount') || {}).textContent || '',
     height: document.querySelector('#tab-dash').scrollHeight,
   }));
-  chk('v7.12「全部展开」把 12 块都摊开且计数同步', allOpen.open === 12 && /已收起 0 \/ 12 块/.test(allOpen.count), allOpen);
+  chk('v7.12「全部展开」把 13 块都摊开且计数同步', allOpen.open === 13 && /已收起 0 \/ 13 块/.test(allOpen.count), allOpen);
   chk('v7.12 展开后仍装得下全部明细（高度回到 4000px 以上，说明内容没被折叠逻辑吃掉）',
       allOpen.height > 4000, allOpen.height + 'px');
   await page.evaluate(() => window.foldAllDash(0));
   await page.waitForTimeout(320);
 
-  chk('v7.12/14 renderDash 只用 foldBarHTML + 12 个 secFold 编排（再有人把表格 inline 回主函数会红）',
-      rd.indexOf('foldBarHTML()') >= 0 && (rd.match(/secFold\(/g) || []).length === 12
+  chk('v7.12/14 renderDash 只用 foldBarHTML + 13 个 secFold 编排（再有人把表格 inline 回主函数会红）',
+      rd.indexOf('foldBarHTML()') >= 0 && (rd.match(/secFold\(/g) || []).length === 13
       && rd.indexOf('<table') < 0 && rd.indexOf('kpi-grid') < 0,
       { secFold: (rd.match(/secFold\(/g) || []).length, len: rd.length });
   chk('v7.12 记一笔转账后摘要行跟着重算（_refreshDashSummary 里挂了 _applyFoldSums）',

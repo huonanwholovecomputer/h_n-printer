@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+import ink_coverage
+
 logger = logging.getLogger(__name__)
 
 # P1-9: 标记 GDI 打印已中途出纸（StartPage 已执行）。带此前缀的失败消息不得再降级整单重打。
@@ -1484,6 +1486,7 @@ def print_pdf(
     paper: str = "",
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
+    coverage_sink=None,
 ) -> tuple[bool, str]:
     """
     静默打印 PDF 文件。
@@ -1516,6 +1519,9 @@ def print_pdf(
         scale_mode: 打印缩放模式 "fit"（调整为可打印区域大小，默认；只缩不放）|
                     "actual"（实际大小 100%）| "percent"（自定义百分比）。见 SCALE_FIT 注释。
         scale_percent: 自定义百分比 10–400（仅 scale_mode="percent" 时生效）。
+        coverage_sink: 逐面墨量覆盖率回调（list 或可调用对象，默认 None = 完全关断）。
+                     每内容面回调 `(page_index, copy_index, milli)`，空白占位页回调
+                     `(None, copy_index, None)`；见 `ink_coverage.CoverageCollector`。
 
     Returns:
         (success, message)
@@ -1593,7 +1599,7 @@ def print_pdf(
         ok, msg = _print_pdf_native(pdf_path, printer_name, duplex, duplex_mode, page_range,
                                     copies, orientation, progress_callback, dpi, pages_override,
                                     rotate_180, rotate_slots, landscape_fill, paper,
-                                    scale_mode, scale_percent)
+                                    scale_mode, scale_percent, coverage_sink)
         if ok:
             print(f"[打印] ✓ 成功 ({msg})")
             return True, msg
@@ -1645,7 +1651,7 @@ def print_pdf(
         ok, msg = _print_via_loop(pdf_path, printer_name, duplex, duplex_mode, page_range, copies,
                                   orientation, progress_callback, dpi, pages_override, rotate_180,
                                   rotate_slots, landscape_fill, paper,
-                                  scale_mode, scale_percent)
+                                  scale_mode, scale_percent, coverage_sink)
         print(f"[打印] {'✓ 成功' if ok else '✗ 失败'} ({msg})")
         return ok, msg
     else:
@@ -1668,6 +1674,7 @@ def print_plan_pass(
     paper: str = "",
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
+    coverage_sink=None,
 ) -> tuple[bool, str]:
     """按 manual_duplex.PrintPlan 打印第 which 趟（1/2）。
 
@@ -1708,6 +1715,7 @@ def print_plan_pass(
         landscape_fill=landscape_fill,
         paper=paper,
         scale_mode=scale_mode, scale_percent=scale_percent,
+        coverage_sink=coverage_sink,
     )
 
 
@@ -1728,6 +1736,7 @@ def _print_pdf_native(
     paper: str = "",
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
+    coverage_sink=None,
 ) -> tuple[bool, str]:
     """
     Windows 原生 GDI 打印：PyMuPDF 渲染 + win32ui 输出到打印机。
@@ -1929,6 +1938,7 @@ def _print_pdf_native(
         blank_dib = None
         cap_noted = False        # 「本次打印因上限降了分辨率」只提示一次，别刷屏
         overflow_noted = False   # 「缩放后超出可打印区、两侧被裁」只提示一次
+        _cov_seen: dict[int, int] = {}   # 同一 PDF 页第几次出现（份数），覆盖率按 (页,份) 记
         for page_idx in render_seq:
             page_seq += 1
 
@@ -1942,6 +1952,11 @@ def _print_pdf_native(
                 hdc.EndPage()
                 print(f"[GDI]   ✓ 第 {page_seq}/{total_sides} 面 (空白占位页)")
                 logger.info(f"GDI: 第 {page_seq}/{total_sides} 面已送出（空白占位页）")
+                if coverage_sink is not None:
+                    try:
+                        coverage_sink(None, 0, None)
+                    except Exception:
+                        pass
                 if progress_callback:
                     progress_callback(page_seq, total_sides)
                 continue
@@ -2023,6 +2038,25 @@ def _print_pdf_native(
                     pix.samples, "raw", "RGB", pix.stride, 1,
                 )
 
+            # ── 墨量覆盖率（P0，2026-12-02）：唯一测量点 ──
+            # 必须在旋转**之前**测（均值与旋转无关），且用和 GDI 贴图同一套裁剪矩形 ——
+            # 只统计真正落在纸上的那部分（缩放 >100% 时两侧被裁掉的像素不算墨）。
+            # 单色复用 gray（连续灰阶比 1bit 阈值更接近实际墨量）；彩色临时转 L。
+            _cov_milli = 0
+            if coverage_sink is not None:
+                try:
+                    if capped:
+                        _cov_draw = (draw_w, draw_h)
+                    else:
+                        _cov_draw = (img.height, img.width) if angle else img.size
+                    _cov_box = ink_coverage.visible_image_box(
+                        img.size, _cov_draw, (printable_w, printable_h),
+                        rotated=bool(angle))
+                    _cov_milli = ink_coverage.coverage_milli(
+                        gray if mono else img, _cov_box)
+                except Exception:
+                    _cov_milli = 0
+
             # ① 横向页铺满纸张：整页转 90°（与 Word/Adobe「自动旋转」同效）。
             if angle:
                 img = img.transpose(_rot90)
@@ -2056,6 +2090,13 @@ def _print_pdf_native(
                   + (f" 〔{'/'.join(_tags)}〕" if _tags else ""))
             logger.info(f"GDI: 第 {page_seq}/{total_sides} 面已送出（PDF p.{page_idx + 1}"
                         + (f"，{'/'.join(_tags)}" if _tags else "") + "）")
+            if coverage_sink is not None:
+                try:
+                    _ci = _cov_seen.get(page_idx, 0)
+                    _cov_seen[page_idx] = _ci + 1
+                    coverage_sink(page_idx, _ci, _cov_milli)
+                except Exception:
+                    pass
             if progress_callback:
                 progress_callback(page_seq, total_sides)
 
@@ -2453,6 +2494,7 @@ def _print_via_loop(
     paper: str = "",
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
+    coverage_sink=None,
 ) -> tuple[bool, str]:
     """终极兜底：应用层循环打印，每次只打 1 份。成功率最高。
 
@@ -2460,12 +2502,22 @@ def _print_via_loop(
     必须逐趟保持一致，这里只是把"份数"拆成多次单份调用，序列本身不受影响）。
     缩放同理：多份之间绝不能一张缩、一张不缩。"""
     print(f"[循环打印] 共 {copies} 份，每次 1 份...")
+    # 覆盖率：每份都是一次独立的 _print_pdf_native（copy_index 从 0 重新数），
+    # 用份号做偏移包一层，避免同一 (页, 0) 被去重吞掉第 2 份以后的墨量。
+    if coverage_sink is not None and copies > 1:
+        def _cov_shift(sink, base):
+            def _call(page_index, copy_index, milli):
+                sink(page_index, int(copy_index or 0) + base, milli)
+            return _call
+    else:
+        _cov_shift = None
     for i in range(copies):
         print(f"[循环打印] 第 {i + 1}/{copies} 份...")
+        _sink = (coverage_sink if _cov_shift is None else _cov_shift(coverage_sink, i))
         ok, msg = _print_pdf_native(pdf_path, printer_name, duplex, duplex_mode, page_range,
                                     1, orientation, progress_callback, dpi, pages_override,
                                     rotate_180, rotate_slots, landscape_fill, paper,
-                                    scale_mode, scale_percent)
+                                    scale_mode, scale_percent, _sink)
         if not ok:
             print(f"[循环打印] ✗ 第 {i + 1} 份失败: {msg}")
             # 双面不可用是终止型失败：原样上抛，别被改写成"第 N 份失败"而丢掉语义

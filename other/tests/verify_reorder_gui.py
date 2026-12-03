@@ -377,6 +377,42 @@ check("drop_target_index：上半 = 该行、下半 = 该行+1",
       win._table.drop_target_index(2, _pt(2, 0.2).y()) == 2
       and win._table.drop_target_index(2, _pt(2, 0.8).y()) == 3)
 
+# ══════════════ ⑥b 多选拖动 ══════════════
+print("\n⑥b 多选拖动：整片选区不塌、一起落地、落地后仍全选")
+seed(_jobs5, select_rows=[0, 2, 4])
+check("夹具：三行非连续选中", win._selected_rows() == [0, 2, 4],
+      str(win._selected_rows()))
+# 单击多选中的一行（不移动）：保留 Qt 原生的「收敛成这一行」
+_p2 = _pt(2, 0.5)
+QTest.mousePress(_vp, Qt.LeftButton, Qt.NoModifier, _p2)
+QTest.mouseRelease(_vp, Qt.LeftButton, Qt.NoModifier, _p2)
+app.processEvents()
+check("单击多选中的一行仍收敛成这一行（点选语义不变）",
+      win._selected_rows() == [2], str(win._selected_rows()))
+
+seed(_jobs5, select_rows=[0, 2, 4])
+_p2 = _pt(2, 0.5)
+QTest.mousePress(_vp, Qt.LeftButton, Qt.NoModifier, _p2)
+_send_move(QPoint(_p2.x(), _p2.y() + 5), Qt.LeftButton)
+app.processEvents()
+check("越过阈值前的小位移不会把多选塌成一行",
+      win._selected_rows() == [0, 2, 4] and win._table._moving is False,
+      f"rows={win._selected_rows()} moving={win._table._moving}")
+_send_move(_pt(0, 0.2), Qt.LeftButton)
+app.processEvents()
+check("进入移动模式：拖拽牌列出整片选区",
+      win._table._moving is True
+      and win._table._drag_names == ["f0.pdf", "f2.pdf", "f4.pdf"],
+      f"names={win._table._drag_names}")
+QTest.mouseRelease(_vp, Qt.LeftButton, Qt.NoModifier, _pt(0, 0.2))
+app.processEvents()
+check("整块落到最顶且块内相对顺序不变",
+      _names(win._get_current_jobs()) == ["f0.pdf", "f2.pdf", "f4.pdf", "f1.pdf", "f3.pdf"],
+      str(_names(win._get_current_jobs())))
+check("落地后三个文件仍然都选中",
+      _names(win._selected_jobs()) == ["f0.pdf", "f2.pdf", "f4.pdf"],
+      str(_names(win._selected_jobs())))
+
 # ══════════════ ⑦ 撤销 / 反撤销 ══════════════
 print("\n⑦ Ctrl+Z / Ctrl+Y 往返")
 seed(_jobs5, select_rows=[4])

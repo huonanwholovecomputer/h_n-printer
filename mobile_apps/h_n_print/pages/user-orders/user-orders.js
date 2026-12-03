@@ -40,7 +40,23 @@ function _enrichFileStat(f) {
   f.effectivePages = eff
   f.totalSheets = typeof f.total_sheets === 'number' ? f.total_sheets : (perSheets * copies)
   f.pagesLine = copies + ' 份 × ' + eff + ' 页'
+  f.coverageLine = _coverageLine(f.coverage_avg, f.coverage_equiv,
+    f.coverage_pages, f.coverage_estimated_pages)
   return f
+}
+
+/* 墨量覆盖率文案（2026-12-02 墨量计划）：后端给了数才显示，没测过显示「—」。
+   avg = 文件均覆盖率（%），equiv = 等效标准页（5% 覆盖率页），pages = 已采集页数，
+   estimated = 其中未测、按 5% 折的页数 ⇒ 有估算时前缀 ~（与结算页同一文案）。 */
+function _coverageLine(avg, equiv, pages, estimated) {
+  const p = Number(pages) || 0
+  if (!(p > 0)) return '—'
+  const a = Number(avg) || 0
+  const e = Number(equiv) || 0
+  const tilde = (Number(estimated) || 0) > 0 ? '~' : ''
+  let s = '覆盖率 ' + tilde + a.toFixed(1) + '%'
+  if (e > 0) s += ' · 等效 ' + tilde + (Math.round(e * 10) / 10).toFixed(1) + ' 页'
+  return s
 }
 
 /* 订单级「合计页数 / 合计份数 / 合计张数」的展示文案（2026-11-07 用户要求）。
@@ -88,6 +104,9 @@ function _normalizeOrderRow(order) {
   order.statPages = totalsText.pages
   order.statCopies = totalsText.copies
   order.statSheets = totalsText.sheets
+  // 订单级覆盖率（2026-12-02 墨量计划）：没测过写「—」，与文件行同一份文案
+  order.coverageLine = _coverageLine(order.coverage_avg, order.coverage_equiv,
+    order.coverage_pages, order.coverage_estimated_pages)
   return order
 }
 

@@ -2032,6 +2032,78 @@ check("★ 补救失败时按『是否已送印』升级 stage（开打过背面
       and "_stage = duplex_remedy.STAGE_PASS2_PARTIAL" in src
       and "_w.wait(5000)" in src)
 
+# ============================================================
+# ⑧ 翻纸窗显示「正在打印的订单号」（2026-12-02 用户要求）
+# ============================================================
+print("\n=== ⑧ 翻纸窗显示本批订单号 ===")
+
+_dlg_o = gui.ManualDuplexDialog()
+check("新窗口：号码行为空且隐藏（不留「订单号：」空壳）",
+      _dlg_o._order.text() == "" and _dlg_o._order.isHidden(),
+      f"{_dlg_o._order.text()!r} hidden={_dlg_o._order.isHidden()}")
+
+_dlg_o.set_order_number("HN20261202-0007")
+check("云端单号显示在窗口顶部（可选中复制）",
+      _dlg_o._order.text() == "订单号：HN20261202-0007"
+      and not _dlg_o._order.isHidden(), _dlg_o._order.text())
+
+_dlg_o.set_order_number("HN20261202-L0003")
+check("本地 -L 临时单照原样显示（不过滤、不改写）",
+      "HN20261202-L0003" in _dlg_o._order.text(), _dlg_o._order.text())
+
+_dlg_o.set_order_number("  ")
+check("空串/空白 ⇒ 整行藏掉（换批没号时不会挂着上一批的号）",
+      _dlg_o._order.text() == "" and _dlg_o._order.isHidden(), repr(_dlg_o._order.text()))
+
+
+def _mk_order_job(num, name="x.pdf"):
+    j = PrintJob(file_path=name)
+    j.order_number = num
+    return j
+
+
+_items_o = [(0, _mk_order_job("HN20261202-0007"), "", ""),
+            (1, _mk_order_job("HN20261202-0007"), "", ""),
+            (2, _mk_order_job("HN20261202-L0003"), "", "")]
+check("一批多文件/多单：去重 + 按出现顺序 + 「、」连接",
+      gui.PrintWorker._duplex_order_text_of(_items_o) == "HN20261202-0007、HN20261202-L0003",
+      gui.PrintWorker._duplex_order_text_of(_items_o))
+check("没有订单号 / 空批 ⇒ 空串（窗口据此隐藏那一行）",
+      gui.PrintWorker._duplex_order_text_of(None) == ""
+      and gui.PrintWorker._duplex_order_text_of(
+          [(0, PrintJob(file_path="x.pdf"), "", "")]) == "")
+
+
+class _OrderHost:
+    def __init__(self, dialog=None):
+        self._duplex_dialog = dialog
+
+
+_oh = _OrderHost(_dlg_o)
+gui.MainWindow._on_duplex_order(_oh, "HN20261202-0008")
+check("主线程收到 duplex_order → 已有窗口当场刷新",
+      "HN20261202-0008" in _dlg_o._order.text(), _dlg_o._order.text())
+_oh2 = _OrderHost(None)     # 窗口还没建（首个批次）
+gui.MainWindow._on_duplex_order(_oh2, "HN20261202-0009")
+check("窗口还没建：号码先存下来（announce/announce_waiting 建窗时再补上去）",
+      _oh2._duplex_order_text == "HN20261202-0009", _oh2._duplex_order_text)
+
+check("★ static：PrintWorker 有 duplex_order 信号、已接到主线程",
+      "duplex_order = Signal(str)" in src
+      and "worker.duplex_order.connect(self._on_duplex_order)" in src)
+_seg_batch_o = src[src.index("def _print_manual_batch("):src.index("def _print_stack_pass1(")]
+check("★ static：订单号紧跟「上一批第 2 趟确认」之后、waiting/announce 之前发",
+      -1 < _seg_batch_o.find("_wait_prev_pass2_gate()")
+      < _seg_batch_o.find("self.duplex_order.emit(self._duplex_order_text_of(items))")
+      < _seg_batch_o.find("self.duplex_waiting.emit(_announce_txt)"),
+      f"gate={_seg_batch_o.find('_wait_prev_pass2_gate()')} "
+      f"order={_seg_batch_o.find('self.duplex_order.emit(self._duplex_order_text_of(items))')} "
+      f"waiting={_seg_batch_o.find('self.duplex_waiting.emit(_announce_txt)')}")
+check("★ static：两处 announce 入口都会把号码补到窗口上（窗口可能是刚建的）",
+      src.count("dlg.set_order_number(getattr(self, \"_duplex_order_text\", \"\"))") == 2)
+check("★ static：补救态从中控台账 items 取订单号",
+      '_dlg.set_order_number("、".join(self._remedy_order_numbers(rec)))' in src)
+
 print("\n" + "=" * 56)
 print("手动双面 GUI 集成验收:", "全部通过 ✅" if ok_all else "存在失败 ❌")
 sys.exit(0 if ok_all else 1)

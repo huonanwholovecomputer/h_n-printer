@@ -189,6 +189,10 @@
               <text class="detail-label">合计张数</text>
               <text class="detail-value">{{item.statSheets}}</text>
             </view>
+            <view class="detail-row">
+              <text class="detail-label">墨量覆盖率</text>
+              <text class="detail-value">{{item.coverageLine}}</text>
+            </view>
           </view>
 
           <!-- 临时许可密钥（订单消费的密钥） -->
@@ -231,6 +235,7 @@
               </view>
               <view class="detail-file-right">
                 <text class="detail-file-copies">{{f.pagesLine}} | {{f.totalSheets}} 张</text>
+                <text wx:if="{{f.coverageLine && f.coverageLine !== '—'}}" class="detail-file-range">{{f.coverageLine}}</text>
                 <text class="detail-file-range">{{f.duplex === 'on' ? '双面' : '单面'}}</text>
                 <text wx:if="{{f.page_range}}" class="detail-file-range">范围: {{f.page_range}}</text>
                 <text wx:if="{{f.simplex_pages}}" class="detail-file-range">单面页: {{f.simplex_pages}}</text>
