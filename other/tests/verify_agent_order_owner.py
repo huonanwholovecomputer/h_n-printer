@@ -135,7 +135,7 @@ class _Win:
 USERS = [
     {"openid": "oA1", "nickname": "成员C", "role": "user"},
     {"openid": "oA2", "nickname": "成员B", "role": "user"},
-    {"openid": "oA3", "nickname": "承翰同学", "role": "user"},
+    {"openid": "oA3", "nickname": "成员C同学", "role": "user"},
 ]
 ORDER = {
     "order_id": 42, "order_number": "HN20261109-0007", "owner": "成员B",
@@ -200,11 +200,11 @@ H.chk("目标昵称不存在 → not_found",
       code_of(lambda: ops("cloud.order_owner",
                           {"order": "HN20261109-0007", "user": "不存在的人"})) == "not_found")
 
-# 多义：成员C / 承翰同学 都命中「承翰」
+# 多义：成员C / 成员C同学 都命中「成员」
 ops, _win, _cap = make_ops()
 H.chk("昵称模糊命中多个 → invalid（要求更精确）",
       code_of(lambda: ops("cloud.order_owner",
-                          {"order": "HN20261109-0007", "user": "承翰"})) == "invalid")
+                          {"order": "HN20261109-0007", "user": "成员"})) == "invalid")
 
 # openid 精确
 ops, _win, _cap = make_ops()

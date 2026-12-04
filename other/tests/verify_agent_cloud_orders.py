@@ -337,7 +337,7 @@ rec("订单卡字段与「最近订单」同一份（页数/张数/金额/状态
     and (o.get("files") or [{}])[0].get("file_name") == "老单.pdf",
     json.dumps(o, ensure_ascii=False)[:200])
 rec("归属真名 + 脱敏名都给（前端只展示脱敏）",
-    o.get("owner") == "成员A" and o.get("owner_masked", "").startswith("霍"),
+    o.get("owner") == "成员A" and o.get("owner_masked", "").startswith("成"),
     f"{o.get('owner')} / {o.get('owner_masked')}")
 
 sc, d = get(order=str(to_id))

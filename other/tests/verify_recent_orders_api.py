@@ -10,7 +10,7 @@
      所以"仅超管"必须靠 SUPER_ADMIN_OPENID 判据，不能靠 role 字符串）；
   ⑤ 非管理员两个接口都 403（不是 200+success:false —— 这是新接口，按任务要求给 403）；
   ⑥ 条数与排序：跨用户全站最近 N 条，ORDER BY created_at DESC, id DESC（同刻按 id 倒序）；
-  ⑦ owner / owner_masked：云端优先昵称，本机单用盖章成员名，脱敏走 _mask_person_name「姚**」；
+  ⑦ owner / owner_masked：云端优先昵称，本机单用盖章成员名，脱敏走 _mask_person_name「成**」；
   ⑧ 金额 / 页数口径：total_price 只读库值不重算；page_count 走 _file_range_stats
      （内部只认 _count_pages_in_range，含份数），sheet_count 是双面折算后的纸张数。
 
@@ -287,7 +287,7 @@ r, j = get("/api/admin/recent_orders?limit=100", ADMIN_OID)
 o12, o11, o10 = by_id(j, IDS[12]), by_id(j, IDS[11]), by_id(j, IDS[10])
 o3 = by_id(j, IDS[3])
 check("云端单有昵称 → owner=昵称", o12.get("owner") == "成员B", f"owner={o12.get('owner')}")
-check("脱敏「姚**」同款", o12.get("owner_masked") == "姚**", f"masked={o12.get('owner_masked')}")
+check("脱敏「成**」同款", o12.get("owner_masked") == "成**", f"masked={o12.get('owner_masked')}")
 check("云端单无昵称 → 退回 orders.owner_name", o11.get("owner") == "李四",
       f"owner={o11.get('owner')}")
 check("脱敏「李*」", o11.get("owner_masked") == "李*", f"masked={o11.get('owner_masked')}")

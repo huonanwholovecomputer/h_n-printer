@@ -15,7 +15,7 @@
   B. 行为（真 Flask）：
      · 响应头齐全；HSTS 只在 https（X-Forwarded-Proto: https）下出现；
      · CORS：白名单源回显 ACAO、陌生源（含预检）不返回 ACAO；
-     · 脱敏：公开接口返回「姚**」，管理接口（printer token）仍返回真名。
+     · 脱敏：公开接口返回「成**」，管理接口（printer token）仍返回真名。
   C. 变异自证：把 `_mask_person_name` 改成原样返回 ⇒ 公开接口泄漏真名（判据能红）。
 
 用法：python tests/verify_cors_headers.py     （exit 0 = 全部通过）
@@ -225,14 +225,14 @@ backend.touch_printer_heartbeat("dev1")   # heartbeat 存的是 datetime，别�
 
 j = http.get("/api/claiming_devices").get_json() or {}
 dev = (j.get("devices") or [{}])[0]
-H.chk("★ /api/claiming_devices 的 owner_name 脱敏（成员B → 姚**）",
-      dev.get("owner_name") == "姚**", dev.get("owner_name"))
+H.chk("★ /api/claiming_devices 的 owner_name 脱敏（成员B → 成**）",
+      dev.get("owner_name") == "成**", dev.get("owner_name"))
 H.chk("★ label 也脱敏（不含完整姓名）",
-      "姚**" in (dev.get("label") or "") and "成员B" not in (dev.get("label") or ""),
+      "成**" in (dev.get("label") or "") and "成员B" not in (dev.get("label") or ""),
       dev.get("label"))
 j2 = http.get("/api/printer_status").get_json() or {}
 H.chk("★ /api/printer_status 的 active_owner_name 脱敏",
-      j2.get("active_owner_name") == "姚**", j2.get("active_owner_name"))
+      j2.get("active_owner_name") == "成**", j2.get("active_owner_name"))
 
 j3 = http.get("/api/printer/devices", headers={"X-Printer-Token": "hdr-tok"}).get_json() or {}
 names = [d.get("owner_name") for d in (j3.get("devices") or [])]

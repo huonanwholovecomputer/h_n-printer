@@ -31,7 +31,7 @@
     - 带本地图片的正常 Markdown 仍能转换成功，且 PDF 里**确实有图片对象**（不是少印）。
 
   D 反向验证（`--no-reverse` 可跳过）
-    - 用 `git show 8eeb282:<path>` 取改前版本，临时覆盖 converter.py / gui.py，
+    - 用 `git show 0223bb9:<path>` 取改前版本，临时覆盖 converter.py / gui.py，
       再用 `--static-only` 跑本脚本：**必须变红**（exit != 0），且红必须落在断言上
       （出现「✗ FAIL」，不得是 NameError/ImportError/SyntaxError/Traceback）；
     - finally 无条件还原 + 逐个核对 md5；中途被杀则下次运行时按 tempdir 里的备份标记
@@ -63,7 +63,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LP = ROOT / "local_print_tool"
-BASELINE = "8eeb282"          # 本次改动前的最后一个提交（改前版本来源）
+BASELINE = "0223bb9"          # 本次改动前的最后一个提交（改前版本来源）
 
 CONV_PATH = "local_print_tool/converter.py"
 GUI_PATH = "local_print_tool/gui.py"

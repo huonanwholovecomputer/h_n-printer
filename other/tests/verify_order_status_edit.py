@@ -757,7 +757,7 @@ chk("B6b 对照组：父订单 failed + 子任务 waiting → start_printing 允
 # 判据自证（**不碰源码**，只在本次进程里把常量退回改前口径）：改前守卫是
 # `if o and o["status"] == "canceled":`，等价于常量只剩 ("canceled",)。退回后同款场景必须
 # **真的复活**成 printing —— 否则 B5⑥ 的「不许复活」就是空转（永远为绿的死判据）。
-# ⚠ getattr 兜底：改前版本（反向验证基线 0ea71f3）没有这个常量，直接取会 AttributeError
+# ⚠ getattr 兜底：改前版本（反向验证基线 fc54c4c）没有这个常量，直接取会 AttributeError
 # 把整个脚本崩在异常上（不是红在断言）。缺常量时 _mut_st 留 None ⇒ 下面 chk 判红。
 _orig_nlp = getattr(backend, "NO_LONGER_PRINTABLE_STATUSES", None)
 _mut_st = None

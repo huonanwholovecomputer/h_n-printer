@@ -571,7 +571,7 @@ function checkAppPriceLookupPools() {
   // 「最近订单」缓存行：同一 id，只有标题 + 合计（与 loadRecentOrders 里的映射同形状）
   const cachedRow = {
     id: order.id, order_number: order.order_number, total_price: order.total_price,
-    files: [], owner: '成员B', owner_masked: '姚**', created_at: order.created_at,
+    files: [], owner: '成员B', owner_masked: '成**', created_at: order.created_at,
     file_count: 3, page_count: 10, status: order.status, source: 'local', is_admin_print: false,
   };
   // 两个池子都登记同一个 id：完整行在用户订单子视图，缓存行在「近 N 条订单」

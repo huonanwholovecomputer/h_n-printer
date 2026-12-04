@@ -15,7 +15,7 @@
   A. 静态判据（读源码；任何一条被改回去都必须红）
   B. 行为判据（**本地 http 桩 + 临时清单，绝不联网**）：外来 host / 缺哈希 / 错哈希 / 错签名
      （且不下载包）/ 正确签名+正确哈希 → 通过；302 跨 host 拒绝；签名工具端到端
-  C. 反向验证（--reverse）：`git show d2e8851:<path>` 取改前版本覆盖源文件 → 跑同一脚本 →
+  C. 反向验证（--reverse）：`git show 9c31c9a:<path>` 取改前版本覆盖源文件 → 跑同一脚本 →
      必须 exit != 0 且**红在断言**（不是 NameError/ImportError/Traceback）；finally 无条件还原并核对 md5
 
 为什么行为段要"改模块里的白名单常量"而不是连本地 http 服务打 https：
@@ -59,7 +59,7 @@ INSTALLER_JSON = os.path.join(LOCAL_TOOL, "installer", "update.json")
 APK_JS = os.path.join(REPO, "mobile_apps", "android_app", "www", "updater.js")
 SIGN_TOOL = os.path.join(LOCAL_TOOL, "tools", "sign_update_manifest.py")
 
-BASE_COMMIT = "d2e8851"
+BASE_COMMIT = "9c31c9a"
 HCOS = "hn-printer-updates-1324480550.cos.ap-guangzhou.myqcloud.com"
 
 # ---------------------------------------------------------------- 断言脚手架

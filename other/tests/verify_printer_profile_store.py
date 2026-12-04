@@ -8,8 +8,8 @@
 「已记入速度样本（第 14 条）」）⇒ 档案确实存在过，被某次配置**整体落盘**静默清空了。
 
 根因：`printer_profiles` 是 2026-10 才引入的字段。
-  `git show d597512:local_print_tool/printer_config.py | grep -c printer_profiles` = 0
-（d597512 = 本地工具 v4.5.15 / 移动端 1.1.25，2026-09-15）——**旧版客户端根本不知道
+  `git show 48eb9b9:local_print_tool/printer_config.py | grep -c printer_profiles` = 0
+（48eb9b9 = 本地工具 v4.5.15 / 移动端 1.1.25，2026-09-15）——**旧版客户端根本不知道
 这个字段**，它的一次 `_save_config()` 就会把 print_config.json 整体写成不带该键的版本。
 本机 4.5.15 一直装到 2026-10-16 16:48 才被自动更新换成 4.5.20；12:55/13:09/13:39 三次
 退出落盘，17:09 起日志变成「当前打印机「HP LaserJet 1020」未确认为『不支持自动双面、

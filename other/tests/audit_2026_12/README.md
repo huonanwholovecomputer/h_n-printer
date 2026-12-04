@@ -21,11 +21,11 @@
 - 后端脚本会把 `printer-backend/` 复制到临时目录再 import，**不会**碰真实 `orders.db` / `users.db` / `uploads`。
 - `verify_frontend.js` 在 `vm` 沙箱里加载**真实**前端源码并驱动「上传中删除前面文件」的完整时序，
   包含「响应已在桥接层派发、`abort()` 拦不住」的竞态窗口。
-- `verify_frontend_legacy.js` 默认从提交 `8a3bf19`（审计修复前）取旧源码；换提交用 `AUDIT_LEGACY_REF=<ref>`。
+- `verify_frontend_legacy.js` 默认从提交 `3d61c6f`（审计修复前）取旧源码；换提交用 `AUDIT_LEGACY_REF=<ref>`。
 - 实测结论（值得记录）：Android 旧实现的 `onload` 闭包持有的是**对象引用**，`fileId`/页数并不会错写，
   真正错配的是**按索引登记的计时器与按索引重查的辅助函数**（页数轮询挂到别的文件后立即自停）。
   小程序旧实现则确实会把 B 的 `file_id`/页数写进 C 的 `setData` 路径。
   两端本次统一改为「文件稳定 uid + 异步回调现算下标 + 文件已删除则丢弃结果」。
 
 对应修复计划见 `docs/审计修复计划.md`（内部过程材料，只留本地、不入 git；取历史版本：
-`git show e07286a:docs/审计修复计划.md`）。
+`git show 19c9f03:docs/审计修复计划.md`）。

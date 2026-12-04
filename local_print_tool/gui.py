@@ -1241,7 +1241,7 @@ class ManualDuplexDialog(QDialog):
     #   ⇒ 放行条件只有一个：**操作员点「▶ 继续打第 2 趟」**。时间预估退成参考信息
     #     （`flip_gate_at` 保留，只用于文案/旧验收），worker 的 `flip_required`（= 第 1 趟
     #     数据全送出去了）只负责把"10 分钟无人确认就按跳过处理"的倒计时起跑。
-    #   历史：69523ff "收到回报立刻放行" → aa4cefe 加时间闸门 → 2026-11-09 改成"只按时间
+    #   历史：a574885 "收到回报立刻放行" → 4754c3b 加时间闸门 → 2026-11-09 改成"只按时间
     #   预估放行" → 2026-11-11 改成"只按操作员点击"。别再改回信号驱动或定时放行。
     #   验收见 `other/tests/verify_manual_duplex_gui.py` 的「操作员放行」段。
     FLIP_WAIT_DEFAULT_SEC = 600   # worker 等翻纸回执的默认上限（PrintWorker.FLIP_TIMEOUT_SEC）

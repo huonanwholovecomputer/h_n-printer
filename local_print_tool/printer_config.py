@@ -10,7 +10,7 @@ printer_config.py — 配置管理模块
 「已记入速度样本（第 14 条）」）⇒ 档案曾经存在，被某次配置**整体落盘**静默清空了。
 
 根因（已由 git 历史 + 现场日志指纹证实）：`printer_profiles` 是 2026-10 才引入的字段 ——
-`git show d597512:local_print_tool/printer_config.py`（v4.5.15）里该词出现 **0** 次；
+`git show 48eb9b9:local_print_tool/printer_config.py`（v4.5.15）里该词出现 **0** 次；
 v4.5.17 / v4.5.18 的同一次整体落盘也会把它（连 `duplex_stack_mode` 一起）抹掉，v4.5.18
 还会把档案内部的 speed_samples / stack_capacity / stack_warn_after_sec 截掉
 （实测：让各版本代码自己 load→save 往返，v4.5.19 起才完整保留）。**这些旧版客户端根本

@@ -36,7 +36,7 @@
     · 无会话时 save() 不发请求（排队），解锁后自动补发。
 
   E 反向验证（`--no-reverse` 可跳过）
-    · 用 `git show d2e8851:<path>` 把 stats_server.py / settlement.html 换成改前版本，
+    · 用 `git show 9c31c9a:<path>` 把 stats_server.py / settlement.html 换成改前版本，
       以 `--static-only` 跑本脚本：**必须变红**，且红落在断言上（不得是 Traceback）；
     · finally 无条件还原 + 逐个核对 md5；中途被杀则下次启动按 tempdir 备份标记自动还原。
 
@@ -69,7 +69,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 TOOL = os.path.join(REPO, "local_print_tool")
 SERVER = os.path.join(TOOL, "stats_server.py")
 HTML = os.path.join(TOOL, "finance", "settlement.html")
-BASELINE = "d2e8851"
+BASELINE = "9c31c9a"
 SERVER_REL = "local_print_tool/stats_server.py"
 HTML_REL = "local_print_tool/finance/settlement.html"
 

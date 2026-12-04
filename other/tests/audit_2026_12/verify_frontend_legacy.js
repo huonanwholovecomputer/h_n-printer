@@ -20,9 +20,9 @@ const { execFileSync } = require('child_process');
 const REPO = path.resolve(__dirname, '..', '..', '..');
 
 /* 从 git 取出**修复前**的两份前端源码。
-   默认固定为审计修复前的提交 8a3bf19（cannot 用 HEAD —— 提交修复后 HEAD 已是修复版，
+   默认固定为审计修复前的提交 3d61c6f（cannot 用 HEAD —— 提交修复后 HEAD 已是修复版，
    那样测的就不是旧行为了）。可用环境变量 AUDIT_LEGACY_REF 覆盖。 */
-const LEGACY_REF = process.env.AUDIT_LEGACY_REF || '8a3bf19';
+const LEGACY_REF = process.env.AUDIT_LEGACY_REF || '3d61c6f';
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hn_legacy_'));
 function dumpLegacy(gitPath, outName) {
   const out = path.join(DIR, outName);
