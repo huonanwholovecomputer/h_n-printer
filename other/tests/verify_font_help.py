@@ -201,6 +201,24 @@ def main() -> int:
     check("混合时「怎么补字体」仍在（本机没装那类还要补）",
           "怎么补字体" in _txt_mix, _txt_mix[-400:])
 
+    print("④c 2026-12-03 现场：字体名是纯不可见字符（金工实习报告封面及格式.docx 的 \"ˎ̥\"）")
+    # w:rFonts 写成 U+02CE + U+0325（修饰字母 + 组合附加符号）。修复前：详情窗「本机没装」段里
+    # 是一条只有项目符号的**空白条目**，还被上报成了云端字体需求（云端永远等不到）。
+    _jinvis = "\u02ce\u0325"
+    _jinv = printer_config.PrintJob(file_path=r"C:\tmp\金工实习报告封面及格式.docx", copies=1,
+                                    missing_fonts=[_jinvis])
+    _txt_inv = gui.font_help_text([_jinv])
+    check("不可见字体名不算提示（抬头是 0 个文件）",
+          "共 0 个文件有字体提示" in _txt_inv, _txt_inv[:120])
+    check("正文里不会出现只有项目符号的空白条目",
+          not any(ln.strip() in ("·", "·  ") for ln in _txt_inv.split("\n")), _txt_inv)
+    check("_font_help_names 把它过滤掉（三类都为空）",
+          gui._font_help_names(_jinv) == ([], [], []), str(gui._font_help_names(_jinv)))
+    _txt_mix_inv = gui.font_help_text([printer_config.PrintJob(
+        file_path=r"C:\tmp\混.pdf", copies=1, missing_fonts=[_jinvis, "真缺字体AA"])])
+    check("与真缺字体混在一起时只列真缺的那个",
+          "· 真缺字体AA" in _txt_mix_inv and _jinvis not in _txt_mix_inv, _txt_mix_inv[:400])
+
     print("⑤ 详情窗（offscreen 真建控件）")
     from PySide6.QtWidgets import QApplication  # noqa: E402
     _app = QApplication.instance() or QApplication([])

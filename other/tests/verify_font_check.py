@@ -351,6 +351,32 @@ check("CSS 变量名不上报云端需求",
       font_check.wants_of(["var(--typography-fontFamily-hea",
                            "var(--typography-fontFamily-bod"]) == [])
 
+print("④h 2026-12-03 现场：字体名是纯不可见字符（\"ˎ̥\" = U+02CE + U+0325）")
+# 金工实习报告封面及格式.docx 的 w:rFonts 写成 "ˎ̥"（修饰字母 U+02CE + 组合附加符号 U+0325）。
+# 它 strip() 不掉、也不在 _JUNK_NAMES 里 ⇒ 曾被当成真字体名：详情窗里是一条**空白条目**，
+# 表格标 ⚠️，还上报成了云端字体需求（云端永远等不到这个字体）。
+_INVIS = "\u02ce\u0325"
+check("has_visible_text：纯不可见名判为不可见",
+      font_check.has_visible_text(_INVIS) is False
+      and font_check.has_visible_text("\u200b\u0325 ") is False
+      and font_check.has_visible_text("") is False)
+check("has_visible_text：真字体名照常可见",
+      font_check.has_visible_text("宋体") is True
+      and font_check.has_visible_text("Times New Roman") is True
+      and font_check.has_visible_text("@微软雅黑") is True)
+check("不可见名不算真字体名", not font_check._is_real_font(_INVIS))
+check("不可见名不报缺",
+      font_check.missing_fonts([_INVIS, "宋体"]) == [],
+      str(font_check.missing_fonts([_INVIS])))
+check("不可见名不上报云端需求", font_check.wants_of([_INVIS]) == [])
+_inv = os.path.join(tmp, "invisible_name.docx")
+_make_docx(_inv, ["宋体"], ["宋体", _INVIS])
+_repi = font_check.check_file(_inv)
+check("不可见名不进 fonts", _repi.get("fonts") == ["宋体"], str(_repi.get("fonts")))
+check("不可见名不报 missing", _repi.get("missing") == [], str(_repi.get("missing")))
+check("不可见名也不进 bad_font_names（它是垃圾，不是「写坏的族名」）",
+      _repi.get("bad_font_names") == [], str(_repi.get("bad_font_names")))
+
 print("⑤ .pdf 真解析")
 if not font_check.is_installed("Helvetica") and "helvetica" not in font_check._ALWAYS_OK:
     print("  ⏭ 标准字体表异常，跳过")
@@ -427,6 +453,13 @@ check("from_dict 还原 font_checked/font_fp",
 check("脏数据不炸（非字符串项被丢掉）",
       printer_config.PrintJob.from_dict(
           {"file_path": docx, "missing_fonts": ["ok字体", 3, None, ""]}).missing_fonts == ["ok字体"])
+# 2026-12-03：修复前落盘的 print_config.json 里可能还留着 "ˎ̥" 这种不可见名，读回来必须丢掉，
+# 否则重启后详情窗照样是一条空白条目（解析侧已不再产出，但旧数据不会自己消失）。
+check("from_dict 丢掉不可见字体名",
+      printer_config.PrintJob.from_dict(
+          {"file_path": docx, "missing_fonts": ["ok字体", "\u02ce\u0325"]}).missing_fonts == ["ok字体"],
+      str(printer_config.PrintJob.from_dict(
+          {"file_path": docx, "missing_fonts": ["ok字体", "\u02ce\u0325"]}).missing_fonts))
 
 # 两种"缺"必须分开存（2026-11-01 现场：混成一个字段，行 tooltip 只能说一句含糊话）
 _jne = printer_config.PrintJob(file_path=ne_pdf, copies=1,

@@ -99,6 +99,16 @@ _WORD_CLOUD_FAMILIES = (
 
 _JUNK_NAMES = {"", "-", "unknown", "default", "normal", "(未设置)", "none", "auto"}
 
+# 判「这个名字是给人看的字体名」时认的字符：字母（**不含 Lm** 修饰字母，U+02CE 就是 Lm）
+# 与数字。字体名可以是 "宋体" / "Times New Roman" / "微软雅黑 Light"，但不可能整串只有
+# 变音符号、修饰字母和标点 —— 那种值画出来就是空白。
+# 2026-12-03 现场：金工实习报告封面及格式.docx 的 `w:rFonts` 写成 "ˎ̥"（U+02CE 下重音符 +
+# U+0325 下加环，一个修饰字母 + 一个组合附加符号）。它 strip() 不掉、也不在 _JUNK_NAMES 里
+# ⇒ 被当成真字体名：详情窗里渲染成一条**空白条目**、表格标 ⚠️、还上报成了云端字体需求
+# （云端永远等不到这个字体）。组合附加符号（Mn/Mc/Me）、格式控制（Cf）、控制符（Cc）、
+# 分隔符（Zl/Zp）、空白（Zs）也都不算可见字符。
+_VISIBLE_CATS = frozenset({"Lu", "Ll", "Lt", "Lo", "Nd", "Nl", "No"})
+
 # 语言标签误命中：`<w:lang w:eastAsia="zh-CN"/>` 也会被 w:eastAsia 正则抓到，必须剔掉
 _LOCALE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})+$")
 
@@ -190,12 +200,27 @@ def _dedupe_by_norm(names: list[str]) -> list[str]:
     return out
 
 
+def has_visible_text(name: str) -> bool:
+    """名字里至少有一个"能画出来"的字符？（只有组合附加符号/修饰字母/零宽/空白的**不是**字体名）
+
+    字体名是人读的：`"ˎ̥"`（U+02CE + U+0325）这种由修饰字母和组合附加符号拼出来的值，
+    画出来就是空白，既不是任何真实字族的名字，也不该出现在提示里。显示层（详情窗 /
+    tooltip / 读旧配置）也用它兜底 —— 修复前落盘的坏名字不能继续渲染成空白条目。
+    """
+    for ch in _clean(name):
+        if unicodedata.category(ch) in _VISIBLE_CATS:
+            return True
+    return False
+
+
 def _is_real_font(name: str) -> bool:
-    """这个名字有没有资格拿去和系统字体比（过滤主题引用/匿名资源名/语言标签/占位符）。"""
+    """这个名字有没有资格拿去和系统字体比（过滤主题引用/匿名资源名/语言标签/占位符/不可见名）。"""
     s = _clean(name)
     if not s or len(s) > 60:
         return False
     if _THEME_REF.match(s) or _ANON.match(s) or _LOCALE.match(s):
+        return False
+    if not has_visible_text(s):
         return False
     return _norm(s) not in _JUNK_NAMES
 

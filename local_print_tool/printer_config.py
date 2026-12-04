@@ -54,6 +54,10 @@ from typing import Any
 # 所以这里直接引它，不在本模块里另写一份配对/张数算式。
 import manual_duplex
 
+# 字体名「有没有可见字符」的判据只此一份（2026-12-03：`w:rFonts` 写成 "ˎ̥" 这种
+# 纯组合附加符号的名字，读旧配置时不能让它进内存再渲染成空白条目）。
+import font_check
+
 # 打印缩放的词表与收敛规则只此一份（pdf_printer 不反向依赖本模块，无循环）。
 # 配置里存"用户选了什么"，真正算像素在 pdf_printer.plan_page_raster。
 from pdf_printer import (
@@ -492,12 +496,9 @@ class PrintJob:
             simplex_request=str(data.get("simplex_request", "") or ""),
             # 只保留已知键（手改配置塞进来的垃圾键不进引擎），未知/坏值让归一函数兜住。
             xlsx_options=_coerce_xlsx_options(data.get("xlsx_options")),
-            missing_fonts=[str(x) for x in (data.get("missing_fonts") or [])
-                           if isinstance(x, str) and x.strip()][:20],
-            nonembedded_fonts=[str(x) for x in (data.get("nonembedded_fonts") or [])
-                               if isinstance(x, str) and x.strip()][:20],
-            bad_font_names=[str(x) for x in (data.get("bad_font_names") or [])
-                            if isinstance(x, str) and x.strip()][:20],
+            missing_fonts=_font_names(data.get("missing_fonts")),
+            nonembedded_fonts=_font_names(data.get("nonembedded_fonts")),
+            bad_font_names=_font_names(data.get("bad_font_names")),
             font_checked=bool(data.get("font_checked", False)),
             font_fp=str(data.get("font_fp", "") or ""),
             bundle_id=str(data.get("bundle_id", "") or ""),
@@ -1176,6 +1177,17 @@ def _coerce_xlsx_options(value) -> dict:
         return {}
     norm = normalize_task_options(value)
     return {k: norm[k] for k in XLSX_OPTION_KEYS}
+
+
+def _font_names(value) -> list[str]:
+    """PrintJob 的三个字体名列表容错解析：只留非空、**含可见字符**的字符串，最多 20 个。
+
+    2026-12-03 现场：`w:rFonts` 被写成 `"ˎ̥"`（U+02CE + U+0325，纯组合附加符号）⇒ 详情窗里
+    是一条空白条目、还被上报成了云端字体需求。解析侧已不再产出这种名字，但**修复前落盘的
+    `print_config.json` 里可能还留着**，读回来时必须丢掉，否则重启后界面照样空白。
+    """
+    return [str(x) for x in (value or [])
+            if isinstance(x, str) and x.strip() and font_check.has_visible_text(x)][:20]
 
 
 # ── 第 1 趟耗时预估（两参数线性模型 T(n) ≈ a + b·n）────────────────────────────

@@ -5568,6 +5568,19 @@ FONT_NOTE_SYSTEM_GLYPH = "打印时用系统字形渲染"
 FONT_NOTE_BUILTIN_GLYPH = "西文不做字形替换，打印用内置等价字形（笔画略有差别，页数/分页不变）"
 
 
+def _font_name_list(raw) -> list:
+    """一列字体名 → 显示用清单：去空、去不可见名、同名只留一次（旧配置里存过重复）。
+
+    2026-12-03 现场：`金工实习报告封面及格式.docx` 的 `w:rFonts` 写成 `"ˎ̥"`（U+02CE + U+0325，
+    两个组合附加符号）⇒ 详情窗里是一条**空白条目**，还上报成了云端字体需求。解析侧
+    （`font_check._is_real_font`）已经不再产出这种名字，这里再兜一层：修复前落盘的旧配置、
+    以及以后任何新的坏名字写法，都不能再渲染成空白行。
+    """
+    return list(dict.fromkeys(
+        str(x) for x in (raw or [])
+        if str(x).strip() and font_check.has_visible_text(str(x))))
+
+
 def _font_help_names(job) -> tuple:
     """(本机没装的名字, PDF 里没嵌入字形的名字, 文件里写坏的名字)。
 
@@ -5576,12 +5589,9 @@ def _font_help_names(job) -> tuple:
     的字体救不了（不存在这个名字）。转换前 converter 会在副本上把它修成「黑体」，
     所以第一类里会同时出现修好后的族名 —— 那个是文档真正要用、缺了才该装的。
     """
-    miss = list(dict.fromkeys(
-        str(x) for x in (getattr(job, "missing_fonts", []) or []) if str(x).strip()))
-    ne = list(dict.fromkeys(
-        str(x) for x in (getattr(job, "nonembedded_fonts", []) or []) if str(x).strip()))
-    bad = list(dict.fromkeys(
-        str(x) for x in (getattr(job, "bad_font_names", []) or []) if str(x).strip()))
+    miss = _font_name_list(getattr(job, "missing_fonts", []))
+    ne = _font_name_list(getattr(job, "nonembedded_fonts", []))
+    bad = _font_name_list(getattr(job, "bad_font_names", []))
     return miss, ne, bad
 
 
@@ -16206,12 +16216,9 @@ class MainWindow(QMainWindow):
         2026-11-02 现场：装了字体、把文件重新添加一遍提示照旧（转换缓存与字体指纹都命中）
         ⇒ 台词改成指路右键「🔄 重新转换」，那条路径会重新枚举字体并清掉转换缓存。
         """
-        _miss = list(dict.fromkeys(
-            str(x) for x in (getattr(job, "missing_fonts", []) or []) if str(x).strip()))
-        _ne = list(dict.fromkeys(
-            str(x) for x in (getattr(job, "nonembedded_fonts", []) or []) if str(x).strip()))
-        _bad = list(dict.fromkeys(
-            str(x) for x in (getattr(job, "bad_font_names", []) or []) if str(x).strip()))
+        _miss = _font_name_list(getattr(job, "missing_fonts", []))
+        _ne = _font_name_list(getattr(job, "nonembedded_fonts", []))
+        _bad = _font_name_list(getattr(job, "bad_font_names", []))
         blocks = []
         if _ne:
             # 2026-11-18 现场：装好 SimSun 后 tooltip 照旧说「没装 ⇒ 用内置字形代替」，
@@ -16587,9 +16594,7 @@ class MainWindow(QMainWindow):
             # 字体都装着 ⇒ system_fonts 用本机字形渲染，纸面和原件一致，没有要修的东西，
             # 不拦也不弹。真正要提醒的只有「本机确实没有」的字体。
             # 2026-11-22 现场：SimSun 只在两页没嵌字形、本机却装着，行上不标黄，开打却弹框。
-            _missing_fonts = list(dict.fromkeys(
-                str(x).strip() for x in (getattr(job, "missing_fonts", []) or [])
-                if str(x).strip()))
+            _missing_fonts = _font_name_list(getattr(job, "missing_fonts", []))
             _ne_bad = [n for n in _ne_names if not font_check.is_installed(n)]
             _bad_names = [str(x).strip() for x in (getattr(job, "bad_font_names", []) or [])
                           if str(x).strip()]
@@ -16732,9 +16737,11 @@ class MainWindow(QMainWindow):
             # 列表任务用的是暂存副本（原件删掉/移动也不影响打印）→ 提示里给原件路径
             _tip = f"{_src}\n（打印使用暂存副本，原件删除/移动不影响打印）"
         name_item.setToolTip(_tip)
-        _miss = list(getattr(job, "missing_fonts", []) or [])        # 本机没装：装上就能救
-        _ne = list(getattr(job, "nonembedded_fonts", []) or [])      # 文件没嵌入：装字体救不了
-        _bad = list(getattr(job, "bad_font_names", []) or [])        # 名字写坏了：装这个名字也救不了
+        # 三类"缺"都先过 _font_name_list：与详情窗/闸门同一口径（2026-12-03 起它会丢掉
+        # 「整串不可见字符」的垃圾名，否则行上 ⚠️ 还在、详情窗却说 0 个文件有提示）。
+        _miss = _font_name_list(getattr(job, "missing_fonts", []))        # 本机没装：装上就能救
+        _ne = _font_name_list(getattr(job, "nonembedded_fonts", []))      # 文件没嵌入：装字体救不了
+        _bad = _font_name_list(getattr(job, "bad_font_names", []))        # 名字写坏了：装这个名字也救不了
         try:
             _ne_all_ok = bool(_ne) and not _miss and not _bad and all(
                 font_check.is_installed(str(n)) for n in _ne if str(n).strip())
