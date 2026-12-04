@@ -355,6 +355,55 @@ def load_external_prices():
         return float(cfg.simplex_price), float(cfg.duplex_price)
 
 
+# ── 结算页「打印时段」的耗时模型（v7.39） ───────────────────────────────────
+# 与本地工具同一个真相：PrinterProfile.speed_fit()（人工标定优先，否则按实测样本拟合），
+# 用 speed_estimate 的默认值兜底。缓存 60 秒：刚在「帮助 → 打印速度…」标定完，刷新页面即生效。
+_PRINT_MODEL_CACHE = {"at": 0.0, "payload": None}
+_PRINT_MODEL_TTL = 60.0
+
+
+def print_model_payload() -> dict:
+    """返回时间轴用的 {boot, sheet, flip, manual, source}（秒；manual=1 表示本机要人工翻纸）。
+
+    读配置失败也绝不抛：时间轴宁可按保守默认画，也不能因为没有系数就整块不显示。
+    """
+    now = time.time()
+    cached = _PRINT_MODEL_CACHE.get("payload")
+    if cached is not None and (now - float(_PRINT_MODEL_CACHE.get("at") or 0)) < _PRINT_MODEL_TTL:
+        return cached
+    payload = {"boot": 8.0, "sheet": 3.5, "flip": 0.0, "manual": 1, "source": "default"}
+    try:
+        from printer_config import load_user_printer_profile
+        prof = load_user_printer_profile()
+        a, b = prof.speed_fit()
+        try:
+            flip = float(getattr(prof, "flip_ready_sec", 0.0) or 0.0)
+        except Exception:
+            flip = 0.0
+        try:
+            auto = getattr(prof, "auto_duplex", None)
+        except Exception:
+            auto = None
+        try:
+            measured = bool(getattr(prof, "speed_samples", None)) or bool(getattr(prof, "speed_is_manual", False))
+        except Exception:
+            measured = False
+        payload = {
+            "boot": round(max(0.0, float(a)), 2),
+            "sheet": round(max(0.0, float(b)), 2),
+            "flip": round(max(0.0, flip), 2),
+            # auto_duplex is True ⇒ 有自动双面器，双面只走一趟；False/None ⇒ 本机要人工翻纸，按两趟算
+            "manual": 0 if auto is True else 1,
+            "source": "profile" if measured else "default",
+        }
+    except Exception as e:
+        logger.warning("读取打印速度档案失败（%s），打印时段按默认模型 %s",
+                       type(e).__name__, payload)
+    _PRINT_MODEL_CACHE["at"] = now
+    _PRINT_MODEL_CACHE["payload"] = payload
+    return payload
+
+
 def _external_order_row(item, amount: float, owner_name: str) -> dict:
     """一条外部打印记录 → 与云端 revenue 同构的订单行（单文件）。
 
@@ -2207,6 +2256,15 @@ class _StatsHandler(SimpleHTTPRequestHandler):
             return self._send_json({"success": False, "message": f"读取页面失败: {e}"}, 500)
         content = content.replace("__LAUNCH_TOKEN__", self.launch_token)
         content = content.replace("__FINANCE_MODE__", self.finance_mode)
+        # v7.39「打印时段」：把本机打印速度档案注入页面（纯数字 JSON，无引号无用户文本）。
+        # 注入失败就留 "{}"，页面侧 _printModel() 会回落到默认 8.0 + 3.5×张。
+        try:
+            content = content.replace(
+                "__PRINT_MODEL_JSON__",
+                json.dumps(print_model_payload(), ensure_ascii=True, separators=(",", ":")))
+        except Exception as e:
+            logger.warning("注入打印速度模型失败（%s），页面按默认模型画", type(e).__name__)
+            content = content.replace("__PRINT_MODEL_JSON__", "{}")
         body = content.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

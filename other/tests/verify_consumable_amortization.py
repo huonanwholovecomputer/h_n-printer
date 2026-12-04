@@ -70,7 +70,9 @@ check("旧记录按项目名自动识别（A4纸/打印纸/复印纸 → paper�
       "/(硒鼓|碳粉|墨粉)/.test(s)" in src
       and "/(A4\\s*纸|A4\\s*打印纸|A4\\s*复印纸|打印纸|复印纸|纸张)/i.test(s)" in src)
 check("「能参与摊销」的唯一判据 isAmortizableExpense（数量 > 0 / 金额 > 0 / 日期合法 / 采购人仍是成员）",
-      "function isAmortizableExpense(e) {" in src and "if (expenseUnits(e) <= 0 || expenseAmountCents(e) <= 0) return false;" in src
+      "function isAmortizableExpense(e) {" in src
+      and "var n = expenseKind(e) === 'toner' ? expenseTonerPages(e) : expenseUnits(e);" in src
+      and "if (n <= 0 || expenseAmountCents(e) <= 0) return false;" in src
       and "return !!getMember(e.payer);" in src)
 check("摊销金额走整数分 expenseAmountCents（虚拟行自带 amountCents，避免浮点尾差）",
       "function expenseAmountCents(e) {" in src and "if (e && e.amountCents != null) return Math.max(0, Math.round(e.amountCents));" in src)
@@ -90,13 +92,14 @@ check("硒鼓磨损：失败单没打出来的页数单独记（pagesByDayWear /
       and "pagesByDayWear: {}, pagesByDayPrinterWear: {}," in src
       and "u.pagesByDayPrinterWear[wk] = (u.pagesByDayPrinterWear[wk] || 0) + wearPages;" in src)
 check("硒鼓摊销把磨损页数并进逐日用量（只对 toner；A4纸张数口径不动）",
-      "if (kind === 'toner') {" in src
-      and "var wear = printerId ? (u.pagesByDayPrinterWear || {}) : (u.pagesByDayWear || {});" in src)
+      "var wk = printerId ? 'equivWearByDayPrinter' : 'equivWearByDay';" in src
+      and "var wear = u[wk];" in src
+      and "wear = printerId ? (u.pagesByDayPrinterWear || {}) : (u.pagesByDayWear || {});" in src)
 check("摊销区块明说「打印失败单的磨损」（取消 / 放弃不计）",
       "硒鼓页数含「打印失败」单的磨损" in src)
 check("每月金额 = 累计取整差（Σ各月恰好 = 采购价，不逐月四舍五入漂移）",
-      "var cents = Math.round(lot.priceCents * cum / lot.units);" in src
-      and "lot.months[mk] = { units: lot.perMonth[mk] || 0, cents: cents - prevCents, cumUnits: cum };" in src)
+      "var cents = Math.round(lot.priceCents * cum / denom);" in src
+      and "cents: cents - prevCents, cumUnits: cum," in src)
 check("用超库存记 uncovered（不凭空计费；v7.10 起单机桶另记 uncoveredPrinter）",
       "self.uncovered[kind][mk] = (self.uncovered[kind][mk] || 0) + need;" in src
       and "uncoveredPrinter[scope] = self.uncoveredPrinter[scope] || {};" in src)
@@ -163,7 +166,7 @@ check("记账页：类型选择 updExpType + 数量列（仅当本月有长期�
       and "onchange=\"updExpType(\\'' + eid + '\\',this.value)\"" in src
       and "填数量后按月摊销" in src)
 check("记账页填数量后重绘单价提示；切回普通采购清掉 units",
-      "if (field === 'units' && monthKeyOf(r.date) === currentKey) renderEntry();" in src
+      "if (field === 'units' && periodOf(r.date) === currentKey) renderEntry();" in src
       and "if (r.kind === 'other') delete r.units;" in src)
 check("收支清算：采购明细改用 r.expenses（含摊销行）并给两类标记",
       "(r.expenses || []).forEach(function (e) {" in src
@@ -255,6 +258,10 @@ function calcSandbox(src) {
   snippet += '\n' + defOf('_usageEmpty');
   snippet += '\n' + defOf('_filePagesOf');
   snippet += '\n' + defOf('_fileSheets');
+  /* v7.34：_usageFromOrders 还要算「等效标准页」（硒鼓摊销分子）⇒ _fileEquivOf 必须补进沙箱 */
+  snippet += '\n' + defOf('_fileEquivOf');
+  /* v7.38（P1）：结算区间决定「这个月拉哪段日期」—— B14 要实测它 */
+  snippet += '\n' + defOf('_usageMonthRange');
   snippet += '\n' + defOf('_usageFromOrders');
   /* v7.11（B1）：正常用量口径收敛成 _orderNormalUsage() 一个实现，_usageFromOrders 与 calcMonth
      都调它，但它定义在「切片之外」—— 不补进来 B 组就以 `_orderNormalUsage is not defined`
@@ -263,6 +270,8 @@ function calcSandbox(src) {
   snippet += '\n' + defOf('_orderNormalUsage');
   snippet += '\n' + defOf('fmtInt');
   snippet += '\n' + defOf('consumableAmortSectionHTML');
+  /* v7.38（P4）：_usageFromOrders 顺带累加「区间订单实收」（对账卡片用），金额不是本验收对象 */
+  snippet += "\nfunction _orderFinalCents(o) { return 0; }";
   snippet += "\nfunction _orderMemberKey(o) { return (o && o.mid) ? ('member:' + o.mid) : 'local:none'; }";
   snippet += "\nfunction printerForOrder(o) { return null; }";
   snippet += "\nfunction _fmtDate(d) { return String(d || '').slice(0, 10); }";
@@ -642,6 +651,45 @@ function runCases() {
     hWear.indexOf('硒鼓页数含「打印失败」单的磨损') >= 0 && hWear.indexOf('取消 / 放弃') >= 0, hWear.slice(0, 300));
 }
 
+/* ═════ B14：结算区间决定摊销的月份桶（v7.38 P1） ═════
+   配了 periods 时，8/30 的采购与用量都归 9 月（8/24~9/24），10 月的用量归 10 月（9/25~10/22）。
+   没配 periods 的旧档必须一行不变（periodOf 回落 monthKeyOf）。 */
+{
+  const sb = calcSandbox(js);
+  sb.STORE = store2({ expenses: [] }, { periods: {
+    '2026-09': { start: '2026-08-24', end: '2026-09-24' },
+    '2026-10': { start: '2026-09-25', end: '2026-10-22' },
+  } });
+  P('B14 periodOf 把 8/30 归到 9 月、10/10 归到 10 月（不是自然月）',
+    sb.periodOf('2026-08-30') === '2026-09' && sb.periodOf('2026-10-10') === '2026-10'
+    && sb.periodOf('2026-09-25') === '2026-10',
+    [sb.periodOf('2026-08-30'), sb.periodOf('2026-10-10'), sb.periodOf('2026-09-25')].join('/'));
+  const rng = sb._usageMonthRange('2026-09');
+  P('B14 _usageMonthRange 取区间（8/24~9/24），不是自然月',
+    rng && rng.start === '2026-08-24' && rng.end === '2026-09-24', JSON.stringify(rng));
+
+  const e = { id: 'e1', kind: 'paper', date: '2026-08-30', item: 'A4纸采购', amount: 100, units: 500, payer: 'ma' };
+  const um = usageMonths({
+    '2026-09': { sheets: { '2026-08-30': 50 } },   /* 用量缓存的键也用区间键 */
+    '2026-10': { sheets: { '2026-10-10': 100 } },
+  });
+  const r9 = sb.consumableAmort([e], um, '2026-09');
+  const r10 = sb.consumableAmort([e], um, '2026-10');
+  P('B14 8/30 买的纸吃 8/30 的 50 张 ⇒ 9 月桶摊销 ¥10.00（批次归 9 月）',
+    r9.rows.length === 1 && r9.rows[0].units === 50 && r9.rows[0].cents === 1000
+    && r9.lots[0].monthCents === 1000 && r9.lots[0].monthUnits === 50,
+    JSON.stringify({ rows: r9.rows, lot: r9.lots[0] }));
+  P('B14 10 月桶：累计 150 张 ⇒ round(10000×150/500) − 1000 = ¥20.00',
+    r10.rows.length === 1 && r10.rows[0].units === 100 && r10.rows[0].cents === 2000,
+    JSON.stringify(r10.rows));
+
+  /* 零回归：没有 periods 的旧档，periodOf 就是 monthKeyOf */
+  const old = calcSandbox(js);
+  P('B14 没配 periods 的旧档：periodOf 回落自然月（8/30 → 2026-08，零回归）',
+    old.periodOf('2026-08-30') === '2026-08' && old.periodOf('2026-09-25') === '2026-09',
+    [old.periodOf('2026-08-30'), old.periodOf('2026-09-25')].join('/'));
+}
+
 }
 try { runCases(); } catch (e) { P('B 组用例中断（异常本身即失败）', false, e && (e.message || String(e))); }
 
@@ -677,8 +725,8 @@ MUTANTS = [
      "if (amort) {\n    exps = exps.filter(function (e) { return !isAmortizableExpense(e); });",
      "if (false) {\n    exps = exps.filter(function (e) { return !isAmortizableExpense(e); });"),
     ("每月金额不再取「累计差」（逐月重复计提累计额）",
-     "lot.months[mk] = { units: lot.perMonth[mk] || 0, cents: cents - prevCents, cumUnits: cum };",
-     "lot.months[mk] = { units: lot.perMonth[mk] || 0, cents: cents, cumUnits: cum };"),
+     "cents: cents - prevCents, cumUnits: cum,",
+     "cents: cents, cumUnits: cum,"),
     ("采购日边界失效（批次在买入前就可被消耗）",
      "while (qi < queue.length && queue[qi].date <= d) active.push(queue[qi++]);",
      "while (qi < queue.length) active.push(queue[qi++]);"),
@@ -695,8 +743,8 @@ MUTANTS = [
      "if (ost === 'failed' && (fst === 'failed' || fst === 'timeout')) wearPages += _filePagesOf(f);",
      "if ((ost === 'failed' || ost === 'canceled' || ost === 'abandoned') && (fst === 'failed' || fst === 'timeout')) wearPages += _filePagesOf(f);"),
     ("硒鼓摊销不再并入磨损页数",
-     "if (kind === 'toner') {\n        var wear = printerId",
-     "if (false) {\n        var wear = printerId"),
+     "dm[d] = (dm[d] || 0) + (+wear[k] || 0);",
+     "dm[d] = (dm[d] || 0) + 0;"),
 ]
 for idx, (name, old, new) in enumerate(MUTANTS):
     if old not in src:

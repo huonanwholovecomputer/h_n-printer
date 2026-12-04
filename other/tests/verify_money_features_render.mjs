@@ -313,13 +313,23 @@ chk('A9 摊销表头新增「所属打印机」列', snap.amThs.indexOf('所属�
 const tonerRow = snap.amRows.find((r) => r[0] && r[0].indexOf('硒鼓') >= 0) || [];
 /* 2026-11-15 口径变更：硒鼓页数 = 该机出纸页数 + 「打印失败」单没打出来的页数。
    本夹具里 M232 10 月 sent 2 单共 4 页，另有一单 failed（total_pages 10）⇒ 4 + 10 = 14 页。 */
-chk('A10 硒鼓行的归属格写明「🖨 HP LaserJet MFP M232-M237 / 按该机本月 14 页摊（4 出纸 + 10 失败磨损）」',
-    (tonerRow[1] || '').indexOf('HP LaserJet MFP M232-M237') >= 0 && (tonerRow[1] || '').indexOf('按该机本月 14 页摊') >= 0,
+/* 19 等效页 = 4（李四 sent 4 页，没采集覆盖率 ⇒ 1 页 = 1 等效页）
+   + 10（张三 failed 单没打出来的磨损页）
+   + 5（李四人工废纸 8 张 − 预估 3 张 = 5 张差额，按「废纸补记硒鼓磨损」每张 1 等效页计入）。
+   v7.34 起硒鼓的计量单位是「等效页 @5%」，不再是物理页数。 */
+chk('A10 硒鼓行的归属格写明「🖨 HP LaserJet MFP M232-M237 / 按该机本月 19 等效页摊」',
+    (tonerRow[1] || '').indexOf('HP LaserJet MFP M232-M237') >= 0 && (tonerRow[1] || '').indexOf('按该机本月 19 等效页摊') >= 0,
     JSON.stringify(tonerRow.slice(0, 2)));
-chk('A11 本月摊销按「这台机 14 页」算：¥128.98 × 14 / 3000 = ¥0.60',
-    (tonerRow[8] || '').indexOf('0.60') >= 0, tonerRow[8]);
-chk('A12 摊销行文案写明按哪台机摊',
-    (await page.evaluate(() => document.body.innerText)).indexOf('硒鼓摊销（按 HP LaserJet MFP M232-M237 本月 14 页）') >= 0,
+chk('A10b 用纸统计标题带「废纸补记硒鼓磨损」开关（默认开 = 旧口径，那 5 张差额就靠它进来）',
+    await page.evaluate(() => {
+      const box = document.querySelector('#paperStatsSection input[onchange*="setWasteWear"]');
+      return !!box && box.checked
+        && (box.parentElement.textContent || '').indexOf('废纸补记硒鼓磨损') >= 0;
+    }));
+chk('A11 本月摊销按「这台机 19 等效页」算：¥128.98 × 19 / 3000 = ¥0.82',
+    (tonerRow[8] || '').indexOf('0.82') >= 0, tonerRow[8]);
+chk('A12 摊销行文案写明按哪台机摊（v7.34 起计量单位是等效页 @5%）',
+    (await page.evaluate(() => document.body.innerText)).indexOf('硒鼓摊销（按 HP LaserJet MFP M232-M237 本月 19 等效页 @5%）') >= 0,
     '未在页面文案里找到按机摊销行');
 chk('A12b 摊销区块明说这段页数含失败单磨损（10 页）且取消/放弃不计',
     (await page.evaluate(() => document.body.innerText)).indexOf('本月另有 10 页来自没打出来的失败单') >= 0,
@@ -530,8 +540,9 @@ const expSnap = await page.evaluate(() => {
   });
   return { ths, rows, hasQtyClass: tb.className.indexOf('has-qty') >= 0 };
 });
-chk('C1 有耗材行 ⇒ 表头多出「所属打印机」，列数 8（日期/项目/类型/数量/所属打印机/金额/代付人/✕）',
-    expSnap.ths.indexOf('所属打印机') >= 0 && expSnap.ths.length === 8, JSON.stringify(expSnap.ths));
+chk('C1 有耗材行 ⇒ 表头多出「所属打印机」与「实测页数」，列数 9（日期/项目/类型/数量/所属打印机/实测页数/金额/代付人/✕）',
+    expSnap.ths.indexOf('所属打印机') >= 0 && expSnap.ths.indexOf('实测页数') >= 0
+    && expSnap.ths.length === 9, JSON.stringify(expSnap.ths));
 chk('C2 表头顺序：数量之后紧跟所属打印机',
     expSnap.ths.indexOf('所属打印机') === expSnap.ths.indexOf('数量') + 1, JSON.stringify(expSnap.ths));
 const tRow = expSnap.rows.find((r) => r.kind === 'toner') || {};
@@ -541,15 +552,62 @@ chk('C4 下拉选项 = 未指定 + 台账两台机（1020 / M232）',
     tRow.opts && tRow.opts.length === 3 && tRow.opts[0].indexOf('未指定') >= 0
     && tRow.opts.some((o) => o.indexOf('HP LaserJet 1020') >= 0)
     && tRow.opts.some((o) => o.indexOf('HP LaserJet MFP M232-M237') >= 0), JSON.stringify(tRow.opts));
-chk('C5 硒鼓格小字结论「按这台机页数摊」，机器名口径在 title 里（整串会挤爆本格）',
-    (tRow.cellText || '').indexOf('按这台机页数摊') >= 0
-    && (tRow.cellTitle || '').indexOf('只按「HP LaserJet MFP M232-M237」本月页数摊') >= 0,
+chk('C5 硒鼓格小字结论「按这台机等效页摊」，机器名口径在 title 里（整串会挤爆本格）',
+    (tRow.cellText || '').indexOf('按这台机等效页摊') >= 0
+    && (tRow.cellTitle || '').indexOf('只按「HP LaserJet MFP M232-M237」本月等效页摊') >= 0,
     tRow.cellText + ' | title=' + tRow.cellTitle);
 const pRow = expSnap.rows.find((r) => r.kind === 'paper') || {};
 chk('C6 A4纸行没有下拉，显示 — 并写明「按全队用纸量摊」',
     !pRow.hasSelect && (pRow.cellText || '').indexOf('按全队用纸量摊') >= 0, JSON.stringify(pRow));
 chk('C7 普通采购行也没有下拉', !(expSnap.rows.find((r) => r.kind === 'other') || {}).hasSelect);
 chk('C8 表格带 has-qty 类（数量/打印机格的小字绝对定位靠它留 padding）', expSnap.hasQtyClass);
+
+/* C8a/C8b：2026-12-04 用户截图框住的那一格 ——
+   · 「页」曾经没被 .exp-qty-line 包住，表格按 84px 输入框算列宽 ⇒ 单位被挤到第二行、
+     变成孤零零一个大字，整行还比别的行高（measured: cellH 91.3 → 72）；
+   · 填了实测页数后失焦重绘必须回显：monthFromRecords 的白名单漏了 actual_pages/rated_pages
+     ⇒ 格子里永远是空、小字永远是「标称 X 页」，填了跟没填一样。 */
+const actualCell = () => page.evaluate(() => {
+  const tds = [...document.querySelectorAll('table.exp-table tbody td')];
+  const td = tds.find((c) => {
+    const i = c.querySelector('input[title]');
+    return i && (i.title || '').indexOf('等效页数') >= 0;
+  });
+  if (!td) return null;
+  const inp = td.querySelector('input');
+  const unit = td.querySelector('.exp-unit');
+  const note = td.querySelector('.exp-qty-note');
+  const ir = inp.getBoundingClientRect(), ur = unit ? unit.getBoundingClientRect() : null;
+  const cy = ir.top + ir.height / 2;
+  return {
+    inLine: !!td.querySelector('.exp-qty-line'),
+    sameLine: !!ur && Math.abs((ur.top + ur.height / 2) - cy) <= 2,
+    cellH: +td.getBoundingClientRect().height.toFixed(1),
+    unitW: ur ? +ur.width.toFixed(1) : null,
+    value: inp.value,
+    note: note ? note.textContent.trim() : '',
+    noteFits: note ? note.scrollWidth <= note.clientWidth + 1 : null,
+  };
+});
+const ac0 = await actualCell();
+chk('C8a 实测页数格：单位「页」与输入框同一行（.exp-qty-line 不换行 flex，垂直中心差 ≤ 2px）',
+    !!ac0 && ac0.inLine && ac0.sameLine && ac0.unitW !== null && ac0.unitW < 20,
+    JSON.stringify(ac0));
+chk('C8b 实测页数格没有被小字撑高（与同行其它格等高，不再出现孤字顶高）',
+    !!ac0 && ac0.cellH <= 76, JSON.stringify(ac0 && { cellH: ac0.cellH }));
+
+await page.evaluate(() => { window.unlocked.expense = true; window.updExpActualPages('e2', 7053); });
+await page.waitForTimeout(700);
+const ac1 = await actualCell();
+chk('C8c 填了实测页数 7053 ⇒ 重绘后输入框仍显示 7053（monthFromRecords 不再丢 actual_pages）',
+    !!ac1 && ac1.value === '7053', JSON.stringify(ac1));
+chk('C8d 填了实测页数后小字给出「标称 N / 差额」（夹具：标称 3,000、实测 7,053 ⇒ +4,053），且不溢出',
+    !!ac1 && /^标称 [\d,]+ \/ (一致|[+−][\d,]+)$/.test(ac1.note) && /[+−]4,053$/.test(ac1.note)
+    && ac1.noteFits !== false,
+    JSON.stringify(ac1 && { note: ac1.note, fits: ac1.noteFits }));
+/* 清回去，后面的归属/摊销断言仍按「没填实测」的口径算 */
+await page.evaluate(() => { window.updExpActualPages('e2', 0); });
+await page.waitForTimeout(700);
 
 /* 改归属：解锁 expense 后换一台机 ⇒ 落库 printer_id（需求 A 的可编辑入口） */
 const nPosts2 = posts.length;
@@ -575,9 +633,9 @@ await goTab('dash');
 await page.waitForTimeout(800);
 snap = await dashSnap();
 const tonerRow2 = snap.amRows.find((r) => r[0] && r[0].indexOf('硒鼓') >= 0) || [];
-chk('C10 改指 1020 后摊销改用 1020 的 6 页（不是 M232 的 4 页）',
-    (tonerRow2[1] || '').indexOf('按该机本月 6 页摊') >= 0
-    && (await page.evaluate(() => document.body.innerText)).indexOf('硒鼓摊销（按 HP LaserJet 1020 本月 6 页）') >= 0,
+chk('C10 改指 1020 后摊销改用 1020 的 6 等效页（不是 M232 的 4 页）',
+    (tonerRow2[1] || '').indexOf('按该机本月 6 等效页摊') >= 0
+    && (await page.evaluate(() => document.body.innerText)).indexOf('硒鼓摊销（按 HP LaserJet 1020 本月 6 等效页 @5%）') >= 0,
     JSON.stringify(tonerRow2.slice(0, 2)));
 /* 改回，避免影响后面的月度断言 */
 await page.evaluate(() => {
@@ -648,6 +706,136 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(OUT_DIR, 'F_代收收入两列布局_' + STAMP + '.png'), fullPage: true });
+
+/* ══════════════════════════════════════════════════════════════
+   G. 日期选择器统一：结算区间 / 累计起算日都用自绘日历，不再有原生面板
+   （2026-12-04 用户：「日期选择器统一一下，这还有这种默认日期选择器的遗漏」——
+     原生 input[type=date] 的面板不跟主题、年月日顺序也跟口径栏那套不一样。）
+   ══════════════════════════════════════════════════════════════ */
+console.log('\n════ G. 日期选择器统一 ════');
+const modalState = () => page.evaluate(() => {
+  const card = document.querySelector('#modalRoot .modal-card');
+  if (!card) return null;
+  const fields = [...card.querySelectorAll('.date-field')].map((el) => ({
+    forId: el.getAttribute('data-df-for'),
+    txt: (el.querySelector('.df-txt') || {}).textContent || '',
+    ph: !!(el.querySelector('.df-txt') || {}).classList?.contains('placeholder'),
+  }));
+  return {
+    native: card.querySelectorAll('input[type=date]').length,
+    hidden: [...card.querySelectorAll('input[type=hidden]')].map((i) => ({ id: i.id, value: i.value })),
+    fields,
+  };
+});
+const calState = () => page.evaluate(() => {
+  const r = document.getElementById('trendCalRoot');
+  if (!r || getComputedStyle(r).display === 'none') return { open: false };
+  return {
+    open: true,
+    pop: r.className.indexOf('cal-pop') >= 0,
+    inBody: r.parentElement === document.body,
+    z: +getComputedStyle(r).zIndex,
+    sel: [...r.querySelectorAll('.cal-day.sel')].map((d) => (d.getAttribute('data-date') || '').slice(0, 7)),
+    btns: [...r.querySelectorAll('.cal-foot button')].map((b) => b.textContent.trim()),
+  };
+});
+
+await page.evaluate(() => { window.openPeriodEditor(window.currentKey); });
+await page.waitForSelector('#modalRoot .modal-card', { timeout: 8000 });
+await page.waitForTimeout(250);
+let ms = await modalState();
+const ckMonth = await page.evaluate(() => window.currentKey);
+chk('G1 结算区间弹窗里没有原生 input[type=date]（浏览器面板已移除）', !!ms && ms.native === 0, JSON.stringify(ms && ms.native));
+chk('G2 起止两格都是 .date-field + 隐藏真值', !!ms && ms.fields.length === 2 && ms.hidden.length === 2,
+    JSON.stringify(ms && ms.fields));
+
+await page.click('#modalRoot .date-field[data-df-for="im-start"]');
+await page.waitForTimeout(250);
+let cs = await calState();
+chk('G3 点日期格弹出的是主题自绘日历（.cal-pop 挂在 body、z-index 高于弹窗）',
+    !!cs.open && cs.pop && cs.inBody && cs.z >= 220, JSON.stringify(cs));
+chk('G4 单值日历带「清除 / 今天 / 关闭」，且高亮的正是当前开始月',
+    cs.btns.length === 3 && cs.btns[0] === '清除' && cs.sel[0] === ckMonth,
+    JSON.stringify({ btns: cs.btns, sel: cs.sel, want: ckMonth }));
+
+await page.click('#trendCalRoot .cal-day[data-date="' + ckMonth + '-05"]');
+await page.waitForTimeout(300);
+ms = await modalState(); cs = await calState();
+chk('G5 选中 5 号 ⇒ 隐藏真值写回 + 显示文本同步 + 浮层自动关闭',
+    !!ms && ms.hidden[0].value === ckMonth + '-05' && ms.fields[0].txt === ckMonth + '-05' && cs.open === false,
+    JSON.stringify(ms && { h: ms.hidden[0].value, t: ms.fields[0].txt, open: cs.open }));
+
+await page.click('#modalRoot .date-field[data-df-for="im-start"]');
+await page.waitForTimeout(220);
+await page.click('#trendCalRoot .cal-clear');
+await page.waitForTimeout(220);
+ms = await modalState();
+chk('G6「清除」把开始日清空回「选择日期」占位（不会写 0001-01-01）',
+    !!ms && ms.hidden[0].value === '' && ms.fields[0].txt === '选择日期' && ms.fields[0].ph,
+    JSON.stringify(ms && { h: ms.hidden[0].value, t: ms.fields[0].txt }));
+await page.click('#modalRoot [data-act=cancel]');
+await page.waitForTimeout(300);
+
+await page.evaluate(() => { window.openPrinterAccumModal('p1020'); });
+await page.waitForSelector('#modalRoot .modal-card', { timeout: 8000 });
+await page.waitForTimeout(200);
+const md2 = await modalState();
+chk('G7 累计起算日也是同一套自绘字段（0 个原生日期框、显示「选择日期」占位）',
+    !!md2 && md2.native === 0 && md2.fields.length === 1 && md2.fields[0].txt === '选择日期' && md2.fields[0].ph,
+    JSON.stringify(md2 && md2.fields));
+chk('G8 整页不再有任何原生日期输入框（全站只剩一套日期选择器）',
+    (await page.evaluate(() => document.querySelectorAll('input[type=date]').length)) === 0,
+    await page.evaluate(() => document.querySelectorAll('input[type=date]').length));
+await page.click('#modalRoot [data-act=cancel]');
+await page.waitForTimeout(250);
+
+/* 采购支出「日期」列：同一套自绘日历（原生面板在深色下白底刺眼） */
+await goTab('entry');
+/* 解锁采购支出再点日期格：锁着时那一格只弹「请先解锁」提示，不会开日历 */
+await page.evaluate(() => { window.unlocked.expense = true; window.renderEntry(); });
+await page.waitForTimeout(500);
+const dcell = await page.evaluate(() => {
+  const tb = document.querySelector('table.exp-table');
+  if (!tb) return { found: false };
+  const cells = [...tb.querySelectorAll('tbody tr')].map((tr) => {
+    const df = tr.querySelector('.date-field');
+    const hi = tr.querySelector('input[type=hidden]');
+    return df ? {
+      cls: df.className,
+      txt: (df.querySelector('.df-txt') || {}).textContent || '',
+      hidden: hi ? hi.value : null,
+      hasNative: !!tr.querySelector('input[type=date]'),
+    } : { noField: true };
+  });
+  return { found: true, cells, native: document.querySelectorAll('input[type=date]').length };
+});
+chk('G9 采购支出的日期列全换成 .date-field.df-cell，整页 0 个原生日期框',
+    !!dcell.found && dcell.cells.length > 0 && dcell.cells.every((c) => !c.noField
+      && c.cls.indexOf('df-cell') >= 0 && !c.hasNative) && dcell.native === 0,
+    JSON.stringify({ cells: dcell.cells, native: dcell.native }));
+
+const firstDate = dcell.cells[0] && dcell.cells[0].hidden;
+await page.click('table.exp-table tbody tr:first-child .date-field');
+await page.waitForTimeout(250);
+const cst = await page.evaluate(() => {
+  const r = document.getElementById('trendCalRoot');
+  if (!r || getComputedStyle(r).display === 'none') return { open: false };
+  return { open: true, btns: [...r.querySelectorAll('.cal-foot button')].map((b) => b.textContent.trim()) };
+});
+chk('G10 点表格日期格弹出同一套日历，但页脚不给「清除」（日期决定归属月份，不能清空）',
+    cst.open === true && cst.btns.indexOf('清除') < 0 && cst.btns.indexOf('今天') >= 0,
+    JSON.stringify(cst));
+
+const ckM = await page.evaluate(() => window.currentKey);
+await page.click('#trendCalRoot .cal-day[data-date="' + ckM + '-20"]');
+await page.waitForTimeout(800);
+const after = await page.evaluate((eid) => {
+  const r = window.STORE.records.expenses.find((x) => x.id === eid);
+  return r ? { date: r.date } : null;
+}, await page.evaluate(() => (document.querySelector('table.exp-table tbody tr input[type=hidden]') || {}).id.replace(/^exp-date-/, '')));
+chk('G11 表格里选 20 号 ⇒ updExp 落库（change 事件补发）并把记录日期改成 ' + ckM + '-20',
+    !!after && after.date === ckM + '-20' && after.date !== firstDate,
+    JSON.stringify({ before: firstDate, after: after && after.date }));
 
 chk('E1 全流程无 JS 报错', pageErrors.length === 0, JSON.stringify(pageErrors));
 chk('E2 全流程无外网请求', externalReq.length === 0, JSON.stringify(externalReq.slice(0, 3)));

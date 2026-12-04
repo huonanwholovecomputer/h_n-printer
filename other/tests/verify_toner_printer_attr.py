@@ -78,18 +78,18 @@ check("updExpPrinter：safeId 校验、空则删除字段、保存后重绘表�
       and "save(); renderEntry();" in src)
 check("切类型到 A4纸 / 普通采购时清掉 printer_id（不让旧值以后被捡起来用）",
       "if (r.kind !== 'toner') delete r.printer_id;" in src)
-check("采购表空行 colspan 随新增列改成 8",
-      "(hasConsumable ? 8 : 6)" in src)
+check("采购表空行 colspan 随新增列（耗材页数 / 硒鼓实测页数）自动算",
+      "(6 + (hasConsumable ? 2 : 0) + (hasToner ? 1 : 0))" in src)
 check("consumableAmort：lot 带 printerId（只有硒鼓才带归属），分桶 + 单机只读 pagesByDayPrinter",
       "printerId: kind === 'toner' ? safeId(e.printer_id) : ''," in src
-      and "var per = u.pagesByDayPrinter || {};" in src
+      and "var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});" in src
       and "var gone = !!pid && !printerById(pid);" in src)
 check("单机口径**不**回落全队页数（注释里写明这条禁令）",
-      "绝不回落到全队 pagesByDay" in src)
+      "单机口径绝不回落到全队" in src)
 check("摊销行文案体现口径：按某台机摊销 / 未指定（旧文案）/ 原打印机已删除",
       "'摊销（按 ' + pName + ' 本月 '" in src
       and "原所属打印机已删除，按全队" in src
-      and "label + '摊销（本月 ' + tm.units + ' ' + unit + '）'" in src)
+      and "label + '摊销（本月 ' + tm.units + ' ' + unitText + '）'" in src)
 check("单机桶摊不掉的量单独记 uncoveredPrinter（不混进全队 uncovered）",
       "uncoveredPrinter[scope] = self.uncoveredPrinter[scope] || {};" in src)
 check("区块显式提示：按机器摊销明细 / 单机无库存 / 原打印机已删除",
@@ -201,8 +201,8 @@ function runCases() {
       const r2 = sb.consumableAmort([e2], um, '2026-10');
       return r2.rows.length === 1 && r2.rows[0].cents === 6449 && r2.rows[0].units === 1500;
     })(), '期望 6449 分');
-  P('B1 摊销行文案写明「按 <机器名> 本月 500 页」',
-    r.rows[0].item.indexOf('按 HP LaserJet MFP M232-M237 本月 500 页') >= 0, r.rows[0].item);
+  P('B1 摊销行文案写明「按 <机器名> 本月 500 等效页 @5%」',
+    r.rows[0].item.indexOf('按 HP LaserJet MFP M232-M237 本月 500 等效页 @5%') >= 0, r.rows[0].item);
   P('B1 lots 带归属信息：scope=printer / printerId / printerName / 不是 missing',
     r.lots[0].scope === 'printer' && r.lots[0].printerId === 'pm232'
     && r.lots[0].printerName === 'HP LaserJet MFP M232-M237' && r.lots[0].printerMissing === false,
@@ -223,8 +223,8 @@ function runCases() {
   P('B2 旧数据（没有 printer_id）：按全队 1500 页摊 ⇒ 满额 30000 分',
     r.rows.length === 1 && r.rows[0].cents === 30000 && r.rows[0].units === 1500,
     JSON.stringify(r.rows));
-  P('B2 旧文案保持不变：`硒鼓摊销（本月 1500 页）`',
-    r.rows[0].item === '硒鼓摊销（本月 1500 页）', r.rows[0].item);
+  P('B2 旧文案（v7.34 起带等效页单位）：`硒鼓摊销（本月 1500 等效页 @5%）`',
+    r.rows[0].item === '硒鼓摊销（本月 1500 等效页 @5%）', r.rows[0].item);
   P('B2 旧数据不产生 printerMissing / 单机汇总',
     r.lots[0].printerMissing === false && r.lots[0].scope === 'team'
     && Object.keys(r.tonersByPrinter).length === 0, JSON.stringify(r.lots[0]));
@@ -408,10 +408,10 @@ section("C. 变异自证（改坏必须转红在具体断言上）")
 
 MUTANTS = [
     ("单机桶回落到全队逐日页数（正是需求 A 要修的错误）",
-     "      if (printerId) {\n        var per = u.pagesByDayPrinter || {};",
-     "      if (false) {\n        var per = u.pagesByDayPrinter || {};",
+     "          var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});",
+     "          printerId = '';\n          var per = u.pagesByDay || {};",
      ["B1 M232 的鼓只按 M232 本月 500 页摊 ⇒ 2150 分（不是 6449 分）",
-      "B1 摊销行文案写明「按 <机器名> 本月 500 页」",
+      "B1 摊销行文案写明「按 <机器名> 本月 500 等效页 @5%」",
       "B6 ¥128.98 / 3000 页的 M232 鼓：本月 M232 打 500 页 ⇒ 2150 分（¥21.50）",
       "B3 另一台机的鼓只吃自己那 500 页（不掺 p1 的 1500 页）"]),
     ("打印机被删时不回落（仍按那台机 → 摊成 0 页）",
@@ -424,9 +424,9 @@ MUTANTS = [
      "printerId: safeId(e.printer_id),",
      ["B5 A4纸即使被写了 printer_id 也不受影响（金额、单位数、lot 归属都相同）"]),
     ("单机桶在旧缓存缺 pagesByDayPrinter 时回落到全队逐日页数（「绝不回落」的禁令被改坏）",
-     "        var per = u.pagesByDayPrinter || {};",
-     "        var per = u.pagesByDayPrinter || {};\n"
-     "        if (!Object.keys(per).length) { Object.keys(u.pagesByDay || {}).forEach(function (d0) { per[printerId + '|' + d0] = u.pagesByDay[d0]; }); }",
+     "          var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});",
+     "          var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});\n"
+     "          if (printerId && !Object.keys(u.pagesByDayPrinter || {}).length) { Object.keys(u.pagesByDay || {}).forEach(function (d0) { per[printerId + '|' + d0] = u.pagesByDay[d0]; }); }",
      ["B8 旧缓存没有 pagesByDayPrinter ⇒ 单机鼓本月摊 0（不回落全队、不报错）"]),
 ]
 

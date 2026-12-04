@@ -320,13 +320,19 @@ function wasteSandbox(src) {
   snippet += "\nfunction usageOfMonth(key) { return _usageCache[key] || null; }";
   snippet += "\nfunction usageStateOfMonth(key) { return _usageCache[key] ? 'ready' : 'idle'; }";
   const need = ['esc', 'fmtInt', 'RMB', 'RMBneg', 'sanitizeColor', 'MC', 'MN',
-    '_filePagesOf', '_fileSheets', '_usageMonthRange', '_usageEmpty', '_usageFromOrders',
+    '_filePagesOf', '_fileSheets', '_fileEquivOf', '_usageMonthRange', '_usageEmpty', '_usageFromOrders',
     /* v7.11（B1）：正常用量口径收敛进 _orderNormalUsage()，_usageFromOrders 调它；
        它在「数据模型切片」之外，不补进来 Node 侧会以 `_orderNormalUsage is not defined` 崩。 */
     '_orderNormalUsage',
     'wasteManualOf', 'wasteEstimateOf', 'wasteSheetsOf', '_applyWasteToUsage',
-    '_wasteLocked', '_wasteLockHTML', 'wasteAskUnlock',
+    '_wasteLocked', '_wasteLockHTML', 'wasteAskUnlock', 'wasteWearToggleHTML',
     'paperStatsSectionHTML', 'updWastePaper', 'consumableAmort'];
+  /* v7.38：_applyWasteToUsage 的磨损补差成了开关（config.waste_wear_enabled，默认开）；
+     _usageFromOrders 还会累加区间订单实收（对账卡片用）。 */
+  snippet += "\nfunction wasteWearEnabled() { return true; }";
+  /* v7.38（P2）：冻结月的写操作在真身里被 _frozenBlock 拦住；本验收不测结算冻结 ⇒ 恒不拦。 */
+  snippet += "\nfunction _frozenBlock(what) { return false; }";
+  snippet += "\nfunction _orderFinalCents(o) { return 0; }";
   const missing = [];
   for (const name of need) {
     const code = defOf(name);

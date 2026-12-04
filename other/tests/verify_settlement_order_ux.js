@@ -351,6 +351,49 @@ setTimeout(() => {
   chk('「复制价格」写入剪贴板的正是单行格式', sandbox.__COPIED === 'HN20261103-0001 \u2014 \u00a52.00',
     JSON.stringify(sandbox.__COPIED) + (sandbox.__COPY_ERR ? ' err=' + sandbox.__COPY_ERR : ''));
 
+  /* ============ #5a 单文件金额气泡（2026-12-04 用户截图） ============
+     用户现场：点文件行的「¥0.30」弹出「HN20261204-0009 · 本文件 ¥0.30」+ 两个按钮
+     （复制价格 / 复制详细价格）。要求：单个文件只交代这一个文件、只给一个按钮，
+     复制出来是「订单号 + 文件名 + 价格」，不要再自己拼。 */
+  console.log('--- #5a 单文件气泡：一行口径 + 只有一个按钮 ---');
+  const oneLine = vm.runInContext(
+    `_priceOneLine(_findCloudOrder('1'), _findCloudOrder('1').files[0], 40)`, sandbox);
+  chk('单文件一行 = 订单号 · 文件名 · 金额', oneLine === 'HN20261103-0001 · 电桥法测电阻.pdf · ¥0.40', oneLine);
+
+  sandbox.__COPIED = null;
+  __m._priceFile = vm.runInContext(`_findCloudOrder('1').files[0]`, sandbox);
+  __m._priceCents = 40;
+  sandbox.__COPY_ERR = null;
+  try {
+    vm.runInContext(`copyPrice(false);`, sandbox);
+  } catch (e) { sandbox.__COPY_ERR = e.message; }
+  chk('单文件「复制价格」只复制这个文件的价格（= 气泡标题那一行，不是整单实收）',
+    sandbox.__COPIED === 'HN20261103-0001 · 电桥法测电阻.pdf · ¥0.40',
+    JSON.stringify(sandbox.__COPIED) + (sandbox.__COPY_ERR ? ' err=' + sandbox.__COPY_ERR : ''));
+
+  const pmBody = (() => {
+    const s = js.indexOf('function openPriceMenu');
+    const e = js.indexOf('function copyPrice', s);
+    return s >= 0 && e > s ? js.slice(s, e) : '';
+  })();
+  chk('单文件分支的标题只用 _priceOneLine（订单号 + 文件名 + 金额一次说完）',
+    /if \(f\) \{[\s\S]*?_priceOneLine\(o, f, cents\)[\s\S]*?\} else \{/.test(pmBody), '');
+  chk('单文件分支只有一个 pm-item（「复制详细价格」只在整单气泡里出现）',
+    (() => {
+      const fileBranch = (pmBody.match(/if \(f\) \{[\s\S]*?\} else \{/) || [''])[0];
+      return (fileBranch.match(/class="pm-item"/g) || []).length === 1
+        && fileBranch.indexOf('copyPrice(true)') < 0 && fileBranch.indexOf('copyPrice(false)') >= 0;
+    })(), '');
+  chk('单文件气泡标题限宽换行（长文件名不会把气泡撑出屏幕）', (() => {
+    const fileBranch = (pmBody.match(/if \(f\) \{[\s\S]*?\} else \{/) || [''])[0];
+    const css = /#priceMenu \.pm-title\.pm-title-file \{[^}]*max-width/.test(html);
+    return fileBranch.indexOf('pm-title-file') >= 0 && css;
+  })());
+  chk('整单气泡仍是两个按钮（整单才有「详细价格」可列）', (() => {
+    const elseBranch = (pmBody.match(/\} else \{[\s\S]*?\n  \}/) || [''])[0];
+    return (elseBranch.match(/pm-item/g) || []).length === 2 && elseBranch.indexOf('复制详细价格') >= 0;
+  })());
+
   /* ============ #5b 订正气泡（状态 / 类型 / 归属人）也要「滑动即收起」 ============ */
   console.log('--- #5b 订正气泡外滑动收起（与价格气泡同一套口径）---');
   /* 2026-11-18 用户现场：类型列的「接单/自打」气泡弹出后，底下表格一滚气泡就飘到别处去了。

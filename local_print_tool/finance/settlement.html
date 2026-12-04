@@ -435,6 +435,8 @@ mark.hit { background: #fff3b0; color: #3b2f00; border-radius: 3px; padding: 0 1
 #priceMenu.pm-closing { animation: pmOut .13s ease both; pointer-events: none; }
 @keyframes pmOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-3px) scale(.96); } }
 #priceMenu .pm-title { font-size: .7rem; color: var(--muted); padding: 4px 8px 6px; line-height: 1.5; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+/* v7.40：单文件气泡的标题是「订单号 · 文件名 · 金额」，文件名可以很长 ⇒ 限宽换行，别把气泡撑出屏幕 */
+#priceMenu .pm-title.pm-title-file { max-width: 300px; word-break: break-word; overflow-wrap: anywhere; }
 #priceMenu .pm-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: none; background: transparent; border-radius: 8px; cursor: pointer; font-size: .8rem; color: var(--text); text-align: left; font-family: inherit; }
 #priceMenu .pm-item:hover { background: rgba(79,110,247,.14); }
 .price-copy { cursor: pointer; text-decoration: underline dotted rgba(127,127,127,.6); text-underline-offset: 3px; }
@@ -794,6 +796,12 @@ mark.hit { background: #fff3b0; color: #3b2f00; border-radius: 3px; padding: 0 1
 .date-field .cal-ico { font-size: .82rem; line-height: 1; }
 .date-field .df-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .date-field .df-txt.placeholder { color: var(--muted); }
+/* 模态框里的整行日期字段（结算区间 / 累计起算日）：用的还是同一个自绘日历 ——
+   别再退回 input[type=date]，那是浏览器原生的面板（不跟主题、深色下白底刺眼） */
+.date-field.df-full { display: flex; width: 100%; padding: 8px 12px; font-size: .88rem; box-sizing: border-box; }
+/* 表格单元格里的日期字段（采购支出「日期」列）：同一套日历的紧凑版 ——
+   原生 input[type=date] 的面板不跟主题，深色下白底刺眼，全站统一用这个 */
+.date-field.df-cell { width: auto; max-width: 100%; padding: 4px 8px; font-size: .8rem; gap: 4px; justify-content: center; }
 /* 日历浮层 */
 .cal-pop {
   position: fixed; z-index: 220; width: 254px;
@@ -826,12 +834,12 @@ mark.hit { background: #fff3b0; color: #3b2f00; border-radius: 3px; padding: 0 1
 .cal-day.disabled:hover { background: transparent; }
 .cal-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .cal-hint { font-size: .72rem; color: var(--muted); }
-.cal-close {
+.cal-close, .cal-clear, .cal-today {
   border: none; background: transparent; color: var(--muted); cursor: pointer;
   font-size: .74rem; font-family: inherit; padding: 3px 8px; border-radius: 7px;
   transition: background .15s ease, color .15s ease;
 }
-.cal-close:hover { background: var(--card-2); color: var(--text); }
+.cal-close:hover, .cal-clear:hover, .cal-today:hover { background: var(--card-2); color: var(--text); }
 
 /* 每日趋势：指标切换 + 环形图中心文字 */
 .trend-metrics { margin-left: auto; display: inline-flex; background: var(--card-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px; }
@@ -936,6 +944,38 @@ html.theme-switching *::before, html.theme-switching *::after {
 body { user-select: text; -webkit-user-select: text; -moz-user-select: text; }
 /* 图片/按钮等默认不可拖拽（页面暂无图片，此条仅作兜底） */
 img, button { -webkit-user-drag: none; }
+
+/* ==================== 打印时段（v7.39）====================
+   收支清算里「每一天一条时间轴」的记录：每单按发起时间（有设备回报的开打时间就用它）
+   落成一段，行内按当天首末时段自适应缩放（24 小时等宽下几十秒的段会窄成一根线）。
+   颜色跟状态走：绿=已完成 / 蓝=打印中 / 红=失败 / 黄斜纹=等设备开打。 */
+.ptl-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin: 2px 0 12px; padding-right: 10px; }
+.ptl-stat { display: inline-flex; align-items: baseline; gap: 5px; font-size: .82rem; color: var(--muted); }
+.ptl-stat b { font-size: 1.02rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.ptl-legend { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; font-size: .74rem; color: var(--muted); }
+.ptl-key { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ptl-key i { width: 9px; height: 9px; border-radius: 2px; background: var(--primary); display: inline-block; }
+.ptl-key i.g { background: var(--pos); }
+.ptl-key i.f { background: var(--neg); }
+.ptl-key i.w { background: rgba(245,158,11,.55); }
+.ptl-rows { display: flex; flex-direction: column; gap: 3px; }
+.ptl-row { display: grid; grid-template-columns: 94px minmax(160px, 1fr) 118px; align-items: center; gap: 10px; padding: 2px 4px; border-radius: 7px; }
+.ptl-row:hover { background: var(--card-2); }
+.ptl-day { font-size: .78rem; color: var(--text); line-height: 1.25; }
+.ptl-day i { font-style: normal; margin-left: 5px; color: var(--muted); font-size: .72rem; }
+.ptl-day em { display: block; font-style: normal; color: var(--muted); font-size: .68rem; font-variant-numeric: tabular-nums; }
+.ptl-lane { position: relative; height: 20px; border-radius: 5px; background: var(--card-2); overflow: hidden; }
+.ptl-lane::before { content: ''; position: absolute; inset: 0; opacity: .65;
+  background-image: repeating-linear-gradient(90deg, transparent 0 calc(20% - 1px), var(--border) calc(20% - 1px) 20%); }
+.ptl-blk { position: absolute; top: 4px; height: 12px; min-width: 3px; border-radius: 3px; background: var(--primary); opacity: .85; }
+.ptl-blk.g { background: var(--pos); }
+.ptl-blk.f { background: var(--neg); }
+.ptl-blk.p { background: #1565C0; }
+.ptl-wait { position: absolute; top: 4px; height: 12px; min-width: 2px; border-radius: 3px;
+  background: repeating-linear-gradient(135deg, rgba(245,158,11,.6) 0 3px, rgba(245,158,11,.2) 3px 6px); }
+.ptl-meta { font-size: .74rem; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ptl-note { font-size: .75rem; color: var(--muted); line-height: 1.7; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.ptl-empty { text-align: center; color: var(--muted); font-size: .84rem; padding: 20px 8px; line-height: 1.7; }
 </style>
 <script>
 /* 首帧前定主题（防闪）：判定规则必须与页面尾部 effectiveTheme()/applyTheme() 一致。
@@ -1345,12 +1385,62 @@ function mergeStores(localStore, cloudStore) {
         put(cc.waste_paper); put(lc.waste_paper);
         return out;
       })(),
+      /* v7.38：废纸补记硒鼓磨损的开关（默认开 = 旧口径）。与其它 config 开关同一规矩：云端优先。 */
+      waste_wear_enabled: (cc.waste_wear_enabled !== undefined)
+        ? (cc.waste_wear_enabled !== false)
+        : (lc.waste_wear_enabled !== false),
+      /* v7.38：结算区间 / 订单→打印机人工指定 —— 都按 key 并集，同 key 云端优先。
+         漏掉这两项会让「另一台设备保存一次」把区间与人工归属静默抹掉（区间没了 ⇒ 取数退回
+         自然月，整个月的页数与摊销当场变形，而且看不出是谁改的）。 */
+      periods: (function () {
+        var out = {};
+        var put = function (src) {
+          Object.keys(src || {}).forEach(function (mk) {
+            var it = src[mk];
+            if (!isMonthKey(mk) || !it || typeof it !== 'object') return;
+            var s = normDateStr(it.start), e = normDateStr(it.end);
+            if (!s || !e || s > e) return;
+            if (out[mk]) return;               // 先 put 的（云端）优先
+            out[mk] = { start: s, end: e };
+          });
+        };
+        put(cc.periods); put(lc.periods);
+        return out;
+      })(),
+      orderPrinterMap: (function () {
+        var out = {};
+        var put = function (src) {
+          Object.keys(src || {}).forEach(function (k) {
+            if (!k || out[k]) return;
+            var pid = safeId(src[k]);
+            if (pid) out[k] = pid;
+          });
+        };
+        put(cc.orderPrinterMap); put(lc.orderPrinterMap);
+        return out;
+      })(),
     },
     records: {
       expenses: unionById((localStore && localStore.records && localStore.records.expenses) || [], (cloudStore && cloudStore.records && cloudStore.records.expenses) || []),
       income: unionById((localStore && localStore.records && localStore.records.income) || [], (cloudStore && cloudStore.records && cloudStore.records.income) || []),
       scores: scores,
       transfers: unionById((localStore && localStore.records && localStore.records.transfers) || [], (cloudStore && cloudStore.records && cloudStore.records.transfers) || []),
+      /* v7.38：月结快照同样按 key 并集、云端优先 —— 合并把 settled 丢掉等于把「已结清」
+         的月份悄悄解冻，下次保存就把冻结金额换成重算值（用户看到的是数字自己变了）。 */
+      settled: (function () {
+        var out = {};
+        var put = function (src) {
+          Object.keys(src || {}).forEach(function (mk) {
+            if (!isMonthKey(mk) || !src[mk] || out[mk]) return;
+            var it = src[mk];
+            if (!it || typeof it !== 'object' || !it.snapshot || !it.snapshot.result) return;
+            out[mk] = JSON.parse(JSON.stringify(it));
+          });
+        };
+        put(cloudStore && cloudStore.records && cloudStore.records.settled);
+        put(localStore && localStore.records && localStore.records.settled);
+        return out;
+      })(),
     },
     notes: Object.assign({}, (cloudStore && cloudStore.notes) || {}, (localStore && localStore.notes) || {}),
     meta: { version: (cloudStore && cloudStore.meta && cloudStore.meta.version) || 0 },
@@ -1361,7 +1451,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.37';
+var APP_VER = 'v7.39';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -1453,6 +1543,44 @@ function migrateConfig(data) {
       bag[mid] = Math.max(0, Math.round(+v));
     });
     if (!Object.keys(bag).length) delete c.waste_paper[mk];
+  });
+  /* v7.38：结算区间（config.periods）—— mk → { start, end }。
+     脏数据一律丢掉（区间非法会让某天的用量/流水归到错误的月份，账直接错）；
+     合法性（首尾相接 / 不重叠）在 UI 保存时硬校验，这里只做结构净化 —— 载入不打断。 */
+  if (!c.periods || typeof c.periods !== 'object' || Array.isArray(c.periods)) c.periods = {};
+  Object.keys(c.periods).forEach(function (mk) {
+    var it = c.periods[mk];
+    if (!isMonthKey(mk) || !it || typeof it !== 'object') { delete c.periods[mk]; return; }
+    var s = normDateStr(it.start), e = normDateStr(it.end);
+    if (!s || !e || s > e) { delete c.periods[mk]; return; }
+    c.periods[mk] = { start: s, end: e };
+  });
+  /* v7.38：月结冻结（records.settled）—— mk → { at, by, snapshot:{period,inputs,usage,amort,result} }。
+     快照里的 result 是一份完整的 calcMonth 返回值（纯数据），冻结后整月都读它。 */
+  if (!data.records.settled || typeof data.records.settled !== 'object' || Array.isArray(data.records.settled)) data.records.settled = {};
+  Object.keys(data.records.settled).forEach(function (mk) {
+    var it = data.records.settled[mk];
+    if (!isMonthKey(mk) || !it || typeof it !== 'object' || !it.snapshot || typeof it.snapshot !== 'object'
+        || !it.snapshot.result || typeof it.snapshot.result !== 'object') { delete data.records.settled[mk]; return; }
+    it.at = String(it.at || '');
+    it.by = String(it.by || '');
+  });
+  /* v7.38：废纸磨损补差开关（默认开 = 旧口径；只有明确 false 才关） */
+  if (c.waste_wear_enabled === false || c.waste_wear_enabled === 0 || c.waste_wear_enabled === '0') c.waste_wear_enabled = false;
+  else delete c.waste_wear_enabled;
+  /* v7.38：订单 → 打印机的人工指定表（旧代码只读不写，合并时会被丢掉 ⇒ 这里显式兜住） */
+  if (!c.orderPrinterMap || typeof c.orderPrinterMap !== 'object' || Array.isArray(c.orderPrinterMap)) c.orderPrinterMap = {};
+  Object.keys(c.orderPrinterMap).forEach(function (k) {
+    var pid = safeId(c.orderPrinterMap[k]);
+    if (!pid || !String(k || '').trim()) delete c.orderPrinterMap[k];
+    else c.orderPrinterMap[k] = pid;
+  });
+  /* v7.38：硒鼓「实测页数」（覆盖 / 实测对比额定）—— 只有硒鼓行有意义 */
+  (data.records.expenses || []).forEach(function (e) {
+    if (e.actual_pages == null || e.actual_pages === '') { return; }
+    var n = Math.round(+e.actual_pages || 0);
+    if (expenseKind(e) === 'toner' && n > 0) e.actual_pages = n;
+    else delete e.actual_pages;
   });
   if (!data.notes) data.notes = {};
   // 乐观锁版本号：多设备并发编辑冲突检测用
@@ -1661,6 +1789,24 @@ function expenseRefCoverage(e) {
   var n = +(e && e.ref_coverage);
   return n > 0 ? n : 5;
 }
+/* v7.38（P3）：硒鼓换下时回填的**实测页数**（这支鼓真正打掉了多少等效页）。
+    0 / 空 = 还没用完或没回填 ⇒ 一切口径维持 rated_pages（零回归）。
+    为什么要有它：商家标称页数（覆盖率 5%）与真实覆盖率能差一倍（现场：标称 11000 的鼓
+    实际只打出约 7053 等效页），只按标称摊会让每页成本偏低、把硒鼓成本一直记少。 */
+function expenseActualPages(e) {
+  var n = Math.round(+((e && e.actual_pages) || 0));
+  return n > 0 ? n : 0;
+}
+/* 硒鼓摊销的**计量分母**：填了实测就用实测，没填才用标称（rated_pages）。 */
+function expenseTonerPages(e) {
+  return expenseActualPages(e) || expenseRatedPages(e);
+}
+/* 标称 vs 实测的差额（正 = 实测比标称少，说明每页更贵；0 = 没填实测或正好相等） */
+function expenseTonerGap(e) {
+  var a = expenseActualPages(e), r = expenseRatedPages(e);
+  if (!a || !r) return 0;
+  return a - r;
+}
 /* 金额一律整数分：摊销行自带 amountCents（避免 cents/100 再 parseCents 的浮点尾差） */
 function expenseAmountCents(e) {
   if (e && e.amountCents != null) return Math.max(0, Math.round(e.amountCents));
@@ -1671,7 +1817,7 @@ function expenseAmountCents(e) {
 function isAmortizableExpense(e) {
   if (!isConsumableExpense(e)) return false;
   /* v7.34：硒鼓看 rated_pages（旧数据由 units 迁移而来），A4纸仍看 units */
-  var n = expenseKind(e) === 'toner' ? expenseRatedPages(e) : expenseUnits(e);
+  var n = expenseKind(e) === 'toner' ? expenseTonerPages(e) : expenseUnits(e);
   if (n <= 0 || expenseAmountCents(e) <= 0) return false;
   if (!isDateStr(e.date) || !isMonthKey(monthKeyOf(e.date))) return false;
   return !!getMember(e.payer);
@@ -1680,8 +1826,8 @@ function consumablePurchases() {
   return (STORE.records.expenses || []).filter(isAmortizableExpense);
 }
 function consumableUnitYuan(e) {
-  /* v7.34：硒鼓单价按「元/等效页 @5%」算（分母 = rated_pages） */
-  var n = expenseKind(e) === 'toner' ? expenseRatedPages(e) : expenseUnits(e);
+  /* v7.34：硒鼓单价按「元/等效页 @5%」算（分母 = 实测页数优先，没填才用 rated_pages） */
+  var n = expenseKind(e) === 'toner' ? expenseTonerPages(e) : expenseUnits(e);
   return n > 0 ? expenseAmountCents(e) / n / 100 : 0;
 }
 
@@ -2291,6 +2437,88 @@ function currentMonthKey() { var n = new Date(); return n.getFullYear() + '-' + 
 function ymd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function todayStr() { return ymd(new Date()); }
 function labelOf(key) { var p = String(key).split('-'); return (+p[0]) + '年' + (+p[1]) + '月'; }
+
+/* ── v7.38：结算区间（config.periods）────────────────────────────────────────
+   config.periods[mk] = { start:'YYYY-MM-DD', end:'YYYY-MM-DD' }，mk 是结算月标签（'YYYY-MM'）。
+   没配置的月份仍是自然月（旧档案零回归）。periodOf() 是「某一天算哪个结算月」的唯一出口 ——
+   流水归月、用量取数区间、耗材摊销的月份桶全部走它，别再直接 monthKeyOf(date)。
+   为什么必须唯一出口：用量是按「区间」拉的，流水若还按日历月归属，边界那几天会一边算进
+   A 月、一边算进 B 月（或干脆两边都不算），摊销的逐日模拟随之错位。 */
+function _periodsRaw() {
+  var p = STORE && STORE.config ? STORE.config.periods : null;
+  return (p && typeof p === 'object' && !Array.isArray(p)) ? p : {};
+}
+var _periodSig = null, _periodListCache = [];
+function periodEntryOf(mk) {
+  if (!isMonthKey(mk)) return null;
+  var it = _periodsRaw()[mk];
+  if (!it || typeof it !== 'object') return null;
+  var s = normDateStr(it.start), e = normDateStr(it.end);
+  if (!s || !e || s > e) return null;
+  return { mk: mk, start: s, end: e };
+}
+function periodEntries() {
+  var raw = _periodsRaw();
+  var sig = '';
+  try { sig = JSON.stringify(raw); } catch (e) { sig = ''; }
+  if (sig !== _periodSig || !_periodListCache) {
+    _periodSig = sig;
+    var out = [];
+    Object.keys(raw).forEach(function (mk) { var it = periodEntryOf(mk); if (it) out.push(it); });
+    out.sort(function (a, b) { return a.start < b.start ? -1 : (a.start > b.start ? 1 : (a.mk < b.mk ? -1 : 1)); });
+    _periodListCache = out;
+  }
+  return _periodListCache;
+}
+/* 某天属于哪个结算月：命中已配置区间 ⇒ 该区间标签；否则回落自然月（未配置时与旧口径逐字相同）。 */
+function periodOf(dateKey) {
+  var d = normDateStr(dateKey);
+  if (!d) { var loose = monthKeyOf(dateKey); return isMonthKey(loose) ? loose : ''; }
+  var list = periodEntries();
+  for (var i = 0; i < list.length; i++) {
+    if (d >= list[i].start && d <= list[i].end) return list[i].mk;
+  }
+  return monthKeyOf(d);
+}
+function addDaysStr(dateStr, n) {
+  var d = normDateStr(dateStr);
+  if (!d) return '';
+  var dt = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + (+n || 0));
+  return ymd(dt);
+}
+/* 某结算月的实际起止：配了区间用区间，否则自然月。null = 月份键非法。 */
+function periodRangeOf(mk) {
+  var p = periodEntryOf(mk);
+  if (p) return { start: p.start, end: p.end, custom: true, mk: mk };
+  if (!isMonthKey(mk)) return null;
+  var d0 = new Date(+mk.slice(0, 4), +mk.slice(5, 7) - 1, 1);
+  var d1 = new Date(+mk.slice(0, 4), +mk.slice(5, 7), 0);
+  return { start: ymd(d0), end: ymd(d1), custom: false, mk: mk };
+}
+function periodRangeText(mk) {
+  var r = periodRangeOf(mk);
+  if (!r) return '';
+  return r.custom ? (r.start.slice(5) + ' ~ ' + r.end.slice(5)) : '自然月';
+}
+/* 区间序列硬校验：单条 start ≤ end；相邻两条必须首尾相接（前一个 end 的次日 = 后一个 start）。
+   不连续就会让某几天不属于任何结算月（或算进两个月），逐日摊销与对账都会错位 —— 保存时硬拦。
+   返回 '' 表示合法，否则返回给人看的原因。 */
+function periodSeriesProblem(list) {
+  var arr = (list || []).filter(function (x) { return x && isMonthKey(x.mk); }).slice()
+    .sort(function (a, b) { return a.start < b.start ? -1 : (a.start > b.start ? 1 : (a.mk < b.mk ? -1 : 1)); });
+  for (var i = 0; i < arr.length; i++) {
+    var it = arr[i], s = normDateStr(it.start), e = normDateStr(it.end);
+    if (!s || !e) return '区间「' + labelOf(it.mk) + '」的起止日期不合法';
+    if (s > e) return '区间「' + labelOf(it.mk) + '」的起始日不能晚于结束日';
+    if (i > 0) {
+      var prev = arr[i - 1], pe = normDateStr(prev.end);
+      if (s <= pe) return '区间重叠：「' + labelOf(prev.mk) + '」止于 ' + pe + '，已包含「' + labelOf(it.mk) + '」的起始日 ' + s;
+      var want = addDaysStr(pe, 1);
+      if (s !== want) return '区间不连续：「' + labelOf(prev.mk) + '」止于 ' + pe + '，「' + labelOf(it.mk) + '」应从 ' + want + ' 开始（现在是 ' + s + '，中间 ' + want + ' ~ ' + addDaysStr(s, -1) + ' 没有归属）';
+    }
+  }
+  return '';
+}
 function allMonthKeys() {
   var set = {};
   ['expenses', 'income', 'scores'].forEach(function (k) {
@@ -2306,6 +2534,10 @@ function allMonthKeys() {
   });
   // 实际转账存的是 month（无 date），单独收一遍
   (STORE.records.transfers || []).forEach(function (r) { if (isMonthKey(r.month)) set[r.month] = true; });
+  /* v7.38：已配置的结算区间与已结清的月份也要出现在下拉里 —— 区间起始日可能落在上一个月
+     （如「9 月 = 8/24 ~ 9/24」），只按流水归月会漏掉这个标签以及「还没记流水但已结清」的月。 */
+  Object.keys(_periodsRaw()).forEach(function (mk) { if (isMonthKey(mk)) set[mk] = true; });
+  Object.keys((STORE.records.settled) || {}).forEach(function (mk) { if (isMonthKey(mk)) set[mk] = true; });
   set[currentMonthKey()] = true;
   return Object.keys(set).sort();
 }
@@ -2326,7 +2558,11 @@ function normDateStr(v) {
 }
 function isDateStr(v) { return normDateStr(v) !== ''; }
 function defaultDateFor(key) {
+  /* v7.38：新记录默认落在该结算月里 —— 配了区间就用「今天（若在区间内）或区间第一天」，
+     不再写死 '-15'（区间可能是 8/24 ~ 9/24，15 号虽然也在里面，但区间外的月份会错）。 */
   var t = todayStr();
+  var r = periodRangeOf(key);
+  if (r) return (t >= r.start && t <= r.end) ? t : r.start;
   return monthKeyOf(t) === key ? t : key + '-15';
 }
 function monthFromRecords(key) {
@@ -2334,15 +2570,27 @@ function monthFromRecords(key) {
   /* v7.9：expenses 必须原样带上 kind / units（长期耗材的类型与数量）—— 旧写法只挑 5 个字段，
      记账页的数量列会永远显示空、结算也会把耗材当普通采购整笔计入。 */
   (STORE.records.expenses || []).forEach(function (r) {
-    if (monthKeyOf(r.date) !== key) return;
+    if (periodOf(r.date) !== key) return;
     expenses.push({ id: r.id, date: r.date, item: r.item, amount: r.amount,
                     payer: r.payer, kind: r.kind, units: r.units });
     /* v7.10：所属打印机（printer_id）也要带上 —— 记账页那一列的下拉按它回显。
        单独挂在刚 push 的那行上（保持上面 push 的原样：老档案里有脚本按它做锚点） */
     expenses[expenses.length - 1].printer_id = safeId(r.printer_id);
+    /* v7.38：硒鼓的计量字段也要带上 —— 白名单漏一个，记账页那格就直接坏掉：
+       · actual_pages（实测页数）：漏了 ⇒ 填完失焦重绘就变空、小字永远「标称 X 页」；
+       · rated_pages / rated_pages_source（按包装复核的标称页数）：漏了 ⇒ 数量框回落 units、
+         台账的「待复核」标记跟着错；
+       · ref_coverage（厂商标称覆盖率）：漏了 ⇒ 摊销折算回落到 5%；
+       · amountCents（整数分金额）：漏了 ⇒ 单价/摊销多走一次 cents→yuan→cents，可能差 1 分。
+       摊销本身读 STORE（consumablePurchases），这里只影响**页面显示**，但「填了看不见」
+       等同于填了没用，所以照样要带全。 */
+    var row = expenses[expenses.length - 1];
+    ['actual_pages', 'rated_pages', 'rated_pages_source', 'ref_coverage', 'amountCents'].forEach(function (k) {
+      if (r[k] != null) row[k] = r[k];
+    });
   });
-  (STORE.records.income || []).forEach(function (r) { if (monthKeyOf(r.date) === key) income[r.memberId] = (income[r.memberId] || 0) + (r.amount || 0); });
-  (STORE.records.scores || []).forEach(function (r) { if (monthKeyOf(r.date) === key) (scMap[r.memberId] = scMap[r.memberId] || []).push({ id: r.id, date: r.date, item: r.item, score: r.score }); });
+  (STORE.records.income || []).forEach(function (r) { if (periodOf(r.date) === key) income[r.memberId] = (income[r.memberId] || 0) + (r.amount || 0); });
+  (STORE.records.scores || []).forEach(function (r) { if (periodOf(r.date) === key) (scMap[r.memberId] = scMap[r.memberId] || []).push({ id: r.id, date: r.date, item: r.item, score: r.score }); });
   /* 实际转账按「结算月份」归属，不存日期：转账常常在下个月才付，但它是**这个月**的账，
      让付款时间决定归属会把结算搬到下个月（旧版按 date 归月的 bug）。 */
   (STORE.records.transfers || []).forEach(function (r) { if (r.month === key) transfers.push({ id: r.id, month: r.month, from: r.from, to: r.to, amount: r.amount, note: r.note || '' }); });
@@ -2351,7 +2599,7 @@ function monthFromRecords(key) {
 }
 function monthRecordCount(key) {
   var n = 0;
-  ['expenses', 'income', 'scores'].forEach(function (k) { (STORE.records[k] || []).forEach(function (r) { if (monthKeyOf(r.date) === key) n++; }); });
+  ['expenses', 'income', 'scores'].forEach(function (k) { (STORE.records[k] || []).forEach(function (r) { if (periodOf(r.date) === key) n++; }); });
   (STORE.records.transfers || []).forEach(function (r) { if (r.month === key) n++; });
   return n;
 }
@@ -2430,15 +2678,19 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
     /* v7.34：硒鼓的「数量」字段（units）保留原值 = 旧口径的物理页数，只用于「与旧口径重算的差额」；
        真正的计量分母是 rated_pages。A4纸没有这个区分，units 就是张数。 */
     var rawUnits = expenseUnits(e);
-    var units = kind === 'toner' ? expenseRatedPages(e) : rawUnits;
-    var month = monthKeyOf(e.date);
+    var units = kind === 'toner' ? expenseTonerPages(e) : rawUnits;
+    /* v7.38：采购归属的月份桶跟着结算区间走（8/24 买的纸算 9 月那批，不是 8 月） */
+    var month = periodOf(e.date);
     if (kind === 'other' || units <= 0 || !isMonthKey(month) || month > targetKey) return;
     lots.push({ id: String(e.id == null ? '' : e.id), kind: kind,
                 item: String(e.item == null ? '' : e.item), date: normDateStr(e.date),
                 payer: String(e.payer == null ? '' : e.payer),
                 priceCents: expenseAmountCents(e), units: rawUnits,
                 /* v7.34：硒鼓摊销分母 = 商家标称页数（覆盖率 5% 时）；旧数据已迁移成 rated_pages=units */
-                ratedPages: kind === 'toner' ? expenseRatedPages(e) : units,
+                ratedPages: kind === 'toner' ? expenseTonerPages(e) : units,
+                /* v7.38：标称页数与实测页数分开留档（台账要能显示「标称 11000 / 实测 7053」） */
+                ratedPagesDeclared: kind === 'toner' ? expenseRatedPages(e) : units,
+                actualPages: kind === 'toner' ? expenseActualPages(e) : 0,
                 /* v7.34：'manual' = 用户按包装复核过；'units' = 从旧的「可打印页数」迁移来的猜测值，台账标「待复核」 */
                 ratedSource: String(e.rated_pages_source || 'units'),
                 refCoverage: expenseRefCoverage(e),
@@ -2446,7 +2698,7 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
                 /* v7.10：这支硒鼓是给哪台打印机买的（空 = 未指定，走全队页数 = 旧口径）。
                    A4纸没有「属于哪台机」这回事，一律不带归属。 */
                 printerId: kind === 'toner' ? safeId(e.printer_id) : '',
-                remaining: kind === 'toner' ? expenseRatedPages(e) : units, consumed: 0, perMonth: {}, months: {}, order: lots.length });
+                remaining: kind === 'toner' ? expenseTonerPages(e) : units, consumed: 0, perMonth: {}, months: {}, order: lots.length });
   });
   if (!lots.length) return res;
   var self = res;
@@ -2480,12 +2732,12 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         if (Object.keys(eq).length || Object.keys(est).length) {
           Object.keys(eq).forEach(function (k) {
             var d = keyDay(k);
-            if (!d || monthKeyOf(d) !== mk) return;
+            if (!d || periodOf(d) !== mk) return;
             dm[d] = (dm[d] || 0) + (+eq[k] || 0);
           });
           Object.keys(est).forEach(function (k) {
             var d = keyDay(k);
-            if (!d || monthKeyOf(d) !== mk) return;
+            if (!d || periodOf(d) !== mk) return;
             estimated[d] = (estimated[d] || 0) + (+est[k] || 0);
           });
         } else {
@@ -2493,7 +2745,7 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
           var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});
           Object.keys(per).forEach(function (k) {
             var d = keyDay(k);
-            if (!d || monthKeyOf(d) !== mk) return;
+            if (!d || periodOf(d) !== mk) return;
             dm[d] = (dm[d] || 0) + (+per[k] || 0);
             estimated[d] = (estimated[d] || 0) + (+per[k] || 0);
           });
@@ -2507,7 +2759,7 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         }
         Object.keys(wear).forEach(function (k) {
           var d = keyDay(k);
-          if (!d || monthKeyOf(d) !== mk) return;
+          if (!d || periodOf(d) !== mk) return;
           dm[d] = (dm[d] || 0) + (+wear[k] || 0);
           estimated[d] = (estimated[d] || 0) + (+wear[k] || 0);
         });
@@ -2547,7 +2799,7 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
       days.forEach(function (d) {
         while (qi < queue.length && queue[qi].date <= d) active.push(queue[qi++]);
         var dayTotal = Math.round(dayMap[d] || 0);
-        var need = dayTotal, mk = d.slice(0, 7);
+        var need = dayTotal, mk = periodOf(d);
         /* v7.34：当天「未采集覆盖率」的估算量，按 FIFO 取走比例分摊到 lot.estimatedUnits */
         var estDay = Math.min(dayTotal, Math.max(0, Math.round(estMap[d] || 0)));
         for (var i = 0; i < active.length && need > 0; i++) {
@@ -2569,7 +2821,7 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         }
       });
       list.forEach(function (lot) {
-        var months = monthRangeKeys(monthKeyOf(lot.date), targetKey);
+        var months = monthRangeKeys(periodOf(lot.date), targetKey);
         var cum = 0, prevCents = 0, prevLegacy = 0;
         /* v7.34：分母 —— 硒鼓 = 商家标称页数 ratedPages（覆盖率 5% 时）；A4纸仍用总张数 */
         var denom = kind === 'toner' ? lot.ratedPages : lot.units;
@@ -2665,8 +2917,30 @@ function _isBlankExpense(e) {
     && !(parseInt(e.units, 10) > 0)
     && String(e.item || '').trim() === '新采购';
 }
+/* ── v7.38：月结冻结的读取入口 ────────────────────────────────────────────────
+   records.settled[mk].snapshot.result 是一份完整的 calcMonth 返回值（纯数据）。
+   冻结后整月都读它：改订单状态 / 补采购 / 换成员都不许动这个月已经报出去的数，
+   要改只能「重新开启」（删除快照）。快照是**深拷贝**返回 —— 调用方会往结果上挂东西
+   （如 calcMonthWithUsage 的 r.amort），直接返回会把缓存里的快照写脏。 */
+function settledRecordOf(mk) {
+  var s = STORE && STORE.records ? STORE.records.settled : null;
+  if (!s || !isMonthKey(mk)) return null;
+  var it = s[mk];
+  return (it && it.snapshot && it.snapshot.result) ? it : null;
+}
+function isMonthSettled(mk) { return !!settledRecordOf(mk); }
+function settledSnapshotOf(mk) {
+  var it = settledRecordOf(mk);
+  return it ? it.snapshot.result : null;
+}
 function calcMonth(m, opts) {
   opts = opts || {};
+  /* v7.38：已结清的月份一律返回冻结快照（整月只读）。opts.ignoreSettled 只给
+     「冻结前现算一份」与验收脚本用，页面代码不要传。 */
+  if (!opts.ignoreSettled) {
+    var _frzSnap = settledSnapshotOf(m && m.key);
+    if (_frzSnap) return JSON.parse(JSON.stringify(_frzSnap));
+  }
   var usage = opts.usage || null;
   /* v7.9：长期耗材 —— 能摊销的整笔采购不计入本月，改为 opts.amort.rows 里的本月摊销行
      （记在采购人名下）。amort 一旦传入就按新口径处理，哪怕 rows 是空（用量还没取到）：
@@ -4488,8 +4762,10 @@ function _renderScopeBar(keys, idp) {
 
 /* ==================== v5.15：自绘日历组件（趋势自定义日期） ====================
    浮层挂在 body 下，独立于 renderCloud 重建；浅色/深色主题随 CSS 变量自动适配；
-   范围限制（最早数据月份 ~ 今天）直接在日历中禁用对应日期。 */
-var _cal = { open: false, mode: 'start', viewY: 0, viewM: 0, snap: null };
+   范围限制（最早数据月份 ~ 今天）直接在日历中禁用对应日期。
+   v7.38（2026-12-04）：不再是「趋势页专用」—— 模态框里的日期字段（结算区间、累计起算日）
+   也走这一个组件（_calOpenFor），全站只有一套日期选择器外观。 */
+var _cal = { open: false, mode: 'start', viewY: 0, viewM: 0, snap: null, target: null };
 function _calInit() {
   var root = document.getElementById('trendCalRoot');
   if (root) return root;
@@ -4506,6 +4782,9 @@ function _calInit() {
     var t = e.target;
     if (t.closest('.cal-nav')) { _calShift(+(t.getAttribute('data-dir') || 0)); return; }
     if (t.closest('.cal-close')) { _calClose(); return; }
+    /* 单值模式（模态框里的日期字段）才有的两个按钮：清空 / 今天 */
+    if (t.closest('.cal-clear')) { _calPick(''); return; }
+    if (t.closest('.cal-today')) { _calPick(todayStr()); return; }
     var day = t.closest('.cal-day');
     if (day && !day.classList.contains('disabled')) _calPick(day.getAttribute('data-date'));
   });
@@ -4519,7 +4798,20 @@ function _calInit() {
     if (el.closest && (el.closest('.date-field') || el.closest('.scope-time-sel'))) return;
     _calClose();
   });
-  window.addEventListener('scroll', function () { if (_cal.open) _calClose(); }, { passive: true });
+  /* 页面滚动时跟着锚点走；锚点滚出可视区才关。
+     别改回「一滚就关」——锚点在表格下方的日期格时，点击常常伴随一次
+     滚动（浏览器把元素滚进视口/浮层出现引起的布局位移），刚弹出就被关掉，
+     现场表现为「点了没反应」。 */
+  window.addEventListener('scroll', function () {
+    if (!_cal.open) return;
+    var r = document.getElementById('trendCalRoot');
+    if (!r) return;
+    if (_cal.anchor) {
+      var a = _cal.anchor.getBoundingClientRect();
+      if (a.bottom < 0 || a.top > (window.innerHeight || 800)) { _calClose(); return; }
+      _calPlace(r, _cal.anchor);
+    }
+  }, { passive: true });
   return div;
 }
 function _calOpen(mode, anchorEl) {
@@ -4528,6 +4820,7 @@ function _calOpen(mode, anchorEl) {
   if (mode === 'end' && _scopeCustom.start) base = _scopeCustom.start;
   else base = _scopeCustom.end || _scopeCustom.start || todayStr();
   _cal.mode = mode;
+  _cal.target = null;                    // 口径栏：区间成对选（start → end）
   _cal.viewY = +base.slice(0, 4);
   _cal.viewM = +base.slice(5, 7);
   _cal.snap = { start: _scopeCustom.start, end: _scopeCustom.end };   // 取消时回滚
@@ -4535,16 +4828,46 @@ function _calOpen(mode, anchorEl) {
   _cal.anchor = anchorEl;
   if (anchorEl) anchorEl.classList.add('on');
   _calRender(root);
+  _calPlace(root, anchorEl);
+  _cal.open = true;
+}
+/* 单值模式：任何「伪日期格」（.date-field + data-df-for 指向藏着真值的 hidden input）——
+   模态框整行字段、采购支出表格的日期列都用它。
+   opts.min/max 可选上下限；opts.clearable === false 时页脚不给「清除」
+   （表格里的日期是记录归属月份的依据，不能清空）。
+   选完除了写回 input、刷新显示文本，还会补发一个 change 事件：
+   表格那一格靠它触发 updExp(...)，模态框字段没有 onchange 处理器，补发无害。 */
+function _calOpenFor(displayEl, opts) {
+  var root = _calInit();
+  var id = displayEl && displayEl.getAttribute ? displayEl.getAttribute('data-df-for') : '';
+  var inputEl = id ? document.getElementById(id) : null;
+  if (!inputEl) return;
+  opts = opts || {};
+  var cur = normDateStr(inputEl.value) || todayStr();
+  _cal.mode = 'single';
+  _cal.target = { input: inputEl, box: displayEl, min: opts.min || '', max: opts.max || '',
+                  hint: opts.hint || '', clearable: opts.clearable !== false };
+  _cal.viewY = +cur.slice(0, 4) || +todayStr().slice(0, 4);
+  _cal.viewM = +cur.slice(5, 7) || +todayStr().slice(5, 7);
+  _cal.snap = null;
+  if (_cal.anchor && _cal.anchor !== displayEl) _cal.anchor.classList.remove('on');
+  _cal.anchor = displayEl;
+  if (displayEl) displayEl.classList.add('on');
+  _calRender(root);
+  _calPlace(root, displayEl);
+  _cal.open = true;
+}
+/* 定位到触发元素下方，越界自动翻转/收拢（两种模式共用） */
+function _calPlace(root, anchorEl) {
   root.style.display = 'block';
-  /* 定位到触发元素下方，越界自动翻转/收拢 */
   var r = anchorEl.getBoundingClientRect();
   var pw = root.offsetWidth || 254;
   var left = Math.min(Math.max(8, r.left), (window.innerWidth || 1200) - pw - 8);
   var top = r.bottom + 6;
   if (top + (root.offsetHeight || 300) > (window.innerHeight || 800)) top = r.top - (root.offsetHeight || 300) - 6;
+  if (top < 8) top = 8;
   root.style.left = left + 'px';
   root.style.top = top + 'px';
-  _cal.open = true;
 }
 function _calClose(rollback) {
   var root = document.getElementById('trendCalRoot');
@@ -4564,24 +4887,32 @@ function _calShift(dir) {
   var ny = _cal.viewY, nm = _cal.viewM + dir;
   if (nm < 1) { nm = 12; ny--; }
   if (nm > 12) { nm = 1; ny++; }
-  /* 目标月份若所有日期都不可用（早于最早数据月份 / 晚于当前月份），禁止切换 */
+  /* 目标月份若所有日期都不可用（早于最早数据月份 / 晚于当前月份），禁止切换。
+     单值模式（模态框里的日期字段）默认不设上下限，只有调用方显式传 min/max 才拦。 */
   var key = ny + '-' + String(nm).padStart(2, '0');
-  var minD = _scopeMinDate(), maxD = todayStr();
-  if (key < minD.slice(0, 7) || key > maxD.slice(0, 7)) return;
+  var single = _cal.mode === 'single';
+  var tg = _cal.target || {};
+  var minD = single ? (tg.min || '') : _scopeMinDate();
+  var maxD = single ? (tg.max || '') : todayStr();
+  if ((minD && key < minD.slice(0, 7)) || (maxD && key > maxD.slice(0, 7))) return;
   _cal.viewY = ny; _cal.viewM = nm;
   _calRender(_calInit());
 }
 function _calRender(root) {
-  var minD = _scopeMinDate(), maxD = todayStr();
+  var single = _cal.mode === 'single';
+  var tg = _cal.target || {};
+  var minD = single ? (tg.min || '') : _scopeMinDate();
+  var maxD = single ? (tg.max || '') : todayStr();
+  var sel = single ? normDateStr(tg.input ? tg.input.value : '') : '';
   var y = _cal.viewY, m = _cal.viewM;
   var cur = y + '-' + String(m).padStart(2, '0');        // 当前视图月份 YYYY-MM
   var first = new Date(y, m - 1, 1);
   var dow = (first.getDay() + 6) % 7;                      // 周一开头
   var daysInMonth = new Date(y, m, 0).getDate();
   var h = '<div class="cal-head">' +
-    '<button type="button" class="cal-nav"' + (cur <= minD.slice(0, 7) ? ' disabled' : '') + ' data-dir="-1">‹</button>' +
+    '<button type="button" class="cal-nav"' + ((minD && cur <= minD.slice(0, 7)) ? ' disabled' : '') + ' data-dir="-1">‹</button>' +
     '<span class="cal-title">' + y + '年' + m + '月</span>' +
-    '<button type="button" class="cal-nav"' + (cur >= maxD.slice(0, 7) ? ' disabled' : '') + ' data-dir="1">›</button>' +
+    '<button type="button" class="cal-nav"' + ((maxD && cur >= maxD.slice(0, 7)) ? ' disabled' : '') + ' data-dir="1">›</button>' +
     '</div>';
   h += '<div class="cal-grid">';
   ['一', '二', '三', '四', '五', '六', '日'].forEach(function (d) { h += '<span class="cal-dow">' + d + '</span>'; });
@@ -4589,18 +4920,40 @@ function _calRender(root) {
   for (var d2 = 1; d2 <= daysInMonth; d2++) {
     var ds = y + '-' + String(m).padStart(2, '0') + '-' + String(d2).padStart(2, '0');
     var cls = 'cal-day';
-    if (ds < minD || ds > maxD) cls += ' disabled';
-    if (ds === _scopeCustom.start || ds === _scopeCustom.end) cls += ' sel';
+    if ((minD && ds < minD) || (maxD && ds > maxD)) cls += ' disabled';
+    if (single ? (ds === sel) : (ds === _scopeCustom.start || ds === _scopeCustom.end)) cls += ' sel';
     if (ds === todayStr()) cls += ' today';
-    if (_scopeCustom.start && _scopeCustom.end && ds > _scopeCustom.start && ds < _scopeCustom.end) cls += ' range';
+    if (!single && _scopeCustom.start && _scopeCustom.end && ds > _scopeCustom.start && ds < _scopeCustom.end) cls += ' range';
     h += '<button type="button" class="' + cls + '" data-date="' + ds + '">' + d2 + '</button>';
   }
   h += '</div>';
-  var hint = _cal.mode === 'start' ? '选择开始日期' : '选择结束日期（≥ ' + (_scopeCustom.start || '开始') + '）';
-  h += '<div class="cal-foot"><span class="cal-hint">' + hint + '</span><button type="button" class="cal-close">关闭</button></div>';
+  var hint, foot;
+  if (single) {
+    hint = tg.hint || '选择日期';
+    foot = '<span style="display:flex;gap:2px">'
+      + (tg.clearable === false ? '' : '<button type="button" class="cal-clear">清除</button>')
+      + '<button type="button" class="cal-today">今天</button>'
+      + '<button type="button" class="cal-close">关闭</button></span>';
+  } else {
+    hint = _cal.mode === 'start' ? '选择开始日期' : '选择结束日期（≥ ' + (_scopeCustom.start || '开始') + '）';
+    foot = '<button type="button" class="cal-close">关闭</button>';
+  }
+  h += '<div class="cal-foot"><span class="cal-hint">' + esc(hint) + '</span>' + foot + '</div>';
   root.innerHTML = h;
 }
 function _calPick(ds) {
+  if (_cal.mode === 'single') {
+    var tg = _cal.target || {};
+    if (tg.input) {
+      var prev = tg.input.value;
+      tg.input.value = ds || '';
+      _calSyncDisplay(tg.box, ds || '');
+      /* 表格日期格靠 change 事件落库（updExp）；值没变就不打扰，避免无意义的保存往返 */
+      if (ds && ds !== prev) tg.input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    _calClose();
+    return;
+  }
   if (_cal.mode === 'start') {
     _scopeCustom.start = ds;
     _scopeCustom.end = '';
@@ -4616,6 +4969,14 @@ function _calPick(ds) {
     _syncScopeDateFields();
     onScopeCustomApply();   // 选完结束日期自动应用
   }
+}
+/* 单值模式：把选中的日期写回 .date-field 的显示文本（空 = 显示占位文案） */
+function _calSyncDisplay(box, v) {
+  if (!box) return;
+  var t = box.querySelector('.df-txt');
+  if (!t) return;
+  t.textContent = v || '选择日期';
+  t.classList.toggle('placeholder', !v);
 }
 /* 同步工具栏两个日期字段的显示文本（不触发整页重渲染）。
    两页各有一套口径栏 ⇒ 这里更新**所有**副本（id 前缀 '' / '-p'）。 */
@@ -6676,6 +7037,13 @@ function _priceMenuOutside(ev) {
   if (ev && m.contains(ev.target)) return;
   closePriceMenu();
 }
+/* v7.40：单文件价格的一行口径（订单号 · 文件名 · 金额）—— 气泡标题与「复制价格」用同一串，
+   免得复制出来还要自己拼是哪一单哪个文件（用户要求：单个文件就只复制这个文件的价格）。 */
+function _priceOneLine(o, f, cents) {
+  var num = String((o && o.order_number) || ('#' + ((o && o.order_id) || '')));
+  var fn = String((f && (f.file_name || f.original_name)) || '');
+  return num + (fn ? ' · ' + fn : '') + ' · ' + RMB(cents);
+}
 /* 打开价格气泡：rowKey 是订单行 key（云端=order_id，外部=extrow-…），fileIdx=-1 表示整单 */
 function openPriceMenu(ev, rowKey, fileIdx) {
   ev = ev || window.event;
@@ -6696,9 +7064,17 @@ function openPriceMenu(ev, rowKey, fileIdx) {
   m._priceOrder = o;
   m._priceFile = f;
   m._priceCents = cents;
-  m.innerHTML = '<div class="pm-title">' + esc(title) + (f ? ' · 本文件 ' : ' · 实收 ') + RMB(cents) + '</div>' +
-    '<button type="button" class="pm-item" onclick="copyPrice(false)">📋 复制价格</button>' +
-    '<button type="button" class="pm-item" onclick="copyPrice(true)">🧾 复制详细价格</button>';
+  if (f) {
+    /* v7.40（2026-12-04 用户）：点的是单个文件的金额 ⇒ 气泡只交代这一个文件，只给一个按钮。
+       「复制详细价格」是整单才有意义的东西（一排文件逐个列出来），单个文件既没有可列的内容，
+       两个按钮还会让人以为复制结果不一样。标题与复制内容同一串，复制完粘出去不用再自己拼。 */
+    m.innerHTML = '<div class="pm-title pm-title-file">' + esc(_priceOneLine(o, f, cents)) + '</div>' +
+      '<button type="button" class="pm-item" onclick="copyPrice(false)">📋 复制价格</button>';
+  } else {
+    m.innerHTML = '<div class="pm-title">' + esc(title) + ' · 实收 ' + RMB(cents) + '</div>' +
+      '<button type="button" class="pm-item" onclick="copyPrice(false)">📋 复制价格</button>' +
+      '<button type="button" class="pm-item" onclick="copyPrice(true)">🧾 复制详细价格</button>';
+  }
   document.body.appendChild(m);
   /* 贴住被点的金额：默认在下方 8px，右/下越界就翻到上方/左侧 */
   var r = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) ? ev.currentTarget.getBoundingClientRect() : null;
@@ -6722,11 +7098,14 @@ function copyPrice(detail) {
   if (!m) return;
   var o = m._priceOrder, f = m._priceFile, cents = m._priceCents;
   if (!o) { closePriceMenu(); return; }
-  if (detail) {
+  if (detail && !f) {
     _copyText(_priceDetailText(o), '✅ 已复制详细价格');
+  } else if (f) {
+    /* 单文件：只复制这一个文件的价格，串与气泡标题一致（订单号 + 文件名 + 金额） */
+    _copyText(_priceOneLine(o, f, cents), '✅ 已复制价格');
   } else {
     var num = String(o.order_number || ('#' + o.order_id));
-    _copyText(num + ' — ' + RMB(f ? cents : _orderFinalCents(o)), '✅ 已复制价格');
+    _copyText(num + ' — ' + RMB(_orderFinalCents(o)), '✅ 已复制价格');
   }
   closePriceMenu();
 }
@@ -7970,6 +8349,11 @@ var _usageGen = 0;         // invalidateUsage() 自增：在飞响应据此作�
 var _usageReqSeq = 0;      // 每次请求的序号：同一月份被更新的请求接管时，旧响应直接丢弃
 
 function _usageMonthRange(key) {
+  /* v7.38：配了结算区间的月份按区间取数（8/24 ~ 9/24 这种），没配的仍是自然月（零回归）。
+     区间是**唯一**的取数边界：结算流水也按 periodOf() 归月，两边必须同一段日期，
+     否则边界那几天会「记在 A 月、页算进 B 月」。 */
+  var p = periodEntryOf(key);
+  if (p) return { start: p.start, end: p.end };
   var y = +String(key || '').slice(0, 4), mo = +String(key || '').slice(5, 7);
   /* 年份下限放宽到 1900（日期输入框不限年份；只挡明显不可能的脏值）。
      超出范围返回 null 时调用方必须判失败，不能干等（见 ensureUsage 的 null 分支）。 */
@@ -7987,6 +8371,8 @@ function _usageEmpty(key) {
        · wasteSheets / wasteTotal / wasteManualCount / wasteUnattributedSheets ——
          _applyWasteToUsage() 把「人工值优先 / 留空用预估」算完之后的结果。 */
   return { month: key || '', pages: 0, sheets: 0, orders: 0, files: 0,
+           /* v7.38（对账卡片）：区间订单实收（整数分）与单数 —— 与页数同一个入口累加 */
+           revenueCents: 0, revenueOrders: 0,
            pagesByMember: {}, pagesByMemberPrinter: {}, pagesByPrinter: {},
            pagesByDay: {}, sheetsByDay: {}, undatedPages: 0, undatedSheets: 0,
            unmatchedPrinterPages: 0, unattributedPages: 0, fetchedAt: '',
@@ -8004,7 +8390,10 @@ function _usageEmpty(key) {
            equivWearByDay: {}, equivWearByDayPrinter: {},
            equivPages: 0, equivByPrinter: {}, equivByMember: {},
            waste: 0, wasteOrders: 0, wasteByMember: {}, wasteUnattributed: 0,
-           wasteSheets: {}, wasteTotal: 0, wasteManualCount: 0, wasteUnattributedSheets: 0 };
+           wasteSheets: {}, wasteTotal: 0, wasteManualCount: 0, wasteUnattributedSheets: 0,
+           /* v7.39「打印时段」：逐单 { s,w,t,n,p,d,st,no,mid,c } —— 只给时间轴用，
+              不参与任何金额/页数计算（失败单也要画在时间轴上，所以挂在正常用量之外）。 */
+           sessions: [] };
 }
 function usageOfMonth(key) { return _usageCache[key] || null; }
 function usageStateOfMonth(key) {
@@ -8118,10 +8507,17 @@ function _usageFromOrders(orders) {
         u.equivWearByDayPrinter[wk] = (u.equivWearByDayPrinter[wk] || 0) + wearPages;
       }
     }
+    /* v7.39：打印时段 —— 每单记一条「这段纸是什么时候走的」（说明见 printTimelineHTML 上方）。
+       纯展示旁路：任何异常都不许影响用量统计（钱与页数挂在用量上，时间轴只是看的）。 */
+    try { var _ptlSess = _printSessionOf(o); if (_ptlSess) u.sessions.push(_ptlSess); } catch (e) {}
     /* 多取回来的终态单不参与正常用量（见 NORMAL_EXCLUDED_STATUSES 的注释：旧口径零回归） */
     if (nu.excluded) return;
     if (!pages && !sheets) return;
     u.pages += pages; u.sheets += sheets; u.files += nf; u.orders += 1;
+    /* v7.38：对账卡片的「区间订单实收」—— 与页数同一个「正常用量」入口，
+       金额取订单已定稿的实收（_orderFinalCents），不在这里另算一份 */
+    u.revenueCents = (u.revenueCents || 0) + _orderFinalCents(o);
+    u.revenueOrders = (u.revenueOrders || 0) + 1;
     /* v7.34（覆盖率 P4）：「等效标准页」—— 硒鼓摊销的分子。只在真正打出来的 sent 子文件上算；
        没采集覆盖率的页按 1 页 = 1 等效页估算，单独记估算侧（台账/差额清单要标出来）。 */
     var eqSum = 0, eqEst = 0;
@@ -8292,7 +8688,9 @@ function _applyWasteToUsage(u, key) {
   u.wasteWearTotal = 0;
   u.wasteWearUnattributed = 0;
   var lastDayW = (_usageMonthRange(key) || {}).end || '';
-  if (lastDayW) {
+  /* v7.38（P4）：废纸磨损补差是可选口径（默认沿用旧口径 = 开）。关掉时废纸只进用纸量、
+     不再补记鼓磨损。上面的撤回段每次都跑 ⇒ 从「开」切到「关」不会留下幽灵磨损。 */
+  if (lastDayW && wasteWearEnabled()) {
     var wearAdd = { team: {}, printers: {} };
     var wearTotal = 0, wearUnattr = 0;
     members.forEach(function (mem) {
@@ -8423,7 +8821,8 @@ function invalidateUsage(key) {
 function consumableFirstMonth() {
   var first = '';
   consumablePurchases().forEach(function (e) {
-    var mk = monthKeyOf(e.date);
+    /* v7.38：采购归月跟着结算区间（8/24 买的纸属于 9 月那批） */
+    var mk = periodOf(e.date);
     if (isMonthKey(mk) && (!first || mk < first)) first = mk;
   });
   return first;
@@ -8460,6 +8859,14 @@ function kickAmortUsage(key, rerender) {
    最坏情况（该月只有这一笔采购）会把「还欠采购人多少」算成 0 并报“全部结清”。
    页面在「收支清算」有横幅说明，取数成功后自动改为按月摊销。 */
 function calcMonthWithUsage(key) {
+  /* v7.38：已结清 ⇒ 直接用冻结快照，连用量都不用取（页面不再因为"统计中"转圈，
+     也不会因为补了用量就把这个月的数改掉）。 */
+  var _frz = settledSnapshotOf(key);
+  if (_frz) {
+    var _frzOut = JSON.parse(JSON.stringify(_frz));
+    if (_frzOut.amort) _frzOut.amort.state = 'ready';
+    return _frzOut;
+  }
   var st = amortStateOfMonth(key);
   var need = amortNeededMonths(key);
   var amort = { rows: [], lots: [], byBuyer: {}, totalCents: 0, totalUnits: 0,
@@ -8489,6 +8896,424 @@ function retryAmortUsage() {
   _amortKick[currentKey] = false;
   renderDash();
 }
+
+/* ── v7.38：月结（冻结 / 重新开启）──────────────────────────────────────────────
+   为什么冻结：结清后钱已经按那个数转完了，之后补一笔采购 / 改一张订单状态 / 换一台机的
+   归属，都会把这个月「已经报出去」的账改掉 —— 用户看到的是数字自己变了、且没人知道
+   变过。冻结 = 把这个月的完整结算结果存成快照，整月只读；要改只能重新开启（再结一次）。
+   快照里存三样：① period（当时的区间，区间改了要能看出来）；② inputs（流水指纹，
+   冻结后被改过就是证据）；③ result（calcMonthWithUsage 的完整返回值）+ usage 摘要。 */
+function _memberNameOf(mid) {
+  var ms = getMembers();
+  for (var i = 0; i < ms.length; i++) if (ms[i].id === mid) return ms[i].name || '';
+  return '';
+}
+/* 流水指纹：只取「会改变结算结果」的字段，冻结后被改动即可逐项比对出证据 */
+function monthInputsFingerprint(key) {
+  var m = monthFromRecords(key);
+  var sig = {
+    exp: m.expenses.map(function (e) {
+      return [String(e.id || ''), e.date, String(e.item || ''), parseCents(e.amount),
+              String(e.payer || ''), String(e.kind || ''), Math.round(+e.units || 0),
+              String(e.printer_id || ''), Math.round(+e.actual_pages || 0), e.virtual ? 1 : 0];
+    }),
+    inc: Object.keys(m.income).sort().map(function (k) { return [k, parseCents(m.income[k])]; }),
+    sco: Object.keys(m.scores).sort().map(function (k) {
+      return [k, (m.scores[k] || []).map(function (s) { return [String(s.id || ''), String(s.item || ''), +s.score || 0]; })];
+    }),
+    tr: m.transfers.map(function (t) { return [String(t.id || ''), t.from, t.to, parseCents(t.amount), String(t.note || '')]; }),
+    basis: getPurchaseBasis(),
+    period: periodRangeOf(key),
+    members: getMembers().map(function (x) { return x.id; })
+  };
+  return JSON.stringify(sig);
+}
+/* 冻结后被改动了几处（只数，不改任何数）*/
+function frozenDriftOf(key) {
+  var it = settledRecordOf(key);
+  if (!it) return null;
+  var snap = it.snapshot || {};
+  var out = { inputs: 0, period: 0, usage: 0, rows: [] };
+  if (snap.inputs && snap.inputs !== monthInputsFingerprint(key)) {
+    out.inputs = 1;
+    out.rows.push('采购 / 代收 / 评分 / 转账 / 成员或分摊口径在冻结后被改过');
+  }
+  var _p = periodRangeOf(key);
+  if (snap.period && _p && (snap.period.start !== _p.start || snap.period.end !== _p.end)) {
+    out.period = 1;
+    out.rows.push('结算区间在冻结后被改成 ' + _p.start + ' ~ ' + _p.end);
+  }
+  var u = usageOfMonth(key);
+  if (u && snap.usage && snap.usage.fetchedAt && u.fetchedAt && u.fetchedAt !== snap.usage.fetchedAt) {
+    out.usage = 1;
+    out.rows.push('用量统计在冻结后被重新取过（页数可能变了）');
+  }
+  return out;
+}
+/* 用量摘要：快照里不塞逐日明细（那是几十 KB 的可再生数据），只留展示与核对需要的汇总 */
+function _usageSummaryForSnapshot(u) {
+  if (!u) return null;
+  var out = {};
+  ['pages', 'sheets', 'orders', 'files', 'unattributedPages', 'unattributedSheets',
+   'unmatchedPrinterPages', 'equivPages', 'wasteTotal', 'wasteOrders', 'wasteManualCount',
+   'wasteUnattributed', 'wasteUnattributedSheets', 'revenueCents', 'revenueOrders',
+   'fetchedAt', 'month'].forEach(function (k) {
+    if (u[k] !== undefined) out[k] = u[k];
+  });
+  ['pagesByMember', 'pagesByMemberPrinter', 'pagesByPrinter', 'sheetsByMember',
+   'wasteByMember', 'equivByMember', 'equivByPrinter'].forEach(function (k) {
+    if (u[k]) out[k] = JSON.parse(JSON.stringify(u[k]));
+  });
+  /* v7.39：打印时段也要冻住 —— 结清之后重新进页面没有 usage 缓存，逐单开打时刻只在这里
+     只剩得下（每单约 90 字节，一个月几十单也就几 KB）。字段与 _printSessionOf 一一对应。 */
+  if (Array.isArray(u.sessions) && u.sessions.length) {
+    out.sessions = u.sessions.map(function (s) {
+      return { s: s.s, w: s.w, t: s.t, n: s.n, p: s.p, d: s.d, st: s.st, no: s.no, mid: s.mid, c: s.c };
+    });
+  }
+  return out;
+}
+/* 冻结：要求转账密码（结清是资金动作），并且用量必须已经取到 —— 绝不允许把"还没统计好"
+   的 0 页冻结成历史。 */
+function settleMonth(key) {
+  if (!isMonthKey(key)) return;
+  if (isMonthSettled(key)) { toast('本月已经结清了', 'info'); return; }
+  var doSettle = function () {
+    var u = usageOfMonth(key);
+    var ustate = usageStateOfMonth(key);
+    if (ustate === 'loading' || ustate === 'idle') { toast('用量统计还没取到，等它完成后再结清', 'error'); return; }
+    if (ustate !== 'ready') { toast('用量统计失败（页数未知），先重试再结清', 'error'); return; }
+    var astate = (calcMonthWithUsage(key).amort || {}).state || 'none';
+    if (astate !== 'ready' && astate !== 'none') { toast('长期耗材摊销还没算好，等它完成后再结清', 'error'); return; }
+    var rng = periodRangeOf(key);
+    openConfirm('把「' + labelOf(key) + '」（' + rng.start + ' ~ ' + rng.end + '）结清并冻结？\n\n' +
+      '冻结后这个月的数字就定稿了：之后补采购 / 改订单 / 换归属都不会再改它，整月只读。\n' +
+      '要改需要「重新开启」并重新结一次。', '结清并冻结').then(function (ok) {
+      if (!ok) return;
+      var r = calcMonthWithUsage(key);
+      var snap = {
+        period: { key: key, label: labelOf(key), start: rng.start, end: rng.end },
+        inputs: monthInputsFingerprint(key),
+        usage: _usageSummaryForSnapshot(u),
+        /* 摊销明细留一份（区块要展示"这批鼓摊了多少"），但 state 归一成 ready */
+        amort: r.amort ? JSON.parse(JSON.stringify({
+          totalCents: r.amort.totalCents, totalUnits: r.amort.totalUnits,
+          rows: r.amort.rows || [], lots: r.amort.lots || [],
+          byBuyer: r.amort.byBuyer || {}, uncovered: r.amort.uncovered || { paper: {}, toner: {} }
+        })) : null,
+        result: JSON.parse(JSON.stringify(r))
+      };
+      /* result.usage 换成摘要：逐日明细不进快照（展示只需要汇总；需要核对的量都在 view 里） */
+      if (snap.result) {
+        snap.result.usage = _usageSummaryForSnapshot(r.usage);
+        if (snap.result.amort) snap.result.amort = JSON.parse(JSON.stringify(snap.amort || {}));
+        if (snap.result.amort) snap.result.amort.state = 'ready';
+      }
+      STORE.records.settled = STORE.records.settled || {};
+      STORE.records.settled[key] = {
+        at: new Date().toISOString(),
+        by: (typeof currentOperatorName === 'function' ? currentOperatorName() : '') || '',
+        snapshot: snap
+      };
+      save();
+      renderCurrent();
+      toast('🔒 ' + labelOf(key) + ' 已结清冻结', 'success');
+    });
+  };
+  if (unlocked.transfer) { doSettle(); return; }
+  requestPassword('transfer', '实际转账').then(function (ok) { if (ok) doSettle(); });
+}
+/* 重新开启：删除快照（= 解冻，回到现算）。要求转账密码 + 二次确认。 */
+function reopenMonth(key) {
+  if (!isMonthSettled(key)) return;
+  var doReopen = function () {
+    openConfirm('重新开启「' + labelOf(key) + '」？\n\n冻结期间改过的流水会立刻生效，' +
+      '这个月的数字会重算并与之前报出去的数不同（对账差额会出现在横幅里）。\n\n' +
+      '要保留现在的数，请先导出 / 截图留档。', '重新开启').then(function (ok) {
+      if (!ok) return;
+      delete STORE.records.settled[key];
+      save();
+      invalidateUsage(key);       // 冻结期间可能补过流水 ⇒ 用量缓存不再可信
+      renderCurrent();
+      toast('🔓 ' + labelOf(key) + ' 已重新开启（未冻结）', 'success');
+    });
+  };
+  if (unlocked.transfer) { doReopen(); return; }
+  requestPassword('transfer', '实际转账').then(function (ok) { if (ok) doReopen(); });
+}
+/* 冻结月份的只读闸门：所有会改账本的入口统一先问它一句。返回 true = 已拦下。 */
+function _frozenBlock(what) {
+  if (!isMonthSettled(currentKey)) return false;
+  toast('🔒 ' + labelOf(currentKey) + ' 已结清冻结（只读）：要改请先「重新开启」' + (what ? '（' + what + '）' : ''), 'error');
+  return true;
+}
+
+/* ==================== v7.38：结算区间 + 月结冻结（界面层，2026-12-03） ====================
+   数据层（periodOf / periodRangeOf / settledRecordOf / settleMonth / reopenMonth）都在上面，
+   这里只放「给人点」的东西：
+     ① 月份栏的区间徽标 + 改区间（硬校验首尾相接，见 periodSeriesProblem）；
+     ② 收支清算顶部的结算条：未结清 → 「结清并冻结」；已结清 → 冻结说明 + 重新开启 +
+        「冻结后被改动过」横幅（frozenDriftOf 拿当前账面和快照逐项比）；
+     ③ 对账卡片：区间订单实收 / 登记代收 / 差额 / 未归属页张 / 无库存可摊 —— 帮人判断
+        「这个月的账是不是收全了」，不参与任何结算计算；
+     ④ 打印机页「只看未归属 + 多选批量指定」；
+     ⑤ 废纸磨损补差开关（默认沿用旧口径 = 开）。
+   铁律：这里只展示 calcMonth / 用量缓存的既有数字，绝不另算一份金额。 */
+
+/* ── ① 区间徽标 ── */
+function periodBadgeHTML(key) {
+  var rg = periodRangeOf(key);
+  var frozen = isMonthSettled(key);
+  var tip = rg.start + ' ~ ' + rg.end + '（含首尾两天，按订单/采购/代收/评分/转账的日期归月）';
+  var h = '<div class="f-item"><label>结算区间</label>'
+    + '<span class="tag ' + (frozen ? 'g' : 'b') + '" title="' + esc(tip) + '">'
+    + esc(rg.start.slice(5) + ' ~ ' + rg.end.slice(5)) + (rg.custom ? '' : ' · 自然月') + '</span>';
+  if (frozen) h += ' <span class="tag y" title="本月已结清冻结，区间随快照定稿">🔒 已冻结</span>';
+  else h += ' <button class="btn ghost sm" onclick="openPeriodEditor(\'' + esc(key) + '\')" title="改这个月的起止日（要与相邻月份首尾相接）">✏️ 改区间</button>';
+  h += '</div>';
+  return h;
+}
+function openPeriodEditor(mk) {
+  if (!isMonthKey(mk)) return;
+  if (isMonthSettled(mk)) {
+    toast('🔒 ' + labelOf(mk) + ' 已结清冻结：区间已随快照定稿，要改请先「重新开启」', 'error');
+    return;
+  }
+  var rg = periodRangeOf(mk);
+  openInputsModal({
+    title: '📅 结算区间 · ' + labelOf(mk),
+    intro: '这个月的账按「开始日 00:00 ~ 结束日 24:00」归集（订单、采购、代收、评分、转账都按它算）。<br>'
+      + '区间必须与相邻月份<b>首尾相接</b>：前一月结束日的<b>第二天</b> = 本月开始日 —— 否则会出现漏账'
+      + '（两天没人算）或重账（一天算两次），保存时会被拦下。',
+    fields: [
+      { id: 'start', label: '开始日', type: 'date', value: rg.start, hint: '留空 = 恢复自然月（本月 1 号 ~ 月末）' },
+      { id: 'end', label: '结束日', type: 'date', value: rg.end, hint: '' }
+    ],
+    confirmText: '保存区间'
+  }).then(function (v) {
+    if (!v) return;
+    var raw = _periodsRaw(), next = {};
+    Object.keys(raw).forEach(function (k) { next[k] = { start: raw[k].start, end: raw[k].end }; });
+    var s = normDateStr(v.start), e = normDateStr(v.end);
+    if (!s && !e) {
+      delete next[mk];                                   // 两个都清空 = 恢复自然月
+    } else {
+      if (!s || !e) { toast('两个日期都要填（或都留空恢复自然月）', 'error'); return; }
+      if (s > e) { toast('开始日不能晚于结束日', 'error'); return; }
+      next[mk] = { start: s, end: e };
+    }
+    var list = Object.keys(next).map(function (k) {
+      return { mk: k, start: normDateStr(next[k].start), end: normDateStr(next[k].end) };
+    });
+    var prob = periodSeriesProblem(list);
+    if (prob) { toast('区间不合规：' + prob, 'error'); return; }
+    var kept = {};
+    Object.keys(next).forEach(function (k) { if (isMonthKey(k)) kept[k] = next[k]; });
+    if (!Object.keys(kept).length) delete STORE.config.periods;
+    else STORE.config.periods = kept;
+    save();
+    invalidateUsage();          // 区间变了 ⇒ 逐日用量、废纸、摊销的归月全变
+    renderCurrent();
+    toast('✅ 已更新 ' + labelOf(mk) + ' 的结算区间', 'success');
+  });
+}
+
+/* ── ② 结算条（未结清 / 已冻结 / 冻结后被改动） ── */
+function freezeBarHTML(m) {
+  var key = m.key;
+  var rg = periodRangeOf(key);
+  var rec = settledRecordOf(key);
+  var h = '';
+  if (rec) {
+    var at = String(rec.at || '');
+    var by = String(rec.by || '');
+    var res = (rec.snapshot && rec.snapshot.result) || {};
+    var totals = (res.view && res.view.totals) || {};
+    var when = at ? esc(at.replace('T', ' ').slice(0, 16)) : '';
+    h += '<div class="alert-banner" style="border-left-color:var(--pos)"><span class="msg">'
+      + '🔒 <b>本月已结清冻结</b>' + (when || by ? '（' + when + (by ? ' · ' + esc(by) : '') + '）' : '')
+      + '<span class="sub">区间 ' + esc(rg.start + ' ~ ' + rg.end)
+      + ' · 冻结时团队盈亏 ' + RMB(totals.totalPL || 0)
+      + ' · 整月只读：之后补采购 / 改订单 / 换归属都不再改这里的数</span></span>'
+      + '<button class="btn sm" onclick="reopenMonth(\'' + esc(key) + '\')">🔓 重新开启</button>'
+      + '</div>';
+    var drift = frozenDriftOf(key);
+    var rows = (drift && drift.rows) || [];
+    if (rows.length) {
+      h += '<div class="alert-banner" style="border-left-color:var(--orange)"><span class="msg">'
+        + '⚠️ <b>冻结后被改动过</b>（当前账面与快照不一致）：' + esc(rows.join('；')) + '。'
+        + '<span class="sub">页面显示的是<b>冻结时的快照</b>（历史账不能因为一次误操作就变）；要看新数请「重新开启」并重新结清。</span></span></div>';
+    }
+    return h;
+  }
+  var u = usageOfMonth(key);
+  var ustate = usageStateOfMonth(key);
+  var ready = ustate === 'ready';
+  h += '<div class="alert-banner"><span class="msg">'
+    + '📅 本月结算区间 <b>' + esc(rg.start + ' ~ ' + rg.end) + '</b>'
+    + (rg.custom ? '' : '（自然月 —— 可以改成自定义区间，比如「上月 24 号 ~ 本月 23 号」）')
+    + '<span class="sub">还没结清：数字是活的（补流水 / 拉用量都会变）。'
+    + (ready ? '对账没问题就结清冻结，之后整月只读。' : '等用量统计完成后再结清（现在结清会把「统计中」的 0 页冻结成历史）。')
+    + '</span></span>'
+    + '<button class="btn pri sm"' + (ready ? '' : ' disabled') + ' onclick="settleMonth(\'' + esc(key) + '\')">🔒 结清并冻结</button>'
+    + '</div>';
+  return h;
+}
+
+/* ── ③ 对账卡片（只读展示，不参与任何计算） ── */
+function reconCardHTML(r, m) {
+  var key = m.key;
+  var u = (r && r.usage) || usageOfMonth(key) || null;
+  var ustate = usageStateOfMonth(key);
+  var revenue = (u && u.revenueCents) || 0;
+  var revenueN = (u && u.revenueOrders) || 0;
+  var cash = (r && r.totalInc) || 0;              // 记账页手填的代收合计（calcMonth 口径）
+  var gap = revenue - cash;
+  var unPages = (u && u.unattributedPages) || 0;
+  var unSheets = (u && u.unattributedSheets) || 0;
+  var am = (r && r.amort) || null;
+  var amReady = !!am && (am.state === 'ready' || am.state === 'none');
+  var noStockSheets = (am && am.uncovered && am.uncovered.paper && am.uncovered.paper[key]) || 0;
+  var noStockPages = (am && am.uncovered && am.uncovered.toner && am.uncovered.toner[key]) || 0;
+
+  var h = '<div class="section" id="reconCard"><h2>🧮 对账 '
+    + '<span class="hint">（' + esc(periodRangeOf(key).start + ' ~ ' + periodRangeOf(key).end) + ' · 只做核对，不参与结算）</span></h2>';
+  h += '<div class="table-wrap"><table><thead><tr><th class="l">项目</th><th>金额 / 数量</th><th class="l">说明</th></tr></thead><tbody>';
+  h += '<tr><td class="l">区间订单实收</td><td>' + (ustate === 'ready' ? RMB(revenue) : '—')
+    + (ustate === 'ready' ? ' <span style="color:var(--muted);font-size:.76rem">(' + fmtInt(revenueN) + ' 单)</span>' : '')
+    + '</td><td class="l" style="font-size:.78rem;color:var(--muted)">区间内<b>已完成</b>订单的已定稿实收（与订单页同一个数）</td></tr>';
+  h += '<tr><td class="l">登记代收</td><td>' + RMB(cash) + '</td>'
+    + '<td class="l" style="font-size:.78rem;color:var(--muted)">「记账 → 代收」里手填的合计（结算按它分钱）</td></tr>';
+  h += '<tr><td class="l">差额（实收 − 代收）</td><td' + (gap ? ' style="font-weight:700;color:' + (gap > 0 ? 'var(--orange)' : 'var(--neg)') + '"' : '') + '>'
+    + RMB(gap) + '</td><td class="l" style="font-size:.78rem;color:var(--muted)">'
+    + (gap === 0 ? '两边对上了' : (gap > 0 ? '订单收了钱但代收没登记全（少登记）' : '代收比订单实收多（多登记 / 含线下单）'))
+    + '</td></tr>';
+  h += '<tr><td class="l">未归属用量</td><td>' + (ustate === 'ready' ? (fmtInt(unPages) + ' 页 / ' + fmtInt(unSheets) + ' 张') : '—') + '</td>'
+    + '<td class="l" style="font-size:.78rem;color:var(--muted)">订单没绑定成员 ⇒ 这部分页/纸摊不到人'
+    + (unPages || unSheets ? '（<b>' + (r && r.basis === 'usage' && r.basisFallback ? '已临时退回均摊' : '按用量分摊会摊不到人') + '</b>）' : '') + '</td></tr>';
+  h += '<tr><td class="l">无库存可摊</td><td>' + (amReady ? (fmtInt(noStockSheets) + ' 张 / ' + fmtInt(noStockPages) + ' 页') : '—') + '</td>'
+    + '<td class="l" style="font-size:.78rem;color:var(--muted)">本月有用量但没有对应采购库存（没录采购 / 已用完）⇒ 这部分没摊销</td></tr>';
+  h += '</tbody></table></div>';
+  h += '<div style="margin-top:8px;font-size:.78rem;color:var(--muted)">'
+    + '这张卡只回答「钱和用量有没有收全 / 摊全」，<b>不改任何数字</b>；要修就去「记账」补代收、去「打印机」页把订单指定到机器或成员。'
+    + '</div></div>';
+  return h;
+}
+
+/* ── ④ 打印机页：只看未归属 + 多选批量指定 ── */
+var _ordSel = {};                 // 订单键 → true
+var _ordOnlyUnassigned = false;   // 只看「成员未归属」
+var _ordRowIndex = {};            // 订单键 → { o, pages, dep, ... }（批量指定时反查）
+function ordRowMember(row) {
+  var o = (row && row.o) || row || {};
+  return memberOfName(String(o.owner_name || '').trim()) || memberOfOpenid(o.openid);
+}
+function _ordKeyList() {
+  return Object.keys(_ordSel).filter(function (k) { return _ordSel[k]; });
+}
+function ordSelToggle(okey, on) {
+  var k = String(okey || '');
+  if (!k) return;
+  if (on) _ordSel[k] = true; else delete _ordSel[k];
+  ordSelSyncBar();
+}
+function ordSelToggleAll(on) {
+  var keys = Object.keys(_ordRowIndex);
+  if (on) keys.forEach(function (k) { _ordSel[k] = true; });
+  else _ordSel = {};
+  renderPrinters();
+}
+function ordSelClear() {
+  _ordSel = {};
+  renderPrinters();
+}
+function ordFilterToggle(on) {
+  _ordOnlyUnassigned = !!on;
+  renderPrinters();
+}
+/* 勾选后只更新底部小字与「应用」按钮的可用性，不整页重绘（下拉焦点不会被打断） */
+function ordSelSyncBar() {
+  var n = _ordKeyList().length;
+  var b = $('#ordBulkLabel');
+  if (b) b.textContent = n ? ('已选 ' + n + ' 单') : '勾选左侧订单可批量指定';
+  var btn = $('#ordBulkBtn');
+  if (btn) btn.disabled = !n;
+  var all = $('#ord-sel-all');
+  if (all) {
+    var total = Object.keys(_ordRowIndex).length;
+    all.checked = n > 0 && n === total;
+    all.indeterminate = n > 0 && n < total;
+  }
+}
+function ordBulkBarHTML() {
+  var n = _ordKeyList().length;
+  var h = '<div class="filter-bar" style="align-items:center;gap:10px;margin:10px 0 8px">';
+  h += '<label style="display:flex;align-items:center;gap:6px;font-size:.82rem;cursor:pointer">'
+    + '<input type="checkbox"' + (_ordOnlyUnassigned ? ' checked' : '') + ' onchange="ordFilterToggle(this.checked)">'
+    + '只看成员未归属</label>';
+  h += '<span id="ordBulkLabel" style="font-size:.82rem;color:var(--muted)">'
+    + (n ? ('已选 ' + n + ' 单') : '勾选左侧订单可批量指定') + '</span>';
+  h += '<select id="ordBulkPick" style="font-size:.8rem;max-width:200px"'
+    + (unlocked.orderprinter ? '' : ' disabled') + '><option value="">指定为…</option>';
+  getPrinters().forEach(function (pp) {
+    var pid = safeId(pp.id);
+    if (!pid) return;
+    h += '<option value="' + esc(pid) + '">' + esc(pp.name) + '</option>';
+  });
+  h += '</select>';
+  h += '<button class="btn pri sm" id="ordBulkBtn"' + (n && unlocked.orderprinter ? '' : ' disabled')
+    + ' onclick="ordBulkApply(($(\'#ordBulkPick\')||{}).value)">应用到所选</button>';
+  if (n) h += '<button class="btn ghost sm" onclick="ordSelClear()">取消勾选</button>';
+  if (!unlocked.orderprinter) h += '<span style="font-size:.78rem;color:var(--muted)">（解锁「' + esc(MODULE_NAMES.orderprinter) + '」后可批量指定）</span>';
+  h += '</div>';
+  return h;
+}
+function ordBulkApply(pid) {
+  if (!unlocked.orderprinter) { toast('🔒 请先解锁「' + MODULE_NAMES.orderprinter + '」再改订单归属', 'error'); return; }
+  var keys = _ordKeyList();
+  if (!keys.length) { toast('先勾选要指定的订单', 'error'); return; }
+  var p = printerById(pid);
+  if (!p) { toast('先在上面选一台打印机', 'error'); return; }
+  openConfirm('把选中的 ' + keys.length + ' 单的打印机指定为「' + p.name + '」？\n\n'
+    + '人工指定的优先级最高（接单设备不决定用哪台机）。', '批量指定').then(function (ok) {
+    if (!ok) return;
+    STORE.config.orderPrinterMap = STORE.config.orderPrinterMap || {};
+    keys.forEach(function (k) { STORE.config.orderPrinterMap[k] = safeId(p.id); });
+    _ordSel = {};
+    save();
+    invalidateUsage();          // 归属变了 ⇒ 折旧/摊销要重算
+    renderPrinters();
+    toast('✅ 已把 ' + keys.length + ' 单指定为「' + p.name + '」', 'success');
+  });
+}
+
+/* ── ⑤ 废纸磨损补差开关（默认沿用旧口径 = 开） ── */
+function wasteWearEnabled() {
+  var c = STORE.config || {};
+  return c.waste_wear_enabled !== false;
+}
+function setWasteWear(on) {
+  if (_frozenBlock('废纸磨损口径')) return;
+  if (!unlocked.waste) {
+    toast('🔒 请先解锁「废纸统计」再改这个口径', 'error');
+    renderDash();
+    return;
+  }
+  STORE.config.waste_wear_enabled = !!on;
+  save();
+  invalidateUsage(currentKey);   // 补差是叠在用量缓存上的，必须重取
+  renderDash();
+  toast(on ? '✅ 已开启：废纸超出预估的部分按等效页计入硒鼓磨损'
+           : '✅ 已关闭：废纸只进用纸量，不再补记硒鼓磨损', 'success');
+}
+function wasteWearToggleHTML() {
+  var on = wasteWearEnabled();
+  var dis = (!unlocked.waste || isMonthSettled(currentKey)) ? ' disabled' : '';
+  return ' <label style="display:inline-flex;align-items:center;gap:5px;font-size:.78rem;font-weight:400;cursor:pointer;'
+    + (dis ? 'opacity:.55;' : '') + '" title="废纸超出预估的部分，按每张 1 等效页计入硒鼓磨损（旧口径，默认开）。'
+    + '关掉后废纸只影响用纸量、不再吃鼓的寿命价值。">'
+    + '<input type="checkbox"' + (on ? ' checked' : '') + dis + ' onchange="setWasteWear(this.checked)">废纸补记硒鼓磨损</label>';
+}
 /* ── v7.9：长期耗材摊销区块（只展示 r.amort，不另算一份） ──
    四类信息：① 未参与摊销的耗材行为什么没参与（缺数量 / 采购人不在名单）；
    ② 每个采购批次的「总量 / 单价 / 累计已用 / 已摊销 / 本月用量 / 本月摊销 / 剩余」；
@@ -8499,12 +9324,266 @@ function retryAmortUsage() {
    同时给预估（本月失败终态订单本该用掉的纸）。用纸记录显示成「正常 N + 废 M 张」，
    合计（N+M）计入本月用纸量 ⇒ 走 sheetsByDay 进 A4纸摊销（见 _applyWasteToUsage）。
    留空 = 用预估；填 0 = 明确没有废纸（两者必须能区分：wasteManualOf 返回 null / 0）。 */
+/* ══════════════════════════════════════════════════════════════════════════
+   v7.39「打印时段」—— 把每一天的时间轴平铺开
+   ──────────────────────────────────────────────────────────────────────────
+   用户口径（2026-12-04）：「将每一天的时间轴平铺开，根据订单发起时间、订单的
+   预估时间来做一个打印时段记录功能，展示在收支清算中。」
+   · 起点：优先用设备回报的开打时间（云端 orders.print_started_at）；本地单没有这个
+     字段（本地单是「收到即打」的语义），直接落到订单发起时间 created_at。
+     两者都有时，把「发起 → 开打」画成斜纹等待段（排队等设备来取）。
+   · 时长：与本机打印工具同一套模型（PrinterProfile.estimate_first_pass /
+     speed_estimate.py）：时长 = (启动 a + 每张 b × 张数) × 趟数 + 两趟时的翻页准备。
+     a/b/flip 由 stats_server 从 printer_profiles.json 注入（__PRINT_MODEL_JSON__），
+     取不到就用 DEFAULT_PRINT_MODEL。本机要人工翻纸 ⇒ 双面整单按两趟算。
+     这是估算不是实测：HP 1020 只回报「数据送进端口」，纸真正打完的时间设备从不上报。
+   · 天数轴：一天一行，只列「有出纸的天」。行内按当天首末时段自适应缩放而不是固定
+     24 小时 —— 单均几十秒，24h 等宽下块宽不到 1px（等于什么都看不见）；行首写清当天的
+     时间窗，悬停看这一单的发起/开打/预估完成/张数/状态/金额。
+   · 口径纪律：张数只读 _orderSheets()（后端下发），金额只读 _orderFinalCents()，
+     不在这里另算一份；取消 / 放弃 / 驳回 / 还没开打的单不进时间轴。
+   ══════════════════════════════════════════════════════════════════════════ */
+var PRINT_SESSION_SKIP = { canceled: 1, abandoned: 1, rejected: 1, queued: 1, accepted: 1 };
+var DEFAULT_PRINT_MODEL = { boot: 8.0, sheet: 3.5, flip: 0.0, manual: 1, fromProfile: false };
+/* 服务端把本机打印档案的实测拟合替换进来（纯数字 JSON）；裸 HTML 跑测试时保持占位符原样 */
+var _PRINT_MODEL_RAW = '__PRINT_MODEL_JSON__';
+
+function _printModel() {
+  var m = { boot: DEFAULT_PRINT_MODEL.boot, sheet: DEFAULT_PRINT_MODEL.sheet,
+            flip: DEFAULT_PRINT_MODEL.flip, manual: DEFAULT_PRINT_MODEL.manual,
+            fromProfile: false };
+  try {
+    var raw = String(_PRINT_MODEL_RAW || '');
+    if (raw.charAt(0) === '{') {
+      var p = JSON.parse(raw);
+      if (isFinite(+p.boot) && +p.boot >= 0) m.boot = +p.boot;
+      if (isFinite(+p.sheet) && +p.sheet >= 0) m.sheet = +p.sheet;
+      if (isFinite(+p.flip) && +p.flip >= 0) m.flip = +p.flip;
+      m.manual = (p.manual === 0 || p.manual === false) ? 0 : 1;
+      m.fromProfile = (p.source === 'profile');
+    }
+  } catch (e) { /* 注入串坏了就按默认值画，绝不因此让整块崩掉 */ }
+  return m;
+}
+
+/* 时间戳 → { day:'YYYY-MM-DD', sec: 当天第几秒 }；只有日期没有时刻的老数据返回 null */
+var _PTL_TS_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/;
+function _ptlTs(v) {
+  var m = _PTL_TS_RE.exec(String(v || ''));
+  if (!m) return null;
+  var hh = +m[4], mi = +m[5], ss = m[6] ? +m[6] : 0;
+  if (hh > 23 || mi > 59 || ss > 59) return null;
+  return { day: m[1] + '-' + m[2] + '-' + m[3], sec: hh * 3600 + mi * 60 + ss };
+}
+
+function _ptlClock(sec) {
+  var s = Math.max(0, Math.min(86399, Math.round(+sec || 0)));
+  var h = Math.floor(s / 3600), mi = Math.floor((s % 3600) / 60);
+  return (h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi;
+}
+
+function _ptlDur(sec) {
+  var s = Math.max(0, Math.round(+sec || 0));
+  if (s < 60) return s + ' 秒';
+  var mi = Math.floor(s / 60), se = s % 60;
+  if (mi < 60) return mi + ' 分' + (se ? (' ' + se + ' 秒') : '');
+  var hh = Math.floor(mi / 60);
+  mi = mi % 60;
+  return hh + ' 小时' + (mi ? (' ' + mi + ' 分') : '');
+}
+
+function _ptlSec(v) { return String(Math.round((+v || 0) * 10) / 10); }
+
+function _ptlWeekday(day) {
+  var p = String(day || '').split('-');
+  if (p.length !== 3) return '';
+  var d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return '周' + '日一二三四五六'.charAt(d.getDay() || 0);
+}
+
+/* 一单 → 一条时段记录（展示用；字段短是为了塞进冻结快照仍很小）
+   s=开打/起算时刻的当天秒数 · w=发起→开打的等待秒数 · t=预估打印秒数 ·
+   n=张数 · p=趟数 · st=状态 · no=订单号 · mid=归属成员 id · c=实收（整数分） */
+function _printSessionOf(o) {
+  if (!o) return null;
+  var st = String(o.status || '');
+  if (PRINT_SESSION_SKIP[st]) return null;
+  var sh = _orderSheets(o) || {};
+  var total = Math.round(+sh.total || 0);
+  if (!(total > 0)) return null;
+  var started = _ptlTs(o.print_started_at);
+  var created = _ptlTs(o.created_at);
+  var at = started || created;
+  if (!at) return null;                       /* 只有日期没有时刻 ⇒ 落不到时间轴上 */
+  var mdl = _printModel();
+  var passes = (mdl.manual && Math.round(+sh.duplex || 0) > 0) ? 2 : 1;
+  var dur = (mdl.boot + mdl.sheet * total) * passes + (passes > 1 ? mdl.flip : 0);
+  dur = Math.max(1, Math.round(dur));
+  var wait = (started && created && started.day === created.day)
+    ? Math.max(0, started.sec - created.sec) : 0;
+  var mk = String(_orderMemberKey(o) || '');
+  return { s: at.sec, w: wait, t: dur, n: total, p: passes, d: at.day, st: st,
+           no: String(o.order_number || o.order_id || ''),
+           mid: mk.indexOf('member:') === 0 ? mk.slice(7) : '',
+           c: Math.max(0, Math.round(+_orderFinalCents(o) || 0)) };
+}
+
+function _printSessionStats(list) {
+  var out = { orders: 0, sheets: 0, total: 0, days: 0, peakHour: -1, byDay: {}, byHour: [] };
+  var i;
+  for (i = 0; i < 24; i++) out.byHour.push(0);
+  var seen = {};
+  (list || []).forEach(function (s) {
+    if (!s || !(s.t > 0)) return;
+    out.orders += 1;
+    out.sheets += Math.max(0, +s.n || 0);
+    out.total += s.t;
+    if (s.d) { out.byDay[s.d] = (out.byDay[s.d] || 0) + s.t; seen[s.d] = 1; }
+    var h = Math.floor(Math.max(0, Math.min(86399, +s.s || 0)) / 3600);
+    out.byHour[h] += s.t;
+  });
+  out.days = Object.keys(seen).length;
+  var pk = -1, pv = 0;
+  out.byHour.forEach(function (v, idx) { if (v > pv) { pv = v; pk = idx; } });
+  out.peakHour = pk;
+  return out;
+}
+
+function _ptlTip(s) {
+  var p = [];
+  if (s.no) p.push(s.no);
+  if (s.w > 0) p.push('发起 ' + _ptlClock(s.s - s.w) + '（等了 ' + _ptlDur(s.w) + ' 才开打）');
+  p.push((s.w > 0 ? '开打 ' : '发起 ') + _ptlClock(s.s));
+  p.push('预估 ' + _ptlClock(s.s + s.t) + ' 打完（约 ' + _ptlDur(s.t)
+    + (s.p > 1 ? '，人工翻纸分两趟' : '') + '）');
+  p.push(s.n + ' 张');
+  p.push(statusLabel(s.st || ''));
+  if (s.c > 0) p.push(RMB(s.c));
+  var nm = s.mid ? _memberNameOf(s.mid) : '';
+  if (nm) p.push(nm);
+  return p.join(' · ');
+}
+
+function printTimelineHTML(r, m) {
+  var key = (m && m.key) || currentKey;
+  /* 已结清月没有 usage 缓存，逐单时段来自冻结快照（r.usage.sessions） */
+  var u = usageOfMonth(key) || (r && r.usage) || {};
+  var list = u.sessions || null;
+  var ustate = usageStateOfMonth(key);
+  if (!list) {
+    if (isMonthSettled(key)) {
+      return '<div class="ptl-empty">本月已结清：这份冻结快照是在「打印时段」上线前生成的，里面没留逐单的开打时刻，所以时间轴画不出来（下个月起结清会一并冻结时段）。</div>';
+    }
+    if (ustate === 'failed') {
+      return '<div class="ptl-empty">没取到本月订单（页数统计也没取到），时间轴画不出来 —— 先点上面的「重试」。</div>';
+    }
+    if (ustate === 'loading') {
+      return '<div class="ptl-empty">正在取本月订单，时间轴随后画出来…</div>';
+    }
+    return '<div class="ptl-empty">还没取到本月订单 —— 切进这一页会自己取一次，取不到就点上面的「重试」。</div>';
+  }
+  if (!list.length) {
+    return '<div class="ptl-empty">本月没有真正进过纸的订单（取消 / 放弃 / 驳回 / 还没开打的不进时间轴）。</div>';
+  }
+  var st = _printSessionStats(list);
+  var mdl = _printModel();
+  var byDay = {};
+  list.forEach(function (s) { if (s && s.d) (byDay[s.d] = byDay[s.d] || []).push(s); });
+  var days = Object.keys(byDay).sort();
+
+  var h = '<div class="ptl-bar">';
+  h += '<span class="ptl-stat"><b>' + st.orders + '</b> 单</span>';
+  h += '<span class="ptl-stat"><b>' + fmtInt(st.sheets) + '</b> 张纸</span>';
+  h += '<span class="ptl-stat"><b>' + _ptlDur(st.total) + '</b> 合计预估</span>';
+  h += '<span class="ptl-stat">覆盖 <b>' + st.days + '</b> 天'
+    + (st.peakHour >= 0 ? (' · 最忙 <b>' + _ptlClock(st.peakHour * 3600) + '</b> 前后') : '')
+    + '</span>';
+  h += '<span class="ptl-legend">'
+    + '<span class="ptl-key"><i class="g"></i>已完成</span>'
+    + '<span class="ptl-key"><i></i>打印中</span>'
+    + '<span class="ptl-key"><i class="f"></i>失败</span>'
+    + '<span class="ptl-key"><i class="w"></i>等设备开打</span>'
+    + '</span></div>';
+
+  h += '<div class="ptl-rows">';
+  days.forEach(function (d) {
+    var arr = byDay[d].slice().sort(function (a, b) { return (+a.s || 0) - (+b.s || 0); });
+    var lo = 86400, hi = 0, sheets = 0, dur = 0;
+    arr.forEach(function (s) {
+      var s0 = Math.max(0, (+s.s || 0) - (+s.w || 0));
+      var s1 = Math.max(s0 + 1, (+s.s || 0) + (+s.t || 0));
+      if (s0 < lo) lo = s0;
+      if (s1 > hi) hi = s1;
+      sheets += Math.max(0, +s.n || 0);
+      dur += Math.max(0, +s.t || 0);
+    });
+    if (!(hi > lo)) { lo = 0; hi = 86400; }
+    /* 单均几十秒：窗口太窄就按 10 分钟兜底，否则一条时段会细成一根线看不出位置 */
+    var pad = Math.max(120, Math.round((hi - lo) * 0.06));
+    lo -= pad; hi += pad;
+    if (hi - lo < 600) { var mid = (lo + hi) / 2; lo = mid - 300; hi = mid + 300; }
+    lo = Math.max(0, lo); hi = Math.min(86400, hi);
+    var span = Math.max(1, hi - lo);
+    var pos = function (sec) {
+      return Math.max(0, Math.min(100, (Math.max(0, Math.min(86400, sec)) - lo) / span * 100));
+    };
+    h += '<div class="ptl-row">';
+    h += '<div class="ptl-day">' + esc(String(d).slice(5)) + '<i>' + esc(_ptlWeekday(d)) + '</i>'
+      + '<em>' + _ptlClock(lo) + '–' + _ptlClock(hi) + '</em></div>';
+    h += '<div class="ptl-lane">';
+    arr.forEach(function (s) {
+      if (s.w > 0) {
+        var wl = pos((+s.s || 0) - (+s.w || 0)), ww = Math.max(0.2, pos(+s.s || 0) - wl);
+        h += '<span class="ptl-wait" style="left:' + wl.toFixed(3) + '%;width:' + ww.toFixed(3) + '%"'
+          + ' title="' + esc('发起 ' + _ptlClock((+s.s || 0) - (+s.w || 0))
+            + '，等了 ' + _ptlDur(s.w) + ' 才轮到设备开打') + '"></span>';
+      }
+      var l = pos(+s.s || 0);
+      var w = Math.max(0.12, pos((+s.s || 0) + (+s.t || 0)) - l);
+      var cls = s.st === 'sent' ? 'g'
+        : (s.st === 'failed' || s.st === 'timeout' || s.st === 'offline_unknown' || s.st === 'rejected') ? 'f'
+        : 'p';
+      h += '<span class="ptl-blk ' + cls + '" style="left:' + l.toFixed(3) + '%;width:' + w.toFixed(3) + '%"'
+        + ' title="' + esc(_ptlTip(s)) + '"></span>';
+    });
+    h += '</div>';
+    h += '<div class="ptl-meta">' + arr.length + ' 单 · ' + fmtInt(sheets) + ' 张 · ' + _ptlDur(dur) + '</div>';
+    h += '</div>';
+  });
+  h += '</div>';
+
+  h += '<div class="ptl-note">'
+    + '预估时长 = 启动 ' + _ptlSec(mdl.boot) + ' 秒 + 每张 ' + _ptlSec(mdl.sheet) + ' 秒 × 张数'
+    + (mdl.manual ? '；本机要人工翻纸，双面整单按两趟算' : '')
+    + (mdl.flip > 0 ? '，两趟之间再留 ' + _ptlSec(mdl.flip) + ' 秒翻页' : '') + '。'
+    + '参数' + (mdl.fromProfile ? '取自本机打印档案的实测样本' : '是本机档案还没测过速时的默认值（帮助 → 打印速度… 可校准）')
+    + '；设备只回报「数据送进端口」，纸真正打完的时间没人上报，所以这是估算不是实测，页数未知的文件按 1 页算。'
+    + '时间轴每行按当天首末时段自适应缩放（不是 24 小时等宽，否则几十秒的段会细成一根线），行首的起止时刻就是这一行的比例尺。'
+    + '</div>';
+  return h;
+}
+
+/* 折叠块的摘要行（收起态就看这几个数）：与块内同一份 _printSessionStats()，不另算 */
+function _ptlFoldSum(m, r) {
+  var key = (m && m.key) || currentKey;
+  var u = usageOfMonth(key) || (r && r.usage) || {};
+  var list = u.sessions || null;
+  if (!list) {
+    if (isMonthSettled(key)) return usageStateOfMonth(key) === 'loading' ? '统计中…' : '已结清 · 无逐单时段';
+    return usageStateOfMonth(key) === 'failed' ? '订单未取到' : '本月无打印';
+  }
+  if (!list.length) return '本月无打印';
+  var st = _printSessionStats(list);
+  return st.orders + ' 单 · 约 ' + _ptlDur(st.total)
+    + (st.peakHour >= 0 ? (' · 最忙 ' + st.peakHour + ' 点') : '');
+}
+
 function paperStatsSectionHTML(r, m) {
   var key = m.key;
   var u = r.usage || usageOfMonth(key) || null;
   var ustate = usageStateOfMonth(key);
   var normalBy = (u && u.sheetsByMember) || {};
-  var h = '<div class="section" id="paperStatsSection"><h2>🧻 用纸统计' + _wasteLockHTML() + ' <span class="hint">（每人「正常出纸 + 废纸」；废纸留空 = 按本月失败订单自动预估，填 0 = 明确没有废纸；编辑需密码）</span></h2>';
+  var h = '<div class="section" id="paperStatsSection"><h2>🧻 用纸统计' + _wasteLockHTML() + wasteWearToggleHTML() + ' <span class="hint">（每人「正常出纸 + 废纸」；废纸留空 = 按本月失败订单自动预估，填 0 = 明确没有废纸；编辑需密码）</span></h2>';
   if (ustate === 'loading' || (r.amort && r.amort.state === 'loading')) {
     h += '<div style="color:var(--muted);font-size:.85rem;margin-bottom:8px"><span class="loading-spin"></span>本月出纸张数统计中…</div>';
   } else if (!u) {
@@ -8993,7 +10072,7 @@ function consumableAmortSectionHTML(r, m) {
        否则「本月 N 页」会跟「用量统计」的页数对不上，像是算错了。 */
     var _wearMonth = 0;
     var _wearSrc = ((usageOfMonth(m.key) || {}).pagesByDayWear) || {};
-    Object.keys(_wearSrc).forEach(function (d) { if (monthKeyOf(d) === m.key) _wearMonth += (+_wearSrc[d] || 0); });
+    Object.keys(_wearSrc).forEach(function (d) { if (periodOf(d) === m.key) _wearMonth += (+_wearSrc[d] || 0); });
     if (_wearMonth > 0) {
       h += '<div style="margin-top:6px;font-size:.8rem;color:var(--muted)">🖨 硒鼓页数含「打印失败」单的磨损：本月另有 '
         + fmtInt(_wearMonth) + ' 页来自没打出来的失败单（<b>取消 / 放弃</b>的单不计）。</div>';
@@ -9051,7 +10130,7 @@ function renderDash() {
   if (!keys.includes(currentKey)) currentKey = keys[keys.length - 1] || currentMonthKey();
   var m = monthFromRecords(currentKey);
   var r = calcMonthWithUsage(currentKey);
-  var hasData = (m.expenses.length + (STORE.records.income || []).filter(function (x) { return monthKeyOf(x.date) === currentKey; }).length + (STORE.records.scores || []).filter(function (x) { return monthKeyOf(x.date) === currentKey; }).length + m.transfers.length) > 0;
+  var hasData = (m.expenses.length + (STORE.records.income || []).filter(function (x) { return periodOf(x.date) === currentKey; }).length + (STORE.records.scores || []).filter(function (x) { return periodOf(x.date) === currentKey; }).length + m.transfers.length) > 0;
 
   // v4.2：无成员空态 —— 引导到「设置」添加成员（订单归属/收支结算的前提）
   if (!getMembers().length) {
@@ -9083,6 +10162,7 @@ function renderDash() {
 
   var h = '<div class="filter-bar" style="align-items:center">';
   h += '<div class="f-item"><label>📅 结算月份</label>' + monthSelectHTML('dash-month', currentKey) + '</div>';
+  h += periodBadgeHTML(currentKey);
   if (hasData) h += '<div class="f-item" style="margin-left:auto"><span class="tag b">' + m.label + '</span></div>';
   h += '</div>';
 
@@ -9113,6 +10193,11 @@ function renderDash() {
      静默退回均摊，账面看着"正常"其实错了） */
   h += dashBannerHTML(r, m, ustate);
 
+  /* v7.38：结算条（未结清 → 结清并冻结；已结清 → 冻结说明 / 重新开启 / 被改动横幅）
+     与对账卡片（钱和用量有没有收全、摊全）。两者都只展示，不另算金额。 */
+  h += freezeBarHTML(m);
+  h += reconCardHTML(r, m);
+
   /* v7.12：明细区一律折成「一行摘要」（点开才摊明细）。
      收起态就是这张表最该看的那两个数，扫一眼不必滚屏；展开态才是逐项可核对的表。
      默认全部收起：KPI 读数带已经回答了"多少钱"，明细只在要核对时打开。 */
@@ -9122,6 +10207,8 @@ function renderDash() {
                dashExpenseHTML(r, basisLabel) + dashShareHTML(r), false);
   h += secFold('paper', { title: '🧻 用纸统计', hint: '正常出纸 + 废纸', sum: FS.paper },
                paperStatsSectionHTML(r, m), false);
+  /* v7.39 打印时段：紧跟用纸统计 */
+  h += secFold('timeline', { title: '🕒 打印时段', hint: '按发起时间 + 预估时长', sum: FS.timeline }, printTimelineHTML(r, m), false);
   h += secFold('coverage', { title: '📊 覆盖率与耗材', hint: '等效页 · 估算占比', sum: FS.coverage },
                coverageStatsSectionHTML(r, m), false);
   h += secFold('amort', { title: '🧾 长期耗材摊销', hint: FS.amortHint, sum: FS.amort },
@@ -9278,6 +10365,8 @@ function _foldSums(r, m) {
   return {
     expense: RMB(t.totalExp) + ' · ' + (r.expenses || []).length + ' 笔',
     paper: '正常 ' + fmtInt(normalSheets) + ' 张 · 废纸 ' + fmtInt(u.wasteTotal || 0) + ' 张',
+    /* 🕒 打印时段：与块内同一份会话表；取不到/结清都如实说，不假装 0 */
+    timeline: (function () { try { return _ptlFoldSum(m, r); } catch (e) { return '—'; } })(),
     /* 📊 覆盖率与耗材：摘要行只复述块内「① 本月概览」的两个数（等效页 / 均覆盖率），
        不另算一套 —— 与 coverageStatsSectionHTML 同源（u.pages / u.equivPages）。
        没取到用量 / 本月无打印时如实说，绝不假装 0 页。 */
@@ -9927,17 +11016,37 @@ function printerUsageSectionHTML(orders) {
   h += '</tbody></table></div>';
 
   /* 订单级：这单是哪台机打的（最多列 50 行，其余用合计说明） */
-  h += '<div style="font-weight:700;margin:16px 0 8px">订单 → 打印机 <span style="font-weight:400;font-size:.8rem;color:var(--muted)">（最近 ' + Math.min(orderRows.length, 50) + ' / ' + orderRows.length + ' 单）</span></div>';
-  if (!orderRows.length) {
+  /* v7.38：只看未归属 + 多选批量指定 —— 勾选集只保留当前列表里还在的键（换口径/离开本页不残留幽灵勾选） */
+  var _visRows = orderRows.filter(function (row) {
+    return !_ordOnlyUnassigned || !ordRowMember(row);
+  });
+  _ordRowIndex = {};
+  _visRows.forEach(function (row) { var _rk = _orderKeyOf(row.o); if (_rk) _ordRowIndex[_rk] = row; });
+  Object.keys(_ordSel).forEach(function (k) { if (!_ordRowIndex[k]) delete _ordSel[k]; });
+  h += ordBulkBarHTML();
+  h += '<div style="font-weight:700;margin:16px 0 8px">订单 → 打印机 <span style="font-weight:400;font-size:.8rem;color:var(--muted)">（最近 ' + Math.min(_visRows.length, 50) + ' / ' + _visRows.length + ' 单' + (_ordOnlyUnassigned ? ' · 只看成员未归属' : '') + '）</span></div>';
+  if (!_visRows.length) {
     h += '<div style="color:var(--muted);font-size:.85rem">本口径内没有已完成的出纸订单。</div>';
   } else {
-    orderRows.sort(function (a, b) { return String(b.o.created_at || '').localeCompare(String(a.o.created_at || '')); });
-    h += '<div class="table-wrap"><table><thead><tr><th>时间</th><th>订单号</th><th>成员</th><th class="l">接单设备</th><th>打印机' + _printerAssignLockHTML() + '</th><th>页数</th><th>折旧</th></tr></thead><tbody>';
-    orderRows.slice(0, 50).forEach(function (row) {
+    _visRows.sort(function (a, b) { return String(b.o.created_at || '').localeCompare(String(a.o.created_at || '')); });
+    /* v7.38：勾选框放进「时间」格内，不新增列 —— 这张表的列序被多个验收脚本
+       （A5 只算正常用量、C12e2 单一下拉）按位置读取，加一整列会让它们全错位。 */
+    var _selTh = unlocked.orderprinter
+      ? '<input type="checkbox" id="ord-sel-all" onchange="ordSelToggleAll(this.checked)" title="全选当前列表（最多 50 单）" style="margin-right:5px;vertical-align:middle">'
+      : '';
+    h += '<div class="table-wrap"><table><thead><tr><th>时间' + _selTh + '</th><th>订单号</th><th>成员</th><th class="l">接单设备</th><th>打印机' + _printerAssignLockHTML() + '</th><th>页数</th><th>折旧</th></tr></thead><tbody>';
+    _visRows.slice(0, 50).forEach(function (row) {
       var o = row.o;
-      var mo = memberOfName((o.owner_name || '').trim()) || memberOfOpenid(o.openid);
+      var mo = ordRowMember(row);
+      var _okey = _orderKeyOf(o);
       h += '<tr>';
-      h += '<td style="white-space:nowrap;font-size:.8rem">' + esc(_fmtDate(o.created_at)) + '</td>';
+      h += '<td style="white-space:nowrap;font-size:.8rem">'
+        + (unlocked.orderprinter
+           ? '<input type="checkbox" class="ord-sel" data-okey="' + esc(_okey) + '"'
+             + (_ordSel[_okey] ? ' checked' : '')
+             + ' onchange="ordSelToggle(this.getAttribute(\'data-okey\'),this.checked)" style="margin-right:5px;vertical-align:middle">'
+           : '')
+        + esc(_fmtDate(o.created_at)) + '</td>';
       h += '<td style="font-family:monospace;font-size:.78rem" class="l">' + esc(o.order_number || ('#' + o.order_id)) + '</td>';
       /* 成员列只用普通文字（2026-10-25 用户要求：这一列不需要彩色底纹） */
       h += '<td style="font-size:.82rem">' + (mo ? esc(mo.name) : '<span style="color:var(--muted)">未归属</span>') + '</td>';
@@ -10338,6 +11447,7 @@ function renderEntry() {
 
   var h = '<div class="filter-bar" style="align-items:center">';
   h += '<div class="f-item"><label>📅 录入月份</label>' + monthSelectHTML('entry-month', currentKey) + '</div>';
+  h += periodBadgeHTML(currentKey);
   h += '<div class="f-item" style="margin-left:auto"><span class="tag b">数据自动按日期归入对应月份</span></div>';
   h += '</div>';
 
@@ -10360,15 +11470,27 @@ function renderEntry() {
   /* v7.9：类型是常驻枚举（普通采购 / A4纸 / 硒鼓）。选了长期耗材就多出「数量」列：
      A4纸填总张数、硒鼓填额定页数（覆盖率 5% 时的等效页）—— 结算只按每月实际用掉的等效量摊销，购买月不再整笔计入。 */
   var hasConsumable = m.expenses.some(isConsumableExpense);
+  /* v7.38（P3）：硒鼓多一列「实测页数」—— 换鼓时回填这支鼓真正打出多少等效页，
+     填了就覆盖 rated_pages 当摊销分母（现场标称 11000 的鼓实际约 7053 等效页，
+     只按标称摊会把每页成本记低）。A4纸没有这列（张数就是张数）。 */
+  var hasToner = m.expenses.some(function (e) { return expenseKind(e) === 'toner'; });
   h += '<div class="table-wrap"><table class="exp-table' + (hasConsumable ? ' has-qty' : '') + '"><thead><tr><th>日期</th><th class="l">项目</th><th>类型</th>'
     + (hasConsumable ? '<th>数量</th><th>所属打印机</th>' : '')
+    + (hasToner ? '<th>实测页数</th>' : '')
     + '<th>金额（元）</th><th>代付人</th><th></th></tr></thead><tbody>';
   m.expenses.forEach(function (e, i) {
     var eid = safeId(e.id);
     if (!eid) return;   // 非法 ID 跳过该行（safeId 已 console.warn）
     var kind = expenseKind(e), units = expenseUnits(e);
     h += '<tr>';
-    h += '<td><input type="date" value="' + esc(e.date) + '" onchange="updExp(\'' + eid + '\',\'date\',this.value)"' + disabled + '></td>';
+    /* v7.39：日期格也换成自绘日历 —— 原生 input[type=date] 的面板不跟主题
+       （深色下白底刺眼、年月日跟口径栏那套也不一致）。hidden 是真值，靠 change 落库；
+       表格里的日期决定这条采购归到哪个月，所以不给「清除」。 */
+    h += '<td><input type="hidden" id="exp-date-' + eid + '" value="' + esc(e.date) + '"'
+      + ' onchange="updExp(\'' + eid + '\',\'date\',this.value)"' + disabled + '>'
+      + '<div class="date-field df-cell" data-df-for="exp-date-' + eid + '"'
+      + ' onclick="' + (unlocked.expense ? '_calOpenFor(this,{clearable:false})' : 'toast(\'🔒 请先解锁采购支出\',\'error\')') + '">'
+      + '📅 <span class="df-txt' + (e.date ? '' : ' placeholder') + '">' + (e.date ? esc(e.date) : '选择日期') + '</span></div></td>';
     h += '<td class="l"><input type="text" value="' + esc(e.item) + '" onchange="updExp(\'' + eid + '\',\'item\',this.value)" placeholder="项目名称" style="width:210px"' + disabled + '></td>';
     h += '<td><select onchange="updExpType(\'' + eid + '\',this.value)" title="长期耗材选 A4纸 / 硒鼓，填数量后按月摊销"' + disabled + '>';
     EXPENSE_KIND_OPTIONS.forEach(function (opt) {
@@ -10394,6 +11516,7 @@ function renderEntry() {
        所以这支鼓只按「这台机」本月页数摊销；未指定就回到旧口径（全队页数）。
        A4纸不受影响（纸不分机器），那一格恒为 —。 */
     if (hasConsumable) h += expPrinterCellHTML(e, eid, kind, disabled);
+    if (hasToner) h += expActualPagesCellHTML(e, eid, kind, disabled);
     h += '<td><input type="number" step="0.01" min="0" value="' + esc(e.amount) + '" onchange="updExp(\'' + eid + '\',\'amount\',+this.value)"' + disabled + '></td>';
     h += '<td><select onchange="updExp(\'' + eid + '\',\'payer\',this.value)"' + disabled + '>';
     members.forEach(function (x) { h += '<option value="' + esc(x.id) + '"' + (e.payer === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>'; });
@@ -10401,18 +11524,19 @@ function renderEntry() {
     h += '<td><button class="btn danger sm" onclick="delExp(\'' + eid + '\')"' + disabled + '>✕</button></td>';
     h += '</tr>';
   });
-  if (!m.expenses.length) h += '<tr><td colspan="' + (hasConsumable ? 8 : 6) + '" style="color:var(--muted)">暂无采购记录</td></tr>';
+  if (!m.expenses.length) h += '<tr><td colspan="' + (6 + (hasConsumable ? 2 : 0) + (hasToner ? 1 : 0)) + '" style="color:var(--muted)">暂无采购记录</td></tr>';
   h += '</tbody></table></div>';
   h += '<button class="btn sm" style="margin-top:10px" onclick="addExp()"' + disabled + '>+ 添加采购项</button>';
   h += '<div style="margin-top:8px;font-size:.8rem;color:var(--muted)">长期耗材：<b>A4纸</b>填<b>总张数</b>（如 5 包 × 500 = 2500 张）、<b>硒鼓</b>填<b>可打印页数</b>（如 1600 页）。填好后这笔采购<b>不再在购买当月全额计入</b>，而是按每月实际用量摊销、逐月返还给采购人 —— 详情见「收支清算 → 长期耗材摊销」。'
     + '<br><b>硒鼓的「所属打印机」</b>：硒鼓是按打印机买的（买给 HP M232 的鼓装不到 HP 1020 上），所以在那一列选这台机 —— 这支鼓<b>只按这台机本月等效页</b>摊销；留「未指定」则按<b>全队等效页</b>摊（旧口径）。A4纸不分机器，恒按全队用纸量摊。'
-    + '<br><b>硒鼓的「额定页数」</b>按硒鼓包装上的标称页数填（厂商标注的都是覆盖率 5% 时的页数）；旧数据是按实际使用猜的，已标「待复核」，请按包装复核一次。</div>';
+    + '<br><b>硒鼓的「额定页数」</b>按硒鼓包装上的标称页数填（厂商标注的都是覆盖率 5% 时的页数）；旧数据是按实际使用猜的，已标「待复核」，请按包装复核一次。'
+    + '<br><b>硒鼓的「实测页数」</b>：这支鼓换下来的时候回填它<b>真正打出多少等效页</b>（按 5% 覆盖率折算）。填了就以实测为摊销分母 —— 标称 11000 的鼓如果只打出 7053 等效页，只按标称摊会把硒鼓成本一直算少。留空 = 仍按标称。</div>';
   h += '</div>';
 
   /* ── 代收收入 ── */
   h += '<div class="section"><h2>💵 代收收入 <span class="hint">（手动填写，云端数据仅作核对参考）</span>' + lockBadge('income') + '</h2>';
   h += lockBarHTML('income');
-  var dIncome = (STORE.records.income || []).filter(function (x) { return monthKeyOf(x.date) === currentKey; });
+  var dIncome = (STORE.records.income || []).filter(function (x) { return periodOf(x.date) === currentKey; });
   var incSum = {};
   dIncome.forEach(function (r) { incSum[r.memberId] = (incSum[r.memberId] || 0) + parseCents(r.amount); });
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">';
@@ -10484,11 +11608,13 @@ function lockBadge(key) {
 /* 记录增删改 */
 function saveAndToast() { save(); toast('✅ 已保存', 'success'); }
 function handleDateMove(r) {
-  // 编辑日期后若月份发生变化，重新定位当前月份并重绘（否则不重绘，避免输入焦点丢失）
-  var k = monthKeyOf(r.date);
+  if (_frozenBlock('改日期')) return;
+  // 编辑日期后若（结算）月份发生变化，重新定位当前月份并重绘（否则不重绘，避免输入焦点丢失）
+  var k = periodOf(r.date);
   if (k && k !== currentKey) { currentKey = k; renderEntry(); }
 }
 function addExp() {
+  if (_frozenBlock('新增采购')) return;
   if (!unlocked.expense) { toast('🔒 请先解锁采购支出', 'error'); return; }
   var members = getMembers();
   if (!members.length) { toast('👥 请先在「设置」中添加成员', 'error'); return; }
@@ -10496,6 +11622,7 @@ function addExp() {
   save(); renderEntry();
 }
 function updExp(id, field, val) {
+  if (_frozenBlock('改采购')) return;
   var r = STORE.records.expenses.find(function (x) { return x.id === id; });
   if (!r) return;
   if (field === 'amount') r[field] = Math.max(0, +val || 0);
@@ -10510,11 +11637,12 @@ function updExp(id, field, val) {
   save();
   handleDateMove(r);
   /* v7.9：数量变化要刷新「单价 ¥x/张」提示（onchange 提交，重建表格不会影响输入） */
-  if (field === 'units' && monthKeyOf(r.date) === currentKey) renderEntry();
+  if (field === 'units' && periodOf(r.date) === currentKey) renderEntry();
 }
 /* v7.9：切换采购类型（普通采购 / A4纸 / 硒鼓）。类型会改变列结构（多出「数量」列），
    所以改完直接重绘；切回普通采购时清掉数量，避免隐藏在数据里的旧值以后又被捡起来用。 */
 function updExpType(id, val) {
+  if (_frozenBlock('改采购类型')) return;
   if (!unlocked.expense) { toast('🔒 请先解锁采购支出', 'error'); return; }
   var r = STORE.records.expenses.find(function (x) { return x.id === id; });
   if (!r) return;
@@ -10551,9 +11679,47 @@ function expPrinterCellHTML(e, eid, kind, disabled) {
   else h += '<div class="exp-qty-note" style="color:var(--muted)" title="未指定机器 ⇒ 按全队本月等效页摊">按全队等效页摊</div>';
   return h + '</td>';
 }
+/* v7.38（P3）：硒鼓的「实测页数」格。换鼓时回填这支鼓真正打出的等效页数；填了就覆盖
+   rated_pages 作为摊销分母（见 expenseTonerPages）。小字同时给出标称值与差额 —— 「标称 11000
+   实打 7053」这种差额正是要看见的东西（它说明覆盖率远高于 5%，每页成本比标称算出来的高）。
+   留空 = 还没换鼓 / 没回填：一切口径维持 rated_pages，历史一分不改。 */
+function expActualPagesCellHTML(e, eid, kind, disabled) {
+  if (kind !== 'toner') return '<td class="exp-qty" style="color:var(--muted)">—</td>';
+  var act = expenseActualPages(e), rated = expenseRatedPages(e);
+  /* 单位「页」必须和输入框钉在同一行（.exp-qty-line 是不换行的 flex 行）：
+     直接写成 td 里的两个行内元素时，表格按 84px 输入框算本列宽度 ⇒ 单位被挤到
+     第二行，变成孤零零一个大字（2026-12-04 用户截图框住的正是这里）。 */
+  var h = '<td class="exp-qty"><div class="exp-qty-line"><input type="number" step="1" min="0" value="' + (act || '')
+    + '" placeholder="换鼓时填" style="width:84px" title="这支鼓实际打出的等效页数（覆盖率 5% 折算）。填了就按它当摊销分母，留空按标称页数"'
+    + ' onchange="updExpActualPages(\'' + eid + '\',+this.value)"' + disabled + '>'
+    + '<span class="exp-unit">页</span></div>';
+  if (act > 0) {
+    var gap = act - rated;
+    /* 这里的尾巴不带「页」：9 列时本格只有 ~117px，'标称 11,000 / −3,947 页' 实测 120.4px
+       会被 text-overflow 切成省略号；去掉单位（本列就是页数，格内也已经有「页」）降到 ~106px，
+       完整句仍在 title 里。 */
+    h += '<div class="exp-qty-note" style="color:' + (gap < 0 ? 'var(--orange)' : 'var(--muted)') + '" '
+      + 'title="标称 ' + fmtInt(rated) + ' 页 · 实测 ' + fmtInt(act) + ' 页 · 差额 ' + (gap > 0 ? '+' : '') + fmtInt(gap) + ' 页">'
+      + '标称 ' + fmtInt(rated) + ' / ' + (gap === 0 ? '一致' : ((gap > 0 ? '+' : '−') + fmtInt(Math.abs(gap)))) + '</div>';
+  } else {
+    h += '<div class="exp-qty-note" style="color:var(--muted)" title="标称 ' + fmtInt(rated) + ' 页（覆盖率 5% 时）；换下这支鼓时回填实测页数，摊销分母会自动改用它">标称 ' + fmtInt(rated) + ' 页</div>';
+  }
+  return h + '</td>';
+}
+/* 改硒鼓的实测页数（0 / 空 = 清掉，回到按标称摊）。归属与分母都影响摊销 ⇒ 要让用量重算。 */
+function updExpActualPages(id, val) {
+  if (_frozenBlock('改实测页数')) return;
+  if (!unlocked.expense) { toast('🔒 请先解锁采购支出', 'error'); return; }
+  var r = (STORE.records.expenses || []).find(function (x) { return x.id === id; });
+  if (!r) return;
+  var n = Math.max(0, Math.round(+val || 0));
+  if (n > 0) r.actual_pages = n; else delete r.actual_pages;
+  save(); renderEntry();
+}
 /* v7.10：改硒鼓的所属打印机。空 = 未指定（旧口径）。不需要让用量失效：
    归属只影响「怎么摊」，不改变用量本身（renderDash 每次都重算摊销）。 */
 function updExpPrinter(id, val) {
+  if (_frozenBlock('改采购归属机')) return;
   if (!unlocked.expense) { toast('🔒 请先解锁采购支出', 'error'); return; }
   var r = STORE.records.expenses.find(function (x) { return x.id === id; });
   if (!r) return;
@@ -10731,6 +11897,7 @@ function updWastePaper(memberId, raw, el) {
   /* v7.33：默认锁定 —— 没解锁时**先弹密码框**（这就是"解锁入口在哪"的答案），
      不落库、不提示"被覆盖"，用户输对密码后自然可以接着填。 */
   if (_wasteLocked()) { wasteAskUnlock(); return false; }
+  if (_frozenBlock('废纸统计')) return false;
   var mid = safeId(memberId);
   if (!mid) return false;
   var cfg = STORE.config = STORE.config || {};
@@ -10765,8 +11932,13 @@ function updWastePaper(memberId, raw, el) {
   _wasteRefreshRow(mid);
   return true;
 }
-function delExp(id) { STORE.records.expenses = STORE.records.expenses.filter(function (x) { return x.id !== id; }); save(); renderEntry(); }
+function delExp(id) {
+  if (_frozenBlock('删采购')) return;
+  STORE.records.expenses = STORE.records.expenses.filter(function (x) { return x.id !== id; });
+  save(); renderEntry();
+}
 function addInc() {
+  if (_frozenBlock('新增代收')) return;
   if (!unlocked.income) { toast('🔒 请先解锁代收收入', 'error'); return; }
   var members = getMembers();
   if (!members.length) { toast('👥 请先在「设置」中添加成员', 'error'); return; }
@@ -10774,19 +11946,26 @@ function addInc() {
   save(); renderEntry();
 }
 function updInc(id, field, val) {
+  if (_frozenBlock('改代收')) return;
   var r = STORE.records.income.find(function (x) { return x.id === id; });
   if (!r) return;
   r[field] = field === 'amount' ? (+val || 0) : val;
   save(); handleDateMove(r);
 }
-function delInc(id) { STORE.records.income = STORE.records.income.filter(function (x) { return x.id !== id; }); save(); renderEntry(); }
+function delInc(id) {
+  if (_frozenBlock('删代收')) return;
+  STORE.records.income = STORE.records.income.filter(function (x) { return x.id !== id; });
+  save(); renderEntry();
+}
 function addScore(memberId) {
+  if (_frozenBlock('新增评分')) return;
   if (!unlocked.score) { toast('🔒 请先解锁服务评估', 'error'); return; }
   if (!getMembers().length) { toast('👥 请先在「设置」中添加成员', 'error'); return; }
   STORE.records.scores.push({ id: uid(), date: defaultDateFor(currentKey), memberId: memberId, item: '新服务项', score: 0 });
   save(); renderEntry();
 }
 function updScore(id, field, val) {
+  if (_frozenBlock('改评分')) return;
   var r = STORE.records.scores.find(function (x) { return x.id === id; });
   if (!r) return;
   r[field] = field === 'score' ? (+val || 0) : val;
@@ -10808,7 +11987,11 @@ function refreshScoreTotals() {
     el.textContent = '总分 ' + memberScoreTotal(m.scores[memId], cap);
   });
 }
-function delScore(id) { STORE.records.scores = STORE.records.scores.filter(function (x) { return x.id !== id; }); save(); renderEntry(); }
+function delScore(id) {
+  if (_frozenBlock('删评分')) return;
+  STORE.records.scores = STORE.records.scores.filter(function (x) { return x.id !== id; });
+  save(); renderEntry();
+}
 
 /* ==================== 实际转账 CRUD ====================
    记录真实发生的成员间转账（决定现金口径的实际盈亏）。
@@ -10817,6 +12000,7 @@ function delScore(id) { STORE.records.scores = STORE.records.scores.filter(funct
    改值后只刷新派生区块（_refreshDashSummary），不整表重绘 —— 整表重绘会让下拉框/输入框
    重建并失焦到下一行，无法连续修改多行。 */
 function addTransfer() {
+  if (_frozenBlock('新增转账')) return;
   if (!unlocked.transfer) { toast('🔒 请先解锁实际转账', 'error'); return; }
   var members = getMembers();
   if (members.length < 2) { toast('👥 至少需要 2 名成员才能记录转账', 'error'); return; }
@@ -10838,6 +12022,7 @@ function addTransfer() {
   save(); renderDash();
 }
 function updTransfer(id, field, val) {
+  if (_frozenBlock('改转账')) { renderDash(); return; }
   if (!unlocked.transfer) { toast('🔒 请先解锁实际转账', 'error'); renderDash(); return; }
   var r = (STORE.records.transfers || []).find(function (x) { return x.id === id; });
   if (!r) return;
@@ -10853,6 +12038,7 @@ function updTransfer(id, field, val) {
   _refreshDashSummary();
 }
 function delTransfer(id) {
+  if (_frozenBlock('删转账')) return;
   if (!unlocked.transfer) { toast('🔒 请先解锁实际转账', 'error'); return; }
   STORE.records.transfers = (STORE.records.transfers || []).filter(function (x) { return x.id !== id; });
   save(); renderDash();
@@ -10884,6 +12070,7 @@ function fillSuggestedTransfers() {
   toast('⚡ 已填入 ' + added + ' 条建议转账，可按实际情况修改金额', 'success');
 }
 function updNote(val) {
+  if (_frozenBlock('改备注')) return;
   STORE.notes[currentKey] = val;
   save();
 }
@@ -11420,7 +12607,7 @@ function delMonth(key) {
   confirmUnlockSettings(function () {
     openConfirm('确定删除「' + labelOf(key) + '」的所有采购 / 代收 / 评分数据，以及该月归属的实际转账（🔴-F8）？此操作不可恢复。', '删除').then(function (ok) {
       if (!ok) return;
-      ['expenses', 'income', 'scores'].forEach(function (k) { STORE.records[k] = STORE.records[k].filter(function (r) { return monthKeyOf(r.date) !== key; }); });
+      ['expenses', 'income', 'scores'].forEach(function (k) { STORE.records[k] = STORE.records[k].filter(function (r) { return periodOf(r.date) !== key; }); });
       /* 🔴-F8：实际转账按「结算月份」归属（记录只存 month，没有 date）。漏删它这个月就
          永远删不掉：allMonthKeys 会继续收集到该月，残留转账还继续决定实际盈亏
          （成员觉得"删了还在"，对账也永远差这笔钱）。 */
@@ -12312,9 +13499,26 @@ function openInputsModal(opts) {
     var h = '<div class="modal-card" role="dialog"><h3>' + (opts.title || '') + '</h3><div class="modal-body">';
     if (opts.intro) h += '<p style="margin:0 0 12px;color:var(--muted);font-size:.86rem">' + opts.intro + '</p>';
     (opts.fields || []).forEach(function (f) {
+      var fv = String(f.value == null ? '' : f.value);
+      /* v7.38（2026-12-04）：日期字段统一走自绘日历（.date-field + hidden 真值）——
+         原来给 type=date，浏览器会画出原生日期面板：不跟主题、深色下白底刺眼，
+         和口径栏那套自绘日历两种长相（用户截图点名过这里）。保存逻辑不变：真值仍在 #im-<id>。 */
+      if ((f.type || 'text') === 'date') {
+        var dv = normDateStr(fv);
+        h += '<div style="margin:0 0 10px">'
+          + '<div style="font-size:.82rem;margin-bottom:4px">' + esc(f.label) + '</div>'
+          + '<input type="hidden" id="im-' + esc(f.id) + '" value="' + esc(fv) + '">'
+          + '<div class="date-field df-full" data-df-for="im-' + esc(f.id) + '" onclick="_calOpenFor(this)">'
+          + '<span class="cal-ico">📅</span>'
+          + '<span class="df-txt' + (dv ? '' : ' placeholder') + '">' + esc(dv || '选择日期') + '</span>'
+          + '</div>'
+          + (f.hint ? '<div style="font-size:.74rem;color:var(--muted);margin-top:3px">' + f.hint + '</div>' : '')
+          + '</div>';
+        return;
+      }
       h += '<label style="display:block;margin:0 0 10px"><div style="font-size:.82rem;margin-bottom:4px">' + esc(f.label) + '</div>'
         + '<input id="im-' + esc(f.id) + '" type="' + esc(f.type || 'text') + '" value="'
-        + esc(String(f.value == null ? '' : f.value)) + '" style="width:100%">'
+        + esc(fv) + '" style="width:100%">'
         + (f.hint ? '<div style="font-size:.74rem;color:var(--muted);margin-top:3px">' + f.hint + '</div>' : '')
         + '</label>';
     });
@@ -12323,12 +13527,13 @@ function openInputsModal(opts) {
     m.innerHTML = h;
     root.appendChild(m);
     requestAnimationFrame(function () { m.classList.add('in'); });
-    var first = m.querySelector('input');
+    var first = m.querySelector('input:not([type=hidden])');
     if (first) setTimeout(function () { first.focus(); }, 60);
     var done = false;
     function close(val) {
       if (done) return;
       done = true;
+      _calClose();                       // 模态框关掉时，别把日历浮层留在屏幕上
       m.classList.remove('in');
       setTimeout(function () { m.remove(); }, 190);
       resolve(val);
@@ -13946,6 +15151,28 @@ function renderAbout() {
     '（小程序/本地工具默认地点都是「1号楼北楼」，开关关着只是把 <code>delivery_enabled</code> 记 0），' +
     '提示却只判地点非空。③ 现在与类型列 🚚派送 标签同一判据：<b>只有真勾了派送</b>才写「派送：地点」，' +
     '取件地址照旧写「取件：…」。历史单无需洗数据。</p>' +
+    '<p style="margin-top:10px">v7.38：<b>结算区间可自定义 + 月结冻结 + 对账卡片</b> —— ' +
+    '① 现场：账其实不是按自然月结的（上一批纸是 10/7 买的、下个月从 10/23 才开始），' +
+    '按自然月一归月，「8 月」的采购里混着 8/24 才买的纸，页数也对不上。现在每个月可以单独配' +
+    '<b>结算区间</b>（如 10/07 ~ 10/22），订单、采购、代收、评分、转账都按区间归月；' +
+    '区间必须首尾相接（前一月结束日的第二天 = 本月开始日），保存时硬校验，不合法直接拦。' +
+    '② <b>月结冻结</b>：对账没问题点「结清并冻结」，整月数字定稿成快照并只读 —— 之后补采购 / ' +
+    '改订单 / 换归属都不再改历史账；要改先「重新开启」。冻结后被改过会挂横幅逐项说明差在哪，' +
+    '页面显示的仍是冻结时的快照。③ <b>对账卡片</b>：区间订单实收 / 登记代收 / 差额 / 未归属页张 / ' +
+    '无库存可摊，一眼看出钱和用量有没有收全；订单表新增「只看成员未归属」与多选<b>批量指定打印机</b>。' +
+    '④ 硒鼓可回填<b>实测页数</b>（标称 11000 的鼓实际约 7000 多等效页），填了就按实测当摊销分母。' +
+    '⑤ 废纸是否补记硒鼓磨损改成开关（默认沿用旧口径）。</p>' +
+    '<p style="margin-top:10px">v7.39：<b>🕒 打印时段 —— 每一天一条时间轴</b> —— ' +
+    '① 现场问题：账对得上、纸也对得上，但「这几张纸是几点走的、那天到底忙在哪一段」只能靠回忆。' +
+    '收支清算里现在多一块<b>打印时段</b>：结算区间内每一天一行，把每一单画成一根柱子 —— ' +
+    '位置取<b>订单发起时间</b>（有开打时刻的用开打时刻，发起 → 开打那段画成浅色等待），' +
+    '长度取<b>预估打印时长</b>。② 预估不是拍脑袋：用本机打印档案里实测出来的速度系数' +
+    '（从没测过速就是 8 秒启动 + 每张 3.5 秒），整单双面要人工翻纸的按<b>两趟</b>算，再加翻页准备时间 —— ' +
+    '一根柱子 ≈ 这一单占住打印机多久。③ 颜色分开看：绿=已出纸、蓝=正在打、红=失败 / 超时；' +
+    '鼠标停上去看订单号、发起 / 开打时刻、预估完成时刻、张数与状态。④ 每行的时间窗按当天实际起止自动缩到' +
+    '「最早一单前 5 分钟 ~ 最晚一单完成后 5 分钟」，<b>不是 24 小时等宽</b>：单均几十秒的东西放在 24 小时' +
+    '的尺子上只有 1 像素宽，看不出任何形状。⑤ 脚注写明这是<b>估算</b>：不含文档转换、封面与人为停顿，' +
+    '页数未知的老单按 1 页算；已结清的月份看的是冻结快照里的时段，不随后来的订单改动变化。</p>' +
     '</div>' +
     '</div>');
 }
