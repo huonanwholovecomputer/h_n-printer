@@ -13,6 +13,7 @@
 找不到今天的文件时退回最近的日文件、再退回旧版的 `local_tool.log`，
 所以升级当天 / 凌晨零点刚过也不会收到空日志。
 """
+import json
 import logging
 import os
 import re
@@ -96,6 +97,160 @@ def read_tail(log_dir: str, max_bytes: int = 200 * 1024, max_files: int = MAX_TA
             chunks.append(data)
             remaining -= len(data)
     return b"".join(reversed(chunks)).decode("utf-8", errors="replace")
+
+
+def list_log_files(log_dir: str) -> list[dict]:
+    """目录里的日志文件清单（远端「按文件拉取」用）。
+
+    只列 `*.log`（含按天的 YYYY-MM-DD.log、旧版 local_tool.log、finance_audit.log、
+    远端镜像 remote_*.log）——其它杂项文件不进清单，避免误拉无关文件。
+
+    每项：`{name, size, mtime, daily}`；按文件名升序（按天文件天然按日期排）。
+    目录读不到返回空列表（调用方按「没有日志」处理）。
+    """
+    try:
+        names = os.listdir(log_dir)
+    except OSError:
+        return []
+    out: list[dict] = []
+    for name in names:
+        if not name.lower().endswith(".log"):
+            continue
+        path = os.path.join(log_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        out.append({
+            "name": name,
+            "size": int(st.st_size),
+            "mtime": int(st.st_mtime),
+            "daily": bool(DAILY_RE.match(name)),
+        })
+    out.sort(key=lambda x: x["name"])
+    return out
+
+
+def resolve_log_name(log_dir: str, name: str) -> str:
+    """把远端传来的文件名落成目录内的绝对路径；不合法一律返回空串（防目录穿越）。
+
+    判据：只能是 basename（不含 / \\ ..）、必须以 .log 结尾、必须**真的在**目录清单里
+    （O(1) 的 listdir 比对，比 realpath 判前缀更不容易被符号链接绕过语义搞混）。
+    """
+    raw = str(name or "").strip()
+    if not raw or raw != os.path.basename(raw) or "/" in raw or "\\" in raw:
+        return ""
+    if raw in (".", "..") or not raw.lower().endswith(".log"):
+        return ""
+    try:
+        if raw not in os.listdir(log_dir):
+            return ""
+    except OSError:
+        return ""
+    path = os.path.join(log_dir, raw)
+    return path if os.path.isfile(path) else ""
+
+
+def read_slice(log_dir: str, name: str, offset: int = 0, max_bytes: int = 48 * 1024) -> dict:
+    """读某个日志文件的一段（远端按文件/按段拉取的唯一读口）。
+
+    参数：
+      · offset —— 起始字节位（0 = 文件开头）。**落在行中间时自动跳到下一行行首**，
+        保证每次拿到的都是完整行（与 `_tail_bytes` 同一口径）。
+      · max_bytes —— 本次最多返回的字节数（调用方负责把它压到 Socket.IO 单帧上限内）。
+
+    返回：`{ok, name, offset, start, next_offset, eof, size, content, bytes, error}`。
+    · `next_offset` 是**下一次该传的 offset**（不含半行），`eof` 为真即读完。
+    · 读不到文件 / 文件名不合法 ⇒ `ok=False` + `error`（不抛异常，直接上报给 GUI）。
+    """
+    path = resolve_log_name(log_dir, name)
+    if not path:
+        return {"ok": False, "name": str(name or ""), "error": "日志文件不存在或名称不合法",
+                "content": "", "next_offset": 0, "eof": True, "size": 0, "start": 0}
+    try:
+        max_bytes = max(64, int(max_bytes))
+    except (TypeError, ValueError):
+        max_bytes = 48 * 1024
+    try:
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if offset >= size:
+                return {"ok": True, "name": name, "offset": offset, "start": size,
+                        "next_offset": size, "eof": True, "size": size,
+                        "content": "", "bytes": 0}
+            start = offset
+            if start > 0:                       # 对齐行首：看 offset 前一个字节是不是换行
+                f.seek(start - 1)
+                prev = f.read(1)
+                if prev and prev != b"\n":
+                    f.readline()                # 落在行中间 → 丢掉这半行
+                    start = f.tell()
+            f.seek(start)
+            data = f.read(max_bytes)
+            end = start + len(data)
+            eof = end >= size
+            if not eof:                         # 末尾半行不带出去，下一段从行首继续
+                cut = data.rfind(b"\n")
+                if cut >= 0:
+                    data = data[:cut + 1]
+                    end = start + len(data)
+            text = data.decode("utf-8", errors="replace")
+            return {"ok": True, "name": name, "offset": offset, "start": start,
+                    "next_offset": end, "eof": eof, "size": size,
+                    "content": text, "bytes": len(data)}
+    except OSError as e:
+        return {"ok": False, "name": str(name or ""), "error": f"读取失败: {e}",
+                "content": "", "next_offset": 0, "eof": True, "size": 0, "start": 0}
+
+
+def json_size(text: str) -> int:
+    """文本进 JSON 后（ensure_ascii=True，engineio 的口径）占多少字节。"""
+    return len(json.dumps(text, ensure_ascii=True))
+
+
+def clip_for_json(text: str, max_json_bytes: int = 160 * 1024) -> tuple[str, bool]:
+    """把文本裁到「JSON 转义后不超过 max_json_bytes」，**从尾部保留完整行**。
+
+    为什么必须有它：engineio 的 `max_http_buffer_size` 只认**收到的那串 JSON 字节数**，
+    而中文经 ensure_ascii=True 会膨胀成 6 字节/字（2026-12-03 现场：165KB 日志 → 约 1MB
+    JSON ⇒ 服务端 'packet is too large' ⇒ 连接被拆，表现为拉日志时莫名掉线）。
+
+    返回 (裁剪后的文本, 是否发生了裁剪)。整份都放不下时退化成「按字符截尾部」。
+    """
+    try:
+        budget = int(max_json_bytes)
+    except (TypeError, ValueError):
+        budget = 160 * 1024
+    if not text:
+        return "", False
+    if json_size(text) <= budget:
+        return text, False
+    lines = text.splitlines(keepends=True)
+    used = 2                                   # 两侧引号
+    picked: list[str] = []
+    for line in reversed(lines):
+        cost = json_size(line) - 2
+        if used + cost > budget:
+            break
+        picked.append(line)
+        used += cost
+    if picked:
+        return "".join(reversed(picked)), True
+    # 单行就超预算（极少见：一行几十万字的堆栈）→ 二分找能放下的最长尾部
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if json_size(text[-mid:]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[-lo:] if lo else "", True
 
 
 def prune_old_logs(log_dir: str, keep_days: int = KEEP_LOG_DAYS, now_fn=None,

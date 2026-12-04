@@ -2064,11 +2064,14 @@ def save_devices(data: dict) -> None:
             print(f"  [DEV] 保存设备注册表失败: {e}")
 
 
-def register_device(client_id: str, device_name: str = "", printer: dict | None = None) -> None:
+def register_device(client_id: str, device_name: str = "", printer: dict | None = None,
+                    log_proto: int = 0) -> None:
     """登记设备上线（连接/心跳/领取时调用）：记录计算机名与在线时间。
 
     printer：可选的能力上报（见 _printer_probe_from_request / _merge_printer_probe），
-    只写探测字段、保留人工盖章字段；不传则完全不动已有能力记录。"""
+    只写探测字段、保留人工盖章字段；不传则完全不动已有能力记录。
+    log_proto：设备声明的「按文件拉取日志」协议版本（0/缺省 = 旧客户端）。
+    不传则保留已有值（老客户端重连不会把新值抹掉）。"""
     if not client_id:
         return
     devices = load_devices()
@@ -2079,6 +2082,8 @@ def register_device(client_id: str, device_name: str = "", printer: dict | None 
     entry["last_seen"] = now_str
     if printer:
         entry["printer"] = _merge_printer_probe(entry.get("printer"), printer)
+    if log_proto:
+        entry["log_proto"] = int(log_proto)
     devices[client_id] = entry
     save_devices(devices)
 
@@ -5845,7 +5850,14 @@ def on_connect(auth=None):
     # 设备注册：计算机名随连接参数上报（本地工具 hostname），写入设备注册表（跨重启保留）
     # printer= 可选能力上报（打印队列 / 驱动 / 端口 / 是否自动双面）；老客户端不带则为 None
     device_name = (request.args.get("device_name", "") or "").strip()[:64]
-    register_device(client_id, device_name, printer=_printer_probe_from_request())
+    # 按文件拉取日志的协议版本（V2 才有 request_log_files/request_log_chunk 事件）；
+    # 旧客户端不带这个参数，注册表里保持 0，端点据此回「设备端不支持」，不会干等。
+    try:
+        _log_proto = int((request.args.get("log_proto", "") or 0))
+    except (TypeError, ValueError):
+        _log_proto = 0
+    register_device(client_id, device_name, printer=_printer_probe_from_request(),
+                    log_proto=_log_proto if 0 <= _log_proto <= 99 else 0)
 
     with printer_clients_lock:
         old = printer_clients.get(client_id)
@@ -6109,7 +6121,6 @@ def _get_event_client_id():
     return _find_client_id_by_sid(request.sid)
 
 
-@sio_event("print_success")
 def _coverage_key(name: str) -> str:
     """文件名归一键（与服务端缩略图/本地单口径同源：md5(name.strip().lower())）。"""
     return hashlib.md5((name or "").strip().lower().encode("utf-8")).hexdigest()
@@ -6203,6 +6214,7 @@ def _refresh_order_coverage(conn, order_id: int) -> None:
     )
 
 
+@sio_event("print_success")
 def on_print_success(data):
     """打印成功 -- 更新子任务状态为 sent，并聚合父订单状态"""
     task_id = data.get("task_id")
@@ -7196,7 +7208,30 @@ _collect_sem = threading.Semaphore(1)
 COLLECT_MAX_WAIT = 3.0
 _collect_logs: dict = {}      # client_id → 设备回报的日志内容
 _collect_request_id = 0       # 区分多次收集请求，防旧回报串台
-_COLLECT_LOG_MAX_BYTES = 200 * 1024  # 每台设备最多回报 200KB 尾部日志
+# 每台设备最多回报 64KB 尾部日志（原始字节）。这里必须比 256KB 低得多：
+# engineio 的 max_http_buffer_size=262144 认的是 JSON 化后的**帧字节数**，而
+# python-socketio 走 ensure_ascii=True，中文一字 3 字节 → 6 字节（\uXXXX）⇒ 165KB
+# 中文日志约 1MB JSON，服务端直接 `packet is too large` 拆连接（2026-12-03 现场：
+# 成员B那边「一拉日志就掉线」就是这个）。设备端还会按 _LOG_JSON_MAX_BYTES 再收一次口。
+_COLLECT_LOG_MAX_BYTES = 64 * 1024
+_LOG_JSON_MAX_BYTES = 160 * 1024   # 单帧 JSON 预算（设备端 clip_for_json 的目标值）
+
+
+# ── 按文件拉取设备日志（V2：先列文件，再按分片读）─────────────────────────
+# 15MB 级的日志不可能一把拉完（单帧上限 + GUI 一次读进内存都会炸），所以协议是：
+#   ① 设备端连上来时声明 log_proto=2；② 服务端 emit request_log_files 换回 log_files
+#   清单；③ 服务端 emit request_log_chunk {name, offset, max_bytes} 换回 log_chunk
+#   {content, next_offset, eof, size}；④ 循环到 eof 为止。
+# 旧客户端（log_proto=0）收不到这两条事件，端点会回「设备端不支持按文件拉取」，
+# 退回老的 collect_all 尾部收集（现在只有 64KB，不会再拆连接）。
+_LOG_BROWSE_PROTO = 2
+_LOG_BROWSE_WAIT = 4.0            # 单次 list/read 等设备回报的上限（秒）
+_LOG_CHUNK_MAX_BYTES = 64 * 1024   # 单个分片原始字节上限（端点夹紧用）
+_LOG_CHUNK_DEFAULT_BYTES = 48 * 1024
+_log_browse_lock = threading.Lock()
+_log_browse_cond = threading.Condition(_log_browse_lock)
+_log_browse_seq = 0
+_log_browse_results: dict = {}     # request_id → {"done", "data"}
 
 
 @sio_event("logs")
@@ -7217,6 +7252,109 @@ def on_device_logs(data):
             _collect_cond.notify_all()   # S1-07：唤醒等待中的收集请求（持锁调用）
         except RuntimeError:
             pass
+
+
+def _log_browse_next_id() -> int:
+    """分配一个 browse 请求号（单调递增，防旧回报串台）。"""
+    global _log_browse_seq
+    with _log_browse_lock:
+        _log_browse_seq += 1
+        return _log_browse_seq
+
+
+def _log_browse_request(client_id: str, event: str, payload: dict,
+                        timeout: float = 0) -> dict:
+    """向一台在线设备要一次日志数据（列文件 / 读分片）并同步等回合。
+
+    timeout=0 表示用模块默认 `_LOG_BROWSE_WAIT`（验收脚本会把它调小来测超时路径）。
+
+    返回设备回报的 dict（成功时含 files 或 content/next_offset/eof/size）；
+    失败时 `{"_error": "..."}` —— 调用方原样转成 `{success: false, message}`，
+    不抛异常（旧客户端不收事件，只能靠超时兜底，报「设备端不支持」比 500 有用）。
+    """
+    timeout = float(timeout) if timeout else _LOG_BROWSE_WAIT
+    with printer_clients_lock:
+        info = printer_clients.get(client_id)
+        sid = info["sid"] if info else ""
+    if not sid:
+        return {"_error": "设备不在线（或刚刚断开），请稍后重试"}
+    rid = _log_browse_next_id()
+    slot = {"done": False, "data": {}}
+    with _log_browse_cond:
+        _log_browse_results[rid] = slot
+    try:
+        body = dict(payload or {})
+        body["request_id"] = rid
+        try:
+            socketio.emit(event, body, to=sid)
+        except Exception as e:
+            return {"_error": f"下发失败: {e}"}
+        deadline = time.time() + max(0.5, float(timeout))
+        with _log_browse_cond:
+            while not slot["done"]:
+                remain = deadline - time.time()
+                if remain <= 0:
+                    break
+                _log_browse_cond.wait(remain)
+            if not slot["done"]:
+                proto = 0
+                try:
+                    proto = int((load_devices().get(client_id) or {}).get("log_proto") or 0)
+                except (TypeError, ValueError):
+                    proto = 0
+                if proto < _LOG_BROWSE_PROTO:
+                    return {"_error": "设备端版本过旧，不支持按文件拉取（请升级到最新版本地工具）"}
+                return {"_error": f"设备端 {timeout:.0f} 秒内没有回报（设备忙或网络抖动），请重试"}
+            return slot["data"] or {}
+    finally:
+        with _log_browse_cond:
+            _log_browse_results.pop(rid, None)
+
+
+def _log_browse_deliver(request_id, data: dict) -> bool:
+    """把设备回报塞进对应的等待槽（request_id 不匹配的迟到回报直接丢弃）。"""
+    try:
+        rid = int(request_id)
+    except (TypeError, ValueError):
+        return False
+    with _log_browse_cond:
+        slot = _log_browse_results.get(rid)
+        if slot is None:
+            return False
+        slot["data"] = data
+        slot["done"] = True
+        try:
+            _log_browse_cond.notify_all()
+        except RuntimeError:
+            pass
+        return True
+
+
+@sio_event("log_files")
+def on_device_log_files(data):
+    """设备回报日志文件清单（配 /api/log/browse action=list）。"""
+    if not _find_client_id_by_sid(request.sid) or not isinstance(data, dict):
+        return
+    _log_browse_deliver(data.get("request_id"), {
+        "files": data.get("files") or [],
+        "proto": data.get("proto") or 0,
+    })
+
+
+@sio_event("log_chunk")
+def on_device_log_chunk(data):
+    """设备回报一段日志内容（配 /api/log/browse action=read）。"""
+    if not _find_client_id_by_sid(request.sid) or not isinstance(data, dict):
+        return
+    _log_browse_deliver(data.get("request_id"), {
+        "name": data.get("name") or "",
+        "offset": data.get("offset") or 0,
+        "content": data.get("content") or "",
+        "next_offset": data.get("next_offset") or 0,
+        "eof": bool(data.get("eof")),
+        "size": data.get("size") or 0,
+        "truncated": bool(data.get("truncated")),
+    })
 
 
 # ==================== 页面分析请求（推送到本地打印工具）====================
@@ -16883,7 +17021,9 @@ def log_collect_all():
     """收集所有在线打印设备的日志（本地打印工具「日志管理」页发起，需打印机 token）。
 
     向所有在线客户端 SocketIO 推送 request_log（附本次 request_id），等待各设备
-    回报本机日志尾部（logs/YYYY-MM-DD.log 末尾 200KB，按天分文件见客户端 daily_log）；超时未回报的设备标记 error。
+    回报本机日志尾部（logs/YYYY-MM-DD.log 末尾 64KB，按天分文件见客户端 daily_log）；超时未回报的设备标记 error。
+    注意：这里只能拿「尾部一小段」—— 15MB 级的整份日志要走 /api/log/browse 按文件分片拉，
+    否则单帧 JSON 超 256KB 会被 engineio 以 'packet is too large' 拆连接。
     body: {"timeout": 秒（2-20，默认 8）}
     response: {"success": true, "logs": [{client_id, device_name, online, content | error}]}
     """
@@ -16922,7 +17062,8 @@ def log_collect_all():
                 try:
                     socketio.emit("request_log",
                                   {"request_id": request_id,
-                                   "max_bytes": _COLLECT_LOG_MAX_BYTES}, to=sid)
+                                   "max_bytes": _COLLECT_LOG_MAX_BYTES,
+                                   "json_max_bytes": _LOG_JSON_MAX_BYTES}, to=sid)
                 except Exception as e:
                     print(f"  [LOG] 下发 request_log 到 {cid} 失败: {e}")
 
@@ -16956,6 +17097,99 @@ def log_collect_all():
     collected_count = sum(1 for l in logs if "content" in l)
     print(f"[LOG] 在线设备日志收集完成: {collected_count}/{len(logs)} 台回报（timeout={timeout}s）")
     return jsonify({"success": True, "logs": logs, "collected": collected_count})
+
+
+@app.route("/api/log/devices", methods=["GET"])
+@require_printer_scope("admin")
+def log_devices():
+    """列出设备（日志管理页的设备下拉）：注册表全量 + 在线标记 + 协议版本。
+
+    为什么要注册表全量而不只在线：现场机器常常刚被叫去「拉日志」时正好断在重连里，
+    下拉里看得见它（灰着、标离线）比它凭空消失更好排查。
+    """
+    token = _get_printer_token()
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    active = set(get_active_clients())
+    devices = load_devices()
+    out = []
+    for cid, entry in devices.items():
+        entry = entry or {}
+        try:
+            proto = int(entry.get("log_proto") or 0)
+        except (TypeError, ValueError):
+            proto = 0
+        out.append({
+            "client_id": cid,
+            "device_name": entry.get("device_name", "") or cid,
+            "online": cid in active,
+            "log_proto": proto,
+            "last_seen": entry.get("last_seen", ""),
+        })
+    known = set(devices)
+    for cid in active - known:          # 在线但还没进注册表（极端情况）也别漏掉
+        out.append({"client_id": cid, "device_name": cid, "online": True,
+                    "log_proto": 0, "last_seen": ""})
+    out.sort(key=lambda x: (not x["online"], x["device_name"]))
+    return jsonify({"success": True, "devices": out, "proto": _LOG_BROWSE_PROTO})
+
+
+@app.route("/api/log/browse", methods=["POST"])
+@require_printer_scope("admin")
+def log_browse():
+    """按文件拉取某台在线设备的日志（先列文件清单，再按 48KB 分片读）。
+
+    body: {client_id, action: "list"|"read", name?, offset?, max_bytes?}
+      · action=list  → 设备回报 logs/ 下 *.log 的 {name,size,mtime,daily}
+      · action=read  → 读 name 从 offset 起最多 max_bytes（夹到 [1KB, 64KB]），
+                       回 {content, next_offset, eof, size}；offset 落在行中会被设备
+                       端自动对齐到下一行行首，所以 next_offset 一定在行首，不会拉出半行。
+    大文件由调用方循环到 eof（每个分片一次 HTTP + 一次 SocketIO 往返，4 秒超时）。
+    """
+    token = _get_printer_token()
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    data = _json_dict() or {}
+    client_id = str(data.get("client_id") or "").strip()[:64]
+    action = str(data.get("action") or "list").strip().lower()
+    if not client_id:
+        return jsonify({"success": False, "message": "缺少 client_id"}), 400
+    if action == "list":
+        res = _log_browse_request(client_id, "request_log_files", {})
+        if res.get("_error"):
+            return jsonify({"success": False, "client_id": client_id,
+                            "message": res["_error"]})
+        return jsonify({"success": True, "client_id": client_id,
+                        "files": res.get("files") or [],
+                        "proto": res.get("proto") or 0})
+    if action == "read":
+        name = str(data.get("name") or "").strip()[:128]
+        if not name or name != os.path.basename(name):
+            return jsonify({"success": False, "message": "日志文件名不合法"}), 400
+        try:
+            offset = max(0, int(data.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            max_bytes = int(data.get("max_bytes") or _LOG_CHUNK_DEFAULT_BYTES)
+        except (TypeError, ValueError):
+            max_bytes = _LOG_CHUNK_DEFAULT_BYTES
+        max_bytes = max(1024, min(_LOG_CHUNK_MAX_BYTES, max_bytes))
+        res = _log_browse_request(client_id, "request_log_chunk",
+                                  {"name": name, "offset": offset,
+                                   "max_bytes": max_bytes})
+        if res.get("_error"):
+            return jsonify({"success": False, "client_id": client_id,
+                            "message": res["_error"]})
+        content = str(res.get("content") or "")
+        return jsonify({
+            "success": True, "client_id": client_id, "name": res.get("name") or name,
+            "offset": offset, "next_offset": int(res.get("next_offset") or 0),
+            "eof": bool(res.get("eof")), "size": int(res.get("size") or 0),
+            "bytes": len(content.encode("utf-8")), "content": content,
+            "truncated": bool(res.get("truncated")),
+        })
+    return jsonify({"success": False, "message": "action 只能为 list 或 read"}), 400
 
 
 # ==================== 云端字体库 ====================

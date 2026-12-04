@@ -166,6 +166,18 @@ PULL_FALLBACK_BACKOFF_MAX = 180
 STATUS_QUEUE_MAX = 5000        # status_queue.json 队列上限，超出丢弃最旧条目
 MAX_AUTH_FAIL_RETRIES = 6      # auth_fail 最大自动重连次数，之后停止并保持提示
 
+# ---------- 日志回报协议（与后端 /api/log/* 对齐）----------
+# V2 = 「按文件拉取」：服务端先要 log_files 清单，再按 request_log_chunk 分片读。
+# 老（V1）路径是整份日志塞一个 logs 事件 —— 那是 2026-12-03 现场「拉日志必掉线」的根因：
+# 服务端 engineio 的 max_http_buffer_size=262144，而 python-socketio 走
+# ensure_ascii=True，中文 3 字节 UTF-8 会膨胀成 6 字节 \uXXXX ⇒ 165KB 日志≈1MB JSON
+# ⇒ 服务端抛 'packet is too large' 直接拆连接。所以这里所有出站日志都必须过
+# daily_log.clip_for_json，且单帧预算留足余量（160KB << 256KB）。
+LOG_PROTO = 2
+LOG_JSON_MAX_BYTES = 160 * 1024   # 单帧 JSON 预算（含引号/键名）
+LOG_CHUNK_BYTES = 48 * 1024       # 单个分片的原始字节（中文最坏膨胀 2 倍 → 96KB JSON）
+LOG_TAIL_BYTES = 64 * 1024        # 老 collect_all 只收尾部这么多（原 200KB，超帧）
+
 # 订单状态中文名（与收支清算 settlement.html 的 STATUS_LABELS 同源）——
 # 人工订正通知（order_canceled 且 reason=="manual_fix"）用它把后端 status 翻成中文再入文案，
 # 避免把英文状态名直接露给操作员。
@@ -1068,7 +1080,7 @@ class CloudClient(QObject):
             logger.warning(f"emit {event} 失败: {e}")
             return False
 
-    def _read_local_log_tail(self, max_bytes: int = 200 * 1024) -> str:
+    def _read_local_log_tail(self, max_bytes: int = LOG_TAIL_BYTES) -> str:
         """读取本机日志尾部（logs/YYYY-MM-DD.log），供云端日志收集回报。
 
         v4.5 起日志统一存用户数据目录（paths.logs_dir()），与程序安装目录解耦；
@@ -1077,6 +1089,11 @@ class CloudClient(QObject):
         import paths as _paths
         import daily_log
         return daily_log.read_tail(_paths.logs_dir(), max_bytes)
+
+    def _logs_dir(self) -> str:
+        """本机日志目录（按文件拉取/列清单用）。"""
+        import paths as _paths
+        return _paths.logs_dir()
 
     def report_file_ready(self, order_id: int, task_ids: list):
         """预约单阶段①文件下载完成 → 后端 downloading→waiting（冻结时自动解除）。"""
@@ -2005,15 +2022,68 @@ class CloudClient(QObject):
 
         @sio.on("request_log")
         def _on_request_log(data):
-            """后端收集在线设备日志：读取本机日志尾部并回报（logs 事件）。"""
+            """后端收集在线设备日志：读取本机日志尾部并回报（logs 事件）。
+
+            ⚠ 出站前必须过 daily_log.clip_for_json：单帧 JSON 超过服务端
+            max_http_buffer_size（262144）时 engineio 会拆掉整条连接，
+            现场表现就是「一拉日志云端就掉线」。裁剪后仍是一段可读的尾部日志。"""
             try:
                 request_id = int((data or {}).get("request_id", 0) or 0)
                 max_bytes = int((data or {}).get("max_bytes", 0) or 0)
+                json_max = int((data or {}).get("json_max_bytes", 0) or 0)
             except (TypeError, ValueError):
-                request_id, max_bytes = 0, 0
-            content = self._read_local_log_tail(max_bytes or 200 * 1024)
-            if self._sio_emit("logs", {"request_id": request_id, "content": content}):
-                self.status_message.emit(f"📋 已回报本机日志（云端日志收集, {len(content)} 字节）")
+                request_id, max_bytes, json_max = 0, 0, 0
+            import daily_log
+            content = self._read_local_log_tail(max_bytes or LOG_TAIL_BYTES)
+            content, clipped = daily_log.clip_for_json(
+                content, json_max or LOG_JSON_MAX_BYTES)
+            if self._sio_emit("logs", {"request_id": request_id,
+                                       "content": content,
+                                       "truncated": clipped}):
+                note = "，已裁剪到单帧上限" if clipped else ""
+                self.status_message.emit(
+                    f"📋 已回报本机日志（云端日志收集, {len(content)} 字节{note}）")
+
+        @sio.on("request_log_files")
+        def _on_request_log_files(data):
+            """云端要「本机日志文件清单」（按文件拉取的第一步）。"""
+            try:
+                request_id = int((data or {}).get("request_id", 0) or 0)
+            except (TypeError, ValueError):
+                request_id = 0
+            import daily_log
+            files = daily_log.list_log_files(self._logs_dir())
+            self._sio_emit("log_files", {"request_id": request_id,
+                                         "files": files, "proto": LOG_PROTO})
+
+        @sio.on("request_log_chunk")
+        def _on_request_log_chunk(data):
+            """云端要本机某个日志文件的一段（按文件拉取的第二步，循环到 eof）。"""
+            data = data or {}
+            try:
+                request_id = int(data.get("request_id", 0) or 0)
+                offset = max(0, int(data.get("offset", 0) or 0))
+                max_bytes = int(data.get("max_bytes", 0) or 0)
+            except (TypeError, ValueError):
+                request_id, offset, max_bytes = 0, 0, 0
+            name = str(data.get("name") or "").strip()
+            import daily_log
+            chunk = daily_log.read_slice(
+                self._logs_dir(), name, offset,
+                max_bytes=max(1024, min(LOG_CHUNK_BYTES, max_bytes or LOG_CHUNK_BYTES)))
+            content, clipped = daily_log.clip_for_json(
+                chunk.get("content") or "", LOG_JSON_MAX_BYTES)
+            self._sio_emit("log_chunk", {
+                "request_id": request_id,
+                "name": name,
+                "offset": offset,
+                "content": content,
+                "next_offset": chunk.get("next_offset") or 0,
+                "eof": bool(chunk.get("eof")),
+                "size": chunk.get("size") or 0,
+                "truncated": clipped or not chunk.get("ok", True),
+                "error": chunk.get("error") or "",
+            })
 
         @sio.on("pong")
         def _on_pong():
@@ -2067,7 +2137,8 @@ class CloudClient(QObject):
         # 连接
         # S1-01：token 只走 X-Printer-Token 头（query 里不再出现 token，nginx/代理日志零凭据）
         connect_url = (f"{self.ws_url}?client_id={self.client_id}"
-                       f"&device_name={quote(self.device_name)}")
+                       f"&device_name={quote(self.device_name)}"
+                       f"&log_proto={LOG_PROTO}")
         self.status_message.emit(f"☁ 正在连接 {self.ws_url} ...")
         _try = 0
         while True:
