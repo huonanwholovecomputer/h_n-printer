@@ -244,8 +244,21 @@ if fitz is not None:
     orig_native = pp._print_pdf_native
     seen = {}
 
+    # 2026-12-03：`coverage_sink` 追加成了 `_print_pdf_native` 的最后一个位置参数，
+    # `args[-2:]` 不再是 (scale_mode, scale_percent)。改成按「缩放模式字符串 + 紧随其后的
+    # 百分比」取值，加参数时不用再改这里。
+    _SCALE_WORDS = ("fit", "actual", "percent")
+
     def _fake_native(*args, **kwargs):
-        seen["tail"] = args[-2:]
+        mode, pct = None, None
+        for _i, _a in enumerate(args):
+            if isinstance(_a, str) and _a in _SCALE_WORDS:
+                mode = _a
+                _nxt = args[_i + 1] if _i + 1 < len(args) else None
+                if isinstance(_nxt, int) and not isinstance(_nxt, bool):
+                    pct = _nxt
+                break
+        seen["tail"] = (mode, pct)
         return True, "stub"
 
     pp._print_pdf_native = _fake_native
@@ -377,7 +390,9 @@ check("槽内异常自己兜住（PySide6 槽异常会崩进程）",
 
 _markers = [
     ("合并组 print_pdf", "ok, msg = print_pdf("),
-    ("单文件/单组 print_pdf", "return print_pdf("),
+    # 2026-12-03：`_print_one_job` 已从 `return print_pdf(...)` 改成 `_ok, _msg = print_pdf(...)`
+    # （覆盖率改造要拿返回值），判据跟着改，别再钉死写法。
+    ("单文件/单组 print_pdf", "_msg = print_pdf("),
     ("手动双面第 1 趟", "print_plan_pass(plan, merged, self._printer_name, 1,"),
     ("手动双面第 2 趟", "print_plan_pass(plan, merged, self._printer_name, 2,"),
     ("攒批第 1 趟", "print_plan_pass(plan, self._stack_out_pdf, self._printer_name, 1,"),

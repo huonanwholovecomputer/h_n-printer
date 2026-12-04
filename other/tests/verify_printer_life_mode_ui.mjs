@@ -189,7 +189,14 @@ chk('填了「起算前已用 100 页」后累计读数变成 600 页，title �
   && (await page.$eval('#printer-cum-p2 span', (el) => el.getAttribute('title') || '')).indexOf('起算前已用 100 页') >= 0,
   cum2);
 
-/* ── ④ 收支清算：累计中的机器本月折旧为 0，且文案说清"不是漏算" ── */
+/* ── ④ 收支清算：累计中的机器本月折旧为 0，且文案说清"不是漏算" ──
+   夹具订单全在 2026-09 / 2026-10，而结算页默认打开「本月」。2026-11 之后跑这条用例，
+   默认月是空的（「📭 暂无数据」），「设备折旧」区块整块不渲染 ⇒ ④ 的两条会把
+   「区块没渲染」误判成「文案写错」（2026-12-04 实测 4 条假红）。先钉到夹具月再读。 */
+const pinFixtureMonth = () => page.evaluate(() => {
+  try { window.switchTab('dash'); if (window.onSelMonth) window.onSelMonth('2026-10'); } catch (e) {}
+});
+await pinFixtureMonth();
 await page.click('#tabNav button[data-tab="dash"]');
 await page.waitForTimeout(1200);
 const dashBefore = await page.$eval('#tab-dash', (el) => el.innerText.replace(/\s+/g, ' '));
@@ -239,6 +246,7 @@ chk('快照 Σ各月金额 ≡ 追踪期应承担的寿命价值（83333 分 = �
   sumCents === 83333, String(sumCents));
 
 /* ── ⑥ 历史回溯：2026-10 的「设备折旧」立刻出现该月金额（¥500.00） ── */
+await pinFixtureMonth();
 await page.click('#tabNav button[data-tab="dash"]');
 await page.waitForTimeout(1500);
 const dashAfter = await page.$eval('#tab-dash', (el) => el.innerText.replace(/\s+/g, ' '));

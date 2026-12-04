@@ -339,7 +339,10 @@ check("socket 连接与 HTTP 拉单两条注册路径都上报能力",
       app_src.count("printer=_printer_probe_from_request()") == 2,
       f"count={app_src.count('printer=_printer_probe_from_request()')}")
 check("register_device 支持 printer 参数",
-      "def register_device(client_id: str, device_name: str = \"\", printer: dict | None = None)" in app_src)
+      # 2026-12-03：签名后半段加了 log_proto（设备日志按文件拉取的能力位），判据改成
+      # 「printer 形参还在、且仍在 device_name 之后」——别再钉死整行签名，那是防加参数，
+      # 不是防丢能力（同 verify_device_token.py 的做法）。
+      "def register_device(client_id: str, device_name: str = \"\", printer: dict | None = None" in app_src)
 
 html = open(os.path.join(REPO, "local_print_tool", "finance", "settlement.html"), encoding="utf-8").read()
 check("授权页有「自动双面」三态下拉（data-device-cap + 事件委托）",
