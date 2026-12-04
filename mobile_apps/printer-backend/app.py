@@ -18556,6 +18556,23 @@ def fonts_admin_stats():
         "library": library,
     })
 
+# ==================== 常驻站点事件通道（2026-12 增量，只新增） ====================
+# 端点：POST /api/station/event（站点 config.event_path）。落库 / 幂等 / stage 单调守卫
+# 全部在 station_api.py 里实现，本段只做依赖注入 —— 不改动上面任何既有路由与函数。
+try:
+    import station_api as _station_api
+    _station_api.register_station_api(app, {
+        "get_db": get_db,
+        "authenticate_printer": _authenticate_printer,
+        "get_printer_token": _get_printer_token,
+        "load_devices": load_devices,
+        "refresh_order_status": refresh_order_status,
+        "now": lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    })
+except Exception as _station_api_err:  # noqa: BLE001
+    print("[WARN] station_api 注册失败（站点事件通道不可用）: %s: %s"
+          % (type(_station_api_err).__name__, _station_api_err))
+
 
 # ==================== 启动 ====================
 
