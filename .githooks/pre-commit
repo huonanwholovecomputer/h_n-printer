@@ -1,0 +1,13 @@
+#!/bin/sh
+# 开源仓库脱敏闸门：暂存区有空即拒绝提交。
+# 安装：powershell -ExecutionPolicy Bypass -File other/tools/install_git_hooks.ps1
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+if ! command -v python >/dev/null 2>&1; then
+    echo "[redaction] 找不到 python，拒绝提交（fail-closed）。" >&2
+    echo "[redaction] 修好 Python 后重试；不要用 --no-verify 绕过。" >&2
+    exit 1
+fi
+
+exec python other/tests/verify_repo_redaction.py --staged

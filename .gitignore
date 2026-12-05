@@ -89,6 +89,7 @@ mobile_apps/h_n_print/代码文件内容汇总.txt
 
 # 本地数据库
 *.db
+*.sqlite3
 printer-local.db
 
 # 微信小程序本地配置覆盖（含真实服务器地址）
@@ -116,10 +117,19 @@ docs/DDoS评估_2026-10/
 # 需要取回历史版本：`git show <rev>:docs/<文件名>`。
 docs/*.md
 
+# 2026-12-05：`docs/*.md` 只覆盖一层，`docs/overnight/` 子目录仍会漏（STATE.md 已被提交过）。
+# 改为忽略 docs/ 整个目录，只保留对外截图。gitignore 不能替代脱敏闸门，但至少别让
+# `git add -A` 再带走一份内部报告。
+docs/*
+!docs/screenshots/
+!docs/screenshots/**
+docs/overnight/
+
 # 同理：`CLAUDE.md` 拆出来的移动端子文档（`mobile_apps/docs/*.md`）也只留本地。
 # 上面的 `docs/*.md` 只覆盖根 docs/，不含子目录；不显式写这条，拆分出的子文档就会
 # 以未跟踪文件身份出现在 git status，一次 `git add -A` 就会被带进公开仓库。
 mobile_apps/docs/*.md
+mobile_apps/docs/*
 
 # 根目录的内部工作文档与对外经营文档（审计报告 / 修复计划 / 隐私与取件须知 docx+png）：
 # `docs/*.md` 只覆盖 docs/ 子树，根目录的 md/docx/png 盖不住 —— 2026-11-17 这四份文件

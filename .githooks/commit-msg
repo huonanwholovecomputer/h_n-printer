@@ -1,0 +1,16 @@
+#!/bin/sh
+# 提交消息也要脱敏：消息里带真实 IP / 私钥路径 / 手机号同样拒绝。
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+if [ "$#" -lt 1 ]; then
+    echo "[redaction] commit-msg 缺消息文件参数" >&2
+    exit 1
+fi
+
+if ! command -v python >/dev/null 2>&1; then
+    echo "[redaction] 找不到 python，拒绝提交（fail-closed）。" >&2
+    exit 1
+fi
+
+exec python other/tests/verify_repo_redaction.py --message-file "$1"
