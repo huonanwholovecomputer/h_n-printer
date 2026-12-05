@@ -1,4 +1,4 @@
-"""常驻打印终端（station）云端事件通道 —— T2 增量模块（只新增，不改既有行为）。
+"""常驻打印终端（station）云端通道 —— T2 事件通道 + D1 站点注册/队列（只新增）。
 
 端点
 ----
@@ -10,17 +10,29 @@
 失败：``{success:false, code, message}``，HTTP 码由 ``station_protocol.http_status_for`` 决定
 （TOKEN_INVALID→403、STATION_NOT_FOUND→404、CODE_INVALID→400、EXPIRED/CANCEL_AFTER_PAPER→409）。
 
+D1（设计 §11.1）追加的站点端点（同样要求 ``X-Station-API: 1`` + ``X-Printer-Token``）::
+
+    POST /api/station/register  申报名称/位置/能力（capabilities.duplex: none|auto|manual）
+    GET  /api/station/state     站点状态 + 队列深度 + 当前任务
+    POST /api/station/pause     暂停接单（soft/hard 只记状态，真正停纸由站点面板执行）
+    POST /api/station/resume    恢复接单
+    GET  /api/station/queue     只返回**本站可打**的排队任务（duplex=none 站看不到双面单）
+
+能力过滤是**双保险**：``/api/station/queue`` 不展示、``/api/pull_queued_orders`` 不分配、
+``push_print_task_to_client`` 不推送。未注册的普通打印客户端（devices.json 里有、stations
+表里没有）不受影响 —— 保持 D1 之前的全部行为。
+
 落库（全部为**新增**表/列，迁移幂等，不改既有表结构语义）
 ------------------------------------------------------
-``station_events``   去重账本：``dedupe_key UNIQUE`` ⇒ 同一事件跨进程/重启只生效一次。
-``station_batches``  批次 ↔ 站点/任务绑定：一个 batch 只能被一个站点的一个任务领取。
-``order_files``      新增 ``stage`` / ``batch_id`` / ``pass1_done_at`` / ``sheets_expected`` /
-                     ``sheets_counted``（设计 §10.2）。
-``orders``           新增 ``station_id``（追溯用）。
+``stations``          站点档案：名称/位置/状态/暂停原因/排期/最大队列/**能力声明**（D1）。
+``station_events``    去重账本：``dedupe_key UNIQUE`` ⇒ 同一事件跨进程/重启只生效一次。
+``station_batches``   批次 ↔ 站点/任务绑定：一个 batch 只能被一个站点的一个任务领取。
+``order_files``       新增 ``stage`` / ``batch_id`` / ``pass1_done_at`` / ``sheets_expected`` /
+                      ``sheets_counted``（设计 §10.2）。
+``orders``            新增 ``station_id``（追溯用）。
 
 事务：一个事件 = 一个 ``BEGIN IMMEDIATE`` 事务（查重 / stage 单调守卫 / 状态写入 / 账本
-全部在内），异常整体回滚 —— 被拒绝的事件不留任何行。既有
-``/api/pull_queued_orders`` 及其余路由一行未改。
+全部在内），异常整体回滚 —— 被拒绝的事件不留任何行。
 
 口径对齐（硬规矩 6 / 13）
 ------------------------
@@ -33,12 +45,16 @@
 ------------------------------------
 · 不镜像 ``_sync_subtask_config``（份数/页码/价格重算）与 ``_purge_file_after_print``
   （失败清理延后到既有清理任务）；不写覆盖率（站点事件不带 coverage）；
-· ``page_count_result`` / ``station_state`` / ``station_fault`` / ``pickup_done`` 只入账
-  不产生订单副作用（T3 dry-run 不发；page_count 的价格重算属于既有分析链路，别在这里另算）。
+· ``page_count_result`` / ``station_fault`` / ``pickup_done`` 只入账不产生订单副作用
+  （T3 dry-run 不发；page_count 的价格重算属于既有分析链路，别在这里另算）；
+· ``station_state`` 只落 ``stations.status / pause_reason / schedule / last_seen``，
+  队列深度由 ``GET /api/station/state`` 实时数，不落库；
+· 队列 ETA 未建模（D1 只返回 ``eta_seconds: null``；站点侧出纸速度由本地学习）。
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -52,11 +68,49 @@ import station_protocol as P
 STATION_EVENT_PATH = "/api/station/event"
 STATION_ENDPOINT_NAME = "station_event"
 STATION_API_HEADER = "X-Station-API"
+# D1：站点档案 / 状态 / 暂停恢复 / 可打队列（设计 §7.2 / §11.1）。
+STATION_REGISTER_PATH = "/api/station/register"
+STATION_STATE_PATH = "/api/station/state"
+STATION_PAUSE_PATH = "/api/station/pause"
+STATION_RESUME_PATH = "/api/station/resume"
+STATION_QUEUE_PATH = "/api/station/queue"
+STATION_ENDPOINTS = (
+    (STATION_EVENT_PATH, "station_event", ("POST",), "station_event"),
+    (STATION_REGISTER_PATH, "station_register", ("POST",), "station_register"),
+    (STATION_STATE_PATH, "station_state_api", ("GET",), "station_state_api"),
+    (STATION_PAUSE_PATH, "station_pause", ("POST",), "station_pause"),
+    (STATION_RESUME_PATH, "station_resume", ("POST",), "station_resume"),
+    (STATION_QUEUE_PATH, "station_queue", ("GET",), "station_queue"),
+)
 
 # 一次事件只允许一个事务；BEGIN IMMEDIATE 抢写锁，跨进程去重靠 station_events.dedupe_key。
 _DEPS = {}
 _STATE = {"registered": False, "schema_ready": False}
 _LOCK = threading.Lock()
+
+# 能力声明（设计 §6.8）：duplex 只允许三值；默认 none = 只接单面（宁可少接单，不可盲打双面）。
+STATION_CAP_DUPLEX_NONE = "none"
+STATION_CAP_DUPLEX_AUTO = "auto"
+STATION_CAP_DUPLEX_MANUAL = "manual"
+_STATION_CAP_DUPLEX_VALUES = (STATION_CAP_DUPLEX_NONE, STATION_CAP_DUPLEX_AUTO,
+                              STATION_CAP_DUPLEX_MANUAL)
+DEFAULT_STATION_CAPABILITIES = {
+    "duplex": STATION_CAP_DUPLEX_NONE,
+    "auto_start": True,
+    "panel": False,
+}
+_DEFAULT_CAPABILITIES_JSON = json.dumps(DEFAULT_STATION_CAPABILITIES, ensure_ascii=False,
+                                        sort_keys=True)
+# 「这些值 = 双面单」；空白/off/0/false/none = 单面。必须与
+# local_print_tool/station/job_runner.py 的 _DUPLEX_UNSUPPORTED 逐字一致（测试会比对）。
+_DUPLEX_UNSUPPORTED_VALUES = ("on", "true", "1", "auto", "manual", "long-edge", "short-edge",
+                              "long_edge", "short_edge", "duplex")
+_STATION_MAX_QUEUE = 100
+_STATION_MAX_NAME = 64
+_STATION_MAX_REASON = 200
+_STATION_MAX_SCHEDULE_BYTES = 8192
+_STATION_QUEUE_SCAN_LIMIT = 500
+
 
 # 与 app.py 的同名常量逐字一致（硬规矩 6：人工订正只允许终态；设备是最终裁决者）。
 _NO_LONGER_PRINTABLE = ("canceled", "abandoned", "rejected")
@@ -116,10 +170,11 @@ class _Reject(Exception):
 # ---------------------------------------------------------------------------
 
 def register_station_api(app, deps):
-    """把站点事件端点挂到既有 Flask app 上；重复调用安全。
+    """把站点通道端点挂到既有 Flask app 上；重复调用安全。
 
     deps 需要的键：get_db / authenticate_printer / get_printer_token / load_devices /
-    refresh_order_status / now。
+    refresh_order_status / now；D1 追加可选：is_claiming / get_active_clients
+    （缺省时队列按「不接单」处理，仍可用）。
     """
     with _LOCK:
         if _STATE["registered"]:
@@ -130,13 +185,15 @@ def register_station_api(app, deps):
             raise RuntimeError("station_api 缺少依赖: %s" % ",".join(missing))
         _DEPS.clear()
         _DEPS.update(deps)
-        if STATION_ENDPOINT_NAME in app.view_functions:
-            _STATE["registered"] = True
-            return False
-        app.add_url_rule(STATION_EVENT_PATH, endpoint=STATION_ENDPOINT_NAME,
-                         view_func=station_event, methods=["POST"])
+        added = False
+        for path, endpoint, methods, view_name in STATION_ENDPOINTS:
+            if endpoint in app.view_functions:
+                continue
+            app.add_url_rule(path, endpoint=endpoint, view_func=globals()[view_name],
+                             methods=list(methods))
+            added = True
         _STATE["registered"] = True
-    return True
+    return added
 
 
 def _dep(name):
@@ -144,6 +201,10 @@ def _dep(name):
     if fn is None:
         raise RuntimeError("station_api 未注册：缺少依赖 %s（app.py 末尾的注册段没执行？）" % name)
     return fn
+
+
+def _optional_dep(name):
+    return _DEPS.get(name)
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +246,25 @@ _SCHEMA = (
         updated_at      TEXT NOT NULL DEFAULT ''
     )
     """,
+    # D1：站点档案（设计 §10.1）。id 沿用 client_id（与 devices.json / printer_clients 同键）。
+    """
+    CREATE TABLE IF NOT EXISTS stations (
+        id                TEXT PRIMARY KEY,
+        name              TEXT NOT NULL DEFAULT '',
+        owner_name        TEXT NOT NULL DEFAULT '',
+        location          TEXT NOT NULL DEFAULT '',
+        status            TEXT NOT NULL DEFAULT 'offline',
+        pause_reason      TEXT NOT NULL DEFAULT '',
+        schedule_json     TEXT NOT NULL DEFAULT '{}',
+        max_queue         INTEGER NOT NULL DEFAULT 20,
+        capabilities_json TEXT NOT NULL DEFAULT '%s',
+        auto_start        INTEGER NOT NULL DEFAULT 1,
+        last_seen         TEXT NOT NULL DEFAULT '',
+        created_at        TEXT NOT NULL DEFAULT '',
+        updated_at        TEXT NOT NULL DEFAULT ''
+    )
+    """ % _DEFAULT_CAPABILITIES_JSON,
+    "CREATE INDEX IF NOT EXISTS idx_stations_status ON stations(status)",
 )
 _NEW_ORDER_FILE_COLUMNS = (
     ("stage", "TEXT NOT NULL DEFAULT ''"),
@@ -195,6 +275,10 @@ _NEW_ORDER_FILE_COLUMNS = (
 )
 _NEW_ORDER_COLUMNS = (
     ("station_id", "TEXT NOT NULL DEFAULT ''"),
+)
+_NEW_STATION_COLUMNS = (
+    ("capabilities_json", "TEXT NOT NULL DEFAULT '%s'" % _DEFAULT_CAPABILITIES_JSON),
+    ("auto_start", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 
@@ -210,6 +294,7 @@ def ensure_schema():
             conn.execute(stmt)
         _ensure_columns(conn, "order_files", _NEW_ORDER_FILE_COLUMNS)
         _ensure_columns(conn, "orders", _NEW_ORDER_COLUMNS)
+        _ensure_columns(conn, "stations", _NEW_STATION_COLUMNS)
         conn.commit()
     except Exception:
         try:
@@ -220,6 +305,7 @@ def ensure_schema():
     finally:
         conn.close()
     _STATE["schema_ready"] = True
+
 
 
 def _ensure_columns(conn, table, columns):
@@ -331,6 +417,545 @@ def _internal_error():
     resp.status_code = 500
     resp.headers[STATION_API_HEADER] = "1"
     return resp
+
+
+# ---------------------------------------------------------------------------
+# D1：站点档案 / 状态 / 暂停恢复 / 可打队列
+# ---------------------------------------------------------------------------
+
+def station_register():
+    """申报站点档案与能力（设计 §10.3）。重复 register = 更新，不重置状态。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        now = _dep("now")()
+        conn = _dep("get_db")()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = _station_row(conn, sid)
+            # 新站必须给名字；更新时省略 = 保留旧名，但显式传空串仍拒绝（不允许把名字擦空）。
+            name = None
+            if "name" in body or existing is None:
+                name = _clean_text(body.get("name"), "name", _STATION_MAX_NAME, required=True)
+            owner_name = (_clean_text(body.get("owner_name"), "owner_name", _STATION_MAX_NAME)
+                          if "owner_name" in body else None)
+            location = (_clean_text(body.get("location"), "location", 128)
+                        if "location" in body else None)
+            schedule_json = (_parse_schedule(body.get("schedule"))
+                             if "schedule" in body else None)
+            max_queue = (_parse_max_queue(body.get("max_queue"))
+                         if "max_queue" in body else None)
+            base_caps = (_decode_caps_json(existing["capabilities_json"]) if existing
+                         else dict(DEFAULT_STATION_CAPABILITIES))
+            caps = (_parse_capabilities(body.get("capabilities"), base_caps)
+                    if "capabilities" in body else base_caps)
+            if "auto_start" in body:
+                if type(body["auto_start"]) is not bool:
+                    raise _Reject(P.ErrorCode.CODE_INVALID, "auto_start 必须是布尔值")
+                caps["auto_start"] = body["auto_start"]
+            caps_json = json.dumps(caps, ensure_ascii=False, sort_keys=True)
+            auto_start = 1 if caps["auto_start"] else 0
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO stations (id, name, owner_name, location, status,"
+                    " pause_reason, schedule_json, max_queue, capabilities_json, auto_start,"
+                    " last_seen, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid, name, owner_name or "", location or "", "offline", "",
+                     schedule_json or "{}", max_queue if max_queue is not None else 20,
+                     caps_json, auto_start, now, now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE stations SET name=COALESCE(?, name),"
+                    " owner_name=COALESCE(?, owner_name), location=COALESCE(?, location),"
+                    " schedule_json=COALESCE(?, schedule_json),"
+                    " max_queue=COALESCE(?, max_queue), capabilities_json=?,"
+                    " auto_start=?, last_seen=?, updated_at=? WHERE id=?",
+                    (name, owner_name, location, schedule_json, max_queue, caps_json,
+                     auto_start, now, now, sid),
+                )
+            row = _station_row(conn, sid)
+            payload = _station_payload(row, sid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] register 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    print("  [STATION] register station=%s duplex=%s auto_start=%s"
+          % (sid, payload["capabilities"]["duplex"], payload["auto_start"]))
+    return _api_ok(station_id=sid, station=payload)
+
+
+def station_state_api():
+    """站点状态 + 队列深度 + 当前任务（设计 §10.3）。纯读，不建站、不写库。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            row = _station_row(conn, sid)
+            payload = _station_payload(row, sid)
+            caps = payload["capabilities"]
+            max_queue = payload["max_queue"]
+            blocked = payload["status"] in ("paused", "fault")
+            items, total = _queue_for_station(conn, sid, caps, max_queue,
+                                              paused=blocked)
+            current = _current_task(conn, sid)
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] state 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    online = sid in _online_station_ids()
+    payload["online"] = online
+    if not online and payload["status"] == "online":
+        payload["status"] = "offline"
+    elif online and payload["status"] == "offline":
+        payload["status"] = "online"
+    return _api_ok(
+        station_id=sid,
+        status=payload["status"],
+        paused=payload["status"] == "paused",
+        pause_reason=payload["pause_reason"],
+        queue_depth=total,
+        max_queue=max_queue,
+        current=current,
+        stage=(current or {}).get("stage", ""),
+        schedule=payload["schedule"],
+        capabilities=caps,
+        auto_start=payload["auto_start"],
+        take_orders=_is_claiming(sid) and not blocked,
+        last_seen=payload["last_seen"],
+        station=payload,
+    )
+
+
+def station_pause():
+    """暂停接单：只落状态；真正停纸由站点面板执行（设计 §10.3）。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        reason = _clean_text(body.get("reason"), "reason", _STATION_MAX_REASON) or ""
+        mode = str(body.get("mode") or "soft").strip().lower()
+        if mode not in ("soft", "hard"):
+            raise _Reject(P.ErrorCode.CODE_INVALID, "mode 只能是 soft 或 hard")
+        now = _dep("now")()
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_station_row(conn, sid, now)
+            conn.execute(
+                "UPDATE stations SET status='paused', pause_reason=?, last_seen=?,"
+                " updated_at=? WHERE id=?", (reason, now, now, sid))
+            row = _station_row(conn, sid)
+            payload = _station_payload(row, sid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] pause 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    print("  [STATION] pause station=%s mode=%s reason=%r" % (sid, mode, reason))
+    return _api_ok(station_id=sid, status="paused", paused=True, mode=mode,
+                   pause_reason=reason, station=payload)
+
+
+def station_resume():
+    """恢复接单：清暂停原因；站点是否真能出纸仍由它自己的心跳/面板决定。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        now = _dep("now")()
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_station_row(conn, sid, now)
+            conn.execute(
+                "UPDATE stations SET status=CASE WHEN status='fault' THEN status"
+                " ELSE 'online' END, pause_reason='', last_seen=?, updated_at=? WHERE id=?",
+                (now, now, sid))
+            row = _station_row(conn, sid)
+            payload = _station_payload(row, sid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] resume 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    print("  [STATION] resume station=%s status=%s" % (sid, payload["status"]))
+    return _api_ok(station_id=sid, status=payload["status"], paused=False,
+                   pause_reason="", station=payload)
+
+
+def station_queue():
+    """只返回本站可打的排队任务（D1 退出标准：duplex=none 站看不到双面单）。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            row = _station_row(conn, sid)
+            payload = _station_payload(row, sid)
+            caps = payload["capabilities"]
+            default_limit = payload["max_queue"]
+            blocked = payload["status"] in ("paused", "fault")
+            limit = _parse_limit(request.args.get("limit"), default_limit, default_limit)
+            items, total = _queue_for_station(conn, sid, caps, limit, paused=blocked)
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] queue 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    return _api_ok(
+        station_id=sid,
+        capabilities=caps,
+        auto_start=payload["auto_start"],
+        take_orders=_is_claiming(sid) and not blocked,
+        queue=items,
+        count=len(items),
+        total=total,
+        max_queue=payload["max_queue"],
+        eta_seconds=None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# D1 共用：站点档案 / 能力 / 队列（app.py 的能力过滤也复用这几个纯函数）
+# ---------------------------------------------------------------------------
+
+def is_simplex_duplex(value):
+    """duplex 值是否按单面处理；与站点 job_runner._DUPLEX_UNSUPPORTED 同表。"""
+    return str(value or "").strip().lower() not in _DUPLEX_UNSUPPORTED_VALUES
+
+
+def station_capability_map():
+    """{client_id: {duplex, auto_start, panel, status, paused}}；表不存在/依赖未注册时返回空。"""
+    get_db = _optional_dep("get_db")
+    if get_db is None:
+        return {}
+    conn = None
+    try:
+        conn = get_db()
+        rows = conn.execute(
+            "SELECT id, capabilities_json, status FROM stations").fetchall()
+    except (sqlite3.Error, RuntimeError):
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+    out = {}
+    for row in rows:
+        caps = _decode_caps_json(row["capabilities_json"])
+        status = (row["status"] or "offline").strip() or "offline"
+        caps["status"] = status
+        caps["paused"] = status == "paused"
+        out[row["id"]] = caps
+    return out
+
+
+def station_duplex_capability(client_id):
+    """某站声明的 duplex 能力；未注册返回 None（= 不改变旧客户端行为）。"""
+    if not client_id:
+        return None
+    caps = station_capability_map().get(client_id)
+    return caps.get("duplex") if caps else None
+
+
+def _cap_json(caps):
+    return json.dumps(caps, ensure_ascii=False, sort_keys=True)
+
+
+def _decode_capabilities(obj):
+    caps = dict(DEFAULT_STATION_CAPABILITIES)
+    if isinstance(obj, dict):
+        duplex = obj.get("duplex")
+        if isinstance(duplex, str) and duplex.strip().lower() in _STATION_CAP_DUPLEX_VALUES:
+            caps["duplex"] = duplex.strip().lower()
+        for key in ("auto_start", "panel"):
+            if type(obj.get(key)) is bool:
+                caps[key] = obj[key]
+    return caps
+
+
+def _decode_caps_json(text):
+    try:
+        obj = json.loads(text or "")
+    except (TypeError, ValueError):
+        obj = {}
+    return _decode_capabilities(obj if isinstance(obj, dict) else {})
+
+
+def _parse_capabilities(raw, base):
+    if not isinstance(raw, dict):
+        raise _Reject(P.ErrorCode.CODE_INVALID, "capabilities 必须是 JSON 对象")
+    caps = dict(base or DEFAULT_STATION_CAPABILITIES)
+    if "duplex" in raw:
+        duplex = raw["duplex"]
+        if not isinstance(duplex, str) or duplex.strip().lower() not in _STATION_CAP_DUPLEX_VALUES:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "capabilities.duplex 只能是 none/auto/manual")
+        caps["duplex"] = duplex.strip().lower()
+    for key in ("auto_start", "panel"):
+        if key in raw:
+            if type(raw[key]) is not bool:
+                raise _Reject(P.ErrorCode.CODE_INVALID, "capabilities.%s 必须是布尔值" % key)
+            caps[key] = raw[key]
+    return caps
+
+
+def _parse_schedule(raw):
+    if not isinstance(raw, dict):
+        raise _Reject(P.ErrorCode.CODE_INVALID, "schedule 必须是 JSON 对象")
+    try:
+        text = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "schedule 不能序列化: %s" % exc)
+    if len(text.encode("utf-8")) > _STATION_MAX_SCHEDULE_BYTES:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "schedule 超过 %d 字节"
+                      % _STATION_MAX_SCHEDULE_BYTES)
+    return text
+
+
+def _parse_max_queue(value):
+    if type(value) is not int or value < 1 or value > _STATION_MAX_QUEUE:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "max_queue 必须是 1..%d 的整数"
+                      % _STATION_MAX_QUEUE)
+    return value
+
+
+def _parse_limit(raw, default, maximum):
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise _Reject(P.ErrorCode.CODE_INVALID, "limit 必须是整数")
+    if value < 1 or value > maximum:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "limit 必须是 1..%d" % maximum)
+    return value
+
+
+def _clean_text(value, field, maxlen, required=False):
+    if value is None:
+        if required:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "%s 不能为空" % field)
+        return None
+    if not isinstance(value, str):
+        raise _Reject(P.ErrorCode.CODE_INVALID, "%s 必须是字符串" % field)
+    text = value.strip()
+    if required and not text:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "%s 不能为空" % field)
+    if len(text) > maxlen:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "%s 超过 %d 字符" % (field, maxlen))
+    return text
+
+
+def _json_body():
+    raw = request.get_data(cache=False, as_text=False) or b""
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "请求体不是合法 JSON: %s" % exc)
+    if not isinstance(body, dict):
+        raise _Reject(P.ErrorCode.CODE_INVALID, "请求体必须是 JSON 对象")
+    return body
+
+
+def _api_ok(**fields):
+    resp = jsonify(P.ok_body(**fields))
+    resp.headers[STATION_API_HEADER] = "1"
+    return resp
+
+
+def _resolve_station(body):
+    """认证 + 解析并校验 station_id；失败返回 (response,) 元组。"""
+    auth = _authenticate()
+    if isinstance(auth, tuple):
+        return auth
+    sid = ""
+    if isinstance(body, dict):
+        sid = str(body.get("station_id") or "").strip()
+    if not sid:
+        sid = (request.args.get("client_id") or "").strip()
+    if not sid:
+        sid = auth["dev_client_id"]
+    if not sid:
+        return (_error(P.ErrorCode.CODE_INVALID, "缺少 station_id"),)
+    if auth["dev_client_id"] and auth["dev_client_id"] != sid:
+        return (_error(P.ErrorCode.TOKEN_INVALID, "token 与 station_id 不匹配"),)
+    if not P.is_valid_station_id(sid):
+        return (_error(P.ErrorCode.CODE_INVALID, "station_id 格式不合法"),)
+    devices = _dep("load_devices")() or {}
+    if sid not in devices:
+        return (_error(P.ErrorCode.STATION_NOT_FOUND, "未知站点: %s" % sid),)
+    return {"auth": auth, "station_id": sid}
+
+
+def _is_claiming(sid):
+    fn = _optional_dep("is_claiming")
+    if fn is None:
+        return False
+    try:
+        return bool(fn(sid))
+    except Exception:  # noqa: BLE001 —— 接单状态读失败按「不接单」处理
+        return False
+
+
+def _online_station_ids():
+    fn = _optional_dep("get_active_clients")
+    if fn is None:
+        return set()
+    try:
+        return set(fn())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _station_row(conn, sid):
+    return conn.execute("SELECT * FROM stations WHERE id=?", (sid,)).fetchone()
+
+
+def _ensure_station_row(conn, sid, now):
+    row = _station_row(conn, sid)
+    if row is None:
+        conn.execute(
+            "INSERT INTO stations (id, name, status, capabilities_json, auto_start,"
+            " last_seen, created_at, updated_at) VALUES (?,?,'offline',?,1,?,?,?)",
+            (sid, sid, _DEFAULT_CAPABILITIES_JSON, now, now, now),
+        )
+        row = _station_row(conn, sid)
+    return row
+
+
+def _station_payload(row, sid):
+    if row is None:
+        caps = dict(DEFAULT_STATION_CAPABILITIES)
+        return {
+            "id": sid, "name": "", "owner_name": "", "location": "",
+            "status": "offline", "paused": False, "pause_reason": "",
+            "schedule": {}, "max_queue": 20, "capabilities": caps,
+            "auto_start": caps["auto_start"], "last_seen": "",
+            "created_at": "", "updated_at": "",
+        }
+    caps = _decode_caps_json(row["capabilities_json"])
+    status = (row["status"] or "offline").strip() or "offline"
+    return {
+        "id": row["id"], "name": row["name"] or "", "owner_name": row["owner_name"] or "",
+        "location": row["location"] or "", "status": status, "paused": status == "paused",
+        "pause_reason": row["pause_reason"] or "",
+        "schedule": _schedule_object(row["schedule_json"]),
+        "max_queue": int(row["max_queue"] or 20), "capabilities": caps,
+        "auto_start": bool(caps["auto_start"]), "last_seen": row["last_seen"] or "",
+        "created_at": row["created_at"] or "", "updated_at": row["updated_at"] or "",
+    }
+
+
+def _schedule_object(text):
+    try:
+        obj = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def _queue_for_station(conn, sid, caps, limit, paused=False):
+    """返回 (最多 limit 条任务, 全部可打任务数)；不接单/已暂停的站点一律返回空。"""
+    if paused or not _is_claiming(sid):
+        return [], 0
+    rows = conn.execute(
+        "SELECT of.id AS task_id, of.order_id, of.file_id, of.file_name, of.copies,"
+        " of.page_range, of.duplex, of.stage, of.status, of.created_at, o.order_number"
+        " FROM order_files of JOIN orders o ON of.order_id=o.id"
+        " WHERE of.status='queued'"
+        " AND (COALESCE(o.target_client,'')='' OR COALESCE(o.target_client,'')=?)"
+        " ORDER BY of.created_at ASC, of.id ASC LIMIT ?",
+        (sid, _STATION_QUEUE_SCAN_LIMIT),
+    ).fetchall()
+    only_simplex = caps.get("duplex") == STATION_CAP_DUPLEX_NONE
+    items = []
+    total = 0
+    for row in rows:
+        if only_simplex and not is_simplex_duplex(row["duplex"]):
+            continue
+        total += 1
+        if len(items) < limit:
+            items.append(_queue_item(row))
+    return items, total
+
+
+def _queue_item(row):
+    duplex = row["duplex"] or ""
+    return {
+        "task_id": int(row["task_id"]),
+        "order_id": int(row["order_id"]),
+        "order_number": row["order_number"] or "",
+        "file_id": row["file_id"] or "",
+        "file_name": row["file_name"] or "",
+        "copies": int(row["copies"] or 1),
+        "duplex": duplex or "on",
+        "simplex": is_simplex_duplex(duplex),
+        "page_range": row["page_range"] or "",
+        "stage": row["stage"] or "",
+        "status": row["status"] or "",
+        "created_at": row["created_at"] or "",
+    }
+
+
+def _current_task(conn, sid):
+    row = conn.execute(
+        "SELECT of.id AS task_id, of.order_id, of.file_name, of.stage, of.status,"
+        " of.locked_at FROM order_files of"
+        " WHERE of.status IN ('printing', 'accepted')"
+        " AND COALESCE(of.operator_client,'')=? ORDER BY of.locked_at DESC, of.id DESC LIMIT 1",
+        (sid,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "task_id": int(row["task_id"]), "order_id": int(row["order_id"]),
+        "file_name": row["file_name"] or "", "stage": row["stage"] or "",
+        "status": row["status"] or "", "locked_at": row["locked_at"] or "",
+    }
 
 
 def _run_transaction(payload, station_id):
@@ -469,11 +1094,12 @@ def _apply_event(conn, payload, station_id, now):
 
 
 def _apply_station_level(conn, payload, station_id, now, event_id):
-    """无 task 的站点事件：只写事件账本，不改订单/文件。"""
+    """无 task 的站点事件：写事件账本；station_state 额外落站点状态（D1）。"""
     kind = payload["t"]
     data = payload["data"]
     dedupe_key = _dedupe_key(station_id, kind, payload["batch_id"], [], event_id)
     order_id = _as_int(data.get("order_id"), 0)
+    applied = False
     if dedupe_key:
         ins = conn.execute(
             "INSERT OR IGNORE INTO station_events (dedupe_key, event_id, station_id,"
@@ -488,11 +1114,57 @@ def _apply_station_level(conn, payload, station_id, now, event_id):
                 "task_ids": [], "batch_id": payload["batch_id"], "order_id": order_id,
                 "stage": "", "status": "",
             }
+    if kind == P.Event.STATION_STATE:
+        applied = _apply_station_state(conn, station_id, data, now)
+        if dedupe_key:
+            conn.execute("UPDATE station_events SET outcome=? WHERE dedupe_key=?",
+                         ("applied" if applied else "ignored", dedupe_key))
     return {
-        "duplicate": False, "applied": False, "event": kind, "task_id": 0,
+        "duplicate": False, "applied": bool(applied), "event": kind, "task_id": 0,
         "task_ids": [], "batch_id": payload["batch_id"], "order_id": order_id,
         "stage": "", "status": "",
     }
+
+
+def _apply_station_state(conn, station_id, data, now):
+    """station_state：paused/暂停原因/排期/最近心跳落 stations；其余字段只入账。"""
+    data = data if isinstance(data, dict) else {}
+    paused = data.get("paused")
+    if paused is not None and type(paused) is not bool:
+        raise _Reject(P.ErrorCode.CODE_INVALID, "station_state.paused 必须是布尔值")
+    reason = None
+    if "reason" in data:
+        reason = _clean_text(data.get("reason"), "station_state.reason",
+                             _STATION_MAX_REASON) or ""
+    schedule_json = _parse_schedule(data["schedule"]) if "schedule" in data else None
+    # 恢复（paused=false）必须把暂停原因一并清掉；否则面板显示「在线 · 换硒鼓」自相矛盾。
+    # 暂停（paused=true）不给原因时保留旧原因（宁可多留一条线索）。
+    reason_for_update = "" if paused is False else reason
+    row = _station_row(conn, station_id)
+    if row is None:
+        status = "paused" if paused is True else "offline"
+        conn.execute(
+            "INSERT INTO stations (id, name, status, pause_reason, schedule_json,"
+            " capabilities_json, auto_start, last_seen, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (station_id, station_id, status, reason_for_update or "",
+             schedule_json or "{}",
+             _DEFAULT_CAPABILITIES_JSON, 1, now, now, now),
+        )
+        return True
+    old_status = (row["status"] or "offline").strip() or "offline"
+    status = old_status
+    if paused is True:
+        status = "paused"
+    elif paused is False and old_status == "paused":
+        status = "online"
+    conn.execute(
+        "UPDATE stations SET status=?, pause_reason=COALESCE(?, pause_reason),"
+        " schedule_json=COALESCE(?, schedule_json), last_seen=?, updated_at=? WHERE id=?",
+        (status, reason_for_update, schedule_json, now, now, station_id),
+    )
+    return True
+
 
 
 def _duplicate_result(conn, station_id, kind, batch_id, task_ids):

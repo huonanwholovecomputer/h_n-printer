@@ -30,7 +30,8 @@
      日志无 Traceback；加载的是临时配置；子进程 exit 0。
   B. 对照组（PYTHONPATH 指向空目录，不装 hook）：同一端点 GET → 405、POST → 403，
      证明 A 的 404 是「没注册」而不是这条路由本来就不存在。
-  C. 两个子进程的 url_map 只差 /api/station/event 一条规则（其它路由零差异），且加载的
+  C. 两个子进程的 url_map 差值恰好是 station_api 声明的全部路由（当前 D1 为 6 条：
+     event / register / state / pause / resume / queue；其它路由零差异），且加载的
      是仓库里同一份 app.py（跑的是真实现，不是副本）。
   D. 工作区实现文件 SHA256 前后一致；临时现场跑完清理；耗时 < 90s。
 
@@ -64,6 +65,25 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = Path(__file__).resolve()
 BACKEND_DIR = REPO / "mobile_apps" / "printer-backend"
+
+
+def expected_station_rules():
+    """期望的「station_api 注册后会多出来的路由」。
+
+    延迟到父进程 C 段才 import：降级子进程会重新执行本文件的模块顶层，而它装了
+    「拦截 station_api」的 hook；在模块顶层 import 会把子进程直接打崩（A1 全红）。
+    """
+    if str(BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(BACKEND_DIR))
+    import station_api
+
+    return sorted(
+        "%s|%s|%s" % (
+            path, endpoint,
+            ",".join(sorted(m for m in methods if m not in ("HEAD", "OPTIONS"))),
+        )
+        for path, endpoint, methods, _view in station_api.STATION_ENDPOINTS
+    )
 
 STATION_EVENT_PATH = "/api/station/event"
 PING_PATH = "/api/ping"
@@ -667,15 +687,16 @@ def run_acceptance(root, args):
           "rc=%r\n---- 日志尾部 ----\n%s" % (rc_b, log_b[-1500:]))
 
     # ---------------------------------------------------------------- C
-    section("C. 差异面：降级只少一条路由，其余完全一致")
+    section("C. 差异面：降级缺的恰好是 station_api 声明的全部路由，其余完全一致")
     deg_rules = set(state_a.get("rules") or [])
     ctl_rules = set(state_b.get("rules") or [])
     added = sorted(ctl_rules - deg_rules)
     removed = sorted(deg_rules - ctl_rules)
-    want_prefix = STATION_EVENT_PATH + "|"
-    check("C1 两个子进程的 url_map 只差 /api/station/event 一条规则（其它路由零差异）",
-          len(added) == 1 and not removed and added[0].startswith(want_prefix),
-          "added=%r removed=%r" % (added[:5], removed[:5]))
+    want_rules = expected_station_rules()
+    check("C1 两个子进程的 url_map 差值 == station_api.STATION_ENDPOINTS，其它路由零差异",
+          added == want_rules and not removed,
+          "added=%r\nwant=%r\nremoved=%r"
+          % (added, want_rules, removed[:5]))
     app_path = str((BACKEND_DIR / "app.py").resolve())
     check("C2 降级/对照加载的是仓库里同一份 app.py（跑的是真实现，不是副本）",
           state_a.get("app_file") == app_path and state_b.get("app_file") == app_path,

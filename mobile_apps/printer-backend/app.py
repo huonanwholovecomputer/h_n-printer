@@ -4772,12 +4772,74 @@ def release_stuck_frozen_orders():
 
 # ==================== 原子任务领取 ====================
 
+# 站点能力过滤（D1）：未在 stations 表注册的客户端 = 旧行为，一律不过滤。
+# 值表必须与 local_print_tool/station/job_runner.py 的 _DUPLEX_UNSUPPORTED 一致。
+_DUPLEX_UNSUPPORTED_VALUES = ("on", "true", "1", "auto", "manual", "long-edge", "short-edge",
+                              "long_edge", "short_edge", "duplex")
+
+
+def _is_simplex_duplex(value):
+    return str(value or "").strip().lower() not in _DUPLEX_UNSUPPORTED_VALUES
+
+
+def _station_capability_map():
+    """{client_id: 能力 dict}；station_api 未加载或表未建时返回空（不过滤）。"""
+    mod = sys.modules.get("station_api")
+    if mod is None:
+        return {}
+    try:
+        return mod.station_capability_map()
+    except Exception:  # noqa: BLE001 —— 能力读失败不能阻断既有派单
+        return {}
+
+
+def _station_accepting(client_id, caps=None):
+    """站点是否仍在接单：未注册客户端 True；已暂停/故障的站点 False。"""
+    caps = caps if caps is not None else _station_capability_map()
+    info = caps.get(client_id)
+    if not info:
+        return True
+    return not (info.get("paused") or info.get("status") in ("paused", "fault"))
+
+
+def _station_allows_task(client_id, duplex, caps=None):
+    """该客户端是否有能力打这个 duplex 值；未注册客户端一律 True。"""
+    caps = caps if caps is not None else _station_capability_map()
+    info = caps.get(client_id)
+    if not info:
+        return True
+    if info.get("paused") or info.get("status") in ("paused", "fault"):
+        return False
+    if info.get("duplex") != "none":
+        return True
+    return _is_simplex_duplex(duplex)
+
+
+def _pick_dest_client(duplex, claiming_ids, online, caps=None):
+    """未指定目标时挑第一台「接单 + 在线 + 有能力」的设备；都不行返回 None。"""
+    caps = caps if caps is not None else _station_capability_map()
+    for client_id in claiming_ids:
+        if client_id not in online:
+            continue
+        if not _station_allows_task(client_id, duplex, caps):
+            continue
+        return client_id
+    return None
+
 
 def fetch_and_lock_task(client_id):
     """原子化地获取一个 queued 任务并立即锁定为 printing，返回完整任务字典或 None。
     使用全局 db_lock 确保多台打印机并发拉取时不会重复分配同一任务。
     2026-12：多设备接单 —— 只拉取「指定给本设备」的任务（target_client=本机），
-    以及「未指定目标」的任务（仅启用接单的设备可拉取，其他设备不参与分配）。"""
+    以及「未指定目标」的任务（仅启用接单的设备可拉取，其他设备不参与分配）。
+    D1：站点声明 capabilities.duplex=none 时，双面单在这里就不许被它领走。"""
+    # 能力/接单判定先做完再进事务：_station_capability_map 会另开一条读连接，
+    # 不能放在 BEGIN IMMEDIATE 持锁期间（生产库上等于自己跟自己抢锁）。
+    claiming = 1 if is_claiming(client_id) else 0
+    caps = _station_capability_map()
+    if not _station_accepting(client_id, caps):
+        return None
+    only_simplex = 1 if not _station_allows_task(client_id, "on", caps) else 0
     with db_lock:
         conn = get_db_conn()
         try:
@@ -4786,9 +4848,12 @@ def fetch_and_lock_task(client_id):
                 """SELECT of.id FROM order_files of
                    JOIN orders o ON of.order_id = o.id
                    WHERE of.status = 'queued'
-                     AND (o.target_client = ? OR (o.target_client = '' AND ? = 1))
+                     AND (o.target_client = ? OR (COALESCE(o.target_client, '') = '' AND ? = 1))
+                     AND (? = 0 OR LOWER(COALESCE(of.duplex, '')) NOT IN
+                          ('on', 'true', '1', 'auto', 'manual', 'long-edge', 'short-edge',
+                           'long_edge', 'short_edge', 'duplex'))
                    ORDER BY of.created_at ASC LIMIT 1""",
-                (client_id, 1 if is_claiming(client_id) else 0),
+                (client_id, claiming, only_simplex),
             ).fetchone()
             if not row:
                 conn.rollback()
@@ -4916,6 +4981,7 @@ def process_pending_orders():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     online = set(get_active_clients())
     claiming_ids = get_claiming_device_ids()
+    caps_map = _station_capability_map()
     print(f"\n[{now_str}] 扫描到 {len(rows)} 个排队子任务, {len(online)} 个活跃客户端, "
           f"{len(claiming_ids)} 台可接单设备")
 
@@ -4941,7 +5007,8 @@ def process_pending_orders():
         except (IndexError, KeyError):
             _order_no = ""
 
-        # 确定目标设备：指定设备 → 仅该设备（须在接单集合且在线）；未指定 → 任一在线接单设备
+        # 确定目标设备：指定设备 → 仅该设备（须在接单集合且在线 + 有能力）；未指定 →
+        # 任一在线接单且有能力的设备。站点能力只约束「已注册且声明 duplex=none」的站。
         if target_client:
             if target_client not in claiming_ids or target_client not in online:
                 _line = _wait_throttle.note(
@@ -4951,12 +5018,20 @@ def process_pending_orders():
                 if _line:
                     print(_line)
                 continue
+            if not _station_allows_task(target_client, duplex, caps_map):
+                _line = _wait_throttle.note(
+                    of_id, target_client,
+                    f"目标设备 {target_client} 不具备该打印能力（双面单/单面站）",
+                    extra=(f"（订单 {_order_no}）" if _order_no else ""))
+                if _line:
+                    print(_line)
+                continue
             dest_client = target_client
         else:
-            dest_client = next((c for c in claiming_ids if c in online), None)
+            dest_client = _pick_dest_client(duplex, claiming_ids, online, caps_map)
             if not dest_client:
                 _line = _wait_throttle.note(
-                    of_id, "", "无在线接单设备",
+                    of_id, "", "无在线且有能力的接单设备",
                     extra=(f"（订单 {_order_no}）" if _order_no else ""))
                 if _line:
                     print(_line)
@@ -5213,19 +5288,25 @@ def process_scheduled_orders():
 
     active_printer = get_active_printer_client()  # 兜底：未指定目标时任一在线接单设备
     online = set(get_active_clients())
+    caps_map = _station_capability_map()
     now = datetime.now()
     seen_waiting = set()   # 本轮仍是 waiting 的子任务（离开 waiting 的清掉节流计数）
 
     for row in rows:
         order_id = row["order_id"]
+        row_duplex = row["duplex"] or "on"
 
-        # 确定下发目标设备：指定目标 → 该设备（须在线）；未指定 → 任一在线接单设备
+        # 确定下发目标设备：指定目标 → 该设备（须在线 + 有能力）；未指定 → 任一在线接单
+        # 且有能力的设备（D1：duplex=none 的站点不下发双面预约单）。
         dest_client = row["target_client"] or ""
         if dest_client:
             if dest_client not in online:
                 continue
+            if not _station_allows_task(dest_client, row_duplex, caps_map):
+                continue
         else:
-            dest_client = active_printer
+            dest_client = _pick_dest_client(
+                row_duplex, get_claiming_device_ids(), online, caps_map)
             if not dest_client:
                 continue
 
@@ -5326,6 +5407,12 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
     这样即使 emit 之后客户端来不及回报，数据库状态也是一致的；若数据库写失败（锁等），
     任务保持原状态不会被推送，避免"客户端已处理但数据库仍旧状态"的幽灵任务。"""
     if not file_id:
+        return False
+    # D1 双保险的最后一道：即使调用方漏了目标过滤，也不把站点打不了的单推给它。
+    # 只读能力表、不改任务状态（任务保持 queued，等下一台有能力的设备）。
+    if not _station_allows_task(client_id, duplex):
+        print(f"  [WAIT] 子任务 #{sub_task_id}: 目标设备 {client_id} 不具备该打印能力"
+              f"（duplex={duplex!r}），不推送")
         return False
 
     # 1. 原子锁定任务（db_lock 内使用独立连接，防止与 pull 接口并发重复推送）
@@ -11042,7 +11129,11 @@ def pull_queued_orders():
     client_id = request.args.get("client_id", "") or socket.gethostname()
     # 登记设备（HTTP 拉取路径的连接也纳入设备注册表，供收支清算「授权」页展示）
     # 能力上报同 socket 连接：HTTP 心跳顺带刷新打印机信息（老客户端不带 → None，不改动旧记录）
-    register_device(client_id, request.args.get("device_name", "") or client_id,
+    # D1：已注册的常驻站点没有 device_name 参数，默认名用「常驻打印站」，别把机器名顶上去。
+    _station_caps = _station_capability_map()
+    _registered_caps = _station_caps.get(client_id)
+    _default_name = "常驻打印站" if _registered_caps else client_id
+    register_device(client_id, request.args.get("device_name", "") or _default_name,
                     printer=_printer_probe_from_request())
     # HTTP 通道心跳：socket 掉线但仍能 HTTP 拉单时保持「在线」（否则下面 get_active_printer_client
     # 判本机离线 → 永远返回空，双通道实为单通道）。必须在 get_active_printer_client() 之前刷新。
@@ -11057,6 +11148,12 @@ def pull_queued_orders():
     if not is_claiming(client_id):
         return jsonify({"success": True, "orders": [], "count": 0,
                         "take_orders": False,
+                        "active_client_id": get_active_printer_client() or ""})
+
+    # D1：已暂停/故障的站点不再领取新任务（当前在飞任务不受影响，由站点自己收尾）。
+    if not _station_accepting(client_id, _station_caps):
+        return jsonify({"success": True, "orders": [], "count": 0,
+                        "take_orders": False, "paused": True,
                         "active_client_id": get_active_printer_client() or ""})
 
     task = fetch_and_lock_task(client_id)
@@ -11106,6 +11203,8 @@ def pull_queued_orders():
         "source": task.get("source", "") or "wechat",
         # S1-03：该文件的保留模式（-1 立即删除 / 0 服务器管理 / 正数旧客户端）
         "retention_hours": int(task.get("retention_hours") or 0),
+        # D1：已注册站点的能力声明（未注册的普通客户端为 None，旧客户端忽略该字段）
+        "station_capabilities": _registered_caps,
     }
     if task["file_id"]:
         # S1-06：绑定 openid + 子任务 id
@@ -18557,8 +18656,8 @@ def fonts_admin_stats():
     })
 
 # ==================== 常驻站点事件通道（2026-12 增量，只新增） ====================
-# 端点：POST /api/station/event（站点 config.event_path）。落库 / 幂等 / stage 单调守卫
-# 全部在 station_api.py 里实现，本段只做依赖注入 —— 不改动上面任何既有路由与函数。
+# 端点：POST /api/station/event + D1 的 register/state/pause/resume/queue。落库 / 幂等 /
+# stage 单调守卫 / 站点能力过滤全部在 station_api.py 里实现，本段只做依赖注入。
 try:
     import station_api as _station_api
     _station_api.register_station_api(app, {
@@ -18567,6 +18666,8 @@ try:
         "get_printer_token": _get_printer_token,
         "load_devices": load_devices,
         "refresh_order_status": refresh_order_status,
+        "is_claiming": is_claiming,
+        "get_active_clients": get_active_clients,
         "now": lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
 except Exception as _station_api_err:  # noqa: BLE001
