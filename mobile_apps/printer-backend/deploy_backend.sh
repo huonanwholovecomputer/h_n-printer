@@ -21,10 +21,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SSH_TARGET="${SSH_TARGET:-}"
-if [ -z "$SSH_TARGET" ]; then
-  echo "请先设置 SSH_TARGET（例如 SSH_TARGET=root@your-host bash deploy_backend.sh）" >&2
-  exit 2
-fi
 # 额外 ssh 参数（如 -i /path/to/key），空格分隔
 SSH_OPTS="${SSH_OPTS:-}"
 REMOTE_DIR="${REMOTE_DIR:-/home/printer-backend}"
@@ -61,6 +57,14 @@ if [[ "${1:-}" == "--dry-run" ]]; then
   echo "# 将要上传的文件清单（排除项已生效）"
   tar czf - "${EXCLUDES[@]}" . | tar tzf - | sort
   exit 0
+fi
+
+# --dry-run 不需要目标（离线核对排除项）；只有真部署才要求 SSH_TARGET。
+# 2026-12-05：脱敏删掉默认目标后，若把校验放在 --dry-run 前面，
+# 离线验收 verify_deploy_excludes.py 会直接 exit 2 变红。
+if [ -z "$SSH_TARGET" ]; then
+  echo "请先设置 SSH_TARGET（例如 SSH_TARGET=root@your-host bash deploy_backend.sh）" >&2
+  exit 2
 fi
 
 echo "==> 打包上传到 $SSH_TARGET:$REMOTE_DIR"
