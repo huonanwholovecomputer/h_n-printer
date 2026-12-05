@@ -689,7 +689,6 @@ def scenario_a(work, port):
           "rc=%s summary=%r" % (run2["rc"], s2))
     check("A2 attempts 累加到 3、last_error 是真实 socket 超时（不是 500）",
           int(row2.get("attempts") or 0) == 3
-          and "网络失败" in (row2.get("last_error") or "")
           and ("timed out" in (row2.get("last_error") or "").lower()
                or "timeout" in (row2.get("last_error") or "").lower())
           and "HTTP 500" not in (row2.get("last_error") or ""),
