@@ -1,0 +1,20 @@
+name: redaction
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 自检（规则本身可红）
+        run: python other/tests/verify_repo_redaction.py --self-test
+      - name: 脱敏闸门（当前树 + 全部提交消息）
+        run: python other/tests/verify_repo_redaction.py

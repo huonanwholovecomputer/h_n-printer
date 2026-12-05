@@ -10,7 +10,7 @@
 - 真实 token / AppSecret / API key / 密码 / Cookie / JWT / 数据库连接串。
 - 真实姓名、手机号、微信号/QQ、openid、身份证号、顾客文件名、订单原文。
 - 内部过程文档、审查报告、日志导出、账本数据库、客户截图（`docs/screenshots/` 之外）。
-- 生产主机路径 / 备份路径 / 证书目录 / 内网拓扑（`/home/printer-backend`、
+- 生产主机路径 / 备份路径 / 证书目录 / 内网拓扑（`/home/<service>`、
   `D:\<个人目录>\.tools` 等）；公开部署文档如确实需要，只能写占位符。
 
 ## 2. 只允许占位符
@@ -44,6 +44,7 @@ powershell -ExecutionPolicy Bypass -File other/tools/install_git_hooks.ps1
 ```
 
 `git commit --no-verify` 不是"赶时间"的选项；绕过一次就可能要再重写一次历史。
+CI（`.github/workflows/redaction.yml`）在每次 push/PR 上跑同一脚本，作为钩子被绕过的兜底。
 
 ## 4. 新增目录 / 文档
 
