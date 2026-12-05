@@ -20,7 +20,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-SSH_TARGET="${SSH_TARGET:-root@REDACTED-IP}"
+SSH_TARGET="${SSH_TARGET:-}"
+if [ -z "$SSH_TARGET" ]; then
+  echo "请先设置 SSH_TARGET（例如 SSH_TARGET=root@your-host bash deploy_backend.sh）" >&2
+  exit 2
+fi
 # 额外 ssh 参数（如 -i /path/to/key），空格分隔
 SSH_OPTS="${SSH_OPTS:-}"
 REMOTE_DIR="${REMOTE_DIR:-/home/printer-backend}"

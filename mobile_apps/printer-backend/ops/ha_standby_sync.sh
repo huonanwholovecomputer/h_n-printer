@@ -3,7 +3,7 @@
 # HN 云打印 — 备机侧同步（S3-03 高可用 / warm standby，2026-10-24）
 #
 # 在**备机**上跑：把主机的最新滚动快照拉过来，校验后原子替换 $DEST/current/。
-#   PRIMARY=root@REDACTED-IP PRIMARY_DIR=/home/printer-backend DEST=/srv/hn-standby \
+#   PRIMARY=root@<primary-host> PRIMARY_DIR=/home/printer-backend DEST=/srv/hn-standby \
 #     RPO_MIN=5 bash ops/ha_standby_sync.sh [--dry-run] [--with-uploads] [--with-config]
 #
 # 它做的事（顺序即依赖顺序）：

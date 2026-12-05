@@ -52,6 +52,13 @@ local_print_tool/theme_settings.json
 # 云端后端配置（含微信 AppSecret、签名密钥、token）
 mobile_apps/printer-backend/config.py
 
+# 常驻站点本地配置与账本（含真实 token / 任务数据）
+local_print_tool/station/station_config.json
+local_print_tool/station/data/
+
+# DSH 临时工作树/快照（含完整仓库副本）
+.dsh-tmp/
+
 # 收支清算用户绑定（含 openid→姓名映射）
 local_print_tool/user_bindings.json
 
