@@ -1,8 +1,8 @@
 {
-  "version": "1.1.76",
-  "versionCode": 77,
-  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.76.apk",
-  "md5": "37496b26f5609d8cd22e55bcf7dd3540",
-  "notes": "v1.1.76：时间/倒计时滚轮点某一格就直接滚到那一格 —— 以前点数字只会闪一下高亮、列表不动；顺带修掉「滑一下松手」被误判成点击，以及吸附动画与新滚动抢位置导致的「滚到一半被拽一下」。",
+  "version": "1.1.77",
+  "versionCode": 78,
+  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.77.apk",
+  "md5": "a2449e170a23a49ad380d990d559637c",
+  "notes": "v1.1.77：文件卡片新增上移/下移/置顶，还能勾选多个文件「🔗 捆绑集合」——集合整块移动、整块排序打印，也能折叠成一张卡片；订单详情新增墨量覆盖率。",
   "force": false
 }
