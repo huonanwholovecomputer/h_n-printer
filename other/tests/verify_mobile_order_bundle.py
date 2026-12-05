@@ -106,6 +106,17 @@ def check_mini_static():
     check("A15 集合成员在数据里必须连续（重算时按首次出现位置重排兜底）",
           "首次出现位置" in js or "emitted" in js)
 
+    # 2026-12-05 现场：多选底栏 fixed bottom:0 被悬浮 tabBar 盖住，「捆成集合/取消」只露半截。
+    # tabBar = bottom 12rpx + 高 110rpx ⇒ 底栏底边必须 ≥122rpx（这里按 132rpx + 安全区钉住）。
+    bar = re.search(r"\.bundle-bar\s*\{([^}]*)\}", wxss)
+    bar_css = bar.group(1) if bar else ""
+    m_bottom = re.search(r"bottom\s*:\s*calc\(\s*(\d+)rpx\s*\+\s*env\(safe-area-inset-bottom\)", bar_css)
+    check("A16 多选底栏浮在悬浮 tabBar 上方（bottom ≥ 122rpx + 安全区）",
+          bool(bar) and bool(m_bottom) and int(m_bottom.group(1)) >= 122,
+          ("bottom=" + (m_bottom.group(1) if m_bottom else "?")) if bar else "缺少 .bundle-bar")
+    m_side = re.search(r"left\s*:\s*80rpx", bar_css) and re.search(r"right\s*:\s*80rpx", bar_css)
+    check("A17 多选底栏与 tabBar 同款左右内缩（80rpx，不再整条通到屏幕边）", bool(m_side))
+
 
 # ─────────────────────── B. 小程序逻辑（真跑函数） ───────────────────────
 HARNESS = r"""

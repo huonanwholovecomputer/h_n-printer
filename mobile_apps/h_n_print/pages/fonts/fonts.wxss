@@ -2,6 +2,13 @@
    颜色一律走 app.wxss 的 CSS 变量；深色模式由 .theme-dark 祖先切换，
    徽标三态在浅色/深色下各写一套（黄底深色字在深色背景上几乎看不见）。 */
 
+/* 页面左右边距：其他页面各自在 wxss 里定义 .container（index 24rpx / me·user-orders 20rpx），
+   本页当初漏了 ⇒ 搜索框、统计、卡片全部贴边（2026-12-05 现场反馈）。与 me 同一口径。 */
+.container {
+  padding: 20rpx 32rpx calc(60rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+
 .fonts-toolbar {
   padding: 8rpx 0 0;
 }

@@ -2220,21 +2220,25 @@
   opacity: 0.55;
 }
 
-/* 🔗 多选捆绑底部操作条（固定定位；只在 bundleMode 出现） */
+/* 🔗 多选捆绑底部操作条（固定定位；只在 bundleMode 出现）
+   2026-12-05 现场：原来 fixed bottom:0 + z-index:900，被悬浮 tabBar（z-index:9999，
+   bottom 12rpx + 高 110rpx）整条盖住，「捆成集合 / 取消」只露出半截。
+   现在与 tabBar 同款内缩（左右 80rpx）+ 浮在它上方（122rpx 顶 + 10rpx 缝 + 安全区）。 */
 .bundle-bar {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 900;
+  left: 80rpx;
+  right: 80rpx;
+  bottom: calc(132rpx + env(safe-area-inset-bottom));
+  z-index: 9998;
   display: flex;
   align-items: center;
   gap: 16rpx;
-  padding: 20rpx 32rpx calc(20rpx + env(safe-area-inset-bottom));
+  padding: 20rpx 32rpx;
   background: var(--glass-heavy);
   backdrop-filter: blur(30rpx);
   -webkit-backdrop-filter: blur(30rpx);
-  border-top: var(--glass-border-dark);
+  border: var(--glass-border-dark);
+  border-radius: 40rpx;
   box-shadow: var(--glass-shadow-md), var(--glass-rim);
 }
 

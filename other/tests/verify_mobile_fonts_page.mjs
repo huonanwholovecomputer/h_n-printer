@@ -238,6 +238,11 @@ function audit(res) {
   add('小程序 fonts.js 非空', text(res.mini.js).length > 200, `${text(res.mini.js).length} chars`);
   add('小程序 fonts.wxml 非空', text(res.mini.wxml).length > 200, `${text(res.mini.wxml).length} chars`);
   add('小程序 fonts.wxss 非空', text(res.mini.wxss).length > 200, `${text(res.mini.wxss).length} chars`);
+  // 2026-12-05 现场：本页漏了 .container（其他页面各自在 wxss 里定义），搜索框/卡片全部贴边。
+  const miniContainer = /\.container\s*\{([^}]*)\}/.exec(text(res.mini.wxss));
+  add('小程序 fonts.wxss 定义了 .container 且左右留 32rpx 页面边距',
+    !!miniContainer && /padding\s*:[^;]*32rpx/.test(miniContainer[1]),
+    miniContainer ? miniContainer[1].replace(/\s+/g, ' ').trim().slice(0, 80) : '缺少 .container');
 
   /* 2) fonts.json 是合法 JSON 且挂了 navigation-bar（与其它二级页一致） */
   let miniJson = null;
