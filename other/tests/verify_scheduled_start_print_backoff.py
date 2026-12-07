@@ -74,7 +74,8 @@ class _FakeSocketIO:
 
 
 backend.socketio = _FakeSocketIO()
-backend.printer_clients[CLIENT] = {"sid": "sid-test", "heartbeat": datetime.now()}
+backend.printer_clients[CLIENT] = {"sid": "sid-test", "heartbeat": datetime.now(),
+                                   "sched_proto": 1}
 
 
 def table_cols(conn, table):

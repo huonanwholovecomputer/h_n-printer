@@ -2098,13 +2098,15 @@ def save_devices(data: dict) -> None:
 
 
 def register_device(client_id: str, device_name: str = "", printer: dict | None = None,
-                    log_proto: int = 0) -> None:
+                    log_proto: int = 0, sched_proto: int = 0) -> None:
     """登记设备上线（连接/心跳/领取时调用）：记录计算机名与在线时间。
 
     printer：可选的能力上报（见 _printer_probe_from_request / _merge_printer_probe），
     只写探测字段、保留人工盖章字段；不传则完全不动已有能力记录。
     log_proto：设备声明的「按文件拉取日志」协议版本（0/缺省 = 旧客户端）。
-    不传则保留已有值（老客户端重连不会把新值抹掉）。"""
+    不传则保留已有值（老客户端重连不会把新值抹掉）。
+    sched_proto：设备声明的「定时打印」协议版本（2026-12-07）。写**历史最大值**，
+    不因一次旧客户端重连降级；判断当前连接能力看 printer_clients 里的本次值。"""
     if not client_id:
         return
     devices = load_devices()
@@ -2117,8 +2119,45 @@ def register_device(client_id: str, device_name: str = "", printer: dict | None 
         entry["printer"] = _merge_printer_probe(entry.get("printer"), printer)
     if log_proto:
         entry["log_proto"] = int(log_proto)
+    if sched_proto:
+        try:
+            _v = max(0, min(9, int(sched_proto)))
+        except (TypeError, ValueError):
+            _v = 0
+        if _v > int(entry.get("sched_proto", 0) or 0):
+            entry["sched_proto"] = _v
     devices[client_id] = entry
     save_devices(devices)
+
+
+def _parse_proto_int(raw, max_value=9):
+    """把 query 里的协议版本解析成 0..max 的整数（非法/缺省 = 0）。"""
+    try:
+        return max(0, min(max_value, int(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _set_client_sched_proto(client_id, value):
+    """记录**本次连接**的 sched_proto（0 = 旧客户端）。"""
+    if not client_id:
+        return
+    with printer_clients_lock:
+        info = printer_clients.get(client_id)
+        if info is not None:
+            info["sched_proto"] = max(0, min(9, int(value or 0)))
+
+
+def _client_sched_proto(client_id) -> int:
+    """该设备当前能否接定时单：在线用**本次连接**的值，离线退回 devices.json 历史值。"""
+    if not client_id:
+        return 0
+    now = datetime.now()
+    with printer_clients_lock:
+        info = printer_clients.get(client_id)
+        if info is not None and (now - info["heartbeat"]).total_seconds() < CLIENT_HEARTBEAT_TIMEOUT:
+            return int(info.get("sched_proto", 0) or 0)
+    return int((get_device_entry(client_id) or {}).get("sched_proto", 0) or 0)
 
 
 def get_device_entry(client_id: str) -> dict:
@@ -4973,6 +5012,22 @@ def _pick_dest_client(duplex, claiming_ids, online, caps=None):
     return None
 
 
+def _pick_sched_dest_client(duplex, claiming_ids, online, caps=None):
+    """定时单（未指定目标）：只挑「在线 + 接单 + 有能力 + sched_proto≥1」的设备。
+
+    旧客户端绝不接定时单（它不认识 schedule_mode，但会认 auto_print=1 ⇒ 立刻打印）。"""
+    caps = caps if caps is not None else _station_capability_map()
+    for client_id in claiming_ids:
+        if client_id not in online:
+            continue
+        if _client_sched_proto(client_id) < 1:
+            continue
+        if not _station_allows_task(client_id, duplex, caps):
+            continue
+        return client_id
+    return None
+
+
 def fetch_and_lock_task(client_id):
     """原子化地获取一个 queued 任务并立即锁定为 printing，返回完整任务字典或 None。
     使用全局 db_lock 确保多台打印机并发拉取时不会重复分配同一任务。
@@ -5028,6 +5083,84 @@ def fetch_and_lock_task(client_id):
                 """SELECT of.*, o.order_number, o.delivery_enabled, o.delivery_location,
                           o.urgency, o.cover_page, o.cover_page_price, o.auto_print,
                           o.owner_name, o.is_admin_print, o.openid, o.remark, o.source,
+                          f.md5 as source_md5, f.retention_hours as retention_hours
+                   FROM order_files of
+                   LEFT JOIN orders o ON of.order_id = o.id
+                   LEFT JOIN files f ON of.file_id = f.id
+                   WHERE of.id = ?""",
+                (task_id,),
+            ).fetchone()
+            return dict(full_task)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def fetch_and_lock_scheduled_task(client_id):
+    """HTTP 拉取补「预约阶段①」：socket 掉线、只剩 HTTP 时也能预下载定时单文件。
+
+    只在 fetch_and_lock_task 没拿到任务时调用；条件与 process_scheduled_orders 阶段①同源：
+    scheduled 子任务 + 已到/未到都行（提前下载）+ 目标是本机或未指定且本机接单 +
+    本机 sched_proto≥1 + 站点能力允许。状态置 downloading 并记录 operator_client/locked_at。
+    返回与 fetch_and_lock_task 同形的 dict（额外带 schedule_mode/scheduled_at/schedule_frozen）。
+    """
+    if not client_id or not is_claiming(client_id):
+        return None
+    if _client_sched_proto(client_id) < 1:
+        return None
+    caps = _station_capability_map()
+    if not _station_accepting(client_id, caps):
+        return None
+    only_simplex = 1 if not _station_allows_task(client_id, "on", caps) else 0
+    with db_lock:
+        conn = get_db_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT of.id FROM order_files of
+                   JOIN orders o ON of.order_id = o.id
+                   WHERE of.status = 'scheduled'
+                     AND o.schedule_mode != 'now'
+                     AND o.status != 'canceled'
+                     AND (o.target_client = ? OR (COALESCE(o.target_client, '') = '' AND ? = 1))
+                     AND (? = 0 OR LOWER(COALESCE(of.duplex, '')) NOT IN
+                          ('on', 'true', '1', 'auto', 'manual', 'long-edge', 'short-edge',
+                           'long_edge', 'short_edge', 'duplex'))
+                   ORDER BY of.created_at ASC LIMIT 1""",
+                (client_id, 1 if is_claiming(client_id) else 0, only_simplex),
+            ).fetchone()
+            if not row:
+                conn.rollback()
+                return None
+            task_id = row["id"]
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cur = conn.execute(
+                "UPDATE order_files SET status = 'downloading', operator_client = ?,"
+                " locked_at = ?, last_operator_client = ?"
+                " WHERE id = ? AND status = 'scheduled'",
+                (client_id, now_str, client_id, task_id),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                return None
+            parent_row = conn.execute(
+                "SELECT order_id FROM order_files WHERE id = ?", (task_id,)
+            ).fetchone()
+            if parent_row:
+                refresh_order_status(conn, parent_row["order_id"])
+                conn.execute(
+                    "UPDATE orders SET received_client = COALESCE(NULLIF(received_client, ''), ?)"
+                    " WHERE id = ?",
+                    (client_id, parent_row["order_id"]),
+                )
+            conn.commit()
+            full_task = conn.execute(
+                """SELECT of.*, o.order_number, o.delivery_enabled, o.delivery_location,
+                          o.urgency, o.cover_page, o.cover_page_price, o.auto_print,
+                          o.owner_name, o.is_admin_print, o.openid, o.remark, o.source,
+                          o.schedule_mode, o.scheduled_at, o.schedule_frozen,
                           f.md5 as source_md5, f.retention_hours as retention_hours
                    FROM order_files of
                    LEFT JOIN orders o ON of.order_id = o.id
@@ -5448,10 +5581,19 @@ def process_scheduled_orders():
         if dest_client:
             if dest_client not in online:
                 continue
+            # 定时能力闸门（2026-12-07）：旧客户端不认识 schedule_mode，但会认
+            # auto_print=1 ⇒ 立刻打印。当前连接 sched_proto<1 一律不推/不发 start_print，
+            # 保持 scheduled/downloading，等它升级或换设备（目标设备是硬选择，不改派）。
+            if _client_sched_proto(dest_client) < 1:
+                _line = _wait_throttle.note(
+                    row["of_id"], dest_client, "目标设备不支持定时打印（sched_proto<1）")
+                if _line:
+                    print(_line)
+                continue
             if not _station_allows_task(dest_client, row_duplex, caps_map):
                 continue
         else:
-            dest_client = _pick_dest_client(
+            dest_client = _pick_sched_dest_client(
                 row_duplex, get_claiming_device_ids(), online, caps_map)
             if not dest_client:
                 continue
@@ -5528,6 +5670,7 @@ def process_scheduled_orders():
                     "task_ids": [row["of_id"]],
                     "scheduled_at": sat,
                     "scheduled_ts": _iso_to_ts(sat),
+                    "server_ts": int(time.time()),
                 }, to=sid)
                 # 🟡3：真的发出去了才记一次（发射抛异常不烧额度）
                 _mark_start_print_sent(row["of_id"], time.time())
@@ -5638,6 +5781,9 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
     task_msg = {
         "type": "print_task",
         "task_id": sub_task_id,          # 语义切换为 order_files.id
+        # 服务器校时（2026-12-07）：接收端用它修正本机时钟偏差再算预约到点/倒计时；
+        # 旧客户端忽略未知字段，行为与改动前一致。
+        "server_ts": int(time.time()),
         "order_id": order_id,
         "order_number": order_number,
         "file_url": download_url,
@@ -6089,8 +6235,12 @@ def on_connect(auth=None):
         _log_proto = int((request.args.get("log_proto", "") or 0))
     except (TypeError, ValueError):
         _log_proto = 0
+    # 定时打印协议版本（2026-12-07）：新客户端在连接串带 sched_proto=1。
+    # 本次连接的值写进 printer_clients（决定推送闸门），历史最大值写进 devices.json。
+    _sched_proto = _parse_proto_int(request.args.get("sched_proto", ""))
     register_device(client_id, device_name, printer=_printer_probe_from_request(),
-                    log_proto=_log_proto if 0 <= _log_proto <= 99 else 0)
+                    log_proto=_log_proto if 0 <= _log_proto <= 99 else 0,
+                    sched_proto=_sched_proto)
 
     with printer_clients_lock:
         old = printer_clients.get(client_id)
@@ -6101,6 +6251,7 @@ def on_connect(auth=None):
             "sid": request.sid,
             "heartbeat": datetime.now(),
             "connected_at": datetime.now(),
+            "sched_proto": _sched_proto,
         }
     join_room(client_id)
     _sid_to_client[request.sid] = client_id   # S1-07：on_ping 的 O(1) 映射
@@ -10963,7 +11114,8 @@ def _create_order_core(data, ident):
         except (ValueError, TypeError):
             return jsonify({"success": False, "message": "倒计时时长必须是数字"}), 400
         if not (1 <= countdown_seconds <= 604800):
-            return jsonify({"success": False, "message": "倒计时时长必须在 1 秒到 7 天之间"}), 400
+            return jsonify({"success": False, "code": "COUNTDOWN_RANGE",
+                            "message": "倒计时时长必须在 1 秒到 7 天之间"}), 400
         scheduled_at = (datetime.now() + timedelta(seconds=countdown_seconds)).strftime("%Y-%m-%d %H:%M:%S")
     if schedule_mode != "now":
         auto_print = 1  # 预约本质上是无障碍自动打印
@@ -11079,6 +11231,10 @@ def _create_order_core(data, ident):
         if target_client_id and not _station_accepting(target_client_id):
             return jsonify({"success": False, "code": "TARGET_PAUSED",
                             "message": "目标设备当前已暂停接单或处于故障态"}), 409
+        if schedule_mode != "now" and _client_sched_proto(target_client_id) < 1:
+            # 旧客户端不认识 schedule_mode 却会认 auto_print=1 ⇒ 会把定时单立刻打出来。
+            return jsonify({"success": False, "code": "TARGET_NO_SCHEDULE",
+                            "message": "目标设备版本不支持定时打印，请升级目标设备或改选其他设备"}), 409
     printer_online = is_printer_available()  # 有启用接单的设备（含离线：离线设备被指定时任务排队等其上线）
 
     # ---- 阶段 A：只读预计算（S2-02，在开写事务之前）----
@@ -11610,10 +11766,14 @@ def pull_queued_orders():
     _registered_caps = _station_caps.get(client_id)
     _default_name = "常驻打印站" if _registered_caps else client_id
     register_device(client_id, request.args.get("device_name", "") or _default_name,
-                    printer=_printer_probe_from_request())
+                    printer=_printer_probe_from_request(),
+                    sched_proto=_parse_proto_int(request.args.get("sched_proto", "")))
     # HTTP 通道心跳：socket 掉线但仍能 HTTP 拉单时保持「在线」（否则下面 get_active_printer_client
     # 判本机离线 → 永远返回空，双通道实为单通道）。必须在 get_active_printer_client() 之前刷新。
     touch_printer_heartbeat(client_id)
+    # HTTP 通道也要声明本次连接的定时能力（socket 掉线只剩 pull 时，推送/调度以本次为准）
+    if request.args.get("sched_proto") is not None:
+        _set_client_sched_proto(client_id, _parse_proto_int(request.args.get("sched_proto", "")))
 
     # 2026-10（D5 修复）：原判据是「client_id == get_active_printer_client()」，而后者只返回
     # **第一台**在线接单设备 ⇒ 多台接单设备时其余设备**永远** take_orders=False：第二台在
@@ -11633,6 +11793,10 @@ def pull_queued_orders():
                         "active_client_id": get_active_printer_client() or ""})
 
     task = fetch_and_lock_task(client_id)
+    if not task:
+        # 2026-12-07：queued 没有任务时补拉「预约阶段①」的 scheduled 子任务
+        # （socket 掉线、只剩 HTTP 时，定时单不再永远下不到文件）。
+        task = fetch_and_lock_scheduled_task(client_id)
     if not task:
         return jsonify({"success": True, "orders": [], "count": 0, "take_orders": True})
 
@@ -11677,6 +11841,14 @@ def pull_queued_orders():
         "bound_owner_name": _get_bound_owner_name(task.get("openid") or ""),
         # 订单来源（wechat/app/local），本地工具云端任务列表展示
         "source": task.get("source", "") or "wechat",
+        # 定时打印（2026-12-07）：scheduled 阶段①拉取会带这些字段；普通任务为默认值。
+        # 旧客户端忽略未知字段；新客户端走预约分支而不是立即打印。
+        "schedule_mode": task.get("schedule_mode", "now") or "now",
+        "scheduled_at": task.get("scheduled_at", "") or "",
+        "scheduled_ts": _iso_to_ts(task.get("scheduled_at") or ""),
+        "schedule_frozen": int(task.get("schedule_frozen") or 0),
+        # 服务器校时（新客户端按它修正本机时钟偏差；旧后端没有该字段时当 0）
+        "server_ts": int(time.time()),
         # S1-03：该文件的保留模式（-1 立即删除 / 0 服务器管理 / 正数旧客户端）
         "retention_hours": int(task.get("retention_hours") or 0),
         # D1：已注册站点的能力声明（未注册的普通客户端为 None，旧客户端忽略该字段）
@@ -11830,6 +12002,8 @@ def printer_devices():
             "first_seen": entry.get("first_seen", ""),
             "last_seen": entry.get("last_seen", ""),
             "is_active": is_claiming(cid),
+            # 定时打印能力（0 = 旧客户端；在线取本次连接，离线取历史最大值）
+            "sched_proto": _client_sched_proto(cid),
             # 攒批「离线期望」是否还没落地（2026-11）：true = 有人趁着离线点过开关，
             # 设备上线后会自动应用；移动端据此显示"已记录，上线后自动应用"
             "stack_pending": _stack_intent_pending(cid),
@@ -12061,6 +12235,8 @@ def claiming_devices():
             "owner_name": _mask_person_name(dev.get("owner_name", "") or ""),
             "online": online,
             "label": device_display_label(cid, mask=True),
+            # 定时打印能力（2026-12-07）：0 = 旧客户端，不能作为定时单目标
+            "sched_proto": _client_sched_proto(cid),
             # 自动双面能力（三态；移动端无障碍打印的判定依据之一）
             **_device_capability_fields(cid),
             "stack_mode": st["mode"],
