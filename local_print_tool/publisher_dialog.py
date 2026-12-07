@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QDateTime, Qt, QTimer
@@ -75,6 +76,10 @@ class PublisherDialog(QDialog):
         self._load_worker = None
         self._server_offset = 0
         self._server_now = None
+        # 实时走秒：以「拿到的服务器墙钟 + monotonic 经过时间」推算，不每秒打网络
+        self._server_base = None
+        self._server_tick_at = 0.0
+        self._server_tz = ""
         self._devices = []
         self._devices_error = ""
         self._owner_name = ""
@@ -97,6 +102,9 @@ class PublisherDialog(QDialog):
         root = QVBoxLayout(self)
 
         self.lbl_server = QLabel("服务器时间：正在获取…")
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(1000)
+        self._clock_timer.timeout.connect(self._tick_server_clock)
         self.lbl_owner = QLabel("归属："
                                 + (getattr(self.config, "cloud_owner_name", "") or "未绑定"))
         self.lbl_hint = QLabel(OWNER_HINT)
@@ -239,13 +247,9 @@ class PublisherDialog(QDialog):
                                                  "%Y-%m-%d %H:%M:%S")
         except ValueError:
             self._server_now = datetime.now()
-        tz = server.get("tz") or ""
-        self.lbl_server.setText(
-            "服务器时间：%s（%s）" % (self._server_now.strftime("%Y-%m-%d %H:%M:%S"), tz))
-        if abs(self._server_offset) > 60:
-            self.lbl_server.setText(
-                self.lbl_server.text()
-                + "　本机时钟与服务器相差 %+d 秒，已按服务器时间显示" % self._server_offset)
+        self._server_base = self._server_now
+        self._server_tick_at = time.monotonic()
+        self._server_tz = server.get("tz") or ""
         self.dt_at.setMinimumDateTime(QDateTime(self._server_now + timedelta(minutes=1)))
         self.dt_at.setMaximumDateTime(QDateTime(self._server_now + timedelta(days=7)))
         self._devices = list(payload.get("devices") or [])
@@ -256,11 +260,38 @@ class PublisherDialog(QDialog):
             self._owner_checked = True
         self.lbl_owner.setText("归属：%s · 内部单（不计营收）" % (self._owner_name or "未绑定"))
         self._populate_devices()
+        self._tick_server_clock()
+        if not self._clock_timer.isActive():
+            self._clock_timer.start()
         self._refresh_countdown_label()
         self._refresh_hints()
 
+    def _current_server_now(self):
+        """当前服务器墙钟：拿到的服务器时间 + 本机单调时钟经过的秒数。"""
+        base = getattr(self, "_server_base", None)
+        if base is None:
+            # 兼容测试/未同步状态：退回最近一次拿到的时间（没有就用本机时钟）
+            return getattr(self, "_server_now", None) or datetime.now()
+        elapsed = max(0.0, time.monotonic() - float(getattr(self, "_server_tick_at", 0.0)))
+        return base + timedelta(seconds=elapsed)
+
+    def _tick_server_clock(self):
+        if getattr(self, "_server_base", None) is None:
+            return
+        now = self._current_server_now()
+        text = "服务器时间：%s（%s）" % (now.strftime("%Y-%m-%d %H:%M:%S"),
+                                       getattr(self, "_server_tz", "") or "")
+        if abs(self._server_offset) > 60:
+            text += "　本机时钟与服务器相差 %+d 秒，已按服务器时间显示" % self._server_offset
+        self.lbl_server.setText(text)
+        if self.rb_countdown.isChecked():
+            self._refresh_countdown_label()
+
     def _on_server_failed(self, message):
         self.lbl_server.setText("服务器时间：获取失败（%s）" % message)
+        self._server_base = None
+        if getattr(self, "_clock_timer", None) is not None:
+            self._clock_timer.stop()
         self._devices_error = message
         # 拿不到服务器时间就不让用户选「指定时间」：at 的合法性只有服务器说了算
         self.rb_at.setEnabled(False)
@@ -434,7 +465,7 @@ class PublisherDialog(QDialog):
             self.lbl_countdown.setText("")
             return
         secs = self._countdown_seconds()
-        base = self._server_now or datetime.now()
+        base = self._current_server_now()
         self.lbl_countdown.setText(countdown_text(base, secs))
 
     def _refresh_hints(self):
@@ -501,7 +532,7 @@ class PublisherDialog(QDialog):
                     errors.append(ERROR_TEXT["TARGET_NO_DUPLEX"])
         if mode == "at":
             when = self.dt_at.dateTime().toPython()
-            base = self._server_now or datetime.now()
+            base = self._current_server_now()
             if when <= base + timedelta(seconds=60):
                 errors.append(ERROR_TEXT["SCHEDULE_IN_PAST"])
             elif when > base + timedelta(days=7):
@@ -580,6 +611,10 @@ class PublisherDialog(QDialog):
         w.start()
 
     def closeEvent(self, event):
+        try:
+            self._clock_timer.stop()
+        except Exception:
+            pass
         for w in list(self._workers):
             try:
                 if w.isRunning():

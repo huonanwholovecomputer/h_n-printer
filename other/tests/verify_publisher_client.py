@@ -198,6 +198,17 @@ _text = countdown_text(datetime.strptime("2026-12-07 21:00:00", "%Y-%m-%d %H:%M:
                        300)
 check("C3 倒计时文案按服务器时间显示「预计 … / 剩余 00:05:00」",
       "预计 2026-12-07 21:05:00 开始" in _text and "00:05:00" in _text, _text)
+# 服务器时间实时走秒（不每秒打网络）：基准 + monotonic 经过时间
+_live = PublisherDialog.__new__(PublisherDialog)
+_live._server_base = datetime(2026, 12, 7, 18, 25, 26)
+_live._server_tick_at = time.monotonic() - 5
+_live._server_now = _live._server_base
+_elapsed = (_live._current_server_now() - _live._server_base).total_seconds()
+check("C3 服务器时间按本机单调时钟实时推进（~5s）", 4.5 <= _elapsed <= 5.6, _elapsed)
+_dlg_src_now = open(os.path.join(LOCAL, "publisher_dialog.py"), encoding="utf-8").read()
+check("C3 服务器时间标签有 1s 定时刷新（QTimer）",
+      "_clock_timer.setInterval(1000)" in _dlg_src_now
+      and "_tick_server_clock" in _dlg_src_now, "")
 try:
     pc._handle(FakeResp(409, {"success": False, "code": "TARGET_NO_SCHEDULE",
                               "message": "目标设备版本不支持定时打印"}))
