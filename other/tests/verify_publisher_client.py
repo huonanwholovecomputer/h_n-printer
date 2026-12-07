@@ -325,6 +325,10 @@ for code, word in _required:
     check("C6 错误码 %s → 中文文案含「%s」" % (code, word), word in ERROR_TEXT.get(code, ""),
           ERROR_TEXT.get(code))
 
+_dlg_src = open(os.path.join(LOCAL, "publisher_dialog.py"), encoding="utf-8").read()
+check("C6 新增复选框使用 ThemedCheckBox（硬规矩 8）",
+      "ThemedCheckBox(" in _dlg_src and "QCheckBox(" not in _dlg_src, "")
+
 print("=" * 64)
 print("publisher 客户端验收:", "全部通过 ✅" if ok_all else "存在失败 ❌")
 sys.exit(0 if ok_all else 1)

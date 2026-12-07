@@ -14,13 +14,14 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QDateTime, Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
-    QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QAbstractItemView, QComboBox, QDateTimeEdit, QDialog, QFileDialog,
+    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QPushButton, QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from publisher_client import PublisherClient
 from publisher_worker import DeviceLoadWorker, SubmitWorker
+from theme_widgets import ThemedCheckBox
 
 ERROR_TEXT = {
     "OWNER_NOT_BOUND": "本机尚未绑定所有者：请在 收支清算 → 授权 页面绑定后再提交。",
@@ -188,7 +189,9 @@ class PublisherDialog(QDialog):
         self.rb_countdown.toggled.connect(self._refresh_countdown_label)
         root.addWidget(box_when)
 
-        self.chk_auto = QCheckBox("无障碍打印（目标设备自动开始，无需人工确认）")
+        self.chk_auto = ThemedCheckBox(
+            "无障碍打印（目标设备自动开始，无需人工确认）",
+            theme_manager=getattr(self.parent(), "_theme_manager", None))
         self.chk_auto.setChecked(True)
         root.addWidget(self.chk_auto)
 
