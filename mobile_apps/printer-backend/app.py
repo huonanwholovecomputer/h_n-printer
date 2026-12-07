@@ -530,6 +530,9 @@ SECURITY_CONFIG_FILE = os.path.join(UPLOAD_DIR, "security_config.json")
 
 DEFAULT_SECURITY = {
     "user_quota_mb": 2048,
+    # 本机「提交云端订单」的上传配额（按设备独立统计；与 user_quota_mb 分开，
+    # 否则所有本地设备共用一份 openid='local' 配额互相挤占）。
+    "publisher_quota_mb": 2048,
     "disk_min_free_mb": 5120,
     "queued_timeout_hours": 24,
     "upload_rate_limit": 20,
@@ -542,6 +545,7 @@ DEFAULT_SECURITY = {
 # 每项允许范围 (min, max)，POST 保存时校验（0 是否允许见 DEFAULT_SECURITY 注释）
 SECURITY_RANGES = {
     "user_quota_mb": (0, 102400),
+    "publisher_quota_mb": (0, 102400),
     "disk_min_free_mb": (0, 102400),
     "queued_timeout_hours": (0, 720),
     "upload_rate_limit": (1, 600),
@@ -852,10 +856,16 @@ def _rate_limit_ok(key, max_count, window_seconds):
 
 
 class OrderRejected(Exception):
-    """提交订单业务校验失败（返回 400）：在事务内抛出以中止并回滚。"""
-    def __init__(self, message):
+    """提交订单业务校验失败（默认返回 400）：在事务内抛出以中止并回滚。
+
+    code / http_status 只有「提交云端订单（publisher）」路径会用到（如 403 FILE_NOT_OWNED、
+    409 TARGET_NOT_CLAIMING）；移动端老路径不传，行为保持 400。
+    """
+    def __init__(self, message, code="", http_status=400):
         super().__init__(message)
         self.message = message
+        self.code = code
+        self.http_status = http_status
 
 
 def get_db_conn():
@@ -1670,6 +1680,29 @@ def is_admin_uploader(openid) -> bool:
         return False
     return compute_role(openid) == "admin" or bool(
         SUPER_ADMIN_OPENID and openid == SUPER_ADMIN_OPENID)
+
+
+def _file_uploader_is_admin(file_id) -> bool:
+    """内容归属：该文件的上传者是否管理员（publisher 上传的内部文件按管理员算）。
+
+    2026-12-07 云端订单提交：`/api/publisher/upload` 落库的 `files.openid` 恒为 'local'
+    （不是真实管理员 openid），但它的内容属于店内运营者 —— 页数分析/打印必须与管理员
+    自打同源（Word/WPS），不能被 `is_admin_uploader('local')=False` 误判成顾客内容
+    而退回 LibreOffice（Excel/Word 分页会漂）。判据：上传设备非空即视为管理员内容。
+    """
+    if not file_id:
+        return False
+    try:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT openid, publisher_client FROM files WHERE id = ?", (file_id,)
+        ).fetchone()
+        conn.close()
+    except Exception:  # noqa: BLE001 —— 归属查询失败不能阻断派单
+        return False
+    if not row:
+        return False
+    return is_admin_uploader(row["openid"] or "") or bool(row["publisher_client"] or "")
 
 
 def _stack_state_of(client_id: str) -> dict:
@@ -2847,6 +2880,82 @@ def require_printer_scope(scope):
     return deco
 
 
+# ==================== 「提交云端订单」身份（2026-12-07） ====================
+# 本地打印工具向任意接单设备下单，走 /api/publisher/*。**不引入微信登录**：身份 = 本机
+# 设备 token（scope 含 admin）+ 设备绑定所有者；建出来的单是内部单
+# （openid='local' / source='local' / is_admin_print=1）。设备 token 本来就能读订单/改状态，
+# 增加「建内部单」不是权限跃迁（设计文档 ADR-01）。
+
+def _publisher_auth():
+    """publisher 路由的唯一认证入口。返回 (client_id, None) 或 (None, (响应, 状态码))。
+
+    规则（设计文档 §4.3.1）：
+      · X-Printer-Token 必须是**本机设备 token**（全局迁移 token legacy 无 client_id → 403）；
+      · scope 必须含 admin；
+      · X-Client-Id 必须存在且与 token 对应的 client_id 完全一致（防 A 设备拿 B 的
+        client_id 冒名提交）；身份以 token 为准，header 只做交叉校验。
+    """
+    rec = _authenticate_printer(_get_printer_token())
+    if not rec:
+        return None, (jsonify({"success": False, "code": "TOKEN_INVALID",
+                               "message": "token 无效"}), 403)
+    if rec.get("legacy") or not rec.get("client_id"):
+        return None, (jsonify({
+            "success": False, "code": "DEVICE_TOKEN_REQUIRED",
+            "message": "本机没有独立设备令牌：请先在「云端连接设置」重新签发本机 token",
+        }), 403)
+    scopes = rec.get("scopes") or set()
+    if "admin" not in scopes:
+        return None, (jsonify({"success": False, "code": "SCOPE_REQUIRED",
+                               "message": "设备令牌缺少 admin 权限"}), 403)
+    client_id = rec["client_id"]
+    supplied = (request.headers.get("X-Client-Id") or "").strip()
+    if not supplied:
+        return None, (jsonify({"success": False, "code": "CLIENT_ID_REQUIRED",
+                               "message": "缺少 X-Client-Id"}), 403)
+    if supplied != client_id:
+        return None, (jsonify({"success": False, "code": "CLIENT_ID_MISMATCH",
+                               "message": "设备身份不匹配"}), 403)
+    return client_id, None
+
+
+def _server_tz_label() -> str:
+    """服务器时区标签（P2-17：生产要求 Asia/Shanghai）。不是 +08:00 时如实写出来。"""
+    try:
+        off = datetime.now().astimezone().utcoffset()
+        if off == timedelta(hours=8):
+            return "Asia/Shanghai"
+        mins = int(off.total_seconds() // 60) if off else 0
+        sign = "+" if mins >= 0 else "-"
+        return "UTC%s%02d:%02d" % (sign, abs(mins) // 60, abs(mins) % 60)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _server_time_fields() -> dict:
+    """所有 publisher 成功响应都带的校时字段。"""
+    now = datetime.now()
+    return {"server_ts": int(now.timestamp()),
+            "server_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "tz": _server_tz_label()}
+
+
+def _order_timing_extra(order_id) -> dict:
+    """重复提交响应补的定时/目标字段（客户端据此直接进入追踪，不必再查一次）。"""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT target_client, scheduled_at FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    at = (row["scheduled_at"] if row else "") or ""
+    return {"target_client_id": (row["target_client"] if row else "") or "",
+            "scheduled_at": at,
+            "scheduled_ts": _iso_to_ts(at) if at else 0,
+            "server_ts": int(datetime.now().timestamp())}
+
+
 def issue_device_token(client_id, label="", scopes=None):
     """为设备签发（或轮换）token。返回明文 token（**只此一次**），devices.json 存哈希。"""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3798,6 +3907,32 @@ def init_db():
     except sqlite3.OperationalError:
         pass  # 字段已存在
 
+    # v7.40 迁移（2026-12-07 云端订单提交）：内部单「提交设备」+ 文件「上传设备」。
+    #   orders.submitted_by_client：哪台设备通过 /api/publisher/orders 建的单（空 = 移动端/历史单）。
+    #   files.publisher_client    ：本文件由哪台设备通过 /api/publisher/upload 上传（空 = 移动端/历史）。
+    # 两列都只做「归属/审计/配额」用，不参与订单状态机；旧库自动补空串，行为不变。
+    try:
+        _o_cols = [r[1] for r in conn.execute("PRAGMA table_info(orders)").fetchall()]
+        _f_cols = [r[1] for r in conn.execute("PRAGMA table_info(files)").fetchall()]
+        _added_pub = False
+        if "submitted_by_client" not in _o_cols:
+            conn.execute("ALTER TABLE orders ADD COLUMN submitted_by_client TEXT DEFAULT ''")
+            _added_pub = True
+        if "publisher_client" not in _f_cols:
+            conn.execute("ALTER TABLE files ADD COLUMN publisher_client TEXT DEFAULT ''")
+            _added_pub = True
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_orders_submitter"
+            " ON orders(submitted_by_client, created_at)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_files_publisher"
+            " ON files(publisher_client, created_at)")
+        conn.commit()
+        if _added_pub:
+            print("  已添加 orders.submitted_by_client / files.publisher_client 列（提交云端订单）")
+    except sqlite3.OperationalError as e:
+        print(f"  [WARN] publisher 归属列迁移失败（不影响启动）: {e}")
+
     # v7.28 迁移（2026-11-19 用户要求）：orders 添加「手动双面前进到哪一趟」的**显示层**状态。
     #   duplex_stage TEXT：'' / pass1（第一趟中）/ pass2_wait（第二趟等待中）/ pass2（第二趟中）
     #                      / pass2_skipped（第二趟被跳过）/ pass1_skipped（第一趟被跳过）
@@ -4117,48 +4252,59 @@ ORDER_COUNTER_FILE = os.path.join(UPLOAD_DIR, "order_counter.json")
 
 
 def _find_order_by_client_request_id(openid: str, client_request_id: str,
-                                      minutes: "int | None" = 10):
+                                      minutes: "int | None" = 10,
+                                      submitted_by_client: "str | None" = None):
     """按幂等键回查既有订单，返回 dict 或 None。
 
     minutes=None → **不限时间窗**（并发兜底路径用：同一把钥匙刚被别人抢先插入，无论多久都算重复）。
+    submitted_by_client：非 None 时只认该提交设备的单（publisher 路径；openid='local' 是所有
+    本地设备共用的，不加这一层会让 A 设备按 key 查到 B 设备的单）。
     单独开连接查询（不复用建单事务的连接），因此读到的是**已提交**的对方订单。
     """
     if not openid or not client_request_id:
         return None
     conn = get_db()
     try:
+        where = "openid = ? AND client_request_id = ?"
+        args = [openid, client_request_id]
+        if submitted_by_client is not None:
+            where += " AND submitted_by_client = ?"
+            args.append(submitted_by_client)
         if minutes is None:
             row = conn.execute(
-                """SELECT id, order_number, status, created_at FROM orders
-                   WHERE openid = ? AND client_request_id = ?
+                f"""SELECT id, order_number, status, created_at FROM orders
+                   WHERE {where}
                    ORDER BY id DESC LIMIT 1""",
-                (openid, client_request_id),
+                args,
             ).fetchone()
         else:
             row = conn.execute(
-                """SELECT id, order_number, status, created_at FROM orders
-                   WHERE openid = ? AND client_request_id = ? AND created_at > ?
+                f"""SELECT id, order_number, status, created_at FROM orders
+                   WHERE {where} AND created_at > ?
                    ORDER BY id DESC LIMIT 1""",
-                (openid, client_request_id,
-                 (datetime.now() - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")),
+                args + [(datetime.now() - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")],
             ).fetchone()
         return dict(row) if row else None
     finally:
         conn.close()
 
 
-def _duplicate_order_response(dup_row: dict, data: dict):
+def _duplicate_order_response(dup_row: dict, data: dict, extra: "dict | None" = None):
     """重复提交的统一响应（与正常建单同形；前端靠 is_duplicate 区分，可提示"已提交过"）。
 
     S2-02：不再回显请求体 `data`（放大面，客户端不读）；`files` 也不回 ——
-    重复提交的调用方只需要订单号与状态。"""
-    return jsonify({
+    重复提交的调用方只需要订单号与状态。
+    extra：publisher 路径补 server_ts / scheduled_ts / target_client_id，客户端据此直接进入追踪。"""
+    payload = {
         "success": True,
         "is_duplicate": True,
         "message": "检测到重复提交，已返回原订单",
         "order_id": dup_row["id"],
         "order_number": dup_row["order_number"],
-    })
+    }
+    if extra:
+        payload.update(extra)
+    return jsonify(payload)
 
 
 def generate_order_number():
@@ -5538,7 +5684,7 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
             task_msg["is_admin_print"] = bool(o_row["is_admin_print"])
             # 2026-10-26（隐式规则）：内容归属看**上传者**（is_admin_print 是可变的业务列：
             # 人工类型订正 / 机位勾选 / print_success 都会改写它，光看它会把顾客内容送进 COM）。
-            task_msg["uploader_is_admin"] = is_admin_uploader(o_row["openid"] or "")
+            task_msg["uploader_is_admin"] = _file_uploader_is_admin(file_id)
             # 2026-12：顾客订单的标签页归属 = 下单用户绑定的成员名（收支清算成员绑定）。
             # 管理员自行打印订单沿用 orders.owner_name（提交者昵称/前端指定）。
             task_msg["bound_owner_name"] = _get_bound_owner_name(o_row["openid"] or "")
@@ -7598,7 +7744,7 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
             # `files.openid` 就是这份副本的上传者（S2-05 起每次上传各自一行、不共享物理文件），
             # 因此这里给出的是与打印任务 `uploader_is_admin` 完全同源的证据。
             # 缺该字段的旧客户端照旧强制 LibreOffice（S1-04 默认口径不破）。
-            "uploader_is_admin": is_admin_uploader(prow["openid"] or ""),
+            "uploader_is_admin": _file_uploader_is_admin(file_id),
         }, to=sid)
         print(f"  [PAGE] 已推送页数分析请求: {file_name} (file_id={file_id[:8]}...) → {client_id}")
         return True
@@ -10253,13 +10399,13 @@ def _looks_like_binary(head: bytes) -> bool:
     return b"\x00" in head
 
 
-@app.route("/api/upload", methods=["POST"])
-@require_printer_access
-def upload_file():
-    # 限速（P1-6 / 防滥用）：每用户每分钟最多上传次数（阈值管理员可调，单 worker 内存计数）
-    if not _rate_limit(f"upload:{g.openid}", _SECURITY["upload_rate_limit"], 60):
-        return jsonify({"success": False, "message": "上传过于频繁，请稍后再试"}), 429
+def _upload_file_core(uploader_openid, publisher_client=""):
+    """上传核心（移动端 /api/upload 与 /api/publisher/upload 共用这一份）。
 
+    uploader_openid  → files.openid（publisher 恒为 'local'）
+    publisher_client → 本机设备提交的云端订单文件（非空 = 独立配额 + 记录 files.publisher_client）
+    其余校验（扩展名白名单/魔数/Markdown 扫描/磁盘余量/页数缓存/缩略图预热）一字未改。
+    """
     # 磁盘剩余空间守卫（防存储型 DDoS）：低于阈值直接拒绝，避免磁盘被写满
     min_free_bytes = _SECURITY["disk_min_free_mb"] * 1024 * 1024
     if min_free_bytes > 0:
@@ -10370,13 +10516,20 @@ def upload_file():
     # 防滥用：每用户累计配额检查（含本次文件；超限拒绝并清理临时文件，防存储型 DDoS）。
     # 注：S2-05 起每个上传都落**自己的一份副本**（不再共享物理文件），所以"配额合计"
     # 就是"实际磁盘占用"，口径一致。
-    quota_bytes = _SECURITY["user_quota_mb"] * 1024 * 1024
+    quota_bytes = _SECURITY["publisher_quota_mb" if publisher_client else "user_quota_mb"] * 1024 * 1024
     if quota_bytes > 0:
         conn = get_db()
-        used = conn.execute(
-            "SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE openid = ? AND path != ''",
-            (g.openid,),
-        ).fetchone()["used"] or 0
+        if publisher_client:
+            used = conn.execute(
+                "SELECT COALESCE(SUM(size), 0) AS used FROM files"
+                " WHERE publisher_client = ? AND path != ''",
+                (publisher_client,),
+            ).fetchone()["used"] or 0
+        else:
+            used = conn.execute(
+                "SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE openid = ? AND path != ''",
+                (uploader_openid,),
+            ).fetchone()["used"] or 0
         conn.close()
         if used + file_size > quota_bytes:
             try:
@@ -10386,7 +10539,8 @@ def upload_file():
             return jsonify({
                 "success": False,
                 "message": "存储配额已满，请删除旧文件后再上传",
-                "quota_mb": _SECURITY["user_quota_mb"],
+                "code": "QUOTA_EXCEEDED",
+                "quota_mb": _SECURITY["publisher_quota_mb" if publisher_client else "user_quota_mb"],
                 "used_mb": round(used / (1024 * 1024), 1),
             }), 413
 
@@ -10394,7 +10548,7 @@ def upload_file():
     file_md5 = get_file_md5(temp_path)
     md5_index = load_md5_index()
     existing_entry = _md5_entry_get(md5_index, file_md5)
-    cached_page_count = _cached_verified_page_count(file_md5, g.openid, md5_index)
+    cached_page_count = _cached_verified_page_count(file_md5, uploader_openid, md5_index)
     cached_page_verified = cached_page_count > 0
 
     # 索引条目指向的物理文件已丢失（属主删过/过期清理过）→ 只作废**这个条目**；
@@ -10427,7 +10581,7 @@ def upload_file():
     rel_path = os.path.relpath(file_path, UPLOAD_DIR)
     _md5_entry_set(md5_index, file_md5, path=rel_path, original_name=display_name,
                    page_count=cached_page_count, page_count_verified=cached_page_verified,
-                   openid=g.openid)
+                   openid=uploader_openid)
     save_md5_index(md5_index)
     print(f"  [MD5] 已保存副本: {file_md5[:8]}... → {rel_path}"
           f"{', 页数缓存=' + str(cached_page_count) if cached_page_verified else ''}")
@@ -10444,12 +10598,13 @@ def upload_file():
     conn = get_db()
     conn.execute(
         """
-        INSERT INTO files (id, original_name, saved_name, path, size, created_at, page_count, page_count_verified, md5, openid, retention_hours)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO files (id, original_name, saved_name, path, size, created_at, page_count, page_count_verified, md5, openid, retention_hours, publisher_client)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (file_id, display_name, saved_name, file_path, file_size,
          datetime.now().strftime("%Y-%m-%d %H:%M:%S"), page_count,
-         int(cached_page_verified), file_md5, g.openid, _retention_hours),
+         int(cached_page_verified), file_md5, uploader_openid, _retention_hours,
+         publisher_client or ""),
     )
     conn.commit()
     conn.close()
@@ -10479,11 +10634,40 @@ def upload_file():
             "original_name": display_name,
             "size": file_size,
             "page_count": page_count,
+            # publisher 客户端用它对表（移动端忽略新字段）
+            "server_ts": int(datetime.now().timestamp()),
         }
     )
 
 
-def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, prices):
+@app.route("/api/upload", methods=["POST"])
+@require_printer_access
+def upload_file():
+    """移动端上传（小程序 / APP）：行为与改动前逐字段一致。"""
+    # 限速（P1-6 / 防滥用）：每用户每分钟最多上传次数（阈值管理员可调，单 worker 内存计数）
+    if not _rate_limit(f"upload:{g.openid}", _SECURITY["upload_rate_limit"], 60):
+        return jsonify({"success": False, "message": "上传过于频繁，请稍后再试"}), 429
+    return _upload_file_core(g.openid)
+
+
+@app.route("/api/publisher/upload", methods=["POST"])
+def publisher_upload():
+    """本机设备上传「提交云端订单」用的文件（设备 token + X-Client-Id，admin scope）。
+
+    复用 /api/upload 的全部校验；归属记 files.openid='local' + files.publisher_client=本机，
+    配额按设备独立统计（publisher_quota_mb，默认 2 GB）。
+    """
+    client_id, err = _publisher_auth()
+    if err:
+        return err
+    if not _rate_limit(f"publisher_upload:{client_id}", 30, 60):
+        return jsonify({"success": False, "code": "RATE_LIMITED",
+                        "message": "上传过于频繁，请稍后再试"}), 429
+    return _upload_file_core("local", publisher_client=client_id)
+
+
+def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, prices,
+                      publisher_client=""):
     """（S2-02）订单子任务的**只读**预计算：页数 / 单价 / 初始状态 / 打回原因。
 
     ⚠ 只允许在**写事务之外**调用：本函数会读 PDF 数页（磁盘 IO，可能是整份文件解析），
@@ -10512,13 +10696,25 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
         persist_original_name = None  # 展示名自愈：临时名 → 本次提交的真实名（写事务里做）
         if f_id:
             frow = conn.execute(
-                "SELECT path, original_name, page_count, page_count_verified, openid FROM files WHERE id = ?",
+                "SELECT path, original_name, page_count, page_count_verified, openid,"
+                " publisher_client FROM files WHERE id = ?",
                 (f_id,),
             ).fetchone()
             if frow:
                 # P2-10：文件归属校验（openid 为空 = 迁移前的旧记录，兼容放行）
                 if frow["openid"] and frow["openid"] != openid:
                     raise OrderRejected("文件归属校验失败，无权使用该文件")
+                # publisher 路径（2026-12-07）：文件由某台设备上传时，只允许该设备下单；
+                # 空 publisher_client = 移动端/历史文件，但内部单（openid='local'）只能引用
+                # 本机文件（'local' 是所有本地设备共用的，不做这层校验等于 A 设备能用 B 的文件）。
+                if publisher_client:
+                    _fpub = frow["publisher_client"] or ""
+                    if _fpub and _fpub != publisher_client:
+                        raise OrderRejected("文件归属校验失败，无权使用该文件",
+                                            code="FILE_NOT_OWNED", http_status=403)
+                    if (frow["openid"] or "") not in ("", "local"):
+                        raise OrderRejected("文件归属校验失败，无权使用该文件",
+                                            code="FILE_NOT_OWNED", http_status=403)
                 cached = frow["page_count"] or 0
                 if cached > 0:
                     page_count = cached
@@ -10629,22 +10825,54 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
     return plan
 
 
-@app.route("/api/submit_order", methods=["POST"])
-@require_printer_access
-def submit_order():
-    # 限速（P1-6 / 防滥用）：每用户每分钟提交订单次数上限（管理员可调，单 worker 内存计数）
-    if not _rate_limit(f"submit_order:{g.openid}", _SECURITY["submit_order_rate_limit"], 60):
-        return jsonify({"success": False, "message": "提交过于频繁，请稍后再试"}), 429
+class OrderIdentity:
+    """建单身份：移动端（微信/APP 登录）与本地工具（设备 token）共用同一套建单核心。
 
-    data = request.get_json()
-    if not data:
-        return jsonify({"success": False, "message": "请提供 JSON 数据"}), 400
+    字段语义见 docs/本地打印工具_云端订单提交_设计方案_2026-12-07.md §4.2：
+      · openid / source        写进 orders 的身份与来源（publisher 恒 'local'）
+      · user_is_admin          是否管理员（决定能否置 is_admin_print）
+      · default_is_admin_print 1 = 强制内部单（publisher；忽略请求里的 is_admin_print）
+      · owner_name             归属成员（publisher = 设备绑定所有者，且 owner_locked 不接受请求覆盖）
+      · strict_target          True = 目标必须是接单设备，否则 409（移动端保持"未接单则清空"）
+      · allow_any_target       立即单是否允许空目标（publisher 允许，服务端选任一在线接单设备）
+      · schedule_absolute      True = at 模式接受 scheduled_at 绝对时间串（服务器时区）
+      · consume_temp_license   是否消费临时授权（publisher 内部单不消费）
+      · submitted_by_client    写 orders.submitted_by_client（空 = 移动端/历史单）
+      · idempotency_minutes    幂等窗口；None = 不限时间（publisher）
+      · publisher_client       文件归属校验用的设备 id（空 = 移动端，不校验）
+    """
 
+    def __init__(self, openid, source, user_is_admin, *, default_is_admin_print=0,
+                 owner_name="", owner_locked=False, strict_target=False,
+                 allow_any_target=True, schedule_absolute=False,
+                 consume_temp_license=True, submitted_by_client="",
+                 idempotency_minutes=10, publisher_client=""):
+        self.openid = openid
+        self.source = source
+        self.user_is_admin = bool(user_is_admin)
+        self.default_is_admin_print = 1 if default_is_admin_print else 0
+        self.owner_name = owner_name or ""
+        self.owner_locked = bool(owner_locked)
+        self.strict_target = bool(strict_target)
+        self.allow_any_target = bool(allow_any_target)
+        self.schedule_absolute = bool(schedule_absolute)
+        self.consume_temp_license = bool(consume_temp_license)
+        self.submitted_by_client = submitted_by_client or ""
+        self.idempotency_minutes = idempotency_minutes
+        self.publisher_client = publisher_client or ""
+
+
+def _create_order_core(data, ident):
+    """建单核心（事务/定价/打回/幂等/推送只有这一份实现）。
+
+    移动端 `/api/submit_order` 与本地工具 `/api/publisher/orders` 都是薄路由：各自完成
+    认证与限速后把 (data, OrderIdentity) 交给本函数。本函数直接返回 Flask Response
+    （jsonify），与改动前 submit_order 的响应体逐字段一致（只新增 server_ts 等字段）。
+    """
     # 发起端标记：小程序 / APP（写入 orders.source，供统计页区分下单渠道）。
     # 绑定后 APP 与小程序共享 openid，必须依赖显式标记而非 openid 前缀。
-    client = (data.get("client", "wechat") or "wechat").strip().lower()
-    if client not in ("wechat", "app"):
-        client = "wechat"
+    # publisher 路径由 OrderIdentity.source 固定为 'local'。
+    client = ident.source
 
     # 幂等键（P0-2）：客户端每次提交生成唯一 ID；同 openid + 同 ID 且 10 分钟内
     # 已成功建单 → 直接返回原订单，防双击/网络重试造成重复订单。
@@ -10692,20 +10920,41 @@ def submit_order():
         schedule_mode = "now"
     scheduled_at = ""
     if schedule_mode == "at":
-        # 指定时间：日期（0=今天 1=明天 2=后天）+ HH:MM
-        schedule_day = int(data.get("schedule_day", 0) or 0)
-        schedule_time = (data.get("schedule_time", "") or "").strip()
-        m = re.match(r"^(\d{1,2}):(\d{2})$", schedule_time)
-        if not m:
-            return jsonify({"success": False, "message": "请选择预约时间"}), 400
-        hh, mm = int(m.group(1)), int(m.group(2))
-        if hh > 23 or mm > 59 or schedule_day not in (0, 1, 2):
-            return jsonify({"success": False, "message": "预约时间格式不正确"}), 400
-        target = (datetime.now() + timedelta(days=schedule_day)).replace(
-            hour=hh, minute=mm, second=0, microsecond=0)
-        if target <= datetime.now():
-            return jsonify({"success": False, "message": "预约时间已过，请重新选择"}), 400
-        scheduled_at = target.strftime("%Y-%m-%d %H:%M:%S")
+        if ident.schedule_absolute:
+            # publisher（本地工具）：接受绝对时间串 "YYYY-MM-DD HH:MM:SS"，按**服务器墙钟**
+            # 理解（设计文档 ADR-05：服务器时间是唯一锚点，客户端不做时区换算）。
+            raw_at = (data.get("scheduled_at") or "").strip()
+            try:
+                target = datetime.strptime(raw_at, "%Y-%m-%d %H:%M:%S")
+            except (TypeError, ValueError):
+                return jsonify({"success": False, "code": "SCHEDULE_INVALID",
+                                "message": "预约时间格式不正确（应为 YYYY-MM-DD HH:MM:SS）"}), 400
+            _now = datetime.now()
+            if target <= _now + timedelta(seconds=60):
+                return jsonify({"success": False, "code": "SCHEDULE_IN_PAST",
+                                "message": "预约时间已过或太近（至少需提前 1 分钟）"}), 400
+            if target > _now + timedelta(days=7):
+                return jsonify({"success": False, "code": "SCHEDULE_TOO_FAR",
+                                "message": "预约时间最远只能选 7 天内"}), 400
+            scheduled_at = target.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            # 移动端：日期（0=今天 1=明天 2=后天）+ HH:MM
+            try:
+                schedule_day = int(data.get("schedule_day", 0) or 0)
+            except (ValueError, TypeError):
+                return jsonify({"success": False, "message": "预约日期格式不正确"}), 400
+            schedule_time = (data.get("schedule_time", "") or "").strip()
+            m = re.match(r"^(\d{1,2}):(\d{2})$", schedule_time)
+            if not m:
+                return jsonify({"success": False, "message": "请选择预约时间"}), 400
+            hh, mm = int(m.group(1)), int(m.group(2))
+            if hh > 23 or mm > 59 or schedule_day not in (0, 1, 2):
+                return jsonify({"success": False, "message": "预约时间格式不正确"}), 400
+            target = (datetime.now() + timedelta(days=schedule_day)).replace(
+                hour=hh, minute=mm, second=0, microsecond=0)
+            if target <= datetime.now():
+                return jsonify({"success": False, "message": "预约时间已过，请重新选择"}), 400
+            scheduled_at = target.strftime("%Y-%m-%d %H:%M:%S")
     elif schedule_mode == "countdown":
         # 倒计时：___分___秒
         # P1-4.5：范围 1 秒 ~ 7 天（604800），非法（含 0/负数/非数字）→ 400
@@ -10772,32 +11021,41 @@ def submit_order():
         order_retention_hours = _clamp_retention_hours(data.get("retention_hours"))
         apply_order_retention = order_retention_hours > 0
 
-    user_is_admin = (g.user_role == "admin")
-    # v24.1：管理员自行打印标记（仅管理员可设置；非管理员一律强制 0，防止伪造）
-    admin_print = 1 if (user_is_admin and data.get("is_admin_print")) else 0
+    user_is_admin = ident.user_is_admin
+    # v24.1：管理员自行打印标记（仅管理员可设置；非管理员一律强制 0，防止伪造）。
+    # publisher 路径 default_is_admin_print=1：本地工具下的单恒为内部单（不计营收）。
+    admin_print = 1 if (user_is_admin and (ident.default_is_admin_print
+                                           or data.get("is_admin_print"))) else 0
     owner_name = ""
     if admin_print:
-        owner_name = (data.get("owner_name") or "").strip()
-        if not owner_name:
-            # 默认归属 = 提交者昵称（users.nickname），与收支清算成员名单对齐
-            try:
-                _uconn = get_user_db()
-                _urow = _uconn.execute(
-                    "SELECT nickname FROM users WHERE openid = ?", (g.openid,)
-                ).fetchone()
-                _uconn.close()
-                if _urow and _urow["nickname"]:
-                    owner_name = str(_urow["nickname"]).strip()
-            except Exception:
-                pass
+        if ident.owner_locked:
+            # publisher：归属只认设备绑定所有者，不接受请求体覆盖
+            owner_name = ident.owner_name
+        else:
+            owner_name = (data.get("owner_name") or "").strip()
+            if not owner_name:
+                # 默认归属 = 提交者昵称（users.nickname），与收支清算成员名单对齐
+                try:
+                    _uconn = get_user_db()
+                    _urow = _uconn.execute(
+                        "SELECT nickname FROM users WHERE openid = ?", (ident.openid,)
+                    ).fetchone()
+                    _uconn.close()
+                    if _urow and _urow["nickname"]:
+                        owner_name = str(_urow["nickname"]).strip()
+                except Exception:
+                    pass
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # ---- 幂等去重（P0-2）：同用户同 client_request_id 的订单 10 分钟内返回原单 ----
     # 原单已取消则不拦（用户可能在取消后重新提交）。
     if client_request_id:
-        dup_row = _find_order_by_client_request_id(g.openid, client_request_id)
+        dup_row = _find_order_by_client_request_id(
+            ident.openid, client_request_id, minutes=ident.idempotency_minutes,
+            submitted_by_client=(ident.submitted_by_client or None))
         if dup_row and dup_row["status"] != "canceled":
-            return _duplicate_order_response(dup_row, data)
+            return _duplicate_order_response(dup_row, data,
+                                             _order_timing_extra(dup_row["id"]))
         if dup_row:
             # 原单已取消 → 用户是在取消后重新提交：**换一把新幂等键**，免得与那条已取消的
             # 记录撞 (openid, client_request_id) 唯一索引（idx_orders_client_req）。
@@ -10807,9 +11065,20 @@ def submit_order():
 
     # ---- 目标设备（多设备接单）与打印机状态 ----
     # 2026-12：移动端提交时选择「可接单设备」作为目标；未指定/目标未启用接单 → 回退为任一接单设备接收
+    # publisher（strict_target=True）：目标必须存在且启用接单，否则 409；定时单必须有目标。
     target_client_id = (data.get("target_client_id") or "").strip()
     if target_client_id and not is_claiming(target_client_id):
+        if ident.strict_target:
+            return jsonify({"success": False, "code": "TARGET_NOT_CLAIMING",
+                            "message": "目标设备未启用接单，不能作为下单目标"}), 409
         target_client_id = ""
+    if ident.strict_target:
+        if schedule_mode != "now" and not target_client_id:
+            return jsonify({"success": False, "code": "TARGET_REQUIRED",
+                            "message": "定时打印必须指定目标设备"}), 400
+        if target_client_id and not _station_accepting(target_client_id):
+            return jsonify({"success": False, "code": "TARGET_PAUSED",
+                            "message": "目标设备当前已暂停接单或处于故障态"}), 409
     printer_online = is_printer_available()  # 有启用接单的设备（含离线：离线设备被指定时任务排队等其上线）
 
     # ---- 阶段 A：只读预计算（S2-02，在开写事务之前）----
@@ -10818,12 +11087,25 @@ def submit_order():
     # 现在页数/单价/状态全部在写事务**之前**用只读连接算完；失败直接 400，一行都不写。
     pre_conn = get_db()
     try:
-        file_plan = _plan_order_files(pre_conn, files_input, g.openid, duplex,
-                                      schedule_mode, _load_paper_prices())
+        file_plan = _plan_order_files(pre_conn, files_input, ident.openid, duplex,
+                                      schedule_mode, _load_paper_prices(),
+                                      publisher_client=ident.publisher_client)
     except OrderRejected as e:
-        return jsonify({"success": False, "message": e.message}), 400
+        payload = {"success": False, "message": e.message}
+        if e.code:
+            payload["code"] = e.code
+        return jsonify(payload), e.http_status
     finally:
         pre_conn.close()
+
+    # publisher：目标站点声明单面（duplex=none）时，含双面文件的单直接拒绝（与推送闸门同口径）
+    if ident.strict_target and target_client_id:
+        if (any(str(it.get("duplex") or "").strip().lower() in
+                ("on", "true", "1", "auto", "manual", "long-edge", "short-edge",
+                 "long_edge", "short_edge", "duplex") for it in file_plan)
+                and not _station_allows_task(target_client_id, "on")):
+            return jsonify({"success": False, "code": "TARGET_NO_DUPLEX",
+                            "message": "目标设备声明仅支持单面，本订单含双面文件"}), 409
 
     # ---- 事务：插 1 条 orders + N 条 order_files（只做 INSERT/UPDATE，无读盘）----
     conn = get_db()
@@ -10844,17 +11126,19 @@ def submit_order():
                                            urgency, urgency_price, cover_page, cover_page_price, pickup_address,
                                            order_number, source, auto_print,
                                            schedule_mode, scheduled_at, schedule_frozen,
-                                           client_request_id, owner_name, is_admin_print, remark, target_client)
+                                           client_request_id, owner_name, is_admin_print, remark, target_client,
+                                           submitted_by_client)
                        VALUES (?, ?, ?, 'queued', ?, ?, ?, 1, 0, 0, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
                     (files_input[0].get("file_id") or None, first_file_name, 0,
-                     created_at, g.openid, duplex,
+                     created_at, ident.openid, duplex,
                      0,  # is_free 恒为 0 — 价格仅用于统计
                      delivery_enabled, delivery_location, delivery_percentage,
                      urgency, urgency_price, cover_page, cover_page_price, pickup_address,
                      order_number, client, 1 if auto_print else 0,
                      schedule_mode, scheduled_at,
-                     client_request_id, owner_name, admin_print, remark, target_client_id),
+                     client_request_id, owner_name, admin_print, remark, target_client_id,
+                     ident.submitted_by_client),
                     # is_free 恒为 0 — 价格仅用于统计，无免费策略
                 )
                 break
@@ -10869,11 +11153,14 @@ def submit_order():
                     raise
                 # 父订单插入失败即回滚（此刻还没插任何 order_files，重试是干净的）
                 conn.rollback()
-                _fresh = _find_order_by_client_request_id(g.openid, client_request_id)
+                _fresh = _find_order_by_client_request_id(
+                    ident.openid, client_request_id, minutes=ident.idempotency_minutes,
+                    submitted_by_client=(ident.submitted_by_client or None))
                 if _fresh and _fresh["status"] != "canceled":
                     conn.close()
                     user_conn.close()
-                    return _duplicate_order_response(_fresh, data)
+                    return _duplicate_order_response(_fresh, data,
+                                                     _order_timing_extra(_fresh["id"]))
                 if _idem_attempt >= 3:
                     raise
                 client_request_id = f"{client_request_id}-r{secrets.token_hex(4)}"
@@ -10903,7 +11190,7 @@ def submit_order():
                 conn.execute(
                     "UPDATE files SET original_name = ? WHERE id = ? "
                     "AND (openid = ? OR openid IS NULL OR openid = '')",
-                    (item["persist_original_name"], item["file_id"], g.openid),
+                    (item["persist_original_name"], item["file_id"], ident.openid),
                 )
             conn.execute(
                 """INSERT INTO order_files (order_id, file_id, file_name, copies, page_count,
@@ -10944,7 +11231,7 @@ def submit_order():
                 _rph = ",".join("?" for _ in _ret_ids)
                 conn.execute(
                     f"UPDATE files SET retention_hours = ? WHERE openid = ? AND id IN ({_rph})",
-                    [order_retention_hours, g.openid] + _ret_ids,
+                    [order_retention_hours, ident.openid] + _ret_ids,
                 )
 
         # 汇总父订单 total_price 和 page_count
@@ -10968,16 +11255,16 @@ def submit_order():
         # P2-4：临时授权原子消费（原"先查 temp_until 再清空"非原子，并发提交可重复消费）。
         # 改为条件 UPDATE（temp_until 仍存在且未过期才生效），影响行数为 0 → 拒绝本单并回滚；
         # 包在 db_lock 内，防止与兑换/其他提交交错。
-        if not user_is_admin:
+        if ident.consume_temp_license and not user_is_admin:
             urow = user_conn.execute(
-                "SELECT temp_until FROM users WHERE openid = ?", (g.openid,),
+                "SELECT temp_until FROM users WHERE openid = ?", (ident.openid,),
             ).fetchone()
             if urow and urow["temp_until"]:
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 with db_lock:
                     cur2 = user_conn.execute(
                         "UPDATE users SET temp_until = NULL, updated_at = ? WHERE openid = ? AND temp_until IS NOT NULL AND temp_until > ?",
-                        (now_str, g.openid, now_str),
+                        (now_str, ident.openid, now_str),
                     )
                 if cur2.rowcount == 0:
                     raise OrderRejected("临时授权已失效或被其他订单使用，请重新出示许可")
@@ -10989,12 +11276,12 @@ def submit_order():
                     "  SELECT id FROM license_keys"
                     "  WHERE used_by = ? AND order_id IS NULL"
                     "  ORDER BY id DESC LIMIT 1)",
-                    (order_id, g.openid),
+                    (order_id, ident.openid),
                 )
                 if cur3.rowcount == 0:
                     # 授权已被消费但找不到对应密钥记录（历史数据）：不阻断下单，仅记录
                     app.logger.warning(
-                        f"临时授权已消费但未匹配到 license_keys 记录: openid={g.openid}, order_id={order_id}")
+                        f"临时授权已消费但未匹配到 license_keys 记录: openid={ident.openid}, order_id={order_id}")
                 user_conn.commit()
 
         conn.commit()
@@ -11006,7 +11293,10 @@ def submit_order():
             pass
         conn.close()
         user_conn.close()
-        return jsonify({"success": False, "message": e.message}), 400
+        payload = {"success": False, "message": e.message}
+        if e.code:
+            payload["code"] = e.code
+        return jsonify(payload), e.http_status
     except Exception:
         conn.rollback()
         try:
@@ -11073,9 +11363,9 @@ def submit_order():
 
     print(f"收到任务 (order_id={order_id}): {len(sub_tasks)} 个文件, "
           f"status={final_status}, pushed={pushed_count}/{len(sub_tasks)}, "
-          f"openid={g.openid[:8]}...")
+          f"openid={ident.openid[:8]}...")
     # P1-3.2：不再全量回显请求体（含派送地址等隐私），只打印关键摘要
-    print(f"  [SUBMIT] openid={g.openid[:8]}..., files={len(sub_tasks)}, "
+    print(f"  [SUBMIT] openid={ident.openid[:8]}..., source={client}, files={len(sub_tasks)}, "
           f"delivery_enabled={delivery_enabled}, delivery_location={delivery_location!r}, "
           f"urgency={urgency!r}, cover_page={cover_page}, "
           f"schedule_mode={schedule_mode}, scheduled_at={scheduled_at}, "
@@ -11108,13 +11398,199 @@ def submit_order():
         "order_id": order_id,
         "order_number": order_number,
         "status": final_status,
+        "target_client_id": target_client_id,
+        "scheduled_at": scheduled_at,
+        "scheduled_ts": _iso_to_ts(scheduled_at) if scheduled_at else 0,
         "files": resp_files,
         "files_total": len(sub_tasks),
         "pushed_count": pushed_count,
     }
+    payload.update(_server_time_fields())
     if len(sub_tasks) > MAX_ECHO_FILES:
         payload["files_omitted"] = len(sub_tasks) - MAX_ECHO_FILES
     return jsonify(payload)
+
+
+@app.route("/api/submit_order", methods=["POST"])
+@require_printer_access
+def submit_order():
+    """移动端（小程序 / APP）建单：认证 + 限速后交给共享核心，行为与改动前一致。"""
+    # 限速（P1-6 / 防滥用）：每用户每分钟提交订单次数上限（管理员可调，单 worker 内存计数）
+    if not _rate_limit(f"submit_order:{g.openid}", _SECURITY["submit_order_rate_limit"], 60):
+        return jsonify({"success": False, "message": "提交过于频繁，请稍后再试"}), 429
+
+    data = request.get_json()
+    if not data:
+        return jsonify({"success": False, "message": "请提供 JSON 数据"}), 400
+
+    # 发起端标记：小程序 / APP（写入 orders.source，供统计页区分下单渠道）。
+    # 绑定后 APP 与小程序共享 openid，必须依赖显式标记而非 openid 前缀。
+    client = (data.get("client", "wechat") or "wechat").strip().lower()
+    if client not in ("wechat", "app"):
+        client = "wechat"
+
+    ident = OrderIdentity(
+        openid=g.openid,
+        source=client,
+        user_is_admin=(g.user_role == "admin"),
+        consume_temp_license=True,
+        idempotency_minutes=10,
+    )
+    return _create_order_core(data, ident)
+
+
+@app.route("/api/publisher/orders", methods=["POST"])
+def publisher_create_order():
+    """本地打印工具向任意接单设备下单（设备 token + X-Client-Id，admin scope）。
+
+    建出来的是**内部单**：openid='local'、source='local'、is_admin_print=1、owner_name=设备绑定
+    所有者、submitted_by_client=本机。定价/页数/打回/幂等与移动端**同一份**核心实现。
+    定时单必须有目标设备；立即单可空目标（= 任意在线接单设备）。
+    """
+    client_id, err = _publisher_auth()
+    if err:
+        return err
+    if not _rate_limit(f"publisher_submit:{client_id}", 20, 60):
+        return jsonify({"success": False, "code": "RATE_LIMITED",
+                        "message": "提交过于频繁，请稍后再试"}), 429
+
+    try:
+        data = request.get_json(silent=True)
+    except RecursionError:
+        data = None
+    if not isinstance(data, dict) or not data:
+        return jsonify({"success": False, "code": "BAD_REQUEST",
+                        "message": "请提供 JSON 数据"}), 400
+
+    owner_name = (get_device_owner(client_id) or "").strip()
+    if not owner_name:
+        return jsonify({
+            "success": False, "code": "OWNER_NOT_BOUND",
+            "message": "本机尚未绑定所有者：请在 收支清算 → 授权 页面绑定后再提交",
+        }), 409
+
+    print(f"  [PUBLISH] client={client_id} mode={data.get('schedule_mode') or 'now'} "
+          f"target={data.get('target_client_id') or '-'} files={len(data.get('files') or [])}")
+    ident = OrderIdentity(
+        openid="local",
+        source="local",
+        user_is_admin=True,
+        default_is_admin_print=1,
+        owner_name=owner_name,
+        owner_locked=True,
+        strict_target=True,
+        allow_any_target=True,
+        schedule_absolute=True,
+        consume_temp_license=False,
+        submitted_by_client=client_id,
+        idempotency_minutes=None,
+        publisher_client=client_id,
+    )
+    return _create_order_core(data, ident)
+
+
+@app.route("/api/publisher/time", methods=["GET"])
+def publisher_time():
+    """服务器时间（publisher 客户端打开对话框时校准「现在」；倒计时展示用）。"""
+    client_id, err = _publisher_auth()
+    if err:
+        return err
+    if not _rate_limit(f"publisher_time:{client_id}", 60, 60):
+        return jsonify({"success": False, "code": "RATE_LIMITED",
+                        "message": "查询过于频繁"}), 429
+    return jsonify({"success": True, **_server_time_fields()})
+
+
+@app.route("/api/publisher/orders", methods=["GET"])
+def publisher_list_orders():
+    """提交端查自己提交的内部单（状态 / 目标在线 / 定时 / 子任务）。
+
+    只返回 openid='local' 且 submitted_by_client=本机 的单；`ids` / `client_request_id`
+    只是过滤条件，**不是授权**（仍强制本机过滤）。
+    """
+    client_id, err = _publisher_auth()
+    if err:
+        return err
+    if not _rate_limit(f"publisher_query:{client_id}", 60, 60):
+        return jsonify({"success": False, "code": "RATE_LIMITED",
+                        "message": "查询过于频繁"}), 429
+
+    where = ["openid = 'local'", "submitted_by_client = ?"]
+    args = [client_id]
+    ids_raw = (request.args.get("ids") or "").strip()
+    req_id = (request.args.get("client_request_id") or "").strip()
+    if ids_raw:
+        ids = []
+        for part in ids_raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                ids.append(int(part))
+        if not ids:
+            return jsonify({"success": False, "code": "BAD_REQUEST",
+                            "message": "ids 必须是逗号分隔的数字"}), 400
+        where.append("id IN (%s)" % ",".join("?" for _ in ids))
+        args.extend(ids)
+    if req_id:
+        where.append("client_request_id = ?")
+        args.append(req_id[:128])
+
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT id, order_number, status, source, is_admin_print, owner_name,"
+            " target_client, received_client, schedule_mode, scheduled_at,"
+            " created_at, total_price FROM orders"
+            " WHERE " + " AND ".join(where) + " ORDER BY id DESC LIMIT 50",
+            args,
+        ).fetchall()
+        online = set(get_active_clients())
+        claiming = set(get_claiming_device_ids())
+        out = []
+        for r in rows:
+            frows = conn.execute(
+                "SELECT id, file_name, status, page_count, copies, duplex, reject_reason"
+                " FROM order_files WHERE order_id = ? ORDER BY sort_index ASC, id ASC",
+                (r["id"],),
+            ).fetchall()
+            files = []
+            status_reason = ""
+            for fr in frows:
+                if not status_reason and (fr["reject_reason"] or "").strip():
+                    status_reason = str(fr["reject_reason"]).strip()
+                files.append({
+                    "task_id": fr["id"],
+                    "file_name": fr["file_name"],
+                    "status": fr["status"],
+                    "page_count": int(fr["page_count"] or 0),
+                    "copies": int(fr["copies"] or 1),
+                    "duplex": fr["duplex"] or "on",
+                    "reject_reason": fr["reject_reason"] or "",
+                    "stage": "",
+                })
+            target = r["target_client"] or ""
+            at = r["scheduled_at"] or ""
+            out.append({
+                "order_id": r["id"],
+                "order_number": r["order_number"] or "",
+                "status": r["status"],
+                "status_reason": status_reason,
+                "source": r["source"] or "",
+                "is_admin_print": bool(r["is_admin_print"]),
+                "owner_name": r["owner_name"] or "",
+                "target_client_id": target,
+                "target_online": bool(target) and target in online,
+                "target_claiming": bool(target) and target in claiming,
+                "received_client": r["received_client"] or "",
+                "schedule_mode": r["schedule_mode"] or "now",
+                "scheduled_at": at,
+                "scheduled_ts": _iso_to_ts(at) if at else 0,
+                "created_at": r["created_at"],
+                "total_price": float(r["total_price"] or 0),
+                "files": files,
+            })
+    finally:
+        conn.close()
+    return jsonify({"success": True, **_server_time_fields(), "orders": out})
 
 
 
@@ -11196,7 +11672,7 @@ def pull_queued_orders():
         "owner_name": task.get("owner_name", "") or "",
         "is_admin_print": bool(task.get("is_admin_print", False)),
         # 2026-10-26（隐式规则）：文件上传者是否管理员（与 push 通道同口径；旧客户端忽略该字段）
-        "uploader_is_admin": is_admin_uploader(task.get("openid") or ""),
+        "uploader_is_admin": _file_uploader_is_admin(task.get("file_id") or ""),
         # 2026-12：顾客订单标签页归属 = 下单用户绑定的成员名（与 push 通道一致）
         "bound_owner_name": _get_bound_owner_name(task.get("openid") or ""),
         # 订单来源（wechat/app/local），本地工具云端任务列表展示
@@ -12486,54 +12962,43 @@ def get_order_price(order_id):
     })
 
 
-@app.route("/api/cancel_order", methods=["POST"])
-@login_required
-def cancel_order():
-    """取消任务（限 queued/printing/waiting/downloading/scheduled 状态且属于当前用户）。
-    取消后通过 SocketIO 通知已连接的打印机客户端。
+def _cancel_order_core(order_id, *, openid=None, publisher_client=""):
+    """取消核心（移动端 /api/cancel_order 与本地工具 /api/publisher/cancel 共用这一份）。
 
-    P2-2：整个"读状态 → 校验 → 更新"纳入 db_lock（BEGIN IMMEDIATE），
-    防止与 push/pull 并发时读到旧状态后覆盖对方写入。
-    允许取消 printing 任务存在"打印机已开始打印"的小窗口：客户端收到
-    order_canceled 事件后自行中止，可接受的窗口（现状即如此，保持并注明）。
-
-    P2-9：允许取消预约单（scheduled/downloading/waiting）——用户预约了打印，
-    到点前应能反悔；且取消时一次性把所有未终结子任务（含预约单的
-    scheduled/downloading/waiting）置为 canceled，避免取消不完整导致
-    process_scheduled_orders 把已取消订单的文件重新下发/打印。
-
-    2026-11-10 体检（🔴15 / 🟡9）：再放开 accepted / offline_unknown / timeout 三种父状态。
-    以前顾客在这三种「打印机已确认/断线未知/已超时」状态下点取消，会得到
-    「任务状态为 accepted，无法取消」——纸可能根本没出来，人却只能找客服手工改库。
-    口径不变：取消只是把**还没终结**的子任务置 canceled 并通知设备清队列；
-    设备是最终裁决者 —— 它若真把纸打出来了，迟到的 print_success 仍覆盖 canceled 为 sent。"""
-    data = request.get_json()
-    if not data:
-        return jsonify({"success": False, "message": "请提供 JSON 数据"}), 400
-
-    order_id = data.get("order_id", "")
-    if not order_id:
-        return jsonify({"success": False, "message": "缺少 order_id"}), 400
-
+    openid 非 None → 移动端语义：只能取消自己 openid 的单。
+    publisher_client 非空 → publisher 语义：只允许 openid='local' 且提交设备/目标设备是本机。
+    允许取消的状态、timeout 翻 canceled、SocketIO 通知与改动前逐条一致。
+    """
     sub_tasks = []
     with db_lock:
         conn = get_db_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT id, status, openid FROM orders WHERE id = ?",
+                "SELECT id, status, openid, target_client, submitted_by_client"
+                " FROM orders WHERE id = ?",
                 (order_id,),
             ).fetchone()
 
             if not row:
                 return jsonify({"success": False, "message": "任务不存在"}), 404
 
-            if row["openid"] != g.openid:
-                return jsonify({"success": False, "message": "无权操作此任务"}), 403
+            if openid is not None:
+                if row["openid"] != openid:
+                    return jsonify({"success": False, "message": "无权操作此任务"}), 403
+            else:
+                _owners = (row["submitted_by_client"] or "", row["target_client"] or "")
+                if (row["openid"] or "") != "local" or publisher_client not in _owners:
+                    return jsonify({"success": False, "code": "ORDER_NOT_OWNED",
+                                    "message": "无权操作此任务"}), 403
 
             if row["status"] not in ("queued", "printing", "waiting", "downloading", "scheduled",
                                      "accepted", "offline_unknown", "timeout"):
-                return jsonify({"success": False, "message": f"任务状态为 {row['status']}，无法取消"}), 400
+                payload = {"success": False, "code": "ORDER_NOT_CANCELABLE",
+                           "message": f"任务状态为 {row['status']}，无法取消"}
+                if openid is not None:
+                    payload.pop("code")   # 移动端老响应逐字段不变
+                return jsonify(payload), 400
 
             # 查询被取消的子任务 ID 和已连接的打印机客户端。
             # 覆盖预约单的 scheduled/downloading/waiting（到点前也允许取消）
@@ -12590,6 +13055,39 @@ def cancel_order():
                     print(f"  [CANCEL] 通知打印机失败: {e}")
 
     return jsonify({"success": True, "message": "任务已取消"})
+
+
+@app.route("/api/cancel_order", methods=["POST"])
+@login_required
+def cancel_order():
+    """取消任务（移动端：限未终结状态且属于当前用户）。取消后通知已连接的打印机清理队列。"""
+    data = request.get_json()
+    if not data:
+        return jsonify({"success": False, "message": "请提供 JSON 数据"}), 400
+
+    order_id = data.get("order_id", "")
+    if not order_id:
+        return jsonify({"success": False, "message": "缺少 order_id"}), 400
+
+    return _cancel_order_core(order_id, openid=g.openid)
+
+
+@app.route("/api/publisher/cancel", methods=["POST"])
+def publisher_cancel():
+    """本地工具取消自己提交/目标为本机的内部单（未出纸前）。"""
+    client_id, err = _publisher_auth()
+    if err:
+        return err
+    if not _rate_limit(f"publisher_cancel:{client_id}", 10, 60):
+        return jsonify({"success": False, "code": "RATE_LIMITED",
+                        "message": "操作过于频繁，请稍后再试"}), 429
+    data = request.get_json(silent=True) or {}
+    try:
+        order_id = int(data.get("order_id"))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "code": "BAD_REQUEST",
+                        "message": "缺少或非法的 order_id"}), 400
+    return _cancel_order_core(order_id, publisher_client=client_id)
 
 
 @app.route("/api/accept_order", methods=["POST"])

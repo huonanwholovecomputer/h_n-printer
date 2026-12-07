@@ -49,7 +49,7 @@ def block(marker):
     return "".join(out)
 
 
-upload = block("def upload_file(")
+upload = block("def _upload_file_core(")
 check_fn = block("def _check_upload_type(")
 whitelist = block("UPLOAD_EXT_WHITELIST =")
 families = block("_UPLOAD_EXT_FAMILIES =")

@@ -44,7 +44,7 @@ def block(marker):
     return "".join(out)
 
 
-upload = block("def upload_file(")
+upload = block("def _upload_file_core(")
 consts = block("DANGEROUS_UPLOAD_EXTS =")
 
 # ============================================================

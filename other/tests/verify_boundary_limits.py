@@ -48,7 +48,7 @@ def block(marker):
 
 
 cancel = block("def cancel_page_analysis(")
-submit = block("def submit_order(")
+submit = block("def _create_order_core(")
 profile = block("def update_profile(")
 theme = block("def update_theme(")
 err_h = block("def _on_recursion_error(")

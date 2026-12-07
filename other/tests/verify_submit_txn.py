@@ -54,7 +54,9 @@ def block(marker):
 
 
 plan_fn = block("def _plan_order_files(")
-submit_fn = block("def submit_order(")
+# 2026-12-07：建单逻辑抽成共享核心 _create_order_core（移动端 /api/submit_order 与
+# /api/publisher/orders 共用），静态接线改在核心里看。
+submit_fn = block("def _create_order_core(")
 dup_fn = block("def _duplicate_order_response(")
 
 # 写事务段 = 从「预计算用的只读连接 close 之后」到 conn.commit()
@@ -68,7 +70,7 @@ txn_span = submit_fn[_i:_j] if (_i >= 0 and _j > _i) else ""
 # ============================================================
 print("=== A. 静态接线 ===")
 H.chk("预计算抽成独立函数 _plan_order_files", "def _plan_order_files(" in code)
-H.chk("★ submit_order 在写事务前调用 _plan_order_files（读盘在锁外）",
+H.chk("★ 建单核心在写事务前调用 _plan_order_files（读盘在锁外）",
       _i > 0 and submit_fn.find("_plan_order_files(") < _i,
       (submit_fn.find("_plan_order_files("), _i))
 H.chk("预计算用**只读连接**（pre_conn，用完即 close）",
@@ -80,7 +82,7 @@ H.chk("页数回写（files.page_count）仍在写事务内做（persist_pages�
       "persist_pages" in plan_fn and "UPDATE files SET page_count = ?" in txn_span)
 H.chk("单价只读一次并传进预计算（与 S2-01 的缓存/循环外口径衔接）",
       "prices=prices" in plan_fn and "_plan_order_files(pre_conn" in submit_fn
-      and "schedule_mode, _load_paper_prices())" in submit_fn)
+      and "_load_paper_prices()" in submit_fn)
 H.chk("★ 响应体不再回显请求体 data，且带 files_total",
       '"data": data' not in submit_fn and '"files_total"' in submit_fn)
 H.chk("响应回显的子任务有上限 MAX_ECHO_FILES",
@@ -208,20 +210,28 @@ print("\n=== C. 变异自证（预计算挪回 BEGIN IMMEDIATE 内）===")
 mut_tmp, mut_dst = H.mutated_copy([
     ("    pre_conn = get_db()\n"
      "    try:\n"
-     "        file_plan = _plan_order_files(pre_conn, files_input, g.openid, duplex,\n"
-     "                                      schedule_mode, _load_paper_prices())\n"
+     "        file_plan = _plan_order_files(pre_conn, files_input, ident.openid, duplex,\n"
+     "                                      schedule_mode, _load_paper_prices(),\n"
+     "                                      publisher_client=ident.publisher_client)\n"
      "    except OrderRejected as e:\n"
-     "        return jsonify({\"success\": False, \"message\": e.message}), 400\n"
+     "        payload = {\"success\": False, \"message\": e.message}\n"
+     "        if e.code:\n"
+     "            payload[\"code\"] = e.code\n"
+     "        return jsonify(payload), e.http_status\n"
      "    finally:\n"
      "        pre_conn.close()\n",
      "    pre_conn = get_db()\n"
      "    try:\n"
      "        pre_conn.execute(\"BEGIN IMMEDIATE\")\n"
-     "        file_plan = _plan_order_files(pre_conn, files_input, g.openid, duplex,\n"
-     "                                      schedule_mode, _load_paper_prices())\n"
+     "        file_plan = _plan_order_files(pre_conn, files_input, ident.openid, duplex,\n"
+     "                                      schedule_mode, _load_paper_prices(),\n"
+     "                                      publisher_client=ident.publisher_client)\n"
      "        pre_conn.commit()\n"
      "    except OrderRejected as e:\n"
-     "        return jsonify({\"success\": False, \"message\": e.message}), 400\n"
+     "        payload = {\"success\": False, \"message\": e.message}\n"
+     "        if e.code:\n"
+     "            payload[\"code\"] = e.code\n"
+     "        return jsonify(payload), e.http_status\n"
      "    finally:\n"
      "        pre_conn.close()\n"),
 ], prefix="hn_txn_mut_")

@@ -59,7 +59,7 @@ def block(marker):
     return "".join(out)
 
 
-upload = block("def upload_file(")
+upload = block("def _upload_file_core(")
 cleanup = block("def cleanup_expired_files(")
 del_block = block("def delete_my_file(")
 cache_fn = block("def _cached_verified_page_count(")

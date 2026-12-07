@@ -74,7 +74,7 @@ H.chk("files.retention_hours 迁移存在",
 H.chk("上传接收 retention_hours 并夹紧",
       '_clamp_retention_hours(request.form.get("retention_hours"))' in code)
 H.chk("处理 retention_hours 的 SQL 落库",
-      "retention_hours" in code and "_retention_hours)" in code)
+      "retention_hours" in code and "_retention_hours," in code)
 H.chk("★ 清理按**每个文件**的 retention_hours（不只是全局 cutoff）",
       "COALESCE(retention_hours, 0) > 0" in cleanup
       and "datetime(created_at, '+' || retention_hours || ' hours')" in cleanup)
