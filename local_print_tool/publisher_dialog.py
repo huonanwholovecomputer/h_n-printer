@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QDateTime, Qt
+from PySide6.QtCore import QDateTime, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
@@ -87,6 +87,8 @@ class PublisherDialog(QDialog):
         self._build_ui()
         self._add_files(initial_files or [])
         self._load_server()
+        # 上次没走完的提交（断网/崩溃/关工具）：按原幂等键自动续传，不产生第二单。
+        QTimer.singleShot(300, self._resume_unfinished)
 
     # ---------------- UI ----------------
     def _build_ui(self):
@@ -278,7 +280,7 @@ class PublisherDialog(QDialog):
                 flags.append("⏱ 支持定时")
             self.cmb_target.addItem("%s（%s）" % (label, "，".join(flags)), cid)
         # 默认选中本机（若本机在接单列表里），否则第一台具体设备
-        idx = 1 if len(self.cmb_target) > 1 else 0
+        idx = 1 if self.cmb_target.count() > 1 else 0
         for i in range(1, self.cmb_target.count()):
             if self.cmb_target.itemData(i) == self.client_id:
                 idx = i
@@ -544,11 +546,44 @@ class PublisherDialog(QDialog):
         self.btn_submit.setEnabled(True)
         self.lbl_note.setText("提交成功：订单 #%s 已进入追踪。" % order_id)
         self._refresh_hints()
+        QTimer.singleShot(600, self._resume_unfinished)
 
     def _on_submit_failed(self, sid, message):
         self.btn_submit.setEnabled(True)
         self.lbl_note.setText("提交失败：%s" % message)
         QMessageBox.warning(self, "提交失败", message)
+        QTimer.singleShot(600, self._resume_unfinished)
+
+    def _resume_unfinished(self):
+        """续传上次未完成的提交（一次一个）；全部失败也要停下来，等用户处理。"""
+        if self._submit_worker is not None and self._submit_worker.isRunning():
+            return
+        try:
+            rows = self.store.list_unfinished()
+        except Exception:
+            return
+        if not rows:
+            return
+        row = rows[0]
+        self.lbl_note.setText("正在续传上次未完成的提交（%s），共 %d 个…"
+                              % (row.get("order_number") or row.get("id", "")[:8], len(rows)))
+        w = SubmitWorker(self.client, self.store, row["id"], self)
+        w.progress.connect(self._on_progress)
+        w.submitted.connect(self._on_submitted)
+        w.failed.connect(self._on_submit_failed)
+        self._submit_worker = w
+        self._workers.append(w)
+        w.start()
+
+    def closeEvent(self, event):
+        for w in list(self._workers):
+            try:
+                if w.isRunning():
+                    w.stop()
+                    w.wait(5000)
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     def _open_tracker(self):
         try:
