@@ -106,14 +106,21 @@ def _method_body(src: str, header: str) -> str:
 
 
 _CONV = _method_body(_src, "def _on_convert_finished(")
+# 2026-12-05：收尾块（含面板刷新）抽成了 `_settle_pdf_ready` —— 「真正转换」与「缓存命中」
+# 两个入口共用一份，属性不变、只是不在 `_on_convert_finished` 体内手写了：
+#   · 面板刷新仍然无条件调用；
+#   · 仍在「目标标签页 == 前台标签页」块内。
+_SETTLE = _method_body(_src, "def _settle_pdf_ready(")
 check("① _on_convert_finished 存在", bool(_CONV))
-check("★ ① 转换完成后面板刷新改为无条件调用 `_refresh_edit_panel_after_convert(target_row)`",
-      "self._refresh_edit_panel_after_convert(target_row)" in _CONV)
+check("★ ① 转换完成后的收尾走 `_settle_pdf_ready`（与缓存命中同一份）",
+      "self._settle_pdf_ready(tab_key, target_row" in _CONV)
+check("★ ① 收尾里无条件调用 `_refresh_edit_panel_after_convert(target_row)`",
+      "self._refresh_edit_panel_after_convert(target_row)" in _SETTLE)
 check("★ ① 旧的特例门（只在单页归一化时刷新）已删除",
       "_single_page_norm and target_row in self._selected_rows()" not in _src,
       "旧写法只在这一种分支刷新面板，普通 Word 文件转完永远不更新")
 check("① 刷新调用仍在「目标标签页 == 前台标签页」块内（后台标签页不动）",
-      0 <= _CONV.find("if not tab_key or tab_key == self._current_tab:") < _CONV.find(
+      0 <= _SETTLE.find("if not tab_key or tab_key == self._current_tab:") < _SETTLE.find(
           "self._refresh_edit_panel_after_convert(target_row)"))
 
 _PANEL = _method_body(_src, "def _refresh_edit_panel_after_convert(")

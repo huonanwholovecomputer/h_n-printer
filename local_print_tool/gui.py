@@ -21691,6 +21691,7 @@ class MainWindow(QMainWindow):
                         break
                 if match_row is not None:
                     _old_pages = int(jobs[match_row].page_count or 0)
+                    _old_ori = str(jobs[match_row].orientation or "").strip().lower()
                     jobs[match_row].source_md5 = source_md5
                     jobs[match_row].cached_pdf = cached_pdf
                     jobs[match_row].page_count = page_count
@@ -21700,25 +21701,15 @@ class MainWindow(QMainWindow):
                     # "真正转换这一次" ⇒ 漏了这里就是"页数出得来、⚠ 永远不出现"
                     # （2026-10-28 现场：三个文件全部"缓存命中 → 2 页"、一个 ⚠ 都没有）。
                     jobs[match_row].blank_tail = self._detect_blank_tail(cached_pdf)
-                    # 页数变了 ⇒ 按旧页数算出的排除范围会指错页，先还原再重标
-                    # （与 _on_convert_finished 同一道护栏）
-                    if (jobs[match_row].blank_undo_range is not None
-                            and int(page_count or 0) != _old_pages):
-                        jobs[match_row].page_range = jobs[match_row].blank_undo_range or ""
-                        jobs[match_row].blank_undo_range = None
-                        self._log(f"↩ 页数变化（{_old_pages}→{page_count}）："
-                                  f"已还原末尾空白页的排除，请重新确认")
-                    # 本地默认「排除末尾空白页」（2026-11-13 默认开启）：缓存命中同样是
-                    # "真实 PDF 到手"的入口，不能只在 _on_convert_finished 里排一次。
-                    self._auto_exclude_blank_tail(jobs[match_row])
-                    self._save_config()
-                    # 仅当目标标签页是当前前台标签页时更新表格（后台标签页表格不可见）
-                    if not tab_key or tab_key == self._current_tab:
-                        self._set_pages_cell(match_row, jobs[match_row])
-                        ori_map = {"portrait": "竖", "landscape": "横", "mixed": "混"}
-                        self._table.item(match_row, self.COL_ORIENT).setText(ori_map.get(orientation, ""))
-                        self._recalc_row_cost(match_row)
-                        self._update_total_cost()
+                    # 缓存命中 = PDF 到手，与「真正转换」是同一个事实 ⇒ 收尾也必须同一份：
+                    # 页数/方向/单双面/费用/右侧面板一次刷新到位。原先这里手写了一遍
+                    # 子集，加功能总只补 _on_convert_finished 那一边 —— 2026-10-28 漏了
+                    # blank_tail、2026-12-05 漏了「单/双面」：命中缓存的 .xls 页数/方向/
+                    # 费用都更新了，那一格却永远停在「检测中」（用户截图报的就是这一处）。
+                    self._settle_pdf_ready(tab_key, match_row, page_count=page_count,
+                                           orientation=orientation,
+                                           old_page_count=_old_pages,
+                                           old_orientation=_old_ori)
                 # 缓存命中 ⇒ 不会有 finished 信号，被拦下的那次打印要在这里续上
                 # （否则「开始打印」停在"正在按新参数转换…"上再没人叫醒它）。
                 if getattr(self, "_pending_start_after_reconvert", None):
@@ -31033,6 +31024,119 @@ class MainWindow(QMainWindow):
         """
         return "short-edge" if (orientation or "").strip().lower() == "landscape" else "long-edge"
 
+    def _settle_pdf_ready(self, tab_key: str, target_row: int, *, page_count: int,
+                          orientation: str, old_page_count: int,
+                          old_orientation: str) -> bool:
+        """PDF 刚到手（真正转换 / 缓存命中）⇒ 把**这一行**按新事实收尾；False = 已打回撤下。
+
+        调用方只负责把 cached_pdf / page_count / orientation / blank_tail 写到 job 上，
+        其余"因页数而变"的动作全在这里，两个入口共用这一份：
+
+          页数变了 ⇒ 还原末尾空白页排除 → 云端每文件选项落地 → 本地默认排末尾空白页
+          → 单页归一化 → 双面翻转轴复核 → 落盘
+          → 表格（页数 / 方向 / 单/双面 / 费用）局部刷新 → 右侧「编辑选中任务」面板重画。
+
+        为什么必须一份（2026-12-05 用户截图）：真转换与缓存命中是**同一个事实**的两个
+        入口，原先各写一套，于是加功能总只补了一边 —— 2026-10-28 缓存命中漏了
+        blank_tail（页数列一个 ⚠ 都没有），2026-12-05 漏了 `_set_duplex_cell`：命中缓存的
+        .xls 页数/方向/费用都更新了，「单/双面」永远停在「检测中」，右侧面板也还按
+        "页数未知"的样子亮着双面与「分两趟打印 · 中途需翻纸」。同一个事实只许一套收尾。
+        """
+        jobs = self._tab_jobs(tab_key)
+        if not (0 <= target_row < len(jobs)):
+            return False
+
+        # 换引擎重转 / 重新命中缓存 ⇒ 页数可能变。旧的"排除范围"是按旧页数算出来的，
+        # 对不上就是错页，所以先还原成排除前的范围再按新页数重标（默认开启时随后自动重排）。
+        if (jobs[target_row].blank_undo_range is not None
+                and int(page_count or 0) != int(old_page_count or 0)):
+            jobs[target_row].page_range = jobs[target_row].blank_undo_range or ""
+            jobs[target_row].blank_undo_range = None
+            self._log(f"↩ 页数变化（{old_page_count}→{page_count}）："
+                      f"已还原末尾空白页的排除，按当前开关重排")
+
+        # ── 顾客勾的每文件开关：Word 文件到这里才第一次有 PDF ──
+        # 落地时 page_count/blank_tail 都是 0 ⇒ 「排除末尾空白页」与「封面单独打印」当场
+        # 做不了（原先就是这样被静默丢掉的）。这里补落地一次；幂等 guard 在
+        # `_apply_cloud_file_options` 里（已排过 / 页数仍未知 ⇒ 不重复动作）。
+        if not self._apply_cloud_file_options(jobs[target_row]):
+            # 顾客填的封面页校验不合格 ⇒ 已打回并撤下该文件，这一行不用再更新
+            return False
+
+        # ── 本地默认「排除末尾空白页」（2026-11-13 默认开启）──
+        # 云端单的排除由上面的顾客请求位负责；本地单按默认开关真正排掉。放在这里是因为
+        # 下面的单页归一化马上要读 page_range（排完只剩 1 页 ⇒ 直接改单面）。
+        if self._auto_exclude_blank_tail(jobs[target_row]) > 0:
+            self._save_config()
+
+        # ── 单页归一化：有效页数 == 1 的本地文件一律改单面（2026-10-17 现场事故）──
+        # 现场：单页 docx 的 job.duplex="on"（print_config.json 里 page_count=1）→ 日志
+        # 「正在打印 (份数:1, 双面:on)」→ 驱动弹 HP「双面打印说明」向导，打出一张空白页 +
+        # 正式页。1 页纸物理上不可能双面（配对需要 2 页），请求双面只会多走一张空白纸。
+        # 页数**未知(0) 不是 1 页**：`_count_pages_in_range("", 0) == 0`，绝不能归一化
+        # （否则云端/还没分析出页数的文件会被误判成单面而丢掉双面）。
+        # ⚠ 打印侧另有一道**硬闸门**（`PrintWorker._effective_duplex`，按真实 PDF 数页），
+        #    覆盖云端订单 / 旧配置 / 手工改坏；这一道只负责让界面与配置先和事实一致。
+        _single_page_norm = False
+        _job = jobs[target_row]
+        _is_img = (bool(_job.file_path)
+                   and os.path.splitext(_job.file_path)[1].lower() in self.IMAGE_EXTS)
+        if (not _is_img and _job.duplex == "on"
+                and int(_count_pages_in_range(_job.page_range or "", _job.page_count or 0)) == 1):
+            _job.duplex = "off"
+            _single_page_norm = True
+            self._log(f"  → {_job.display_name or os.path.basename(_job.file_path)} "
+                      f"实际只打 1 页 → 自动改为单面"
+                      f"（1 页双面物理上不可能，请求双面会让驱动多送一张空白纸）")
+
+        # ── 翻转轴复核：真实 PDF 到手后，方向可能跟落地时的猜测不一样 ──
+        # 落地时 `.doc` 完全没有方向（""）、`.docx` 只有 XML 粗判，duplex_mode 只能按
+        # 「横=短边 / 其它=长边」先猜一把（`_duplex_mode_for_orientation`）。短边双面的
+        # Word 没转 PDF 就下单，就是靠这一猜。转完才发现真方向 ⇒ 短边/长边必须按**新方向**
+        # 再来一次，否则竖版正文被猜成横向 → 按短边翻，第 2 趟整页是歪的。
+        # 只在"这一行还是自动推导值"时纠正：操作员在编辑面板显式选过的长/短边一律不动。
+        _axis_fixed = False
+        if (not _is_img) and orientation in ("portrait", "landscape"):
+            _auto_before = self._duplex_mode_for_orientation(old_orientation)
+            _cur_mode = str(getattr(_job, "duplex_mode", "") or "").strip().lower()
+            if _cur_mode in ("", _auto_before):
+                _auto_after = self._duplex_mode_for_orientation(orientation)
+                if _auto_after != _cur_mode:
+                    _job.duplex_mode = _auto_after
+                    _axis_fixed = True
+                    _ori_cn = "横" if orientation == "landscape" else "竖"
+                    _axis_cn = "短边" if _auto_after == "short-edge" else "长边"
+                    self._log(f"  → {_job.display_name or os.path.basename(_job.file_path)} "
+                              f"实际是{_ori_cn}版 → 双面翻转轴改为「{_axis_cn}」"
+                              + ("（横向内容按短边翻，第 2 趟不补偿 180°）"
+                                 if _auto_after == "short-edge" else ""))
+
+        self._save_config()
+
+        # 仅当目标标签页是当前前台标签页时才更新表格（后台标签页表格不可见）
+        if not tab_key or tab_key == self._current_tab:
+            self._set_current_jobs(jobs)
+            if target_row < self._table.rowCount():
+                self._set_pages_cell(target_row, jobs[target_row])
+                ori_map = {"portrait": "竖", "landscape": "横", "mixed": "混"}
+                ori_text = ori_map.get(orientation, "")
+                self._table.item(target_row, self.COL_ORIENT).setText(ori_text)
+                # 页数一到，「单/双面」立刻按生效值刷新（Phase 0.4：不再只在
+                # 「单页归一化 / 翻转轴复核」时才重画 —— 那样 1 页文件在转换完成前一直
+                # 写着「检测中」，转完却又可能停在旧文案）。文案口径全在 _duplex_cell_text。
+                self._set_duplex_cell(target_row, jobs[target_row])
+                if _single_page_norm or _axis_fixed:
+                    # 归一化改了 job.duplex / 复核改了 duplex_mode → 整行重画一次，
+                    # 保证「份数/单双面/费用」同一次事件里都对齐（只改几格会留下
+                    # "表格写着双面、实际按单面打"的假象）。
+                    self._fill_table_row(target_row, jobs[target_row])
+            self._recalc_row_cost(target_row)
+            self._update_total_cost()
+            # 转换完成 = 这一行的「页数/方向/末尾空白页」事实变了 → 编辑面板跟着重画一次。
+            # （旧写法只处理「单页归一化」这一种情况，于是 Word 转完面板还停在未转换的样子。）
+            self._refresh_edit_panel_after_convert(target_row)
+        return True
+
     def _on_convert_finished(self, row: int, file_path: str, cached_pdf: str, page_count: int,
                              orientation: str, tab_key: str = ""):
         """后台 PDF 转换完成 → 按 file_path 匹配行并更新标签页数据、表格。
@@ -31105,95 +31209,15 @@ class MainWindow(QMainWindow):
         # 这里只标；排除动作有三个入口：本地默认开关（下面的 _auto_exclude_blank_tail）、
         # 云端顾客的要求（紧接着的 _apply_cloud_file_options）、操作员勾选。
         jobs[target_row].blank_tail = self._detect_blank_tail(cached_pdf)
-        # 换引擎重转 ⇒ 页数可能变。旧的"排除范围"是按旧页数算出来的，对不上就是错页，
-        # 所以先还原成排除前的范围再按新页数重标（默认开启时随后会自动重排）。
-        if (jobs[target_row].blank_undo_range is not None
-                and int(page_count or 0) != _old_page_count):
-            jobs[target_row].page_range = jobs[target_row].blank_undo_range or ""
-            jobs[target_row].blank_undo_range = None
-            self._log(f"↩ 页数变化（{_old_page_count}→{page_count}）："
-                      f"已还原末尾空白页的排除，按当前开关重排")
-
-        # ── 顾客勾的每文件开关：Word 文件到这里才第一次有 PDF ──
-        # 落地时 page_count/blank_tail 都是 0 ⇒ 「排除末尾空白页」与「封面单独打印」当场
-        # 做不了（原先就是这样被静默丢掉的）。这里补落地一次；幂等 guard 在
-        # `_apply_cloud_file_options` 里（已排过 / 页数仍未知 ⇒ 不重复动作）。
-        if not self._apply_cloud_file_options(jobs[target_row]):
-            # 顾客填的封面页校验不合格 ⇒ 已打回并撤下该文件，这一行不用再更新
+        # 到这里「页数 / 方向 / 空白尾页」三件事已经是事实了 —— 剩下的收尾（顾客每文件
+        # 选项、本地默认排空白页、单页归一化、翻转轴复核、表格与右侧面板刷新）与缓存命中
+        # 走**同一份** `_settle_pdf_ready`，别再在这两个入口各写一套（2026-12-05 修的就是
+        # 那样漏刷「单/双面」的 bug）。
+        if not self._settle_pdf_ready(tab_key, target_row, page_count=page_count,
+                                      orientation=orientation,
+                                      old_page_count=_old_page_count,
+                                      old_orientation=_old_orientation):
             return
-
-        # ── 本地默认「排除末尾空白页」（2026-11-13 默认开启）──
-        # 云端单的排除由上面的顾客请求位负责；本地单按默认开关真正排掉。放在这里是因为
-        # 下面的单页归一化马上要读 page_range（排完只剩 1 页 ⇒ 直接改单面）。
-        if self._auto_exclude_blank_tail(jobs[target_row]) > 0:
-            self._save_config()
-
-        # ── 单页归一化：有效页数 == 1 的本地文件一律改单面（2026-10-17 现场事故）──
-        # 现场：单页 docx 的 job.duplex="on"（print_config.json 里 page_count=1）→ 日志
-        # 「正在打印 (份数:1, 双面:on)」→ 驱动弹 HP「双面打印说明」向导，打出一张空白页 +
-        # 正式页。1 页纸物理上不可能双面（配对需要 2 页），请求双面只会多走一张空白纸。
-        # 页数**未知(0) 不是 1 页**：`_count_pages_in_range("", 0) == 0`，绝不能归一化
-        # （否则云端/还没分析出页数的文件会被误判成单面而丢掉双面）。
-        # ⚠ 打印侧另有一道**硬闸门**（`PrintWorker._effective_duplex`，按真实 PDF 数页），
-        #    覆盖云端订单 / 旧配置 / 手工改坏；这一道只负责让界面与配置先和事实一致。
-        _single_page_norm = False
-        _job = jobs[target_row]
-        _is_img = (bool(_job.file_path)
-                   and os.path.splitext(_job.file_path)[1].lower() in self.IMAGE_EXTS)
-        if (not _is_img and _job.duplex == "on"
-                and int(_count_pages_in_range(_job.page_range or "", _job.page_count or 0)) == 1):
-            _job.duplex = "off"
-            _single_page_norm = True
-            self._log(f"  → {_job.display_name or os.path.basename(_job.file_path)} "
-                      f"实际只打 1 页 → 自动改为单面"
-                      f"（1 页双面物理上不可能，请求双面会让驱动多送一张空白纸）")
-
-        # ── 翻转轴复核：真实 PDF 到手后，方向可能跟落地时的猜测不一样 ──
-        # 落地时 `.doc` 完全没有方向（""）、`.docx` 只有 XML 粗判，duplex_mode 只能按
-        # 「横=短边 / 其它=长边」先猜一把（`_duplex_mode_for_orientation`）。短边双面的
-        # Word 没转 PDF 就下单，就是靠这一猜。转完才发现真方向 ⇒ 短边/长边必须按**新方向**
-        # 再来一次，否则竖版正文被猜成横向 → 按短边翻，第 2 趟整页是歪的。
-        # 只在"这一行还是自动推导值"时纠正：操作员在编辑面板显式选过的长/短边一律不动。
-        _axis_fixed = False
-        if (not _is_img) and orientation in ("portrait", "landscape"):
-            _auto_before = self._duplex_mode_for_orientation(_old_orientation)
-            _cur_mode = str(getattr(_job, "duplex_mode", "") or "").strip().lower()
-            if _cur_mode in ("", _auto_before):
-                _auto_after = self._duplex_mode_for_orientation(orientation)
-                if _auto_after != _cur_mode:
-                    _job.duplex_mode = _auto_after
-                    _axis_fixed = True
-                    _ori_cn = "横" if orientation == "landscape" else "竖"
-                    _axis_cn = "短边" if _auto_after == "short-edge" else "长边"
-                    self._log(f"  → {_job.display_name or os.path.basename(_job.file_path)} "
-                              f"实际是{_ori_cn}版 → 双面翻转轴改为「{_axis_cn}」"
-                              + ("（横向内容按短边翻，第 2 趟不补偿 180°）"
-                                 if _auto_after == "short-edge" else ""))
-
-        self._save_config()
-
-        # 仅当目标标签页是当前前台标签页时才更新表格（后台标签页表格不可见）
-        if not tab_key or tab_key == self._current_tab:
-            self._set_current_jobs(jobs)
-            if target_row < self._table.rowCount():
-                self._set_pages_cell(target_row, jobs[target_row])
-                ori_map = {"portrait": "竖", "landscape": "横", "mixed": "混"}
-                ori_text = ori_map.get(orientation, "")
-                self._table.item(target_row, self.COL_ORIENT).setText(ori_text)
-                # 页数一到，「单/双面」立刻按生效值刷新（Phase 0.4：不再只在
-                # 「单页归一化 / 翻转轴复核」时才重画 —— 那样 1 页文件在转换完成前一直
-                # 写着「检测中」，转完却又可能停在旧文案）。文案口径全在 _duplex_cell_text。
-                self._set_duplex_cell(target_row, jobs[target_row])
-                if _single_page_norm or _axis_fixed:
-                    # 归一化改了 job.duplex / 复核改了 duplex_mode → 整行重画一次，
-                    # 保证「份数/单双面/费用」同一次事件里都对齐（只改几格会留下
-                    # "表格写着双面、实际按单面打"的假象）。
-                    self._fill_table_row(target_row, jobs[target_row])
-            self._recalc_row_cost(target_row)
-            self._update_total_cost()
-            # 转换完成 = 这一行的「页数/方向/末尾空白页」事实变了 → 编辑面板跟着重画一次。
-            # （旧写法只处理「单页归一化」这一种情况，于是 Word 转完面板还停在未转换的样子。）
-            self._refresh_edit_panel_after_convert(target_row)
 
         # 转换完成后存入 MD5 缓存（供后续同文件复用，避免重复转换）
         if cached_pdf and os.path.isfile(cached_pdf) and target_row < len(jobs):

@@ -96,8 +96,12 @@ check("★ 云端落单 + 本地加文件都走同一个入口（调用点恰好
       _m_derive)
 check("★ 旧的三元表达式已绝迹（不许再各处手写一套）",
       'duplex_mode = "short-edge" if orientation == "landscape" else "long-edge"' not in gui_src)
-check("★ 转换完成回调里有「翻转轴复核」块", "翻转轴复核" in gui_src
-      and "_auto_before = self._duplex_mode_for_orientation(_old_orientation)" in gui_src)
+check("★ 「翻转轴复核」块在 PDF 到手后的公共收尾里（真转换 / 缓存命中共用一份）",
+      "翻转轴复核" in gui_src
+      and "_auto_before = self._duplex_mode_for_orientation(old_orientation)" in gui_src
+      # 2026-12-05：收尾抽成 _settle_pdf_ready，_on_convert_finished 只负责传旧方向进去
+      and "def _settle_pdf_ready(" in gui_src
+      and "old_orientation=_old_orientation" in gui_src)
 
 print()
 print("③ 已知 PDF / 已转好的文件：落地时方向已知 ⇒ 一落地就正确")
