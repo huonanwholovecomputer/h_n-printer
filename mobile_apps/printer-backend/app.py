@@ -5137,9 +5137,7 @@ def fetch_and_lock_scheduled_task(client_id):
             task_id = row["id"]
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             cur = conn.execute(
-                "UPDATE order_files SET status = 'downloading', operator_client = ?,"
-                " locked_at = ?, last_operator_client = ?"
-                " WHERE id = ? AND status = 'scheduled'",
+                "UPDATE order_files SET status = 'downloading', operator_client = ?, locked_at = ?, last_operator_client = ? WHERE id = ? AND status = 'scheduled'",
                 (client_id, now_str, client_id, task_id),
             )
             if cur.rowcount == 0:

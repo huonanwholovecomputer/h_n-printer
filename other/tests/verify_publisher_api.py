@@ -158,6 +158,12 @@ def file_rows(order_id):
     return db_all("SELECT * FROM order_files WHERE order_id = ? ORDER BY id", (order_id,))
 
 
+def mark_online(cid, sched=1):
+    """模拟设备在线；sched=1 表示新客户端（sched_proto=1，可接定时单）。"""
+    backend.touch_printer_heartbeat(cid, sid="sid-" + cid)
+    backend._set_client_sched_proto(cid, sched)
+
+
 # ==================== 0. 认证与上传 ====================
 print("\n=== 0. 认证 / 上传（设备 token + X-Client-Id）===")
 r = client.get("/api/publisher/time", headers={"X-Printer-Token": TOK[CID_A]})
@@ -184,7 +190,7 @@ print("\n=== A1/A2. 建单身份 + 目标设备 ===")
 bind_owner(CID_A, "成员A")
 bind_owner(CID_B, "成员B")
 claim(CID_B)
-backend.touch_printer_heartbeat(CID_B, sid="sid-B")
+mark_online(CID_B, sched=1)
 
 st, j1 = submit(CID_A, order_body("pub-A1", F_A))
 OID1 = j1.get("order_id")
@@ -217,7 +223,7 @@ OID3b = j3.get("order_id")
 rows3 = file_rows(OID3b) if OID3b else []
 check("A3 目标离线时子任务保持 queued", bool(rows3) and rows3[0]["status"] == "queued",
       str(rows3)[:160])
-backend.touch_printer_heartbeat(CID_D, sid="sid-D")
+mark_online(CID_D, sched=0)
 backend.process_pending_orders()
 rows3 = file_rows(OID3b) if OID3b else []
 o3 = db_one("SELECT * FROM orders WHERE id = ?", (OID3b,)) if OID3b else None

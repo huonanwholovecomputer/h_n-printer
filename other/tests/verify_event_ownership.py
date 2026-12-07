@@ -126,17 +126,18 @@ def audit_static(src):
     if not re.search(r"UPDATE order_files SET last_operator_client = operator_client", src):
         v.append("BACKFILL: 存量行未回填 last_operator_client（老任务会全部 fail-closed）")
 
-    # ② 四个领取/派发写点带新列
+    # ② 领取/派发写点带新列（2026-12-07 起 downloading 有 2 处：预约阶段①推送 +
+    #    HTTP 拉取补拉 scheduled 任务；printing 仍 3 处）
     #   printing 3 处：fetch_and_lock_task（HTTP 拉单）/ 派发 / start_printing
-    #   downloading 1 处：派发（预约单阶段①）
+    #   downloading 2 处：派发（预约单阶段①）/ fetch_and_lock_scheduled_task（HTTP 补拉）
     write_pat = r"UPDATE order_files SET status = '%s', operator_client = \?, locked_at = \?[^\"]*last_operator_client = \?"
-    for st, expect in (("printing", 3), ("downloading", 1)):
+    for st, expect in (("printing", 3), ("downloading", 2)):
         got = len(re.findall(write_pat % st, src))
         if got != expect:
             v.append("WRITE_SITE: `status = '%s'` 的领取/派发语句应 %d 条带 last_operator_client，实际 %d"
                      % (st, expect, got))
-    if len(re.findall(r"last_operator_client = \?", src)) != 4:
-        v.append("WRITE_SITE_COUNT: 带 last_operator_client 的写点应为 4 处，实际 %d"
+    if len(re.findall(r"last_operator_client = \?", src)) != 5:
+        v.append("WRITE_SITE_COUNT: 带 last_operator_client 的写点应为 5 处，实际 %d"
                  % len(re.findall(r"last_operator_client = \?", src)))
 
     # ③ 回滚/回收不得清空新列 —— 判据只看**每条 SQL 的 SET 子句**。
@@ -550,7 +551,7 @@ _mut("写回 `[\"operator_client\"] and` 空值放行写法",
      "OLD_PATTERN")
 
 # C2 写点丢掉新列
-_mut("4 个写点去掉 last_operator_client",
+_mut("5 个写点去掉 last_operator_client",
      re.sub(r", last_operator_client = \?", "", src), "WRITE_SITE_COUNT")
 
 # C3 只改一个写点（计数仍对得上吗？—— 精确到语句的判据必须报）

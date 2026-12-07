@@ -152,6 +152,22 @@ APP_VERSION = "4.8.0"
 # 提为模块级常量便于验收脚本把它临时调成 0（否则测试要真等 30 秒）。
 SCHEDULED_SELF_HEAL_S = 30
 
+
+def sched_now(st, local_ts=None):
+    """预约状态机的「现在」= 本机时钟 + 与服务器的偏差（旧后端/无偏差时就是本机时钟）。
+
+    模块级纯函数，方便验收脚本直接钉住「时钟偏快不提前打」；MainWindow._sched_now 复用。
+    """
+    try:
+        base = int(local_ts if local_ts is not None else time.time())
+    except (TypeError, ValueError):
+        base = int(time.time())
+    try:
+        return base + int((st or {}).get("clock_offset", 0) or 0)
+    except (TypeError, ValueError):
+        return base
+
+
 # 云端取号（/api/next_order_number + /api/local_orders 上报）在主线程等待的上限（秒）。
 # S1-09：旧值是 **30 秒** —— "连着但慢"（TCP 半开、代理抖动、云端 502 后重试）时，
 # 点「开始打印」会冻结 30 秒（期间靠 processEvents 保活，界面基本不可用）。
@@ -12411,6 +12427,44 @@ class MainWindow(QMainWindow):
             logger.exception("打开云端连接设置失败")
             QMessageBox.warning(self, "云端连接", "打开设置窗口失败，详见日志。")
 
+    def _open_publisher_dialog(self):
+        """「☁ 提交到云端设备…」：从当前标签页带入未提交的文件，打开提交对话框。"""
+        if not self._config.cloud_enabled or not self._cloud_client:
+            QMessageBox.information(
+                self, "提交到云端设备",
+                "云端未连接：请先在 文件 → 云端 启用并连接服务器。")
+            return
+        try:
+            from publisher_dialog import PublisherDialog
+            from publisher_store import PublisherStore
+
+            if getattr(self, "_publisher_store", None) is None:
+                self._publisher_store = PublisherStore()
+            initial = []
+            for job in self._tab_jobs(self._current_tab):
+                if getattr(job, "task_id", 0):
+                    continue            # 云端任务不入提交列表（它已经在云端）
+                path = getattr(job, "file_path", "") or ""
+                if not path or not os.path.exists(path):
+                    continue
+                initial.append({
+                    "path": path,
+                    "file": getattr(job, "display_name", "") or os.path.basename(path),
+                    "page_count": int(getattr(job, "page_count", 0) or 0),
+                    "copies": int(getattr(job, "copies", 1) or 1),
+                    "duplex": getattr(job, "duplex", "on") or "on",
+                    "page_range": getattr(job, "page_range", "") or "",
+                    "simplex_pages": getattr(job, "simplex_pages", "") or "",
+                    "blank_tail_exclude": 1 if getattr(job, "blank_tail_exclude", 0) else 0,
+                    "image_orientation": getattr(job, "image_orientation", "auto") or "auto",
+                })
+            dlg = PublisherDialog(self, self._config, self._cloud_client.client_id,
+                                  self._publisher_store, initial)
+            dlg.exec()
+        except Exception:
+            logger.exception("打开提交云端订单失败")
+            QMessageBox.warning(self, "提交到云端设备", "打开提交对话框失败，详见日志。")
+
     def _apply_cloud_settings(self, page) -> bool:
         """把「云端连接」页的值写回配置并重连（原 _on_cloud_settings 的保存体）。
 
@@ -12965,6 +13019,14 @@ class MainWindow(QMainWindow):
         cloud_action = QAction("云端…(&C)", self)   # 打开连接设置对话框 ⇒ 同上
         cloud_action.triggered.connect(self._on_cloud_settings)
         file_menu.addAction(cloud_action)
+
+        # 提交云端订单（2026-12）：本地工具也能像移动端一样向任意接单设备下单。
+        # 内部单不计营收；需要设备 token + 已绑定所有者（服务端校验）。
+        self._publish_action = QAction("☁ 提交到云端设备…(&P)", self)
+        self._publish_action.setToolTip("把文件提交到云端，由目标接单设备打印"
+                                        "（支持立即 / 指定时间 / 倒计时；内部单不计营收）")
+        self._publish_action.triggered.connect(self._open_publisher_dialog)
+        file_menu.addAction(self._publish_action)
 
         # S1-09：离线未同步订单（本地库里 synced=0 的单，云端还没有）——手动重试入口。
         # 2026-10-23 用户要求：**只在真有未同步单时出现**（平时它就是一行纯噪音）。
@@ -29377,6 +29439,10 @@ class MainWindow(QMainWindow):
         except Exception:
             return str(ts)
 
+    def _sched_now(self, st) -> int:
+        """预约状态机的「现在」= 本机时钟 + 与服务器的偏差（旧后端/无偏差时就是本机时钟）。"""
+        return sched_now(st)
+
     def _register_scheduled_task(self, task: CloudTask):
         """预约单任务到达：登记到状态机，按订单防抖后评估。"""
         oid = task.order_id
@@ -29393,14 +29459,23 @@ class MainWindow(QMainWindow):
             "printed_ts": 0, "tab_key": None, "retry_count": 0,
             # queued：文件已全部下载到本地、但还没到点（不进标签页，见 _evaluate_scheduled_order）
             "queued": False,
+            # 本机时钟 - 服务器时钟的偏差（秒）；旧后端不带 server_ts 时恒 0
+            "clock_offset": 0,
         })
         if st["printed"]:
             self._log(f"⏰ 预约单 #{oid} 已开始打印，迟到的文件 {task.file_name} 将不再自动打印")
         if task.task_id not in st["pending"] and task.task_id not in st["ready"]:
             st["pending"][task.task_id] = task
         # 注：目标时间取自任务 scheduled_ts（后端下发，本机 epoch 直接可比较）。
-        # 本机时钟偏差场景依赖服务端 start_print 到点兜底（_on_cloud_start_print 会重设 target_ts），
-        # 若后端后续提供服务器时间偏移接口，可在此换算 target_ts 后再使用。
+        # 2026-12-07：服务端随任务下发 server_ts ⇒ 记下本机与服务器的时钟偏差，
+        # 预约到点/倒计时一律用校准后的 `_sched_now()`（本机时钟偏快不再提前打）。
+        _server_ts = int(getattr(task, "server_ts", 0) or 0)
+        if _server_ts:
+            _off = _server_ts - int(time.time())
+            st["clock_offset"] = _off
+            if abs(_off) > 300 and not st.get("clock_logged"):
+                st["clock_logged"] = True
+                self._log("⏰ 本机时钟与服务器相差 %+d 秒，已按服务器时间执行" % _off)
         ts = getattr(task, "scheduled_ts", 0) or 0
         if ts and (not st["target_ts"] or ts < st["target_ts"]):
             st["target_ts"] = ts
@@ -29470,7 +29545,7 @@ class MainWindow(QMainWindow):
         st = self._scheduled_orders.get(order_id)
         if not st or st["printed"]:
             return
-        now = int(time.time())
+        now = self._sched_now(st)
         ready_tasks = list(st["ready"].values())
         pending = st["pending"]
 
@@ -29557,6 +29632,7 @@ class MainWindow(QMainWindow):
         - 已打印完成的预约单保留 1 小时后清理（防迟到文件二次打印期间需保留状态）"""
         now = int(time.time())
         for order_id, st in list(self._scheduled_orders.items()):
+            _sched_now = self._sched_now(st)
             if st["printed"]:
                 # 打印完成已超 1 小时 → 清理（迟到文件窗口已过）
                 if st["printed_ts"] and now - st["printed_ts"] > 3600:
@@ -29570,9 +29646,10 @@ class MainWindow(QMainWindow):
                     self._log(f"⏰ 预约单 #{order_id}: 冻结中且文件已齐，"
                               f"{SCHEDULED_SELF_HEAL_S}s 后本地自恢复打印")
                     self._start_scheduled_print_timer(
-                        order_id, now + SCHEDULED_SELF_HEAL_S)
+                        order_id, _sched_now + SCHEDULED_SELF_HEAL_S)
                 continue
-            if st["target_ts"] and now >= st["target_ts"] and not st["frozen"] and not st["delayed_sent"]:
+            if (st["target_ts"] and _sched_now >= st["target_ts"]
+                    and not st["frozen"] and not st["delayed_sent"]):
                 self._freeze_scheduled_order(order_id, st["pending"])
 
         # 价格巡检：来源文件（兜底缓存 / 云端改价标记 / 本地 print_data.json）一变就立即重同步；
@@ -29596,7 +29673,7 @@ class MainWindow(QMainWindow):
         old = st["print_timer"]
         if old:
             old.stop()
-        now = int(time.time())
+        now = self._sched_now(st)
         delay = max(0, target_ts - now)
         t = QTimer(self)
         t.setSingleShot(True)
@@ -29800,6 +29877,8 @@ class MainWindow(QMainWindow):
                     continue
                 data[str(oid)] = {
                     "target_ts": int(st.get("target_ts") or 0),
+                    # 时钟偏差必须一起落盘：重启后若丢失，本机时钟偏移又会重新生效
+                    "clock_offset": int(st.get("clock_offset") or 0),
                     "tasks": ready,
                     "pending": pending,
                     "queued": bool(st.get("queued")),
@@ -29853,6 +29932,8 @@ class MainWindow(QMainWindow):
                 "timer": None, "print_timer": None,
                 "frozen": bool(item.get("frozen")), "delayed_sent": False,
                 "printed": False, "printed_ts": 0,
+                # 旧状态文件没有该字段 ⇒ 0（行为与改动前一致）
+                "clock_offset": int(item.get("clock_offset") or 0),
                 # 🔴-A2：恢复标签页归属（旧版本状态文件里没有这个字段 ⇒ 空串 ⇒ 到点重建，
                 # 但重建路径已有 task_id 去重兜底，不会再落两行）
                 "tab_key": (str(item.get("tab_key") or "") or None),
@@ -29901,7 +29982,8 @@ class MainWindow(QMainWindow):
         except Exception as e:      # 定时器/信号路径绝不能抛
             logger.debug(f"预约队列刷新失败: {type(e).__name__}: {e}")
 
-    def _on_cloud_start_print(self, order_id: int, scheduled_ts: int, task_ids: list):
+    def _on_cloud_start_print(self, order_id: int, scheduled_ts: int, task_ids: list,
+                              server_ts: int = 0):
         """后端 start_print：到点兜底 / 冻结解除后重设目标。本地已自触发则幂等跳过。"""
         if not order_id:
             return
@@ -29911,6 +29993,8 @@ class MainWindow(QMainWindow):
             return
         if st["printed"]:
             return
+        if server_ts:
+            st["clock_offset"] = int(server_ts) - int(time.time())
         if scheduled_ts:
             st["target_ts"] = scheduled_ts
         st["frozen"] = False

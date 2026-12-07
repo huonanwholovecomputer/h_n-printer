@@ -430,6 +430,9 @@ class CloudTask:
         "auto_print",
         # 无障碍打印预约（此前 __init__ 已赋值但这些字段漏在 __slots__ 之外 → 构造必报 AttributeError）
         "schedule_mode", "scheduled_at", "scheduled_ts", "schedule_frozen",
+        # 2026-12-07：服务器时间（epoch 秒）。接收端据此修正本机时钟偏差再算预约到点；
+        # 旧后端不下发 ⇒ 0，行为与改动前一致。
+        "server_ts",
         # S1-03：服务端该文件的保留期（小时；0 = 服务端未指定，本地回落默认 24h）
         "retention_hours",
         # 2026-11-02 用户需求：每文件的「封面单独打印」（所列页单面）与「排除末尾空白页」。
@@ -481,6 +484,11 @@ class CloudTask:
         self.scheduled_at: str = data.get("scheduled_at", "") or ""     # 绝对时间 "%Y-%m-%d %H:%M:%S"
         self.scheduled_ts: int = int(data.get("scheduled_ts", 0) or 0)  # epoch 秒，本地到点自触发
         self.schedule_frozen: bool = bool(data.get("schedule_frozen", False))
+        # 2026-12-07：服务端校时（0 = 旧后端/未提供，按本机时钟走，行为不变）
+        try:
+            self.server_ts: int = int(data.get("server_ts", 0) or 0)
+        except (TypeError, ValueError):
+            self.server_ts = 0
         # S1-03：该文件的保留期（后端随任务下发，0 = 未指定 → 本地按默认 24h 清理）
         try:
             self.retention_hours: int = int(data.get("retention_hours", 0) or 0)
@@ -516,6 +524,7 @@ class CloudTask:
             "retention_hours": self.retention_hours,
             "simplex_pages": self.simplex_pages,
             "blank_tail_exclude": bool(self.blank_tail_exclude),
+            "server_ts": int(getattr(self, "server_ts", 0) or 0),
         }
 
 
@@ -565,7 +574,7 @@ class CloudClient(QObject):
     status_message = Signal(str)          # 日志消息
     # int=order_id, list=task_ids, str=人工订正后的状态（普通用户取消为 ""）— 订单不可再打印
     order_canceled = Signal(int, list, str)
-    start_print = Signal(int, int, list)  # 预约单到点/解除冻结：order_id, scheduled_ts, task_ids
+    start_print = Signal(int, int, list, int)  # 预约单到点/解除冻结：order_id, scheduled_ts, task_ids, server_ts
     auth_failed = Signal(str)             # 认证失败（含消息），GUI 可连接此信号提示用户
     printer_state = Signal(object)        # 接单状态 dict（is_active/active_owner_name/...）— 2026-11
     stack_mode_requested = Signal(bool, str)  # 移动端下发切换「🖐 攒批模式」：enable, 操作者 — 2026-10
@@ -1478,7 +1487,7 @@ class CloudClient(QObject):
             resp = http_requests.get(
                 f"{self.api_url}/api/pull_queued_orders",
                 headers=self._auth_headers(),
-                params={"client_id": self.client_id},
+                params={"client_id": self.client_id, "sched_proto": 1},
                 timeout=10,
             )
             if resp.ok:
@@ -1850,7 +1859,8 @@ class CloudClient(QObject):
             if isinstance(task_ids, int):
                 task_ids = [task_ids]
             scheduled_ts = int(data.get("scheduled_ts", 0) or 0)
-            self.start_print.emit(order_id, scheduled_ts, [int(t) for t in task_ids])
+            self.start_print.emit(order_id, scheduled_ts, [int(t) for t in task_ids],
+                                  int(data.get("server_ts") or 0))
             self.status_message.emit(f"☁ 预约单 #{order_id} 收到开始打印指令"
                                      + (f"（目标 {scheduled_ts}）" if scheduled_ts else ""))
 
@@ -2138,7 +2148,8 @@ class CloudClient(QObject):
         # S1-01：token 只走 X-Printer-Token 头（query 里不再出现 token，nginx/代理日志零凭据）
         connect_url = (f"{self.ws_url}?client_id={self.client_id}"
                        f"&device_name={quote(self.device_name)}"
-                       f"&log_proto={LOG_PROTO}")
+                       f"&log_proto={LOG_PROTO}"
+                       f"&sched_proto=1")
         self.status_message.emit(f"☁ 正在连接 {self.ws_url} ...")
         _try = 0
         while True:

@@ -606,8 +606,8 @@ mutations.append(("退避倍数 1.5 → 1.0", mut,
 
 # 4d. 本地工具 requests 去掉一个 timeout（S1-01 起 token 走 X-Printer-Token 头，锚点同步）
 _c2 = FILES["cloud_client"].replace(
-    "headers=self._auth_headers(),\n                params={\"client_id\": self.client_id},\n                timeout=10,",
-    "headers=self._auth_headers(),\n                params={\"client_id\": self.client_id},", 1)
+    "headers=self._auth_headers(),\n                params={\"client_id\": self.client_id, \"sched_proto\": 1},\n                timeout=10,",
+    "headers=self._auth_headers(),\n                params={\"client_id\": self.client_id, \"sched_proto\": 1},", 1)
 mut = dict(FILES)
 mut["cloud_client"] = _c2
 mutations.append(("cloud_client 拉单请求去掉 timeout", mut,
