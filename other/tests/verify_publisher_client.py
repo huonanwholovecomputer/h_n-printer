@@ -328,6 +328,12 @@ for code, word in _required:
 _dlg_src = open(os.path.join(LOCAL, "publisher_dialog.py"), encoding="utf-8").read()
 check("C6 新增复选框使用 ThemedCheckBox（硬规矩 8）",
       "ThemedCheckBox(" in _dlg_src and "QCheckBox(" not in _dlg_src, "")
+check("C6 开始方式单选使用 ThemedRadioButton（深色主题选中点不消失）",
+      "ThemedRadioButton(" in _dlg_src and "QRadioButton(" not in _dlg_src, "")
+_qss_dark = open(os.path.join(LOCAL, "styles_dark.qss"), encoding="utf-8").read()
+_qss_light = open(os.path.join(LOCAL, "styles_light.qss"), encoding="utf-8").read()
+check("C6 两套主题都显式画单选圆环（不依赖平台原生指示器）",
+      "QRadioButton::indicator" in _qss_dark and "QRadioButton::indicator" in _qss_light, "")
 
 print("=" * 64)
 print("publisher 客户端验收:", "全部通过 ✅" if ok_all else "存在失败 ❌")

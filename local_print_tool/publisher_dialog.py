@@ -16,12 +16,12 @@ from PySide6.QtCore import QDateTime, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateTimeEdit, QDialog, QFileDialog,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-    QPushButton, QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from publisher_client import PublisherClient
 from publisher_worker import DeviceLoadWorker, SubmitWorker
-from theme_widgets import ThemedCheckBox
+from theme_widgets import ThemedCheckBox, ThemedRadioButton
 
 ERROR_TEXT = {
     "OWNER_NOT_BOUND": "本机尚未绑定所有者：请在 收支清算 → 授权 页面绑定后再提交。",
@@ -70,6 +70,7 @@ class PublisherDialog(QDialog):
         self.config = config
         self.client_id = client_id
         self.store = store
+        self._theme_manager = getattr(parent, "_theme_manager", None)
         self._workers = []
         self._load_worker = None
         self._server_offset = 0
@@ -146,9 +147,9 @@ class PublisherDialog(QDialog):
         # 开始方式
         box_when = QGroupBox("开始方式")
         gw = QGridLayout(box_when)
-        self.rb_now = QRadioButton("立即开始")
-        self.rb_at = QRadioButton("指定时间")
-        self.rb_countdown = QRadioButton("倒计时")
+        self.rb_now = ThemedRadioButton("立即开始", theme_manager=self._theme_manager)
+        self.rb_at = ThemedRadioButton("指定时间", theme_manager=self._theme_manager)
+        self.rb_countdown = ThemedRadioButton("倒计时", theme_manager=self._theme_manager)
         self.rb_now.setChecked(True)
         for rb in (self.rb_now, self.rb_at, self.rb_countdown):
             rb.toggled.connect(self._on_mode_changed)
@@ -191,7 +192,7 @@ class PublisherDialog(QDialog):
 
         self.chk_auto = ThemedCheckBox(
             "无障碍打印（目标设备自动开始，无需人工确认）",
-            theme_manager=getattr(self.parent(), "_theme_manager", None))
+            theme_manager=self._theme_manager)
         self.chk_auto.setChecked(True)
         root.addWidget(self.chk_auto)
 

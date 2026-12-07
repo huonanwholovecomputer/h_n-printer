@@ -330,6 +330,23 @@ QCheckBox::indicator:checked:disabled {
     border-color: #2b2b2b;
 }
 
+/* 单选按钮：显式画圆环，避免深色主题下原生指示器与背景同色（选中点由
+   ThemedRadioButton 叠加绘制，这里只负责未选中/悬停/禁用的圆环） */
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid #3c3c3c;
+    border-radius: 9px;
+    background-color: #181818;
+}
+QRadioButton::indicator:hover {
+    border-color: #0078d4;
+}
+QRadioButton::indicator:disabled {
+    border-color: #232323;
+    background-color: #151515;
+}
+
 /* ---------- 日志文本框（chrome，与菜单栏同级） ---------- */
 QTextEdit#logTextEdit {
     background-color: #181818;

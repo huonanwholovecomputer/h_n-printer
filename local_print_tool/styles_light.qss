@@ -328,6 +328,22 @@ QCheckBox::indicator:checked:disabled {
     border-color: #bcc0cc;
 }
 
+/* 单选按钮：显式画圆环（选中点由 ThemedRadioButton 叠加绘制） */
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid #bcc0cc;
+    border-radius: 9px;
+    background-color: #e6e9ef;
+}
+QRadioButton::indicator:hover {
+    border-color: #1e66f5;
+}
+QRadioButton::indicator:disabled {
+    border-color: #ccd0da;
+    background-color: #e6e9ef;
+}
+
 /* ---------- 日志文本框 ---------- */
 QTextEdit#logTextEdit {
     background-color: #dce0e8;
