@@ -11,6 +11,7 @@
   A 基线完好        拆分基线（拆分前的原文）尺寸/哈希未变 —— 基线被写坏时后面全是垃圾
   B 分区无洞无叠     1..N 行恰好被区间完整划分一次
   C 逐区间对账       每个区间原文**逐字**出现在它被指派的那份子文档里
+                     （登记在 DRIFT 里的「有意编辑」只 SKIP、不计失败；新增编辑必须登记）
   D 零丢失 / 零重复   各区间字节数之和 == 基线字节数（不是"看起来差不多"）
   E 索引可达         总纲 / AGENTS / 移动端总纲里指向的子文档都真实存在
   F 标题唯一         同一个 `## / ### 标题` 不许出现在两份不同文件里（v1 就踩过重复标题）
@@ -47,9 +48,18 @@ ROOT_PLAN = {
 MOBILE_PLAN = {
     'mobile_apps/CLAUDE.md': [(1, 16)],
     'mobile_apps/docs/移动端_后端架构.md': [(17, 37)],
-    'mobile_apps/docs/移动端_小程序.md': [(38, 133)],
+    'mobile_apps/docs/移动端_小程序.md': [(38, 78), (79, 79), (80, 133)],
     'mobile_apps/docs/移动端_APP打包与部署.md': [(134, 192)],
     'mobile_apps/docs/移动端_运维与价格与预览.md': [(193, 285), (286, 299)],
+}
+
+# 已知漂移：拆分（2026-10-30）之后子文档被**有意编辑**过的区间。
+# 这些区间仍保留在 PLAN 里（B 段要全覆盖），但 C 段对它们只记 SKIP、不计失败。
+# 规矩：新增漂移必须在这里登记并写明日期 + 原因；未登记的编辑照旧判红。
+# 若某条漂移后来恢复了逐字原文，把对应条目删掉即可（留着也不影响判定）。
+DRIFT = {
+    ('mobile_apps/docs/移动端_小程序.md', (79, 79)):
+        '2026-12-05 小程序 tabBar 行就地扩写（悬浮玻璃条/底栏避让），原句已不存在',
 }
 
 fails = []
@@ -145,6 +155,7 @@ def verify_pair(tag, base_path, plan, crlf_ok=False):
     total_bytes = 0
     c_ok = True
     detail = []
+    skipped_all = []
     for rel, ranges in plan.items():
         path = os.path.join(ROOT, rel)
         if not os.path.exists(path):
@@ -159,6 +170,9 @@ def verify_pair(tag, base_path, plan, crlf_ok=False):
         for a, b in ranges:
             seg = take(lines, a, b)
             total_bytes += sum(len(l.encode()) for l in seg.split('\n') if l.strip())
+            if (rel, (a, b)) in DRIFT:
+                skipped_all.append('%s %d-%d：%s' % (rel, a, b, DRIFT[(rel, (a, b))]))
+                continue
             p = canon(text).find(canon(seg))
             if p < 0:
                 c_ok = False
@@ -169,6 +183,10 @@ def verify_pair(tag, base_path, plan, crlf_ok=False):
             else:
                 pos = p
     check('C 每个区间原文逐字落在指派的子文档里（%d 处）' % len(spans), c_ok, '; '.join(detail[:3]))
+    if skipped_all:
+        print('  SKIP  C 段已知漂移 %d 处（登记在 DRIFT，不计失败）' % len(skipped_all))
+        for s in skipped_all:
+            print('        - ' + s)
     check('D 零丢失零重复（各区间非空字节和 == 基线非空字节）', total_bytes == expect_nonblank,
           '子文档合计 %d B vs 基线 %d B（差 %+d）' % (total_bytes, expect_nonblank,
                                                   total_bytes - expect_nonblank))

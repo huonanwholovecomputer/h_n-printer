@@ -247,3 +247,6 @@ mobile_apps/printer-backend/ops/reports/
 
 # 本地日志归档（验收/构建输出，2026-10-28 从仓库根收纳）
 /other/logs/
+
+# 站点接入包（含服务器地址、tailnet 网段规划与运维命令，只留本地；公开仓库别带）
+other/ops/
