@@ -2217,20 +2217,70 @@ def _mutate_device(client_id: str, fn) -> bool:
     return True
 
 
+# 一台设备最多记多少个打印队列（防脏客户端把 devices.json 塞爆）。超出按 seen_at 淘汰最旧。
+_PRINTER_QUEUES_MAX = 16
+
+
+def _queue_key(name) -> str:
+    """打印队列名归一（键名，全表统一口径：去空白、截 120 字符）。"""
+    return str(name or "").strip()[:120]
+
+
+def _queues_of(printer: dict | None) -> dict:
+    """取 printer.queues（队列名 → 该队列的能力记录），坏数据当空。"""
+    raw = (printer or {}).get("queues")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _put_queue(printer: dict, queue: str, entry: dict) -> dict:
+    """写回一个队列的能力记录（顺带按 seen_at 限长）。"""
+    q = _queue_key(queue)
+    if not q:
+        return printer
+    queues = _queues_of(printer)
+    queues[q] = dict(entry or {})
+    if len(queues) > _PRINTER_QUEUES_MAX:
+        keep = sorted(queues.items(),
+                      key=lambda kv: str((kv[1] or {}).get("seen_at") or ""), reverse=True)
+        queues = dict(keep[:_PRINTER_QUEUES_MAX])
+    printer["queues"] = queues
+    return printer
+
+
 def _merge_printer_probe(current: dict | None, incoming: dict) -> dict:
     """把一次自动探测上报并入 printer 子对象。
 
     **只写探测字段（queue/driver/port/probe_*），manual_* 人工字段原样保留** —— 这是
     「人工盖章不可被探测覆盖」这条规则的实现处。incoming 里没有 "auto_duplex" 键时
-    不动探测结论（只补打印机名等描述信息）。"""
+    不动探测结论（只补打印机名等描述信息）。
+
+    2026-12：同一台电脑可能装多台打印机（现场：某台设备同时挂着 M232 与 LaserJet 1020），
+    能力是**按打印队列**的属性。探测同时写 `printer.queues[队列名]`，顶层旧字段继续维护
+    （单打印机设备的行为与旧版完全一致，老客户端/老前端零回归）。
+    """
     p = dict(current or {})
     for key in ("queue", "driver", "port"):
         val = str(incoming.get(key) or "").strip()[:120]
         if val:
             p[key] = val
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if "auto_duplex" in incoming:
         p["probe_auto_duplex"] = _as_bool_or_none(incoming.get("auto_duplex"))
-        p["probe_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        p["probe_at"] = now_str
+    # ── 按队列记一份（多打印机设备的能力就是按队列区分的）──
+    q = _queue_key(incoming.get("queue"))
+    if q:
+        queues = _queues_of(p)
+        qe = dict(queues.get(q) or {})
+        for key in ("driver", "port"):
+            val = str(incoming.get(key) or "").strip()[:120]
+            if val:
+                qe[key] = val
+        if "auto_duplex" in incoming:
+            qe["probe_auto_duplex"] = _as_bool_or_none(incoming.get("auto_duplex"))
+            qe["probe_at"] = now_str
+        qe["seen_at"] = now_str
+        _put_queue(p, q, qe)
     return p
 
 
@@ -2243,18 +2293,39 @@ def set_device_probe(client_id: str, incoming: dict) -> bool:
     )
 
 
-def set_device_manual_capability(client_id: str, auto_duplex, by: str = "") -> bool:
-    """人工确认设备能否自动双面（True/False；None = 清除人工结论、回到自动探测结果）。"""
+def set_device_manual_capability(client_id: str, auto_duplex, by: str = "",
+                                 queue: str = "") -> bool:
+    """人工确认设备能否自动双面（True/False；None = 清除人工结论、回到自动探测结果）。
+
+    2026-12：给了 `queue`（打印队列名）就写到 `printer.queues[队列]`（多打印机设备按队列区分）；
+    没给就写顶层旧字段（旧前端/旧调用方零回归）。顶层旧字段只在「就是当前在役队列」时才跟着改，
+    否则一台设备插了两台打印机时，M232 的 true 会把 1020 的 false 顶掉。
+    """
     def _mut(entry: dict, now_str: str):
         p = dict(entry.get("printer") or {})
         verdict = _as_bool_or_none(auto_duplex)
-        if verdict is None:
-            for key in ("manual_auto_duplex", "manual_by", "manual_at"):
-                p.pop(key, None)
-        else:
-            p["manual_auto_duplex"] = verdict
-            p["manual_by"] = str(by or "").strip()[:30]
-            p["manual_at"] = now_str
+        key = _queue_key(queue)
+        if key:
+            qe = dict(_queues_of(p).get(key) or {})
+            if verdict is None:
+                for k in ("manual_auto_duplex", "manual_by", "manual_at"):
+                    qe.pop(k, None)
+            else:
+                qe["manual_auto_duplex"] = verdict
+                qe["manual_by"] = str(by or "").strip()[:30]
+                qe["manual_at"] = now_str
+            qe["seen_at"] = now_str
+            _put_queue(p, key, qe)
+        # 顶层旧字段（只有"没点名队列"或"点的就是当前在役队列"时才维护）
+        cur = _queue_key(p.get("queue"))
+        if not key or not cur or key == cur:
+            if verdict is None:
+                for k in ("manual_auto_duplex", "manual_by", "manual_at"):
+                    p.pop(k, None)
+            else:
+                p["manual_auto_duplex"] = verdict
+                p["manual_by"] = str(by or "").strip()[:30]
+                p["manual_at"] = now_str
         entry["printer"] = p
 
     return _mutate_device(client_id, _mut)
@@ -2304,6 +2375,77 @@ def get_device_capability(client_id: str) -> dict:
     }
 
 
+def _resolve_queue_capability(printer: dict, queue: str) -> dict:
+    """解析**某一个打印队列**的能力（人工 > 探测 > 未知）。
+
+    2026-12：能力是打印队列（机型）的属性，不是整台电脑的属性 —— 现场那台
+    某台设备同时挂着 M232（真自动双面）和 LaserJet 1020（驱动虚报），
+    整机一个布尔值必然把其中一台记错。这里按 `printer.queues[队列]` 解析；
+    按队列没有记录时回落到顶层旧字段（仅当该队列就是顶层记录的队列，或顶层没有队列名）。
+    """
+    q = _queue_key(queue)
+    qe = _queues_of(printer).get(q) or {}
+    top_q = _queue_key(printer.get("queue"))
+    legacy_ok = bool(q) and (not top_q or top_q == q)
+
+    manual = qe.get("manual_auto_duplex")
+    manual = manual if isinstance(manual, bool) else None
+    probe = qe.get("probe_auto_duplex")
+    probe = probe if isinstance(probe, bool) else None
+    probed = bool(qe.get("probe_at")) or probe is not None
+    by = str(qe.get("manual_by") or "")[:30]
+    at = str(qe.get("manual_at") or "")
+    probe_at = str(qe.get("probe_at") or "")
+    if manual is None and legacy_ok and isinstance(printer.get("manual_auto_duplex"), bool):
+        manual = printer.get("manual_auto_duplex")
+        by = str(printer.get("manual_by") or "")[:30]
+        at = str(printer.get("manual_at") or "")
+    if probe is None and legacy_ok and isinstance(printer.get("probe_auto_duplex"), bool):
+        probe = printer.get("probe_auto_duplex")
+        probed = True
+    if probe is None and legacy_ok and bool(printer.get("probe_at")):
+        probed = True
+    if manual is not None:
+        auto, source = manual, "manual"
+    elif probe is not None:
+        auto, source = probe, "probe"
+    elif probed:
+        auto, source = None, "probe"
+    else:
+        auto, source = None, "unknown"
+    return {
+        "auto_duplex": auto,
+        "source": source,
+        "printer_name": q or top_q,
+        "printer_driver": str(qe.get("driver") or ""),
+        "printer_port": str(qe.get("port") or ""),
+        "verified_by": by,
+        "verified_at": at,
+        "probe_auto_duplex": probe,
+        "probe_at": probe_at,
+    }
+
+
+def get_device_capabilities(client_id: str) -> dict:
+    """一台设备**全部在役打印队列**的能力表（队列名 → 解析结果）。
+
+    供 `printer_state` / `/api/printer/devices` 下发：本地工具据此把云端的人工结论
+    写回自己的 `printer_profiles.json`（云端记录 → 本地配置的唯一回流路径），
+    移动端/授权页也能看到"这台电脑上每台打印机各自能不能自动双面"。
+    老设备只有顶层旧字段时，以顶层记的队列名成表；连队列名都没有就返回空表。
+    """
+    printer = (get_device_entry(client_id) or {}).get("printer") or {}
+    out: dict = {}
+    for q in _queues_of(printer).keys():
+        q = _queue_key(q)
+        if q:
+            out[q] = _resolve_queue_capability(printer, q)
+    top_q = _queue_key(printer.get("queue"))
+    if top_q and top_q not in out:
+        out[top_q] = _resolve_queue_capability(printer, top_q)
+    return out
+
+
 def _device_capability_fields(client_id: str) -> dict:
     """设备相关的各类 payload 共用的能力字段（列表接口 / 接单状态都用同一套键名）。"""
     cap = get_device_capability(client_id)
@@ -2314,6 +2456,8 @@ def _device_capability_fields(client_id: str) -> dict:
         "capability_verified_by": cap["verified_by"],
         "capability_verified_at": cap["verified_at"],
         "capability_probe": cap["probe_auto_duplex"],
+        # 2026-12：按打印队列的能力表（本地工具据此回填 printer_profiles.json）
+        "capabilities": get_device_capabilities(client_id),
     }
 
 
@@ -12174,21 +12318,60 @@ def printer_capability():
     if source not in ("manual", "probe"):
         return jsonify({"success": False, "message": "source 只能是 manual 或 probe"}), 400
 
-    if source == "probe":
+    def _queue_of(item: dict) -> str:
+        return _queue_key(item.get("printer_name") or item.get("queue") or "")
+
+    def _probe_payload(item: dict) -> dict:
         probe = {}
-        if "auto_duplex" in data:
-            probe["auto_duplex"] = data.get("auto_duplex")
+        if "auto_duplex" in item:
+            probe["auto_duplex"] = item.get("auto_duplex")
         for key, field in (("queue", "printer_name"), ("driver", "printer_driver"),
                            ("port", "printer_port")):
-            val = str(data.get(field) or "").strip()
+            val = str(item.get(field) or item.get(key) or "").strip()
             if val:
                 probe[key] = val
+        return probe
+
+    # ── 批量上报（2026-12）：本地工具一次把**所有在役队列**的能力带上，免得一台设备
+    #    插了两台打印机时只能记到"最后打印的那台"。每个条目同单条口径（probe/manual）。──
+    batch = data.get("capabilities")
+    if isinstance(batch, list):
+        if len(batch) > 32:
+            return jsonify({"success": False, "message": "capabilities 一次最多 32 条"}), 400
+        written = 0
+        for item in batch:
+            if not isinstance(item, dict):
+                continue
+            src = (item.get("source") or "probe").strip().lower()
+            if src == "manual":
+                if "auto_duplex" not in item:
+                    continue
+                ok = set_device_manual_capability(
+                    client_id, item.get("auto_duplex"), by=item.get("by") or "",
+                    queue=_queue_of(item))
+            else:
+                probe = _probe_payload(item)
+                if not probe:
+                    continue
+                ok = set_device_probe(client_id, probe)
+            written += 1 if ok else 0
+        if not written:
+            return jsonify({"success": False, "message": "没有任何可写入的能力字段"}), 400
+        caps = get_device_capabilities(client_id)
+        print(f"[DEV] 设备 {client_id} 能力批量上报: {written}/{len(batch)} 条"
+              + (f"（队列: {', '.join(list(caps)[:4])}）" if caps else ""))
+        broadcast_printer_state()
+        return jsonify({"success": True, "written": written,
+                        "capabilities": caps, "capability": get_device_capability(client_id)})
+
+    if source == "probe":
+        probe = _probe_payload(data)
         if not probe:
             return jsonify({"success": False, "message": "没有任何可写入的探测字段"}), 400
         ok = set_device_probe(client_id, probe)
     else:
         ok = set_device_manual_capability(client_id, data.get("auto_duplex"),
-                                          by=data.get("by") or "")
+                                          by=data.get("by") or "", queue=_queue_of(data))
     if not ok:
         return jsonify({"success": False, "message": "设备不存在或写入失败"}), 404
 
@@ -12198,7 +12381,8 @@ def printer_capability():
           + (f" @ {cap['printer_name']}" if cap["printer_name"] else ""))
     # 让本地工具（printer_state）与其它在线设备立刻看到新能力
     broadcast_printer_state()
-    return jsonify({"success": True, "capability": cap})
+    return jsonify({"success": True, "capability": cap,
+                    "capabilities": get_device_capabilities(client_id)})
 
 
 @app.route("/api/claiming_devices", methods=["GET"])
