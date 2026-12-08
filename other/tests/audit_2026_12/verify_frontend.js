@@ -349,9 +349,16 @@ function runMiniProgram() {
   page.startFileUpload(page.data.selectedFiles[1]._uid, '/tmp/B.pdf');
   page.startFileUpload(page.data.selectedFiles[2]._uid, '/tmp/C.pdf');
 
-  check('三个上传任务已发起', uploadTasks.length === 3, 'tasks=' + uploadTasks.length);
-  check('计时器以文件 uid 为键（不再是索引）',
-        Object.keys(page._uploadTimers).join(',') === page.data.selectedFiles.map(f => f._uid).join(','),
+  // 2026-12-08 起上传走队列（同时最多 2 条，其余排队 queued=true）：
+  //   原来"三个任务一次性全发起"的期望已不成立，改成"先起 2 条 + 第 3 个排队，
+  //   槽位一空（这里靠删除 B 触发）它必须立刻顶上来"——比原来那条更具体。
+  check('同时只发起 2 个上传任务（并发上限 2），第 3 个在排队',
+        uploadTasks.length === 2 && page.data.selectedFiles[2].queued === true,
+        `tasks=${uploadTasks.length} queued=${page.data.selectedFiles.map(f => !!f.queued).join(',')}`);
+  check('计时器以文件 uid 为键（不再是索引），且只给"在传"的文件建',
+        Object.keys(page._uploadTimers).length === 2 &&
+        Object.keys(page._uploadTimers).every(k =>
+          page.data.selectedFiles.some(f => f._uid === Number(k))),
         Object.keys(page._uploadTimers).join(','));
 
   // 删除中间文件 B（走真实 onRemoveFile：需要 currentTarget.dataset.index）
@@ -359,6 +366,8 @@ function runMiniProgram() {
   page.onRemoveFile({ currentTarget: { dataset: { index: 1 } } });
 
   check('删除 B 后 B 的上传任务被 abort', uploadTasks[1].aborted === true);
+  check('删除 B（让出槽位）后 C 从队列顶上来，第 3 个任务已发起', uploadTasks.length === 3,
+        `tasks=${uploadTasks.length}`);
   check('删除 B 后 B 的计时器条目已停（cancelled）',
         page._uploadTimers[bUid] && page._uploadTimers[bUid].cancelled === true);
   check('删除 B 后 C 的计时器仍然独立存在（未被 B 的删除影响）',

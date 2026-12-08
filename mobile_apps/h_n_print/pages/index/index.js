@@ -5,6 +5,20 @@ const { request, createPollScheduler } = require('../../utils/request')
 const { countPagesInRange, pageRangeSet, chargeUnits, rangePages } =
   require('../../utils/pages')
 
+// 上传超时（与 utils/request.js 的 12s 默认是两回事）：
+//   wx.request 走 request.js 的封装（默认 12s），但 **wx.uploadFile 不经过那条封装** ——
+//   不传 timeout 就是微信默认 60s（app.json 里也没有 networkTimeout）。
+//   2026-12-08 现场：4 个 2.5~3.5 MB 的 docx 并发上传 + WiFi 抖动，60s 一到客户端
+//   主动断开（nginx 侧记成 "400 + 0 字节"，重试又撞上每 IP 连接数 429）。
+//   这里单独给上传 180s：2.5 MB 在 20 KB/s 的烂链路上也能传完，而「连上却收不到数据」
+//   仍然会在 3 分钟后退出，不会像旧版那样无限挂在"上传中"。
+const UPLOAD_TIMEOUT_MS = 180000
+
+// 上传并发上限（2026-12-08）：一次选多个大文件时不再全部同时发。
+// 弱网下并发上传只会把有限的带宽切碎（单条更容易超时），还会顶到边缘每 IP 的并发连接数；
+// 2 条是"总时长几乎不变、单条成功率明显更高"的折中（总时长瓶颈本来就是带宽）。
+const UPLOAD_CONCURRENCY = 2
+
 // 文件卡片每类型高度（rpx，由 _probeCardHeights() 实测后硬编码；默认值为按 CSS 估算的占位）：
 //   image = 仅份数控件；word = 份数+范围+双面+页数分析条；
 //   word-single = 单页 Word/PDF 仅份数（范围/模式两行隐藏后收缩）；
@@ -440,6 +454,8 @@ Component({
       this._measureSegWidths()   // 预缓存滑块宽度，保证首次拖动即可跟手
       setTimeout(() => this._measureSegWidths(), 300)
       this._uploadTimers = {}   // { fileUid: entry } — 每个文件独立的进度条定时器（键=文件稳定 uid）
+      this._uploadQueue = []    // 待上传队列 [{ fileUid, filePath }]，同时最多 UPLOAD_CONCURRENCY 个在传
+      this._uploadActive = 0    // 在传条数（+1 在 _uploadNow 入口，-1 在该条的 release）
       this._pollTimers = {}     // { fileUid: intervalId } — 页数轮询定时器（键=文件稳定 uid）
       this._fileUidSeq = 0      // 文件稳定身份自增序列（见 _fileUid / _fileIndexByUid）
       // 接单设备「自动选中 / 用户手动选中」状态位（2026-10 置顶）。只有 onSelectDevice（用户真手点）
@@ -1308,6 +1324,7 @@ Component({
               sizeDisplay: (sizeKB / 1024).toFixed(1),
               fileId: null,
               uploading: true,
+              queued: false,      // true = 在队列里等前一条传完（wxml 显示「等待上传…」）
               progress: 0,
               failed: false,
               copies: 1,
@@ -1848,10 +1865,61 @@ Component({
     },
 
     // ==================== 文件上传（每个文件独立进度条）====================
+    // 上传并发上限 2（2026-12-08 弱网现场）：一次选 5 个 2.5~3.5 MB 的 Word 全部并发上传时，
+    //   ① 每个文件只分到 1/5 的带宽 ⇒ 单个更容易跑满客户端超时（60s → 已放宽到 180s）；
+    //   ② 5 条并发连接 + 页面轮询会顶到边缘的「每 IP 并发连接数」（limit_conn）。
+    //   改成排队后同一时刻只有 2 条在传，总时长基本不变（带宽没变），单条成功率明显提高。
 
+    /** 上传入口：入队 + 抽水。任何调用方（选文件、401 续登、卡片重试）都走这里。 */
     startFileUpload(fileUid, filePath) {
+      if (!this._uploadQueue) this._uploadQueue = []
+      if (!this._uploadQueue.some(function (j) { return j.fileUid === fileUid })) {
+        this._uploadQueue.push({ fileUid: fileUid, filePath: filePath })
+      }
+      // 排队态先给出来：卡片刻度不动、文案是「等待上传…」，不会让人以为卡在 0%
+      this._setUploadCardFlag(fileUid, { queued: true })
+      this._pumpUploadQueue()
+    },
+
+    /** 抽水：在传数 < 上限时从队列取下一个；已删除的文件直接丢弃。 */
+    _pumpUploadQueue() {
+      if (!this._uploadQueue) this._uploadQueue = []
+      if (typeof this._uploadActive !== 'number') this._uploadActive = 0
+      while (this._uploadActive < UPLOAD_CONCURRENCY && this._uploadQueue.length) {
+        const job = this._uploadQueue.shift()
+        const idx = this._fileIndexByUid(job.fileUid)
+        if (idx < 0) continue            // 排队期间被删掉 → 不必上传
+        this._uploadActive += 1
+        const release = () => {
+          this._uploadActive = Math.max(0, this._uploadActive - 1)
+          this._pumpUploadQueue()
+        }
+        this._uploadNow(job.fileUid, job.filePath, release)
+      }
+    },
+
+    /** 按 uid 现算下标后写回卡片上的某个标记（文件已删除则什么都不做）。 */
+    _setUploadCardFlag(fileUid, patch) {
+      const i = this._fileIndexByUid(fileUid)
+      if (i < 0) return
+      const data = {}
+      Object.keys(patch).forEach((k) => { data['selectedFiles[' + i + '].' + k] = patch[k] })
+      this.setData(data)
+    },
+
+    /** 真正发一次上传。release 必须**恰好**调用一次（成功/失败/取消/异常都算）。 */
+    _uploadNow(fileUid, filePath, release) {
+      if (!this._uploadTimers) this._uploadTimers = {}
       const token = wx.getStorageSync('token') || ''
+      // 让出名额只允许发生一次：stopFileUploadTimer 与 task.complete 都会来碰它
+      let released = false
+      const releaseOnce = () => {
+        if (released) return
+        released = true
+        release()
+      }
       this.stopFileUploadTimer(fileUid)
+      this._setUploadCardFlag(fileUid, { queued: false })
 
       // 每次写回前现算下标（文件可能在 await/回调期间被删除或前后挪位）
       const keyFor = () => {
@@ -1863,6 +1931,7 @@ Component({
         realProgress: 0,
         timer: null,
         task: null,
+        release: releaseOnce,
       }
 
       // 每 0.5s 把显示进度向真实进度推进
@@ -1885,6 +1954,8 @@ Component({
         filePath: filePath,
         name: 'file',
         header: { 'Authorization': 'Bearer ' + token },
+        // 上传单独给 180s（微信默认 60s 对几 MB 的 Word + 弱网不够用，见顶部 UPLOAD_TIMEOUT_MS）
+        timeout: UPLOAD_TIMEOUT_MS,
         // 带上当前选中的接单设备：Word/md 上传后要由某台设备下载+转 PDF 才能数页，
         // 优先让用户选的那台做（它才是订单的接管设备）；为空/离线时后端退回订单目标/任一在线接单设备
         // S2-08：同时带上当前保留期选择（提交时还会以最终选择再定稿一次）
@@ -1935,10 +2006,13 @@ Component({
               errMsg = data.message || '上传失败'
             }
           } catch (e) {
-            // 非 JSON 响应 — nginx 413 / 502 等
+            // 非 JSON 响应 — nginx 413 / 429 / 502 等（限流页是 nginx 自己出的 HTML）
             const body = String(uploadRes.data || '')
             if (uploadRes.statusCode === 413 || body.includes('413') || body.includes('Entity Too Large')) {
               errMsg = '文件过大，请压缩后再试'
+            } else if (uploadRes.statusCode === 429) {
+              // nginx limit_conn / limit_req（每 IP 并发或频率）→ 点卡片上的「重试」即可
+              errMsg = '上传太频繁，请等几秒再重试'
             } else if (uploadRes.statusCode >= 500) {
               errMsg = '服务器错误，请稍后重试'
             } else {
@@ -2000,9 +2074,22 @@ Component({
           if (this._fileIndexByUid(fileUid) < 0) return  // 已删除 → 不写任何卡片
           this.setData({ [keyFor() + '.uploading']: false, [keyFor() + '.failed']: true })
           this._scheduleMeasure()
-          wx.showToast({ title: '文件上传失败', icon: 'none', duration: 2000 })
-        }
+          // 超时与普通网络错误分开说：前者要人知道是"网络太慢"、过会儿重试还有救
+          const timedOut = /timeout/i.test(String((err && err.errMsg) || ''))
+          wx.showToast({
+            title: timedOut ? '上传超时（网络较慢），请重试' : '文件上传失败',
+            icon: 'none',
+            duration: timedOut ? 2800 : 2000,
+          })
+        },
+        // 兜底让出并发名额：成功/失败/abort 都会走到这里（success 里已让过的靠 releaseOnce 幂等挡住）
+        complete: () => { releaseOnce() },
       })
+
+      // 看门狗：万一某条任务既不 success 也不 fail（平台不认 180s 超时/回调丢失），4 分钟后
+      // 也让出名额，否则整条队列会被一条僵尸任务永久卡在"等待上传…"。releaseOnce 幂等，
+      // 正常结束时这条只是空转一次。
+      setTimeout(releaseOnce, UPLOAD_TIMEOUT_MS + 60000)
 
       task.onProgressUpdate((res) => {
         if (typeof res.progress === 'number' && this._uploadTimers[fileUid]) {
@@ -2042,14 +2129,22 @@ Component({
         try { entry.task.abort() } catch (e) { /* ok */ }
         entry.task = null
       }
+      // 让出并发名额（releaseOnce 幂等：成功/失败路径里已经让过的话这里是空操作）
+      if (entry.release) {
+        const release = entry.release
+        entry.release = null
+        try { release() } catch (e) { /* ok */ }
+      }
     },
 
     _stopAllUploadTimers() {
+      if (this._uploadQueue) this._uploadQueue.length = 0   // 待上传的一并作废（否则抽水会继续拉）
       if (!this._uploadTimers) return
       // 键是文件 uid（数字），直接用，勿再 Number() 转型丢失语义
       Object.keys(this._uploadTimers).forEach((k) => {
         this.stopFileUploadTimer(Number(k))
       })
+      this._uploadActive = 0   // 迟到的 release 走 Math.max(0, …) 兜底，不会变负
     },
 
     _stopAllPollTimers() {

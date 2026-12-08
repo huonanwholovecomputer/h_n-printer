@@ -153,7 +153,7 @@
             <view class="file-status-area">
               <block wx:if="{{item.uploading}}">
                 <view class="upload-row">
-                  <text class="status-label uploading">上传中…</text>
+                  <text class="status-label uploading">{{item.queued ? '等待上传…' : '上传中…'}}</text>
                   <text class="upload-pct">{{item.progress}}%</text>
                 </view>
                 <view class="progress-track">

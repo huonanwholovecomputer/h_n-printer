@@ -38,8 +38,20 @@ NGINX_HARD = os.path.join(REPO, "mobile_apps", "printer-backend",
                           "nginx-conf-d-00-security-hardening.conf")
 src = H.read_app_source()
 code = H.strip_comments(src)
+def ngx_directives(text):
+    """去掉 nginx 注释后的配置本体（`#` 到行尾；本配置里 `#` 不会出现在引号内）。
+
+    解析 location 块 / 限流指令**必须只认真指令**：2026-12-08 在 `/api/upload` 上方补了一段
+    「其余 location 仍吃全局 10s」的注释，朴素正则会把这行注释当成 location 头，
+    一路吞到下一个 `{`（也就是真正的 `location = /api/upload {`），
+    整块 /api/upload 被算成"找不到" ⇒ 判据误报 upload=False。注释里出现 location 很正常，
+    所以这里先把注释剥掉再解析（顺带把"注释掉的指令不算数"这条也钉住）。"""
+    return "\n".join(re.sub(r"#.*$", "", ln) for ln in text.splitlines())
+
+
 nginx = open(NGINX, encoding="utf-8").read() if os.path.exists(NGINX) else ""
 nginx_hard = open(NGINX_HARD, encoding="utf-8").read() if os.path.exists(NGINX_HARD) else ""
+nginx_bare = ngx_directives(nginx)
 
 
 def block(marker):
@@ -95,17 +107,18 @@ H.chk("★ nginx **没有**开 http2（报告结论：刻意不开）",
       all("listen 443 ssl http2" not in ln for ln in nginx.splitlines()))
 
 def ngx_location_blocks():
-    """[(head, body)] —— 配置里每一个 `location …{…}`（含 80/443 两个 `location = /`）。"""
+    """[(head, body)] —— 配置里每一个 `location …{…}`（含 80/443 两个 `location = /`）。
+    只看去注释后的本体（见 ngx_directives）。"""
     out = []
-    for m in re.finditer(r"location\s+([^\s{][^{]*?)\s*\{", nginx):
+    for m in re.finditer(r"location\s+([^\s{][^{]*?)\s*\{", nginx_bare):
         depth = 0
-        for j in range(m.end() - 1, len(nginx)):
-            if nginx[j] == "{":
+        for j in range(m.end() - 1, len(nginx_bare)):
+            if nginx_bare[j] == "{":
                 depth += 1
-            elif nginx[j] == "}":
+            elif nginx_bare[j] == "}":
                 depth -= 1
                 if depth == 0:
-                    out.append((m.group(1).strip(), nginx[m.start():j + 1]))
+                    out.append((m.group(1).strip(), nginx_bare[m.start():j + 1]))
                     break
     return out
 
@@ -119,9 +132,10 @@ def ngx_loc(head):
 
 
 def ngx_zone_rate(zone):
-    """`limit_req_zone … zone=<zone>:10m rate=<N>r/<unit>;` 的口径（如 "600r/m"）；缺桶返回 ""。"""
+    """`limit_req_zone … zone=<zone>:10m rate=<N>r/<unit>;` 的口径（如 "600r/m"）；缺桶返回 ""。
+    同样只认去注释后的本体（注释里写一串 zone=… 不能算数）。"""
     m = re.search(r"limit_req_zone\s+\S+\s+zone=" + re.escape(zone)
-                  + r":\S+\s+rate=(\d+r/[sm]);", nginx)
+                  + r":\S+\s+rate=(\d+r/[sm]);", nginx_bare)
     return m.group(1) if m else ""
 
 
@@ -166,8 +180,8 @@ H.chk("body 上限未被放宽：/api/ 2m（全局兜底 2m），仅 /api/upload
       and "client_max_body_size 50m" in UPLOAD,
       "api=%r upload=%r" % ("client_max_body_size 2m" in API,
                             "client_max_body_size 50m" in UPLOAD))
-_undeclared = sorted(set(re.findall(r"limit_req\s+zone=(\w+)\s", nginx))
-                     - set(re.findall(r"limit_req_zone\s+\S+\s+zone=(\w+):", nginx)))
+_undeclared = sorted(set(re.findall(r"limit_req\s+zone=(\w+)\s", nginx_bare))
+                     - set(re.findall(r"limit_req_zone\s+\S+\s+zone=(\w+):", nginx_bare)))
 H.chk("每个被引用的限流桶都已声明（拆/改名不留悬空引用）", not _undeclared, _undeclared)
 _unlimited = [h for h, b in ngx_location_blocks()
               if "proxy_pass" in b and ("limit_req" not in b or "limit_conn" not in b)]
