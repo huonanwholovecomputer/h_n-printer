@@ -1857,6 +1857,17 @@ class PrinterConfig:
     blank_split_ask: bool = True
     blank_split_threshold_manual: float = 0.40
     blank_split_threshold_auto: float = 0.60
+    # ---- 大作业保护（2026-12-08 现场：M232 打 220 页图文混排后进错误态）----
+    # 一张大单不再作为一个「整作业」提交：超过 threshold 面就按 chunk_sides 面一块、
+    # 每块一个 StartDoc/EndDoc（块间停顿 pause_ms 毫秒）。提交前还会查 GetPrinter 状态位
+    # （printer_health_gate），卡纸/缺纸/门未关/离线这类硬错误就不下发；手动双面/攒批/
+    # 虚拟打印机永远不分块。口径见 pdf_printer.py 顶部「大作业保护」注释。
+    # 老配置没有这四个键 ⇒ 40 面/块、60 面起分、停顿 400ms、查状态（零回归：小单一个作业）。
+    # big_job_chunk_sides = 0 ⇒ 关闭分块（恢复旧行为）。
+    big_job_chunk_sides: int = 40
+    big_job_chunk_threshold: int = 60
+    big_job_chunk_pause_ms: int = 400
+    printer_health_gate: bool = True
     # ---- 打印队列（2026-11-23 用户需求）----
     # 打印机正忙时点「开始打印」不再被拒绝，而是把这一批排进「🖨 打印列表」，等前面打完自动接上。
     # 这里存的是**尚未开始**的本地手工批次（云端自动打印/补打/预约不进这里 —— 它们有各自的
@@ -1880,6 +1891,25 @@ class PrinterConfig:
         if not (0.0 < v <= 1.0):
             v = 0.60 if auto_duplex else 0.40
         return v
+
+    def big_job_guard(self) -> tuple[int, int, int, bool]:
+        """大作业保护四元组 (每块面数, 起分阈值, 块间停顿 ms, 查不查打印机状态)。
+
+        全部夹到合法范围：坏值/手改配置绝不外抛，也不会把打印搞成"永远不分块"以外的怪状态。
+        透传给 `pdf_printer.print_pdf` 的 chunk_sides / chunk_threshold / chunk_pause_ms /
+        health_gate。chunk_sides=0 = 关闭分块。
+        """
+        def _i(value, low: int, high: int, default: int) -> int:
+            try:
+                n = int(value)
+            except (TypeError, ValueError):
+                return int(default)
+            return max(int(low), min(int(high), n))
+
+        return (_i(self.big_job_chunk_sides, 0, 400, 40),
+                _i(self.big_job_chunk_threshold, 0, 100000, 60),
+                _i(self.big_job_chunk_pause_ms, 0, 5000, 400),
+                bool(self.printer_health_gate))
 
     def print_scale(self) -> tuple[str, int]:
         """打印缩放（模式, 百分比），已收敛到合法值；透传给 pdf_printer 的那两个参数。"""
@@ -1974,6 +2004,11 @@ class PrinterConfig:
             "blank_split_ask": bool(self.blank_split_ask),
             "blank_split_threshold_manual": self.blank_split_threshold(False),
             "blank_split_threshold_auto": self.blank_split_threshold(True),
+            # 大作业保护（老配置没有这四个键 ⇒ 40/60/400/查状态；块大小 0 = 关闭分块）
+            "big_job_chunk_sides": self.big_job_guard()[0],
+            "big_job_chunk_threshold": self.big_job_guard()[1],
+            "big_job_chunk_pause_ms": self.big_job_guard()[2],
+            "printer_health_gate": self.big_job_guard()[3],
             # 打印队列（老配置没有这个键 ⇒ 空队列；jobs 已是 PrintJob.to_dict 的形态）
             "print_queue": _sanitize_print_queue(self.print_queue),
         }
@@ -2071,6 +2106,14 @@ class PrinterConfig:
                 data.get("blank_split_threshold_manual"), 0.40, float),
             blank_split_threshold_auto=_num_or_default(
                 data.get("blank_split_threshold_auto"), 0.60, float),
+            # 大作业保护（老配置没有这四个键 ⇒ 40 面/块、60 面起分、停顿 400ms、查状态；
+            # 坏值由 big_job_guard() 夹回去，这里只保证类型对）
+            big_job_chunk_sides=_num_or_default(data.get("big_job_chunk_sides"), 40, int),
+            big_job_chunk_threshold=_num_or_default(
+                data.get("big_job_chunk_threshold"), 60, int),
+            big_job_chunk_pause_ms=_num_or_default(
+                data.get("big_job_chunk_pause_ms"), 400, int),
+            printer_health_gate=_bool_or_default(data.get("printer_health_gate"), True),
             # 打印队列：坏数据/空批次一律丢弃（见 _sanitize_print_queue）
             print_queue=_sanitize_print_queue(data.get("print_queue")),
         )

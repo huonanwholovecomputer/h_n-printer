@@ -352,7 +352,8 @@ check("GDI 打印：DC 创建后有 logger 面包屑（原来是 print()，打�
       "GDI: 打印机 DC 已创建" in PP_SRC)
 check("GDI 打印：StartDoc 有面包屑", "GDI: StartDoc 已提交" in PP_SRC)
 check("GDI 打印：每一面送出都有面包屑", "面已送出（PDF p." in PP_SRC)
-check("GDI 打印：EndDoc 有面包屑", "GDI: EndDoc 完成" in PP_SRC)
+check("GDI 打印：EndDoc 有面包屑",
+      "EndDoc 完成" in PP_SRC and "logger.info(f\"GDI: 全部 {len(_chunks)} 块 EndDoc 完成" in PP_SRC)
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== D. 收尾 ===")

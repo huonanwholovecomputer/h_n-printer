@@ -124,6 +124,7 @@ import print_watch   # 外部打印监视（绕过本工具的作业：只检测
 import order_thumbs  # 本地订单首页缩略图（结算页"略缩图"；本地单没有云端 file_id，见 order_thumbs.py）
 import pass2_watch   # 「上一批第 2 趟可能还在出纸」的跨批次计时（插单会串页，见 pass2_watch.py）
 import startup       # 开机自启（HKCU Run 键，无管理员权限；见 startup.py）
+import capability_sync  # 双面能力 云端⇄本地 同步决策（纯逻辑；见 capability_sync.py）
 from theme_manager import ThemeManager, MODE_SYSTEM, MODE_LIGHT, MODE_DARK, MODE_LABELS
 from cloud_client import (CloudClient, CloudTask, cache_engine_for, pdf_cache_key,
                           order_status_label_cn, auth_headers)
@@ -4438,6 +4439,141 @@ class BlankSplitDialog(QDialog):
             logger.debug("恢复默认空白页率拆单失败", exc_info=True)
 
 
+class BigJobGuardDialog(QDialog):
+    """选项 → 设置 → 大作业保护：超大单怎么分批提交、什么时候拒打（2026-12-08 现场）。
+
+    背景：220 页图文混排按「整单一个作业」提交时，HP LaserJet MFP M232 打出几十页后进
+    「异常/已停止」，断电才恢复。这一页只管软件层能改、而且**不改画质**的两件事：
+
+      · 分块提交：超过阈值面数就按每块 N 面、每块一个打印作业提交。单块作业体小、
+        spooler 不积压；一块出问题不会把整单拖进错误态；块间留一点停顿让引擎走完纸。
+      · 提交前查状态：打印机报卡纸/缺纸/门未关/离线（本地端口）时不往下发，避免
+        70 单/小时的队列继续往堵住的口子加压。出纸中途才出错时只停后续分块，
+        已经出来的纸按「部分出纸」记账（绝不整单重打）。
+
+    ⚠ 手动双面（两趟翻纸）、攒批整叠、虚拟打印机**永远不分块** —— 这一条判在
+      `pdf_printer.plan_job_chunks` 里，界面上不给开关，免得配置能把它改坏。
+    """
+
+    def __init__(self, parent=None, enabled: bool = True, threshold: int = 60,
+                 chunk_sides: int = 40, pause_ms: int = 400, gate: bool = True,
+                 theme_manager=None):
+        super().__init__(parent)
+        self._theme_manager = theme_manager
+        self.setWindowTitle("大作业保护")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+
+        head = QLabel("超大单不再作为一个整作业提交：超过阈值就按块打印（一块的纸出完再发下一块），"
+                      "提交前先看打印机状态。只影响「怎么送」，不改渲染分辨率、不改画质。")
+        head.setWordWrap(True)
+        head.setStyleSheet("font-size: 11px; color: #7f8c8d;")
+        lay.addWidget(head)
+
+        g = QGroupBox("分块提交")
+        f = QFormLayout(g)
+        self._enabled = ThemedCheckBox("超过阈值的大单分块提交（推荐）",
+                                       theme_manager=theme_manager)
+        self._enabled.setChecked(bool(enabled))
+        self._enabled.setToolTip("勾上：超过下面阈值的单会拆成若干个打印作业，一块的纸出完"
+                                 "再发下一块（避免连着 StartDoc 让驱动把两个作业接着打）；"
+                                 "不勾：整单一个作业（旧行为）")
+        f.addRow("分块：", self._enabled)
+
+        self._threshold = QSpinBox()
+        self._threshold.setRange(2, 5000)
+        self._threshold.setSingleStep(10)
+        self._threshold.setSuffix(" 面")
+        self._threshold.setValue(max(2, int(threshold or 60)))
+        self._threshold.setToolTip("整单面数超过它才分块（普通小单一个作业，行为完全不变）")
+        _hide_spin_buttons(self._threshold)
+        f.addRow("超过多少面：", self._threshold)
+
+        self._chunk = QSpinBox()
+        self._chunk.setRange(2, 400)
+        self._chunk.setSingleStep(10)
+        self._chunk.setSuffix(" 面/块")
+        self._chunk.setValue(max(2, int(chunk_sides or 40)))
+        self._chunk.setToolTip("每块最多多少面。双面会自动取偶数（否则跨块的正反面会配错），"
+                               "手动双面/攒批/虚拟打印机不分块")
+        _hide_spin_buttons(self._chunk)
+        f.addRow("每块多少面：", self._chunk)
+
+        self._pause = QSpinBox()
+        self._pause.setRange(0, 5000)
+        self._pause.setSingleStep(100)
+        self._pause.setSuffix(" ms")
+        self._pause.setValue(max(0, int(pause_ms if pause_ms is not None else 400)))
+        self._pause.setToolTip("上一块出完纸之后再额外多停一下（给引擎余量）；0 = 不等。"
+                               "等上一块排空最长 180s，超时只记日志、不判失败")
+        _hide_spin_buttons(self._pause)
+        f.addRow("块间再停留：", self._pause)
+        lay.addWidget(g)
+
+        g2 = QGroupBox("提交前检查")
+        f2 = QFormLayout(g2)
+        self._gate = ThemedCheckBox("打印机报错误/卡纸/缺纸/门未关时先不打（推荐）",
+                                    theme_manager=theme_manager)
+        self._gate.setChecked(bool(gate))
+        self._gate.setToolTip("提交前读一次打印机状态位：「离线/不可用」只在 USB 等本地端口上"
+                              "当作拒打理由（网络端口常因 SNMP 关闭误报，只记日志）")
+        f2.addRow("状态检查：", self._gate)
+        lay.addWidget(g2)
+
+        hint = QLabel("例：220 面图文混排、每块 40 面 ⇒ 分 6 个作业依次提交（40/40/40/40/40/20），"
+                      "每一块的纸出完才发下一块。已经出纸后才出错时只停后续分块，不会整单重打。"
+                      "手动双面、攒批整叠、虚拟打印机永远不分块。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
+        lay.addWidget(hint)
+
+        row = QHBoxLayout()
+        self._btn_reset = QPushButton("恢复默认")
+        self._btn_reset.setToolTip("分块开、60 面起分、每块 40 面、停顿 400ms、查状态（保存后生效）")
+        self._btn_reset.clicked.connect(self._on_reset)
+        row.addWidget(self._btn_reset)
+        row.addStretch(1)
+        btn_ok = QPushButton("保存")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(self.accept)
+        row.addWidget(btn_ok)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        row.addWidget(btn_cancel)
+        lay.addLayout(row)
+        self._btn_save, self._btn_cancel = btn_ok, btn_cancel
+
+        self._enabled.toggled.connect(self._sync_enabled)
+        self._sync_enabled()
+
+    # ---- 现值 ----
+    def values(self) -> tuple[bool, int, int, int, bool]:
+        """(分块开关, 起分阈值, 每块面数, 块间停顿 ms, 查不查状态)。"""
+        return (bool(self._enabled.isChecked()), int(self._threshold.value()),
+                int(self._chunk.value()), int(self._pause.value()),
+                bool(self._gate.isChecked()))
+
+    def _sync_enabled(self, *_args) -> None:
+        """关掉分块时，三个分块参数灰掉 —— 灰掉的值不参与落盘（见 values 的调用方）。"""
+        try:
+            on = bool(self._enabled.isChecked())
+            for w in (self._threshold, self._chunk, self._pause):
+                w.setEnabled(on)
+        except Exception:
+            logger.debug("同步大作业保护开关失败", exc_info=True)
+
+    def _on_reset(self) -> None:
+        try:
+            self._enabled.setChecked(True)
+            self._threshold.setValue(60)
+            self._chunk.setValue(40)
+            self._pause.setValue(400)
+            self._gate.setChecked(True)
+            self._sync_enabled()
+        except Exception:
+            logger.debug("恢复默认大作业保护失败", exc_info=True)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # 设置窗口（选项 → 设置…）
 #
@@ -4633,6 +4769,26 @@ class BlankSplitPage(_DialogSettingsPage):
     def save(self) -> bool:
         ask, th_manual, th_auto = self._dlg.values()
         return self._win._apply_blank_split(ask, th_manual, th_auto)
+
+
+class BigJobGuardPage(_DialogSettingsPage):
+    title = "大作业保护"
+
+    def __init__(self, win, parent: QWidget | None = None):
+        chunk_sides, threshold, pause_ms, gate = win._config.big_job_guard()
+        super().__init__(win, BigJobGuardDialog(
+            None,
+            enabled=int(chunk_sides) > 0,
+            threshold=threshold or 60,
+            chunk_sides=chunk_sides or 40,
+            pause_ms=pause_ms,
+            gate=gate,
+            theme_manager=getattr(win, "_theme_manager", None)), parent)
+
+    def save(self) -> bool:
+        enabled, threshold, chunk_sides, pause_ms, gate = self._dlg.values()
+        return self._win._apply_big_job_guard(
+            0 if not enabled else int(chunk_sides), int(threshold), int(pause_ms), bool(gate))
 
 
 class PrintSpeedPage(_DialogSettingsPage):
@@ -5117,6 +5273,7 @@ _SETTINGS_PAGES = (
     ("default_task", DefaultTaskOptionsPage),
     ("print_scale", PrintScalePage),
     ("blank_split", BlankSplitPage),
+    ("big_job_guard", BigJobGuardPage),
     ("print_speed", PrintSpeedPage),
     ("duplex", DuplexCapabilityPage),
 )
@@ -6175,6 +6332,7 @@ class PrintWorker(QThread):
         blank_split_ask: bool = True,
         blank_split_threshold: float = blank_split.THRESHOLD_MANUAL,
         coverage_enabled: bool = True,
+        big_job_guard: tuple[int, int, int, bool] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -6227,6 +6385,12 @@ class PrintWorker(QThread):
         # 墨量覆盖率（2026-12-02 覆盖率计划 P1）：GDI 逐面渲染时顺手测灰度均值。
         # False ⇒ 一律不给 pdf_printer 传 sink（零测量开销）。采集异常绝不外抛。
         self._coverage_enabled = bool(coverage_enabled)
+        # 大作业保护（2026-12-08）：(每块面数, 起分阈值, 块间停顿ms, 查不查打印机状态)。
+        # 原样透传给 pdf_printer.print_pdf —— 口径（双面偶数切、手动双面/攒批不分块、
+        # 虚拟打印机不分块）全部在那一层，这里只负责把配置带过去。
+        self._big_job_guard = tuple(big_job_guard or (
+            pdf_printer.BIG_JOB_CHUNK_SIDES, pdf_printer.BIG_JOB_CHUNK_THRESHOLD,
+            pdf_printer.BIG_JOB_CHUNK_PAUSE_MS, pdf_printer.BIG_JOB_HEALTH_GATE))
         # 回执：worker 发信号 → 主线程弹框 → confirm_blank_split()/confirm_split_pickup()
         self._split_ask_event = threading.Event()
         self._split_ask_reply = ""
@@ -6913,6 +7077,7 @@ class PrintWorker(QThread):
                 scale_mode=self._scale_mode,
                 scale_percent=self._scale_percent,
                 coverage_sink=_cov,
+                **self._big_job_kwargs(),
             )
             if ok:
                 self.log_message.emit(f"  ✓ {msg}")
@@ -7069,6 +7234,18 @@ class PrintWorker(QThread):
             except Exception:
                 pass
 
+    def _big_job_kwargs(self) -> dict:
+        """大作业保护的四个参数 + 取消/日志回调（口径全在 pdf_printer，这里只是搬运）。
+
+        手动双面/攒批走 `pages_override`，那条路在 pdf_printer 里**永远不分块**；
+        这里照传不误（由那一层判定），免得两个地方各写一套条件。
+        """
+        _cs, _th, _pm, _gate = self._big_job_guard
+        return {"chunk_sides": int(_cs), "chunk_threshold": int(_th),
+                "chunk_pause_ms": int(_pm), "health_gate": bool(_gate),
+                "should_stop": lambda: bool(self._cancelled),
+                "on_log": self.log_message.emit}
+
     def _print_one_job(self, print_path: str, job: PrintJob, copies: int, orientation: str,
                        dpi: int, job_progress, duplex: str | None = None,
                        duplex_mode: str | None = None, page_range: str | None = None,
@@ -7126,6 +7303,7 @@ class PrintWorker(QThread):
             scale_mode=self._scale_mode,
             scale_percent=self._scale_percent,
             coverage_sink=_cov,
+            **self._big_job_kwargs(),
         )
         self._attach_coverage(job, _cov)
         return _ok, _msg
@@ -8543,6 +8721,7 @@ class PrintWorker(QThread):
                             paper=self._paper,
                             scale_mode=self._scale_mode,
                             scale_percent=self._scale_percent,
+                            **self._big_job_kwargs(),
                         )
                         if cover_ok:
                             self.log_message.emit(f"  ✓ 首页: {cover_msg}")
@@ -11426,6 +11605,8 @@ class MainWindow(QMainWindow):
         self._cloud_connected: bool = False  # 云端连接状态（预约冻结自恢复判断用）
         # 接单状态缓存（后端 printer_state 推送）：is_active/active_owner_name/active_device_name
         self._cloud_printer_state_cache: dict = {}
+        # 上一次采纳过的"云端双面能力表"签名（同一份推送不重复写盘，见 _apply_cloud_capabilities）
+        self._cloud_caps_sig = None
         # 成员名单刷新防抖：下拉反复 Show（用户快速点开/关闭）不并发叠加请求
         self._owner_refresh_last_ts: float = 0.0
         self._owner_refresh_inflight: bool = False
@@ -13068,8 +13249,8 @@ class MainWindow(QMainWindow):
         options_menu = mb.addMenu("选项(&O)")
 
         settings_action = QAction("设置…(&S)", self)
-        settings_action.setToolTip("云端连接、默认任务参数、打印缩放、空白页率拆单、打印速度、"
-                                   "打印机双面能力、开机自启 —— 所有设置都在这个窗口里")
+        settings_action.setToolTip("云端连接、默认任务参数、打印缩放、空白页率拆单、大作业保护、"
+                                   "打印速度、打印机双面能力、开机自启 —— 所有设置都在这个窗口里")
         settings_action.triggered.connect(self._open_settings)
         options_menu.addAction(settings_action)
 
@@ -24468,6 +24649,39 @@ class MainWindow(QMainWindow):
                                 f"保存失败：{type(e).__name__}: {e}")
             return False
 
+    def _apply_big_job_guard(self, chunk_sides: int, threshold: int,
+                             pause_ms: int, gate: bool) -> bool:
+        """把「大作业保护」页的值写回配置（2026-12-08 现场）。
+
+        `chunk_sides=0` = 关闭分块（恢复「整单一个作业」）。两个值都夹到合法范围：
+        块大小 0~400、起分阈值 0~100000、停顿 0~5000ms。值随 print_config.json 落盘，
+        **下一批打印生效**（已经在打的那一批不会中途改块大小）。
+        口径（双面偶数切、手动双面/攒批/虚拟打印机不分块）全在 pdf_printer 那一层，
+        这里只存四个数字 + 一个开关。
+        """
+        try:
+            self._config.big_job_chunk_sides = max(0, min(400, int(chunk_sides)))
+            self._config.big_job_chunk_threshold = max(0, min(100000, int(threshold)))
+            self._config.big_job_chunk_pause_ms = max(0, min(5000, int(pause_ms)))
+            self._config.printer_health_gate = bool(gate)
+            self._save_config()
+            _cs, _th, _pm, _gate = self._config.big_job_guard()
+            if _cs <= 0:
+                self._log("🧱 大作业保护：已关闭分块（整单一个打印作业）；"
+                          + ("提交前查打印机状态" if _gate else "不查打印机状态")
+                          + "（下一批打印生效）")
+            else:
+                self._log(f"🧱 大作业保护：超过 {_th} 面按每块 {_cs} 面提交、块间停顿 {_pm}ms；"
+                          + ("提交前查打印机状态" if _gate else "不查打印机状态")
+                          + "（下一批打印生效）")
+            return True
+        except Exception as e:
+            # 槽内异常在 PySide6 6.11 会直接崩进程，必须自己兜住
+            logger.exception("保存大作业保护设置失败")
+            QMessageBox.warning(self, "大作业保护",
+                                f"保存失败：{type(e).__name__}: {e}")
+            return False
+
     def _on_printer_duplex_capability(self):
         """旧入口（菜单已并入「设置」）：打开「设置 → 打印机双面能力」。
 
@@ -24487,8 +24701,13 @@ class MainWindow(QMainWindow):
             logger.exception("打开打印机双面能力设置失败")
             QMessageBox.warning(self, "打印机双面能力", "打开设置窗口失败，详见日志。")
 
-    def _apply_duplex_capability(self, queue: str, values: dict) -> bool:
-        """把对话框结果写进该队列档案并落盘（读写都在 printer_config 层，GUI 不另开口子）。"""
+    def _apply_duplex_capability(self, queue: str, values: dict, push: bool = True) -> bool:
+        """把对话框结果写进该队列档案并落盘（读写都在 printer_config 层，GUI 不另开口子）。
+
+        `push=True`（默认）时顺手把这次人工结论上报云端（`/api/printer/capability`），
+        这样别的设备/重装后的本机不用再盖一遍章 —— 见 `capability_sync.py` 顶部说明。
+        云端回填本机档案时传 `push=False`（避免"本地写 → 上报 → 云端写 → 再下发"的回声）。
+        """
         try:
             self._config.update_profile(queue, **values)
         except Exception as e:
@@ -24508,7 +24727,92 @@ class MainWindow(QMainWindow):
             self._log(f"🖨 打印机双面能力已更新：{queue} → {self._config.get_profile(queue).summary()}")
         except Exception:
             logger.debug("打印双面能力日志输出失败（忽略）", exc_info=True)
+        if push:
+            self._report_printer_capabilities_to_cloud()
         return True
+
+    # ── 双面能力：云端记录 ⇄ 本地配置（2026-12-08 现场：1020 被驱动虚报成"支持自动双面"）──
+
+    def _printer_capability_identity(self, queue: str) -> tuple:
+        """队列 → (驱动名, 端口名)（给云端存描述；取不到就空串，绝不影响同步）。"""
+        try:
+            return pdf_printer.printer_identity(queue)
+        except Exception:
+            return ("", "")
+
+    def _report_printer_capabilities_to_cloud(self) -> None:
+        """把本机在役打印队列的双面能力上报云端（后台线程，主线程绝不阻塞在 HTTP 上）。"""
+        client = getattr(self, "_cloud_client", None)
+        if client is None or not getattr(self, "_cloud_connected", False):
+            return
+        try:
+            items = capability_sync.build_report(
+                self._config.printer_profiles or {},
+                current_queue=(self._config.printer_name or ""),
+                identity=self._printer_capability_identity,
+            )
+        except Exception:
+            logger.debug("组装双面能力上报失败（忽略）", exc_info=True)
+            return
+        if not items:
+            return
+        threading.Thread(target=self._report_caps_worker, args=(client, items),
+                         daemon=True, name="printer-caps-report").start()
+
+    def _report_caps_worker(self, client, items) -> None:
+        try:
+            ok, data = client.report_printer_capabilities(items)
+            if ok:
+                logger.info(f"☁ 已上报 {len(items)} 个打印队列的双面能力")
+            else:
+                logger.debug(f"双面能力上报未成功（忽略）: {str((data or {}).get('message', ''))[:120]}")
+        except Exception:
+            logger.debug("双面能力上报线程失败（忽略）", exc_info=True)
+
+    def _apply_cloud_capabilities(self, state: dict) -> int:
+        """（主线程）把云端已盖章的双面能力回填到本机 `printer_profiles.json`。
+
+        只采纳 `source="manual"` 的结论、只改能力四件套（见 capability_sync.plan_updates）；
+        本机更新的章不会被云端旧章翻案。没有任何需要改的条目时连落盘都不做。
+        """
+        caps = (state or {}).get("capabilities")
+        if not isinstance(caps, dict) or not caps:
+            return 0
+        sig = capability_sync.caps_signature(caps)
+        if sig == getattr(self, "_cloud_caps_sig", None):
+            return 0
+        try:
+            updates = capability_sync.plan_updates(caps, self._config.printer_profiles or {})
+        except Exception:
+            logger.debug("云端能力解析失败（忽略）", exc_info=True)
+            return 0
+        self._cloud_caps_sig = sig
+        if not updates:
+            return 0
+        applied = []
+        for u in updates:
+            try:
+                self._config.update_profile(u["queue"], **u["values"])
+                applied.append(u["queue"])
+            except Exception:
+                logger.debug(f"云端能力回填失败（{u.get('queue')}）", exc_info=True)
+        if not applied:
+            return 0
+        self._save_config()
+        self._duplex_warned = ""
+        try:
+            self._set_stack_checkbox(self._stack_mode_on())
+            self._sync_stack_button()
+            self._update_duplex_label()
+        except Exception:
+            logger.debug("云端能力回填后的 UI 刷新失败（忽略）", exc_info=True)
+        for queue in applied:
+            try:
+                self._log(f"☁ 云端双面能力已写入本机：{queue} → "
+                          f"{self._config.get_profile(queue).summary()}")
+            except Exception:
+                pass
+        return len(applied)
 
     def _manual_flip_required_for(self, jobs) -> bool:
         """这批任务是否"必须人工翻纸"：本机不支持自动双面 **且** 含双面文件。
@@ -28155,6 +28459,8 @@ class MainWindow(QMainWindow):
                 bool(getattr(self._printer_profile(), "auto_duplex", False))),
             # 墨量覆盖率（老配置没有这个键 ⇒ 开）
             coverage_enabled=bool(getattr(self._config, "coverage_enabled", True)),
+            # 大作业保护（2026-12-08）：超过阈值的大单分块提交 + 提交前查打印机状态
+            big_job_guard=self._config.big_job_guard(),
         )
         worker.progress.connect(self._on_progress)
         worker.log_message.connect(self._log)
@@ -30292,6 +30598,10 @@ class MainWindow(QMainWindow):
         if connected:
             # 攒批模式状态（2026-10）：一连上就先报一次，移动端立刻能看到「攒批中/未开」
             self._report_stack_state()
+            # 双面能力（2026-12）：连上就把本机在役打印队列的能力/人工盖章报给云端，
+            # 别的设备（或这台重装后）随后能通过 printer_state 的 capabilities 回填，
+            # 不必在每台机器上重盖一遍章 —— 见 capability_sync.py。
+            self._report_printer_capabilities_to_cloud()
             # 上线对账（2026-11 需求 2）：注册/接单状态里若带着离线期望就补落地，
             # 没带就什么都不做（等服务端用 set_stack_mode reason=offline_intent 补发）。
             self._reconcile_stack_intent()
@@ -30313,6 +30623,13 @@ class MainWindow(QMainWindow):
         if not isinstance(state, dict):
             return
         self._cloud_printer_state_cache = state
+        # 双面能力回填（2026-12）：云端按"设备+打印队列"记的人工结论 → 本机 printer_profiles。
+        # 现场：某台设备同时挂着 M232（真自动双面）与 LaserJet 1020（驱动虚报），只靠本机
+        # 自动探测会把 1020 判成自动双面、走驱动自带的手动双面向导（HN20261208-0004）。
+        try:
+            self._apply_cloud_capabilities(state)
+        except Exception:
+            logger.debug("云端双面能力回填失败（忽略）", exc_info=True)
         # 离线期望对账（2026-11 需求 2）：接单状态里带 stack_pending 时补落地一次
         self._reconcile_stack_intent(state)
         # 本机所有者同步（授权页绑定后后端广播，本机立即生效，无需重启工具）

@@ -1672,6 +1672,41 @@ class CloudClient(QObject):
             logger.warning(f"拉取设备列表失败: {e}")
             return {}
 
+    def report_printer_capabilities(self, capabilities: list) -> tuple[bool, dict]:
+        """把本机**在役打印队列**的双面能力批量上报云端（`/api/printer/capability`）。
+
+        2026-12：云端按「设备 + 打印队列」记能力（manual > probe），再随 `printer_state` 下发回
+        各台本地工具 —— 这是「人工盖一次章、换机器不用重盖」的唯一回路。条目由
+        `capability_sync.build_report()` 生成：人工章发 source="manual"，自动探测发 "probe"
+        （云端只让 manual 覆盖 manual，probe 不会翻转人工结论）。
+
+        Returns: (是否成功, 服务端回包；失败时回包多半是 {})
+        """
+        items = [dict(x) for x in (capabilities or []) if isinstance(x, dict)][:32]
+        if not items:
+            return False, {}
+        if not self.api_url or not self.token:
+            return False, {}
+        try:
+            resp = http_requests.post(
+                f"{self.api_url}/api/printer/capability",
+                headers=self._auth_headers(),
+                json={"client_id": self.client_id, "capabilities": items},
+                timeout=10,
+            )
+            try:
+                data = resp.json()
+            except Exception:
+                data = {}
+            if resp.ok and isinstance(data, dict) and data.get("success"):
+                return True, data
+            logger.warning(f"上报打印机双面能力失败: HTTP {resp.status_code} "
+                           f"{str((data or {}).get('message', ''))[:120]}")
+            return False, data if isinstance(data, dict) else {}
+        except Exception as e:
+            logger.warning(f"上报打印机双面能力失败: {e}")
+            return False, {}
+
     def bind_owner(self, owner_name: str) -> tuple[bool, str]:
         """绑定本设备所有者（收支成员姓名）。"""
         if not self.api_url or not self.token:

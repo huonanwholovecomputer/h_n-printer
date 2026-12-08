@@ -538,18 +538,35 @@ section("⑨ pdf_printer 的 tag_self_title 接线（静态 + 导入失败回退
 pp_path = os.path.join(LOCAL_TOOL, "pdf_printer.py")
 with open(pp_path, "r", encoding="utf-8") as f:
     pp_src = f.read()
+# 2026-12-08 大作业保护：StartDoc 不再紧跟在 title 处理之后（要按块开/收作业），
+# 所以这里只截「title = basename(...) → 下一段（PIL 导入）」这一小段做接线校验，
+# 再用 AST 另外钉住「StartDoc 收到的作业名由 title 派生」。
 block_re = re.compile(
-    r"( +)title = os\.path\.basename\(pdf_path\)\n(.*?)hdc\.StartDoc\(title\)", re.S)
+    r"( +)title = os\.path\.basename\(pdf_path\)\n(.*?)\n\1from PIL import Image, ImageWin", re.S)
 m = block_re.search(pp_src)
-check("pdf_printer 在 StartDoc 之前插入了一段 title 处理", m is not None)
+check("pdf_printer 在提交作业之前有一段 title 处理", m is not None)
 pre = textwrap.dedent(m.group(2)) if m else ""
-check("这段里 import 了 print_watch.tag_self_title 并在 StartDoc 前调用它",
+check("这段里 import 了 print_watch.tag_self_title 并在提交前调用它",
       "from print_watch import tag_self_title" in pre and "title = tag_self_title(title)" in pre,
       pre.strip().splitlines()[-3:][0] if pre.strip() else "(空)")
 check("导入被 try/except 兜住（缺 print_watch.py 也不能影响打印）",
       "except Exception:" in pre or "except ImportError" in pre)
 added = sum(1 for line in pre.splitlines() if line.strip()) + 1
 check("只加了 ≤6 行（一行级改动，不动打印管线）", added <= 6, f"插入 {added} 行")
+
+# StartDoc 的作业名必须由 title 派生（分块时是 "title [k/n]"）—— 否则 HN| 前缀白加
+_pp_tree = ast.parse(pp_src)
+_startdoc_args = [ast.unparse(n.args[0]) for n in ast.walk(_pp_tree)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                  and n.func.attr == "StartDoc" and n.args]
+_assign_ok = any(
+    isinstance(n, ast.Assign)
+    and any(isinstance(t, ast.Name) and t.id == "_job_title" for t in n.targets)
+    and any(isinstance(x, ast.Name) and x.id == "title" for x in ast.walk(n.value))
+    for n in ast.walk(_pp_tree))
+check("StartDoc 只提交一处、作业名由 title 派生（HN| 前缀不会被绕开）",
+      len(_startdoc_args) == 1 and _startdoc_args[0] == "_job_title" and _assign_ok,
+      f"args={_startdoc_args}, derived={_assign_ok}")
 
 # 回退：把 print_watch 从 sys.modules 里变成 None ⇒ import 必然抛 ImportError
 class _FakeDC:
@@ -564,7 +581,7 @@ real_module = sys.modules.get("print_watch")
 sys.modules["print_watch"] = None
 try:
     ns = {"os": os, "pdf_path": r"C:\tmp\顾客文件.pdf"}
-    exec("title = os.path.basename(pdf_path)\n" + pre + "hdc.StartDoc(title)",
+    exec("title = os.path.basename(pdf_path)\n" + pre + "\nhdc.StartDoc(title)",
          {"os": os, "pdf_path": ns["pdf_path"], "hdc": _FakeDC()}, ns)
 except Exception as e:                       # noqa: BLE001
     ns["_err"] = e
@@ -574,14 +591,14 @@ check("print_watch 导入失败时回退不抛异常（打印照走）", "_err" 
       repr(ns.get("_err")))
 dc1 = _FakeDC()
 ns2 = {}
-exec("title = os.path.basename(pdf_path)\n" + pre + "hdc.StartDoc(title)",
+exec("title = os.path.basename(pdf_path)\n" + pre + "\nhdc.StartDoc(title)",
      {"os": os, "pdf_path": r"C:\tmp\顾客文件.pdf", "hdc": dc1}, ns2)
 check("正常路径下 StartDoc 收到的是带 HN| 前缀的标题", dc1.titles == ["HN|顾客文件.pdf"],
       f"{dc1.titles}")
 dc2 = _FakeDC()
 sys.modules["print_watch"] = None
 try:
-    exec("title = os.path.basename(pdf_path)\n" + pre + "hdc.StartDoc(title)",
+    exec("title = os.path.basename(pdf_path)\n" + pre + "\nhdc.StartDoc(title)",
          {"os": os, "pdf_path": r"C:\tmp\顾客文件.pdf", "hdc": dc2}, {})
 finally:
     sys.modules["print_watch"] = real_module

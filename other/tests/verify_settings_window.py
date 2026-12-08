@@ -7,7 +7,7 @@
 补充：「开机自启选项的补充：需要支持『静默启动』，即启动时最小化到托盘。」
 
 这一份钉住五件事：
-  ① 七项设置都进了同一个窗口，左边一列切换、右边一套表单（不是一个菜单摊七条）；
+  ① 八项设置都进了同一个窗口，左边一列切换、右边一套表单（不是一个菜单摊七条）；
   ② 每页都能懒建 / 通过 open_page(key) 直达（五个旧槽函数是薄壳，托盘和快捷键还调它们）；
   ③ 脏标记 + 「关闭时问一句」+ 保存顺序（云端最后，因为它可能弹重启）；
   ④ 开机自启真的写进了 HKCU 的 Run 项（沙盒键里验），关掉就干净移除；
@@ -60,17 +60,18 @@ SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
 MAIN_SRC = open(os.path.join(LOCAL_TOOL, "main.py"), encoding="utf-8").read()
 
 # ══════════════════════════════════════════════════════════════════════
-section("① 结构：七项设置收进一个窗口，菜单只留一条入口")
+section("① 结构：八项设置收进一个窗口，菜单只留一条入口")
 # ══════════════════════════════════════════════════════════════════════
+# 2026-12-08：新增「大作业保护」页（超大单分块提交 + 提交前状态闸门）。
 _PAGE_ORDER = ("startup", "cloud", "default_task", "print_scale",
-               "blank_split", "print_speed", "duplex")
-check("七页都在 _SETTINGS_PAGES 里，且顺序是「常规 → … → 双面能力」",
+               "blank_split", "big_job_guard", "print_speed", "duplex")
+check("八页都在 _SETTINGS_PAGES 里，且顺序是「常规 → … → 双面能力」",
       tuple(key for key, _cls in gui._SETTINGS_PAGES) == _PAGE_ORDER,
       str([k for k, _c in gui._SETTINGS_PAGES]))
-check("侧栏标题就是用户看到的那七项",
+check("侧栏标题就是用户看到的那八项",
       [cls.title for _k, cls in gui._SETTINGS_PAGES]
       == ["常规", "云端连接", "默认任务参数", "打印缩放", "空白页率拆单",
-          "打印速度", "打印机双面能力"],
+          "大作业保护", "打印速度", "打印机双面能力"],
       str([cls.title for _k, cls in gui._SETTINGS_PAGES]))
 check("设置窗口按 Windows 设置布局：左 QListWidget + 右 QStackedWidget",
       "self._nav = QListWidget()" in SRC and "self._stack = QStackedWidget()" in SRC
@@ -87,7 +88,7 @@ check("设置窗口是模态独立窗（复用「云端连接」那套 standalon
       and "super().__init__(None if standalone else win)" in SRC)
 
 # ══════════════════════════════════════════════════════════════════════
-section("② 真窗口：七页都能建、能切、能直达")
+section("② 真窗口：八页都能建、能切、能直达")
 # ══════════════════════════════════════════════════════════════════════
 import paths  # noqa: E402
 
@@ -102,11 +103,11 @@ check("「选项」菜单第一项就是「设置…」（其余设置项已收�
       _first_act.text())
 check("点这一项真的会开设置窗口（不是空动作）",
       _first_act in _opt_menu.actions() and _first_act.isEnabled(), _first_act.text())
-check("侧栏正好七行、标题与页面注册表一致",
-      dlg._nav.count() == 7
-      and [dlg._nav.item(i).text() for i in range(7)]
+check("侧栏正好八行、标题与页面注册表一致",
+      dlg._nav.count() == len(_PAGE_ORDER)
+      and [dlg._nav.item(i).text() for i in range(len(_PAGE_ORDER))]
       == [cls.title for _k, cls in gui._SETTINGS_PAGES],
-      str([dlg._nav.item(i).text() for i in range(7)]))
+      str([dlg._nav.item(i).text() for i in range(dlg._nav.count())]))
 check("打开窗口时停在第一页（常规）", dlg._nav.currentRow() == 0)
 
 _seen = {}
@@ -119,7 +120,7 @@ for row, (key, cls) in enumerate(gui._SETTINGS_PAGES):
           isinstance(page, cls) and isinstance(frame, QScrollArea)
           and frame is dlg._frames.get(key) and dlg._title.text() == cls.title,
           f"{_seen[key]} / title={dlg._title.text()!r}")
-check("七页各自类型都对（没有哪一页建失败变成 None）",
+check("八页各自类型都对（没有哪一页建失败变成 None）",
       _seen == {key: cls.__name__ for key, cls in gui._SETTINGS_PAGES}, str(_seen))
 
 dlg._nav.setCurrentRow(0)
@@ -213,7 +214,7 @@ finally:
     gui.QMessageBox = _real_msgbox
 
 _order = [key for key, _cls in gui._SETTINGS_PAGES]
-check("七页注册顺序就是侧栏顺序", _order == list(_PAGE_ORDER), str(_order))
+check("八页注册顺序就是侧栏顺序", _order == list(_PAGE_ORDER), str(_order))
 
 
 class _OrderSpy(gui.SettingsPage):

@@ -621,10 +621,13 @@ check("★ pages_override 时禁用 Sumatra 降级（源码级）",
 # 2026-11-18：末尾再多了 scale_mode / scale_percent（打印缩放，选项 → 打印缩放…），
 # 2026-12-03：末尾又多了 coverage_sink（覆盖率统计回调；9c992ef 加了参数但这条断言没跟，
 #             套件里一直是一条陈旧红 —— 两条调用点确实都带它，这里补上而不是放宽判据），
-# 判据改成"压缩空白后两条调用都以同一串参数结尾"，比钉死某个换行更耐用。
+# 2026-12-08：GDI 那条调用在 coverage_sink 之后又接了关键字参数（大作业保护：
+#             on_log / chunk_sides / chunk_threshold / chunk_pause_ms / health_gate），
+#             所以判据从"以 'coverage_sink)' 结尾"改成"这段位置参数序列两处都在"，
+#             **不放宽** —— 旋转/页序参数少一个照样红。
 _flat = " ".join(src.split())
 _TAIL = ("pages_override, rotate_180, rotate_slots, landscape_fill, paper, "
-         "scale_mode, scale_percent, coverage_sink)")
+         "scale_mode, scale_percent, coverage_sink")
 check("★ pages_override 与旋转参数透传到 _print_pdf_native 和 _print_via_loop（两条调用都在）",
       _flat.count(_TAIL) >= 2 and src.count("pages_override") >= 8,
       f"tail={_flat.count(_TAIL)}, pages_override={src.count('pages_override')}")
@@ -713,6 +716,23 @@ def _factory_name(call):
     return ""
 
 
+def _iter_over_render_seq(itr):
+    """循环的迭代对象是不是「逐面渲染序列」。
+
+    2026-12-08 大作业保护把 `for page_idx in render_seq:` 改成了
+    `for page_seq, page_idx in enumerate(render_seq, start=1):`（要按块边界开/收作业）。
+    这里两种写法都认，**不额外放宽**：只要不是直接/经 enumerate 迭代 render_seq，
+    审计目标就算消失，照样红。
+    """
+    if isinstance(itr, ast.Name):
+        return itr.id == "render_seq"
+    if (isinstance(itr, ast.Call) and isinstance(itr.func, ast.Name)
+            and itr.func.id == "enumerate" and itr.args
+            and isinstance(itr.args[0], ast.Name) and itr.args[0].id == "render_seq"):
+        return True
+    return False
+
+
 def audit_render_intermediates(src_text):
     """审计真实逐页循环：渲染中间物不得被循环外的容器/属性持有。返回违规描述列表。"""
     viols = []
@@ -726,10 +746,10 @@ def audit_render_intermediates(src_text):
     if fn is None:
         return ["未找到 _print_pdf_native（函数被改名/删除 ⇒ 审计目标消失）"]
     loop = next((n for n in ast.walk(fn)
-                 if isinstance(n, ast.For) and isinstance(n.iter, ast.Name)
-                 and n.iter.id == "render_seq"), None)
+                 if isinstance(n, ast.For) and _iter_over_render_seq(n.iter)), None)
     if loop is None:
-        return ["未找到 `for … in render_seq:` 逐面循环（渲染序列来源变了 ⇒ 审计目标消失）"]
+        return ["未找到逐面循环（`for … in render_seq:` / `enumerate(render_seq)`）"
+                "（渲染序列来源变了 ⇒ 审计目标消失）"]
 
     # ① 从赋值形态反推"渲染中间物"（不依赖变量名；链式传播：rendered = img）
     inter = set()
@@ -816,10 +836,10 @@ for _label, _mut in _MUTATIONS.items():
     _v = audit_render_intermediates(_mut)
     check(f"★ AST 对拍：变异「{_label}」必须被判违规", bool(_v),
           "" if _v else "审计器漏过了这一种逃逸形态 —— 它是假守卫")
-check("★ AST 对拍：合法写法不误报（真实源码 / 只加一行 print(img.size)）",
+check("★ AST 对拍：合法写法不误报（真实源码 / 循环里只多一行 print(img.size)）",
       not audit_render_intermediates(src)
-      and not audit_render_intermediates(src.replace("        hdc.EndDoc()",
-                                                     "        print(img.size)\n        hdc.EndDoc()")))
+      and not audit_render_intermediates(
+          src.replace(_ANCHOR, _ANCHOR + "            print(img.size)\n")))
 check("★ AST 审计对「函数被改名」也报违规（防审计目标消失后空转）",
       bool(audit_render_intermediates(src.replace("def _print_pdf_native(",
                                                   "def _print_pdf_nativeX("))))

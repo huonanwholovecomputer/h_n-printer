@@ -50,6 +50,12 @@ def strip_partial(msg) -> str:
 # 那些路径同样依赖驱动，只会静默单面出纸，等于把"没双面却报成功"换个地方重演。
 DUPLEX_UNSUPPORTED_MARKER = "[双面不可用] "
 
+# 2026-12-08 大作业保护：标记「打印机状态不对，这一单一个字节都没往下发」。
+# 带此前缀的失败消息**不得**降级到 Sumatra / 应用层循环 —— 那两条路都不查状态位，
+# 降级过去等于绕过闸门继续往堵住的口子（卡纸/缺纸/门未关）加压。上层照常按「未出纸
+# 失败」记账即可：没有纸出来，人工处理完就能安全重打。
+PRINTER_UNHEALTHY_MARKER = "[打印机不可用] "
+
 # 单页渲染的像素上限 —— 按**进程位宽**分档，防止极端尺寸的页面把内存打爆。
 #
 # 旧值 400_000_000 的注释写"约 32 位进程上限"，但这个数经不起换算：400 Mpx × 3 字节(RGB,
@@ -1261,6 +1267,314 @@ def get_printer_duplex_support(printer_name: str = "", refresh: bool = False) ->
 
 
 # ============================================================
+# 大作业保护：分块提交 + 提交前健康闸门（2026-12-08 现场）
+# ============================================================
+#
+# 现场（HN 打印 4.7.9）：一张单报了 220 页图文混排实验报告，整单只走一个 StartDoc，
+# 600dpi 1:1 单色 1bit（每页约 4.35MB 光栅）。HP LaserJet MFP M232-M237（PCLm-S
+# 驱动、USB001）打出几十页后进「异常/已停止」，断电才恢复，之后单量一多又犯。
+#
+# 软件侧能控制、且**不改画质**的两件事：
+#   ① 别把一张单做成一个近 1GB 的 EMF 作业 —— 超过阈值就按块提交，每块一个
+#      StartDoc/EndDoc：单块作业体小、spooler 压力小；一块出事不会把整单拖进错误态。
+#      块间留一点停顿，让引擎先把缓冲里的纸走完再收下一块。
+#   ② 打印机已经在错误态时别再往里推活儿 —— 提交前查 GetPrinter 状态位，硬错误
+#      （卡纸/缺纸/门未关/离线…）直接不打，别让 70 单/小时的队列继续往堵住的口子加压。
+#
+# ⚠ 分块的硬边界（改这里之前先读 docs/本地打印工具_架构与管线.md）：
+#    · 双面按**偶数面**切（块面数强制偶数），否则跨块的正反面配对会错位；
+#    · `pages_override`（手动双面 / 攒批第 1 趟 / 校准）**一律不分块** —— 那是调用方
+#      排好的两趟页序，切开就破坏第 1/2 趟的对应关系；
+#    · 虚拟打印机（Print to PDF / XPS / OneNote…）**不分块**，否则一次打印会弹好几个
+#      「另存为」对话框；
+#    · chunk_sides=0 = 关闭分块（恢复旧行为：整单一个作业）。
+BIG_JOB_CHUNK_SIDES = 40          # 每块最多多少面（0 = 不分块）
+BIG_JOB_CHUNK_SIDES_MAX = 400
+BIG_JOB_CHUNK_THRESHOLD = 60      # 超过多少面才分块（不超过它的单零变化）
+BIG_JOB_CHUNK_PAUSE_MS = 400      # 块与块之间的停顿（毫秒，0 = 不停顿）
+BIG_JOB_CHUNK_PAUSE_MS_MAX = 5000
+BIG_JOB_HEALTH_GATE = True        # 提交前查打印机状态位（硬错误就不下发）
+# 块与块之间等「上一块真的出完纸」的上限（秒）。见 wait_print_queue_drained 的注释：
+# spooler 报「打完」只代表数据进了端口，纸可能还在双面路径里；2026-12-01 现场（自动双面
+# 机型）已确认「上一个作业的纸没出完就把下一个作业塞进去」会让驱动接着打、纸从中间吐。
+BIG_JOB_DRAIN_TIMEOUT_SEC = 180.0
+BIG_JOB_DRAIN_POLL_SEC = 0.3
+
+# 只用于「这单多大」的日志估算，不参与任何判定（真实字节数由驱动/端口决定）。
+_EST_MB_PER_SIDE_MONO = 4.35      # A4@600dpi、单色 1bit、未压缩
+_EST_MB_PER_SIDE_COLOR = 99.6     # A4@600dpi、RGB 24bit、未压缩
+
+
+def _clamp_int(value, low: int, high: int, default: int) -> int:
+    """把配置/参数收进 [low, high]；坏值回落 default（配置被手改也绝不抛异常）。"""
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return max(int(low), min(int(high), v))
+
+
+def plan_job_chunks(total_sides: int, duplex: str = "off",
+                    chunk_sides: int = BIG_JOB_CHUNK_SIDES,
+                    threshold: int = BIG_JOB_CHUNK_THRESHOLD,
+                    split_allowed: bool = True) -> list[tuple[int, int]]:
+    """把「逐面序列」切成若干「一个 StartDoc 作业」的段：[(start, end), ...]（end 不含）。
+
+    纯函数（离线可验收，不碰打印机）。返回段**首尾相接、覆盖 0..total**，调用方只需按
+    段起止跑原来的逐面循环 —— 页序 / 进度 / 墨量覆盖率一个都不用改。
+
+    · total <= 0 → []（调用方按失败处理）；
+    · split_allowed=False（手动双面/攒批/虚拟打印机）或 total <= threshold → 一整块；
+    · duplex="on" → 块面数强制偶数（跨块才不会把正反面配错）。
+    """
+    try:
+        total = int(total_sides)
+    except (TypeError, ValueError):
+        total = 0
+    if total <= 0:
+        return []
+    chunk = _clamp_int(chunk_sides, 0, BIG_JOB_CHUNK_SIDES_MAX, BIG_JOB_CHUNK_SIDES)
+    limit = _clamp_int(threshold, 0, 1_000_000, BIG_JOB_CHUNK_THRESHOLD)
+    if not split_allowed or chunk <= 0 or total <= limit or chunk >= total:
+        return [(0, total)]
+    if str(duplex or "").strip().lower() == "on" and chunk % 2:
+        chunk = max(2, chunk - 1)      # 双面：块面数必须偶数（见上面硬边界）
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < total:
+        end = min(total, start + chunk)
+        spans.append((start, end))
+        start = end
+    return spans
+
+
+# ── 打印机状态位（winspool.h 的 PRINTER_STATUS_*）────────────────────────────
+# 只在「要不要下发这个作业」这一处用；判据是纯函数，便于离线验收。
+_PRINTER_STATUS_BITS = (
+    ("ERROR", 0x00000002, "错误"),
+    ("PAPER_JAM", 0x00000008, "卡纸"),
+    ("PAPER_OUT", 0x00000010, "缺纸"),
+    ("PAPER_PROBLEM", 0x00000040, "纸张问题"),
+    ("OFFLINE", 0x00000080, "离线"),
+    ("OUTPUT_BIN_FULL", 0x00000800, "出纸槽满"),
+    ("NOT_AVAILABLE", 0x00001000, "不可用"),
+    ("NO_TONER", 0x00040000, "缺墨粉"),
+    ("PAGE_PUNT", 0x00080000, "页面过于复杂（设备放弃该页）"),
+    ("USER_INTERVENTION", 0x00100000, "需要人工干预"),
+    ("OUT_OF_MEMORY", 0x00200000, "内存不足"),
+    ("DOOR_OPEN", 0x00400000, "门/盖未关"),
+)
+# 出现这些位就别再下发作业（其余状态位只记警告，不拦）
+# OFFLINE/NOT_AVAILABLE 是否算「拦」由 describe_status_bits 按端口类型再判一次：
+# 本地端口（USB/LPT/COM）上它们是硬错误，网络端口上只当警告。
+_BLOCKING_STATUS = frozenset({
+    "ERROR", "PAPER_JAM", "PAPER_OUT", "PAPER_PROBLEM", "OFFLINE",
+    "OUTPUT_BIN_FULL", "NOT_AVAILABLE", "NO_TONER",
+    "USER_INTERVENTION", "OUT_OF_MEMORY", "DOOR_OPEN",
+})
+# 「离线/不可用」只在**本地端口**上可信：USB/LPT/COM/DOT4 报离线 = 真拔线/关机；
+# 网络端口（IP_/WSD/\\server）在 SNMP 关掉时经常恒报离线，照它拒打会让整店停摆。
+_LOCAL_PORT_PREFIX = ("usb", "lpt", "com", "dot4", "dusb")
+
+
+def _port_is_local(port: str) -> bool:
+    s = (port or "").strip().lower()
+    return bool(s) and s.startswith(_LOCAL_PORT_PREFIX)
+
+
+def describe_status_bits(status: int, port: str = "") -> dict:
+    """把 GetPrinter 的 Status 位翻成 {"blocking": [...], "warnings": [...]}（纯函数）。
+
+    blocking 为空 = 可以下发；warnings 只是提示（墨粉低/页面过于复杂/网络端口报离线）。
+    """
+    try:
+        bits = int(status or 0)
+    except (TypeError, ValueError):
+        bits = 0
+    local = _port_is_local(port)
+    blocking: list[str] = []
+    warnings: list[str] = []
+    for key, bit, label in _PRINTER_STATUS_BITS:
+        if not (bits & bit):
+            continue
+        if key in ("OFFLINE", "NOT_AVAILABLE") and not local:
+            warnings.append(label)         # 网络端口：只提示，不拒打
+            continue
+        if key in _BLOCKING_STATUS:
+            blocking.append(label)
+        else:
+            warnings.append(label)
+    return {"blocking": blocking, "warnings": warnings}
+
+
+def get_printer_status(printer_name: str = "") -> dict:
+    """查目标队列的状态位（一次 OpenPrinter，毫秒级）。
+
+    返回 {"printer","port","status","ok","blocking","warnings","detail"}。
+
+    **查不到就放行**（ok=True）：状态查询失败不该成为不出纸的理由；只有真读到硬错误
+    位才 ok=False。虚拟打印机同样会被调用方跳过（见 `_print_pdf_native`）。
+    """
+    out = {"printer": (printer_name or "").strip(), "port": "", "status": 0,
+           "ok": True, "blocking": [], "warnings": [], "detail": ""}
+    try:
+        import win32print
+    except ImportError:
+        out["detail"] = "缺少 pywin32，跳过状态检查"
+        return out
+
+    name = out["printer"]
+    handle = None
+    try:
+        if not name:
+            name = win32print.GetDefaultPrinter()
+            out["printer"] = name
+        handle = win32print.OpenPrinter(name)
+        info = win32print.GetPrinter(handle, 2)
+        out["status"] = int(info.get("Status") or 0)
+        out["port"] = str(info.get("pPortName") or "")
+        verdict = describe_status_bits(out["status"], out["port"])
+        out["blocking"] = verdict["blocking"]
+        out["warnings"] = verdict["warnings"]
+        out["ok"] = not out["blocking"]
+        out["detail"] = ("正常" if out["ok"] else "；".join(out["blocking"]))
+    except Exception as e:                     # noqa: BLE001 —— 查不到就放行
+        out["detail"] = f"状态查询失败（按可用处理）：{e}"
+        logger.debug(f"打印机状态查询失败（{name}）：{e}")
+    finally:
+        if handle is not None:
+            try:
+                win32print.ClosePrinter(handle)
+            except Exception:
+                pass
+    return out
+
+
+def _probe_spool_size(printer: str, title: str) -> dict:
+    """读本作业在 spooler 里的体积（只读，失败一律返回 {}，绝不影响打印）。"""
+    try:
+        from spool_probe import probe_job_size
+        return probe_job_size(printer, title) or {}
+    except Exception:                     # noqa: BLE001 —— 观测失败不是打印失败
+        return {}
+
+
+def _measure_spool(printer: str, title: str, sides: int,
+                   idx: int, total: int) -> tuple[str, int]:
+    """量一次本作业的 spool 体积，返回 (给人看的一行, 字节数)；拿不到返回 ("", 0)。
+
+    见 spool_probe.py：读的是 spooler 的 JOB_INFO_2.Size（EMF 作业体），不是端口字节。
+    """
+    _probe = _probe_spool_size(printer, title)
+    try:
+        _bytes = int(_probe.get("size") or 0)
+    except (TypeError, ValueError):
+        _bytes = 0
+    if _bytes <= 0:
+        return "", 0
+    try:
+        from spool_probe import describe_probe
+        _line = describe_probe(_probe, sides)
+    except Exception:
+        _line = ""
+    if not _line:
+        return "", 0
+    return f"第 {idx}/{total} 块{_line}", _bytes
+
+
+def _reopen_printer_dc(printer: str, duplex: str, duplex_mode: str,
+                       orientation: str = "", paper: str = ""):
+    """给「下一块」重新开一个打印机 DC，并把 DEVMODE 再应用一次；失败返回 None。
+
+    为什么不是复用同一个 DC 连着 StartDoc：不同驱动的 EndDoc 收尾行为不一样（有的会
+    顺手清掉 driver 侧 job 状态）。每块一个新 DC 等价于「另一个程序又提交了一次作业」，
+    走的全是最普通、最不可能出意外的那条路；代价只是几毫秒的 CreateDC。
+    """
+    try:
+        import win32gui
+        import win32ui
+        hdc = win32ui.CreateDC()
+        hdc.CreatePrinterDC(printer)
+        devmode, _applied = _get_printer_devmode(
+            printer, duplex, duplex_mode, orientation, paper)
+        if devmode is not None:
+            try:
+                win32gui.ResetDC(hdc.GetHandleOutput(), devmode)
+            except Exception as e:             # noqa: BLE001 —— 沿用驱动默认也算能打
+                logger.warning(f"GDI: 分块重新应用 DEVMODE 失败（沿用驱动默认）: {e}")
+        return hdc
+    except Exception as e:                     # noqa: BLE001
+        logger.error(f"GDI: 分块重新打开打印机 DC 失败: {e}")
+        return None
+
+
+def _pending_print_jobs(printer_name: str) -> int:
+    """打印队列里还有几个作业（**只读**：OpenPrinter/EnumJobs，不发、不删、不暂停）。
+
+    与 `gui.count_pending_print_jobs` 同一口径；放在这里是为了让 print_pdf 自己就能等
+    「上一块出完纸」，不必反向依赖 GUI。返回 -1 = 探测不了（没有 win32print / 队列名不存在）
+    —— 调用方一律当作「问不出来」，绝不因此干等。
+    """
+    try:
+        import win32print
+        printer = printer_name or win32print.GetDefaultPrinter()
+        handle = win32print.OpenPrinter(printer)
+        try:
+            try:
+                jobs = win32print.EnumJobs(handle, 0, -1, 1) or []
+            except TypeError:              # 个别 pywin32 版本不接受 -1 表示"全部"
+                jobs = win32print.EnumJobs(handle, 0, 9999, 1) or []
+        finally:
+            win32print.ClosePrinter(handle)
+        return len(jobs)
+    except Exception:
+        return -1
+
+
+def wait_print_queue_drained(printer_name: str, timeout_s: float = BIG_JOB_DRAIN_TIMEOUT_SEC,
+                             poll_s: float = BIG_JOB_DRAIN_POLL_SEC,
+                             should_stop: Callable[[], bool] | None = None) -> dict:
+    """等打印队列**排空**（上一块真的出完纸）再提交下一块，最多等 timeout_s 秒。
+
+    为什么必须等（2026-12-08 分块改造的前置约束）：`EndDoc` 返回只代表数据进了 spooler，
+    真机上 spooler 报「打完」时纸可能还在双面路径里。仓库里已记过一条现场结论
+    （2026-12-01，自动双面机型）：上一个作业的纸没出完就把下一个作业塞进去，驱动会把它
+    当同一个作业接着打 —— 纸从中间吐、页序错乱。分块把「一个作业」变成「一串作业」，
+    所以块与块之间必须等上一块真正落纸，不能连着 StartDoc。
+
+    返回 {"drained": bool, "timeout": bool, "unknown": bool, "stopped": bool, "seconds": float}。
+    · drained=True  —— 队列空了，可以提交下一块；
+    · unknown=True  —— 探测不了（缺 pywin32 / EnumJobs 异常），按「已排空」处理（fail-open）；
+    · timeout=True  —— 等满上限还排不空：调用方记一行日志后**继续**，别把慢打印机判成失败；
+    · stopped=True  —— should_stop() 为真（操作员取消）：调用方应当收手。
+    """
+    t0 = time.perf_counter()
+    try:
+        cap = max(1.0, float(timeout_s))
+    except (TypeError, ValueError):
+        cap = BIG_JOB_DRAIN_TIMEOUT_SEC
+    while True:
+        if should_stop is not None:
+            try:
+                if should_stop():
+                    return {"drained": False, "timeout": False, "unknown": False,
+                            "stopped": True, "seconds": time.perf_counter() - t0}
+            except Exception:
+                pass
+        left = _pending_print_jobs(printer_name)
+        if left == 0:
+            return {"drained": True, "timeout": False, "unknown": False,
+                    "stopped": False, "seconds": time.perf_counter() - t0}
+        if left < 0:
+            return {"drained": False, "timeout": False, "unknown": True,
+                    "stopped": False, "seconds": time.perf_counter() - t0}
+        if time.perf_counter() - t0 >= cap:
+            return {"drained": False, "timeout": True, "unknown": False,
+                    "stopped": False, "seconds": time.perf_counter() - t0}
+        time.sleep(max(0.05, float(poll_s)))
+
+
+# ============================================================
 # 打印函数
 # ============================================================
 
@@ -1487,6 +1801,12 @@ def print_pdf(
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
     coverage_sink=None,
+    on_log: Callable[[str], None] | None = None,
+    chunk_sides: int = BIG_JOB_CHUNK_SIDES,
+    chunk_threshold: int = BIG_JOB_CHUNK_THRESHOLD,
+    chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
+    health_gate: bool = BIG_JOB_HEALTH_GATE,
+    should_stop: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """
     静默打印 PDF 文件。
@@ -1522,6 +1842,16 @@ def print_pdf(
         coverage_sink: 逐面墨量覆盖率回调（list 或可调用对象，默认 None = 完全关断）。
                      每内容面回调 `(page_index, copy_index, milli)`，空白占位页回调
                      `(None, copy_index, None)`；见 `ink_coverage.CoverageCollector`。
+        on_log: 额外的人可读日志回调（GUI 传 `log_message.emit`）。只播报"大作业保护"
+                     这类操作员该看见的行，不刷每页进度（那是 progress_callback 的活）。
+        chunk_sides / chunk_threshold / chunk_pause_ms / health_gate: 大作业保护
+                     （见文件顶部常量注释）。超过 chunk_threshold 面的单按 chunk_sides
+                     面一块、每块一个 StartDoc 提交，块间停顿 chunk_pause_ms 毫秒；
+                     health_gate=True 时每块提交前查打印机状态位，硬错误就不下发。
+                     chunk_sides=0 关闭分块。手动双面/攒批（pages_override）与虚拟打印机
+                     永远不分块。
+        should_stop: 无参可调用对象；返回 True 表示操作员取消。只在「块与块之间等队列排空」
+                     时检查（已经在打的那一块不中断），为真则停掉后续分块并按部分出纸记账。
 
     Returns:
         (success, message)
@@ -1599,7 +1929,12 @@ def print_pdf(
         ok, msg = _print_pdf_native(pdf_path, printer_name, duplex, duplex_mode, page_range,
                                     copies, orientation, progress_callback, dpi, pages_override,
                                     rotate_180, rotate_slots, landscape_fill, paper,
-                                    scale_mode, scale_percent, coverage_sink)
+                                    scale_mode, scale_percent, coverage_sink,
+                                    on_log=on_log, chunk_sides=chunk_sides,
+                                    chunk_threshold=chunk_threshold,
+                                    chunk_pause_ms=chunk_pause_ms,
+                                    health_gate=health_gate,
+                                    should_stop=should_stop)
         if ok:
             print(f"[打印] ✓ 成功 ({msg})")
             return True, msg
@@ -1620,6 +1955,14 @@ def print_pdf(
             reason = msg[len(DUPLEX_UNSUPPORTED_MARKER):]
             logger.error(f"打印机不支持自动双面，终止（不降级整单重打）: {reason}")
             print(f"[打印] ✗ {reason}（不再降级其它方案，避免静默单面出纸）")
+            return False, reason
+
+        # P0(2026-12): 打印机状态异常（卡纸/缺纸/门未关/离线…）→ 终止，不降级。
+        # Sumatra 与应用层循环都不查状态位，降级过去只会绕过闸门继续往下发。
+        if msg.startswith(PRINTER_UNHEALTHY_MARKER):
+            reason = msg[len(PRINTER_UNHEALTHY_MARKER):]
+            logger.error(f"打印机状态异常，本次未下发（不降级重试）: {reason}")
+            print(f"[打印] ✗ {reason}（不再降级其它方案：机器本来就不能打）")
             return False, reason
 
         # 方案 2: SumatraPDF 降级
@@ -1737,6 +2080,12 @@ def _print_pdf_native(
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
     coverage_sink=None,
+    on_log: Callable[[str], None] | None = None,
+    chunk_sides: int = BIG_JOB_CHUNK_SIDES,
+    chunk_threshold: int = BIG_JOB_CHUNK_THRESHOLD,
+    chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
+    health_gate: bool = BIG_JOB_HEALTH_GATE,
+    should_stop: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """
     Windows 原生 GDI 打印：PyMuPDF 渲染 + win32ui 输出到打印机。
@@ -1901,10 +2250,6 @@ def _print_pdf_native(
             title = tag_self_title(title)
         except Exception:
             pass
-        hdc.StartDoc(title)
-        started = True
-        print(f"[GDI] StartDoc 完成，开始逐页渲染...")
-        logger.info(f"GDI: StartDoc 已提交（作业名 {title}），共 {len(render_seq)} 面")
 
         from PIL import Image, ImageWin
 
@@ -1929,7 +2274,38 @@ def _print_pdf_native(
             logger.info(f"GDI: 奇数页({len(pages_to_print)}页)双面多份打印，将在副本间插入空白分隔页")
             print(f"[GDI] ⚙ 奇数页({len(pages_to_print)}页) + 双面 + 多份({copies}份) → 副本间插入空白分隔页")
 
-        page_seq = 0
+        # ── 大作业保护：把逐面序列切成若干「一个 StartDoc 作业」的块（见文件顶部注释）──
+        # split_allowed=False 的三种情况永远一块到底：手动双面/攒批（pages_override 是调用方
+        # 排好的两趟页序）、虚拟打印机（每多一个作业就多弹一次「另存为」）。
+        _is_virtual_printer = is_virtual_printer(printer)
+        _chunks = plan_job_chunks(
+            len(render_seq), duplex,
+            chunk_sides=chunk_sides, threshold=chunk_threshold,
+            split_allowed=(pages_override is None and not _is_virtual_printer))
+        if not _chunks:
+            return False, "没有可打印的面（内部错误：渲染序列为空）"
+        _chunk_ends = [end for _start, end in _chunks]
+        _pause_s = _clamp_int(chunk_pause_ms, 0, BIG_JOB_CHUNK_PAUSE_MS_MAX,
+                              BIG_JOB_CHUNK_PAUSE_MS) / 1000.0
+        if len(_chunks) > 1:
+            _per = _EST_MB_PER_SIDE_MONO if mono else _EST_MB_PER_SIDE_COLOR
+            _est = len(render_seq) * _per
+            _size = (f"{_est / 1024:.1f} GB" if _est >= 1024 else f"{_est:.0f} MB")
+            _big_note = (f"本单 {len(render_seq)} 面，估算光栅流约 {_size}"
+                         f"（{'600dpi 单色 1bit' if mono else 'RGB'}，未压缩）；"
+                         f"超过 {_clamp_int(chunk_threshold, 0, 1_000_000, BIG_JOB_CHUNK_THRESHOLD)}"
+                         f" 面 → 分 {len(_chunks)} 块提交"
+                         f"（每块 ≤{max(e - s for s, e in _chunks)} 面，一块的纸出完再发下一块"
+                         + (f"，块间再停 {int(_pause_s * 1000)}ms" if _pause_s > 0 else "")
+                         + "）")
+            print(f"[GDI] ⚙ 大作业保护：{_big_note}")
+            logger.info(f"GDI 大作业保护：{_big_note}")
+            if on_log:
+                try:
+                    on_log(f"⚙ {_big_note}")
+                except Exception:
+                    pass
+
         # 空白占位页复用的极小白色 DIB（懒创建，8×8 拉伸到整页）。
         # 旧实现是每张空白页都按 printable_w × printable_h 新建一张**整页** RGB 位图，而
         # printable_* 取的是打印机原生 DPI 的**设备像素**（600 dpi 的 A4 ≈ 99.6 MiB/张，实测），
@@ -1939,8 +2315,96 @@ def _print_pdf_native(
         cap_noted = False        # 「本次打印因上限降了分辨率」只提示一次，别刷屏
         overflow_noted = False   # 「缩放后超出可打印区、两侧被裁」只提示一次
         _cov_seen: dict[int, int] = {}   # 同一 PDF 页第几次出现（份数），覆盖率按 (页,份) 记
-        for page_idx in render_seq:
-            page_seq += 1
+        _gate_noted = False              # 状态位警告（墨粉低等）只提示一次
+        _spool_total = 0                 # 本单各块作业体字节合计（只为日志，见 spool_probe）
+        _chunk_idx = -1                  # 当前块序号（-1 = 还没开过作业）
+        for page_seq, page_idx in enumerate(render_seq, start=1):
+            _pos = page_seq - 1          # 本面在整单里的 0-based 位置
+            # ── 块边界：上一块 EndDoc → 停顿 →（第二块起）重开 DC → 状态闸门 → 新 StartDoc ──
+            if _chunk_idx < 0 or _pos >= _chunk_ends[_chunk_idx]:
+                if _chunk_idx >= 0:
+                    hdc.EndDoc()
+                    started = False
+                    logger.info(f"GDI: 第 {_chunk_idx + 1}/{len(_chunks)} 块 EndDoc 完成")
+                    # 作业体实测（只读 EnumJobs 的 JOB_INFO_2.Size）：把「这一单往 spooler
+                    # 里塞了多少字节」从推算变成实测。必须在 EndDoc 之后立刻读 —— 作业
+                    # 打完就被 spooler 删掉了。见 spool_probe.py 的口径边界（它是 EMF 作业体，
+                    # 不是驱动压缩后推到端口的 PCLm 流）。
+                    _probe_line, _probe_bytes = _measure_spool(
+                        printer, _job_title,
+                        _chunk_ends[_chunk_idx] - _chunks[_chunk_idx][0],
+                        _chunk_idx + 1, len(_chunks))
+                    if _probe_bytes > 0:
+                        _spool_total += _probe_bytes
+                        print(f"[GDI] 📏 {_probe_line}")
+                        logger.info(f"GDI: spool {_probe_line}")
+                        if on_log:
+                            try:
+                                on_log(f"📏 {_probe_line}")
+                            except Exception:
+                                pass
+                    if _chunk_idx + 1 < len(_chunks):
+                        # 等上一块真正出完纸再发下一块（见 wait_print_queue_drained：
+                        # 连着 StartDoc 会让驱动把两个作业接着打，纸从中间吐）
+                        _wd = wait_print_queue_drained(printer, should_stop=should_stop)
+                        if _wd.get("stopped"):
+                            raise RuntimeError("操作员取消了本次打印，已停止后续分块")
+                        if _wd.get("drained"):
+                            print(f"[GDI] ⏳ 第 {_chunk_idx + 1} 块纸已出完"
+                                  f"（{_wd['seconds']:.1f}s），准备下一块")
+                        elif _wd.get("timeout"):
+                            _warn = (f"上一块等了 {int(_wd['seconds'])}s 还没排出打印队列，"
+                                     f"仍继续提交下一块（不把慢打印机判成失败）")
+                            print(f"[GDI] ⚠ {_warn}")
+                            logger.warning(f"GDI: 分块等待队列排空超时（{_wd['seconds']:.0f}s），继续")
+                            if on_log:
+                                try:
+                                    on_log(f"⚠ {_warn}")
+                                except Exception:
+                                    pass
+                        if _pause_s > 0:
+                            print(f"[GDI] ⏸ 块间再停顿 {int(_pause_s * 1000)}ms")
+                            time.sleep(_pause_s)
+                _chunk_idx += 1
+                if _chunk_idx > 0:
+                    _new_dc = _reopen_printer_dc(printer, duplex, duplex_mode,
+                                                 orientation, paper)
+                    if _new_dc is None:
+                        raise RuntimeError(f"第 {_chunk_idx + 1} 块无法重新打开打印机 DC")
+                    try:
+                        hdc.DeleteDC()
+                    except Exception:
+                        pass
+                    hdc = _new_dc
+                # 提交前查一次状态：机器已经在错误态时别再往里推纸（见文件顶部注释）
+                if health_gate and not _is_virtual_printer:
+                    _st = get_printer_status(printer)
+                    if not _st.get("ok", True):
+                        _why = f"打印机当前不可用（{_st.get('detail') or '状态位异常'}）"
+                        if page_started:
+                            raise RuntimeError(
+                                _why + "，已停止后续分块（已出纸部分按部分出纸处理）")
+                        print(f"[GDI] ✗ 大作业保护：{_why}；未出纸，已停止下发")
+                        logger.error(f"GDI: {_why}，未出纸，停止下发（队列={printer}）")
+                        if on_log:
+                            try:
+                                on_log(f"✗ {_why}：未出纸，已停止下发")
+                            except Exception:
+                                pass
+                        return False, PRINTER_UNHEALTHY_MARKER + _why + "：未出纸，已停止下发作业；请处理好打印机后重试"
+                    if not _gate_noted and _st.get("warnings"):
+                        _gate_noted = True
+                        print(f"[GDI] ⚠ 打印机状态提示：{'；'.join(_st['warnings'])}")
+                        logger.warning(f"GDI: 打印机状态提示 {_st['warnings']}")
+                _job_title = (title if len(_chunks) == 1
+                              else f"{title} [{_chunk_idx + 1}/{len(_chunks)}]")
+                hdc.StartDoc(_job_title)
+                started = True
+                _chunk_first = _chunks[_chunk_idx][0]
+                _chunk_sides = _chunk_ends[_chunk_idx] - _chunk_first
+                print(f"[GDI] StartDoc 完成（第 {_chunk_idx + 1}/{len(_chunks)} 块，"
+                      f"{_chunk_sides} 面），开始逐页渲染...")
+                logger.info(f"GDI: StartDoc 已提交（作业名 {_job_title}），本块 {_chunk_sides} 面")
 
             # ── 空白占位页（手动双面补位 / 副本分隔页）：只送一张白纸，不渲染内容 ──
             if page_idx is None:
@@ -2102,9 +2566,29 @@ def _print_pdf_native(
 
         hdc.EndDoc()
         started = False
-        logger.info("GDI: EndDoc 完成，作业已交给 spooler")
+        logger.info(f"GDI: 全部 {len(_chunks)} 块 EndDoc 完成，作业已交给 spooler")
+        # 最后一块的作业体（前面的块在各块 EndDoc 处已经量过，见 _measure_spool）
+        _probe_line, _probe_bytes = _measure_spool(
+            printer, _job_title, _chunks[-1][1] - _chunks[-1][0],
+            len(_chunks), len(_chunks))
+        if _probe_bytes > 0:
+            _spool_total += _probe_bytes
+            print(f"[GDI] 📏 {_probe_line}")
+            logger.info(f"GDI: spool {_probe_line}")
+            if on_log:
+                try:
+                    on_log(f"📏 {_probe_line}")
+                except Exception:
+                    pass
         total_pages_printed = len(pages_to_print) * copies
         msg = f"打印成功 (GDI, {len(render_seq)} 面)"
+        if len(_chunks) > 1:
+            msg += f" [分 {len(_chunks)} 块提交]"
+        if _spool_total > 0:
+            msg += f" [作业体合计 {_spool_total / (1024 * 1024):.1f} MB]"
+            logger.info(f"GDI: 本单 spool 作业体合计 {_spool_total / (1024 * 1024):.1f} MB"
+                        f"（{len(render_seq)} 面，"
+                        f"{_spool_total / (1024 * 1024) / max(1, len(render_seq)):.2f} MB/面）")
         if needs_separator:
             msg += f" [已插入 {sep_count} 张空白分隔页]"
         if virtual_printer:
