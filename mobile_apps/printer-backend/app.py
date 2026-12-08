@@ -4859,20 +4859,42 @@ def order_status_reason(conn, order_id):
 CANCELED_BY_USER_REASON = "用户取消了该订单"
 
 
+# 「页数只能靠本地打印工具数」的类型 —— 与两端前端 `PAGE_COUNT_LOCAL_EXTS`
+# （mobile_apps/h_n_print/pages/index/index.js、mobile_apps/android_app/www/print.js）
+# 是同一份清单，改一处必须同步三处。
+# 这些类型服务端数不了页：上传时 page_count=0，提交时只能按 1 页兜底，
+# 所以在 page_count_verified=0 期间金额一定是临时价。
+# 反过来，图片（恒 1 页）与 PDF（服务端 pypdf 直接数）的页数**上传时就定了**，
+# verified=0 只表示"没经过设备回报"，不是"页数是猜的"。
+PRICE_PENDING_LOCAL_EXTS = ("doc", "docx", "md", "txt", "csv", "xls", "xlsx")
+
+
 def _order_price_pending(files):
     """这一单的金额是不是「临时价」（还有文件没回报页数，提交时按 1 页兜底算的）。
 
     口径（2026-11-23 用户要求）：未知页数不允许展示价格、不允许复制价格 —— 页数没回来之前
     金额一定是错的（截图那单 5 个 docx 真实 44 页，临时价只算 5 页 ¥1.50）。
-    · order_files.page_count_verified=0 → 待定；历史行/本地单没这列值 → 视为已可信；
-    · page_count<=0 或缺失 → 也待定（页面统计都出不来，价不可能是准的）。"""
+    · page_count<=0 或缺失 → 待定（页面统计都出不来，价不可能是准的）；
+    · 只有 PRICE_PENDING_LOCAL_EXTS 里的类型、且 page_count_verified=0 → 待定；
+    · 图片 / PDF / 其它「服务端自己数得出」的类型：页数是确定值而不是兜底值，
+      verified=0 不影响金额正确性 ⇒ 不算待定（历史行/本地单没有 verified 这列 → 视为已可信）。
+
+    2026-12-08 修正（现场 HN20261208-0039）：一张 jpg 明明「1 页 1 份 1 张 单面」、
+    出纸与金额 ¥0.30 早就定了，详情页却一直写「合计价格 待定」—— 因为旧口径把
+    "没经过设备回报"当成了"页数不可信"。图片 1 页是上传时就算出来的确定值，
+    这不是兜底价，不该藏金额。"""
     for f in files or []:
         if int(f.get("is_free") or 0):
             continue
         if f.get("page_count") is None or int(f.get("page_count") or 0) <= 0:
             return True
         verified = f.get("page_count_verified")
-        if verified is not None and not int(verified or 0):
+        if verified is None or int(verified or 0):
+            continue
+        name = str(f.get("file_name") or f.get("file") or "")
+        ext = os.path.splitext(name)[1].lower().lstrip(".")
+        if ext in PRICE_PENDING_LOCAL_EXTS or not ext:
+            # 认不出类型的（无扩展名）按最保守处理：只要没验证就算临时价
             return True
     return False
 
