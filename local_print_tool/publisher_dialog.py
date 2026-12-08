@@ -13,11 +13,11 @@ import os
 import time
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QDateTime, Qt, QTimer
+from PySide6.QtCore import QTime, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDateTimeEdit, QDialog, QFileDialog,
+    QAbstractItemView, QComboBox, QDialog, QFileDialog,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout,
 )
 
 from publisher_client import PublisherClient
@@ -48,10 +48,113 @@ MANUAL_DUPLEX_HINT = ("目标设备需人工翻纸：第 1 趟自动完成，第
                       "（不会因为无障碍而自动放行）。")
 OFFLINE_HINT = "目标设备当前离线：任务会排队，待其上线后自动开始，不会改派到其他设备。"
 
+MAX_FILES = 20          # 一次提交的文件上限（服务端同口径，校验清单里也用它）
+DROP_HIGHLIGHT_QSS = "QTableWidget { border: 2px dashed #1976d2; }"
+
+# 「指定时间」只给今天/明天/后天（与移动端同口径：分钟级预约，日历控件多余）
+AT_DAY_LABELS = ("今天", "明天", "后天")
+WEEK_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")   # 对应 weekday()
+AT_MIN_LEAD_SECONDS = 60        # 至少提前 1 分钟（服务端同判据）
+AT_MAX_DAYS = 2                 # 只能选到后天
+
 
 def error_text(err) -> str:
     code = getattr(err, "code", "") or ""
     return ERROR_TEXT.get(code) or getattr(err, "message", str(err))
+
+
+def local_paths_from_mime(mime) -> list:
+    """拖放 MIME 里的本地路径（文件和文件夹都收下，交给调用方判断）。
+
+    只认「本地文件 URL」：网页上的链接/纯文本一律不收（本对话框只提交本机文件）。
+    """
+    if mime is None or not mime.hasUrls():
+        return []
+    out = []
+    for url in mime.urls():
+        try:
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+        except Exception:  # noqa: BLE001 - 坏 URL 不该把整个拖放打断
+            continue
+        if path:
+            out.append(path)
+    return out
+
+
+def path_key(path) -> str:
+    """判定「同一个文件」用的键（Windows 不区分大小写，同一文件可能被拖两次）。"""
+    try:
+        return os.path.normcase(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return str(path)
+
+
+def at_datetime(base_dt, day_index, hour, minute):
+    """「今天/明天/后天 + 时:分」换算成绝对时间（纯函数，base 必须是**服务器**墙钟）。
+
+    秒与微秒一律归零：预约是分钟级的，带秒的 `scheduled_at` 只会让服务端多一条
+    无意义的边界判断。day_index / hour / minute 越界一律钳到合法范围。
+    """
+    days = max(0, min(AT_MAX_DAYS, int(day_index or 0)))
+    when = (base_dt + timedelta(days=days)).replace(
+        hour=max(0, min(23, int(hour or 0))),
+        minute=max(0, min(59, int(minute or 0))),
+        second=0, microsecond=0)
+    return when
+
+
+def day_option_labels(base_dt):
+    """三个日期选项文案：今天（周一）/ 明天（周二）/ 后天（周三）。
+
+    星期按 base（服务器日期）算：对话框开着过了零点，标签必须跟着换。
+    """
+    return ["%s（%s）" % (name, WEEK_CN[(base_dt + timedelta(days=i)).weekday()])
+            for i, name in enumerate(AT_DAY_LABELS)]
+
+
+class FileDropTable(QTableWidget):
+    """文件表：支持从资源管理器把文件拖进来（等价于「＋ 添加文件…」）。
+
+    这里只认手势、把路径抛出去；去重 / 20 个上限 / 跳过文件夹都在
+    `PublisherDialog._add_paths` 里做 —— 选择文件和拖放共用同一条路，
+    免得两处行为不一致。
+    """
+
+    filesDropped = Signal(list)
+    dragActive = Signal(bool)      # True = 有文件悬停在上方（画虚线框），False = 离开
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):
+        if local_paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+            self.dragActive.emit(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if local_paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.dragActive.emit(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        paths = local_paths_from_mime(event.mimeData())
+        self.dragActive.emit(False)
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.filesDropped.emit(paths)
 
 
 def countdown_text(base_dt, seconds):
@@ -85,6 +188,8 @@ class PublisherDialog(QDialog):
         self._owner_name = ""
         self._owner_checked = False
         self._submit_worker = None
+        self._at_inited = False          # 「指定时间」是否已按服务器时间给过默认值
+        self._day_base_date = None       # 日期选项对应的服务器日期
 
         self.client = PublisherClient(
             getattr(config, "cloud_api_url", ""),
@@ -99,6 +204,8 @@ class PublisherDialog(QDialog):
 
     # ---------------- UI ----------------
     def _build_ui(self):
+        # 整窗都能接住拖进来的文件：拖到文件表外的空白/按钮上也算（表格自己也接）
+        self.setAcceptDrops(True)
         root = QVBoxLayout(self)
 
         self.lbl_server = QLabel("服务器时间：正在获取…")
@@ -114,18 +221,22 @@ class PublisherDialog(QDialog):
         root.addWidget(self.lbl_hint)
 
         # 文件表
-        box_files = QGroupBox("文件（最多 20 个）")
+        box_files = QGroupBox("文件（最多 %d 个）" % MAX_FILES)
         v = QVBoxLayout(box_files)
-        self.table = QTableWidget(0, 4)
+        self.table = FileDropTable(0, 4)
         self.table.setHorizontalHeaderLabels(["文件名", "页数", "份数", "单/双面"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # 拖放添加文件：与「＋ 添加文件…」同一处理入口（_add_paths）
+        self.table.filesDropped.connect(self._add_paths)
+        self.table.dragActive.connect(self._on_drag_active)
         v.addWidget(self.table)
 
         row = QHBoxLayout()
         b_add = QPushButton("＋ 添加文件…")
         b_add.clicked.connect(self._on_add_clicked)
+        b_add.setToolTip("从文件对话框选择文件；直接把文件拖到上面的列表里也可以添加")
         b_del = QPushButton("－ 移除")
         b_del.clicked.connect(self._on_remove_clicked)
         b_up = QPushButton("↑ 上移")
@@ -167,12 +278,23 @@ class PublisherDialog(QDialog):
         gw.addWidget(self.lbl_now, 0, 1, 1, 3)
 
         gw.addWidget(self.rb_at, 1, 0)
-        self.dt_at = QDateTimeEdit(QDateTime.currentDateTime().addSecs(600))
-        self.dt_at.setCalendarPopup(True)
-        self.dt_at.setDisplayFormat("yyyy-MM-dd HH:mm")
-        self.dt_at.setEnabled(False)
-        gw.addWidget(self.dt_at, 1, 1)
-        self.lbl_at = QLabel("按服务器时间理解；至少提前 1 分钟，最远 7 天。")
+        # 「指定时间」= 今天/明天/后天 + 时:分（与移动端同口径；不用日历控件：
+        # 这里最多只能约到后天，摆一个能翻几个月的日历只是让人多按几次）
+        row_at = QHBoxLayout()
+        row_at.setSpacing(6)
+        self.cmb_day = QComboBox()
+        self.cmb_day.setToolTip("只能选今天 / 明天 / 后天（按服务器日期）")
+        self.cmb_day.addItems(day_option_labels(datetime.now()))
+        self.cmb_day.currentIndexChanged.connect(self._on_day_changed)
+        self.cmb_day.setEnabled(False)
+        row_at.addWidget(self.cmb_day)
+        self.time_at = QTimeEdit(QTime.currentTime())
+        self.time_at.setDisplayFormat("HH:mm")
+        self.time_at.setEnabled(False)
+        self.time_at.timeChanged.connect(self._on_at_time_changed)
+        row_at.addWidget(self.time_at)
+        gw.addLayout(row_at, 1, 1)
+        self.lbl_at = QLabel("只能选今天 / 明天 / 后天；今天至少提前 1 分钟。")
         gw.addWidget(self.lbl_at, 1, 2, 1, 2)
 
         gw.addWidget(self.rb_countdown, 2, 0)
@@ -250,8 +372,12 @@ class PublisherDialog(QDialog):
         self._server_base = self._server_now
         self._server_tick_at = time.monotonic()
         self._server_tz = server.get("tz") or ""
-        self.dt_at.setMinimumDateTime(QDateTime(self._server_now + timedelta(minutes=1)))
-        self.dt_at.setMaximumDateTime(QDateTime(self._server_now + timedelta(days=7)))
+        # 日期选项按服务器日期重算（本机时区/时钟可能与服务器差一天），并给一个默认时间
+        self._refresh_day_options(force=True)
+        if not getattr(self, "_at_inited", False):
+            self._reset_at_defaults()
+        else:
+            self._refresh_at_label()
         self._devices = list(payload.get("devices") or [])
         self._devices_error = payload.get("error") or ""
         me = payload.get("me")
@@ -284,6 +410,10 @@ class PublisherDialog(QDialog):
         if abs(self._server_offset) > 60:
             text += "　本机时钟与服务器相差 %+d 秒，已按服务器时间显示" % self._server_offset
         self.lbl_server.setText(text)
+        # 对话框开着跨过零点 / 所选时间已过：选项与绝对时间都跟着服务器走
+        self._refresh_day_options()
+        if self._mode() == "at":
+            self._refresh_at_label()
         if self.rb_countdown.isChecked():
             self._refresh_countdown_label()
 
@@ -357,10 +487,101 @@ class PublisherDialog(QDialog):
 
     def _on_add_clicked(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "选择要提交的文件", "", "所有文件 (*.*)")
-        for p in paths:
-            if p:
-                self._append_file_row({"path": p, "file": os.path.basename(p)})
+        if paths:
+            self._add_paths(paths)
+
+    def _row_path_keys(self):
+        """列表里已有文件的键集合（拖放/选择时据此去重）。"""
+        keys = set()
+        for r in range(self.table.rowCount()):
+            item = self.table.item(r, 0)
+            data = item.data(Qt.UserRole) if item is not None else None
+            path = str((data or {}).get("path") or "")
+            if path:
+                keys.add(path_key(path))
+        return keys
+
+    def _add_paths(self, paths):
+        """把本地路径加进文件表（拖放与「＋ 添加文件…」共用）。
+
+        规则：只收存在的普通文件（文件夹跳过并说明）、同一文件不重复加、
+        最多 MAX_FILES 个。被跳过的情况一次说清，不静默丢。
+        """
+        keys = self._row_path_keys()
+        added = dirs = missing = dups = overflow = 0
+        for raw in list(paths or []):
+            path = os.path.normpath(str(raw or "").strip())
+            if not path:
+                continue
+            if os.path.isdir(path):
+                dirs += 1
+                continue
+            if not os.path.isfile(path):
+                missing += 1
+                continue
+            key = path_key(path)
+            if key in keys:
+                dups += 1
+                continue
+            if self.table.rowCount() >= MAX_FILES:
+                overflow += 1
+                continue
+            self._append_file_row({"path": path, "file": os.path.basename(path)})
+            keys.add(key)
+            added += 1
         self._refresh_file_count()
+        notes = []
+        if dirs:
+            notes.append("跳过 %d 个文件夹：请拖入具体文件（可一次多选）。" % dirs)
+        if missing:
+            notes.append("跳过 %d 个找不到的路径。" % missing)
+        if dups:
+            notes.append("跳过 %d 个已在列表里的文件。" % dups)
+        if overflow:
+            notes.append("一次最多 %d 个文件：%d 个没有加入。" % (MAX_FILES, overflow))
+        if notes:
+            self._report_add_note(notes)
+        return added
+
+    def _report_add_note(self, notes):
+        """把「哪些没加进来、为什么」告诉用户（单独一个方法，便于验收替换掉弹窗）。"""
+        QMessageBox.information(self, "添加文件", "\n".join(notes))
+
+    def _on_drag_active(self, active):
+        """拖放悬停反馈：列表画虚线框 + 计数位提示「松开即可添加」。"""
+        if active:
+            self.table.setStyleSheet(DROP_HIGHLIGHT_QSS)
+            self.lbl_count.setText("松开鼠标即可添加文件")
+        else:
+            self.table.setStyleSheet("")
+            self._refresh_file_count()
+
+    # ---------------- 整窗拖放（文件表之外也能接） ----------------
+    def dragEnterEvent(self, event):
+        if local_paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+            self._on_drag_active(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if local_paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._on_drag_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        paths = local_paths_from_mime(event.mimeData())
+        self._on_drag_active(False)
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._add_paths(paths)
 
     def _on_remove_clicked(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
@@ -413,7 +634,9 @@ class PublisherDialog(QDialog):
                     it.setData(Qt.UserRole, data)
 
     def _refresh_file_count(self):
-        self.lbl_count.setText("%d 个文件" % self.table.rowCount())
+        n = self.table.rowCount()
+        # 空表时顺带提示「可以拖进来」：否则没人会想到这张表能接拖放
+        self.lbl_count.setText("%d 个文件" % n if n else "0 个文件（也可把文件拖到这里）")
 
     def collect_files(self):
         out = []
@@ -445,7 +668,9 @@ class PublisherDialog(QDialog):
 
     def _on_mode_changed(self):
         mode = self._mode()
-        self.dt_at.setEnabled(mode == "at")
+        at_ok = mode == "at"
+        self.cmb_day.setEnabled(at_ok)
+        self.time_at.setEnabled(at_ok)
         for sp in (self.sp_days, self.sp_hours, self.sp_mins):
             sp.setEnabled(mode == "countdown")
         scheduled = mode != "now"
@@ -453,8 +678,88 @@ class PublisherDialog(QDialog):
         self.chk_auto.setEnabled(not scheduled)
         if scheduled and self.cmb_target.currentData() == "" and self.cmb_target.count() > 1:
             self.cmb_target.setCurrentIndex(1)
+        self._refresh_at_label()
         self._refresh_countdown_label()
         self._refresh_hints()
+
+    # ---------------- 指定时间（今天 / 明天 / 后天 + 时:分） ----------------
+    def _at_day_index(self):
+        return max(0, min(AT_MAX_DAYS, self.cmb_day.currentIndex()))
+
+    def _at_datetime(self):
+        """当前「指定时间」对应的服务器绝对时间（校验与提交都只认这一个口径）。"""
+        t = self.time_at.time()
+        return at_datetime(self._current_server_now(), self._at_day_index(),
+                           t.hour(), t.minute())
+
+    def _refresh_day_options(self, force=False):
+        """按服务器日期重算三个选项的星期文案；同一天内不重建（别打断用户选择）。"""
+        base = self._current_server_now()
+        today = base.date()
+        if not force and getattr(self, "_day_base_date", None) == today:
+            return
+        self._day_base_date = today
+        keep = self._at_day_index()
+        self.cmb_day.blockSignals(True)
+        self.cmb_day.clear()
+        self.cmb_day.addItems(day_option_labels(base))
+        self.cmb_day.setCurrentIndex(min(keep, self.cmb_day.count() - 1))
+        self.cmb_day.blockSignals(False)
+
+    def _reset_at_defaults(self):
+        """服务器时间到手后给个默认值：10 分钟后（跨天就自动落到明天）。"""
+        base = self._current_server_now()
+        target = base + timedelta(minutes=10)
+        days = max(0, min(AT_MAX_DAYS, (target.date() - base.date()).days))
+        self.cmb_day.blockSignals(True)
+        self.cmb_day.setCurrentIndex(days)
+        self.cmb_day.blockSignals(False)
+        self.time_at.blockSignals(True)
+        self.time_at.setTime(QTime(target.hour, target.minute))
+        self.time_at.blockSignals(False)
+        self._at_inited = True
+        self._refresh_at_label()
+
+    def _on_day_changed(self):
+        self._bump_at_time_into_future()
+        self._refresh_at_label()
+        self._refresh_hints()
+
+    def _on_at_time_changed(self):
+        self._refresh_at_label()
+        self._refresh_hints()
+
+    def _bump_at_time_into_future(self):
+        """切回「今天」而所选时刻已过（或太近）→ 顺手挪到 5 分钟后，别让用户先撞红字。
+
+        只在用户切日期时做；用户手改时间一律尊重（校验会告诉他太近）。
+        """
+        base = self._current_server_now()
+        if self._at_day_index() != 0:
+            return
+        if self._at_datetime() > base + timedelta(seconds=AT_MIN_LEAD_SECONDS):
+            return
+        target = base + timedelta(minutes=5)
+        days = (target.date() - base.date()).days
+        if days > 0:
+            self.cmb_day.blockSignals(True)
+            self.cmb_day.setCurrentIndex(min(days, AT_MAX_DAYS))
+            self.cmb_day.blockSignals(False)
+        self.time_at.blockSignals(True)
+        self.time_at.setTime(QTime(target.hour, target.minute))
+        self.time_at.blockSignals(False)
+
+    def _refresh_at_label(self):
+        """把「今天/明天/后天 + 时:分」翻成绝对的服务器时间显示出来。"""
+        if self._mode() != "at":
+            self.lbl_at.setText("只能选今天 / 明天 / 后天；今天至少提前 1 分钟。")
+            return
+        when = self._at_datetime()
+        text = "按服务器时间 %s 开始" % when.strftime("%Y-%m-%d %H:%M")
+        if when <= self._current_server_now() + timedelta(seconds=AT_MIN_LEAD_SECONDS):
+            text += "（太近了：至少提前 1 分钟）"
+        self.lbl_at.setText(text)
+
 
     def _countdown_seconds(self):
         return (self.sp_days.value() * 86400 + self.sp_hours.value() * 3600
@@ -510,8 +815,8 @@ class PublisherDialog(QDialog):
         files = self.collect_files()
         if not files:
             errors.append("请至少选择一个文件。")
-        if len(files) > 20:
-            errors.append("一次最多提交 20 个文件。")
+        if len(files) > MAX_FILES:
+            errors.append("一次最多提交 %d 个文件。" % MAX_FILES)
         for f in files:
             if not f.get("path") or not os.path.exists(f["path"]):
                 errors.append("文件已不存在，请重新选择：%s" % (f.get("file") or ""))
@@ -531,9 +836,9 @@ class PublisherDialog(QDialog):
                 if d.get("auto_duplex") is False and any(f.get("duplex") == "on" for f in files):
                     errors.append(ERROR_TEXT["TARGET_NO_DUPLEX"])
         if mode == "at":
-            when = self.dt_at.dateTime().toPython()
+            when = self._at_datetime()
             base = self._current_server_now()
-            if when <= base + timedelta(seconds=60):
+            if when <= base + timedelta(seconds=AT_MIN_LEAD_SECONDS):
                 errors.append(ERROR_TEXT["SCHEDULE_IN_PAST"])
             elif when > base + timedelta(days=7):
                 errors.append(ERROR_TEXT["SCHEDULE_TOO_FAR"])
@@ -558,7 +863,7 @@ class PublisherDialog(QDialog):
             "mode": mode,
             "auto_print": 1 if mode != "now" else (1 if self.chk_auto.isChecked() else 0),
             "countdown_seconds": self._countdown_seconds() if mode == "countdown" else 0,
-            "scheduled_at": (self.dt_at.dateTime().toPython().strftime("%Y-%m-%d %H:%M:%S")
+            "scheduled_at": (self._at_datetime().strftime("%Y-%m-%d %H:%M:%S")
                              if mode == "at" else ""),
             "retention_mode": "server",
             "remark": "",

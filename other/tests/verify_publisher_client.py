@@ -8,7 +8,11 @@ C2  upload_cache 命中：同一文件只上传一次（第二单复用 file_id�
 C3  server_ts 偏移：按服务器时间算「现在」与倒计时文案；
 C4  校验分支：无文件 / 未绑定所有者 / 定时单无目标 / 目标不支持定时 / 目标仅单面 → 本地拦住；
 C5  业务错误失败可重试，且重试复用 client_request_id；
-C6  GUI 文案没有 Markdown 星号，错误码都有中文文案。
+C6  GUI 文案没有 Markdown 星号，错误码都有中文文案；
+C7  文件表拖放添加：拖入即加（与非本地 URL/纯文本无关的东西不收）、同一文件不重复、
+    跳过文件夹、一次最多 MAX_FILES 个；拖放与「＋ 添加文件…」走同一入口；
+C8  「指定时间」只给今天/明天/后天 + 时:分（不用日历控件），按服务器日期算星期，
+    今天只能选 1 分钟以后；标签写出绝对的服务器时间。
 
 用法: python other/tests/verify_publisher_client.py     （exit 0 = 全绿）
 """
@@ -240,19 +244,9 @@ class FakeCombo:
         return self._count
 
 
-class FakeDTEdit:
-    def __init__(self, when):
-        self._when = when
-
-    def dateTime(self):
-        return self
-
-    def toPython(self):
-        return self._when
-
-
 def fake_dialog(files=None, mode="now", target="", device=None, owner="成员A",
-                owner_checked=True, countdown=300, cloud=True):
+                owner_checked=True, countdown=300, cloud=True,
+                when=None):
     d = PublisherDialog.__new__(PublisherDialog)
     d.config = type("Cfg", (), {"cloud_enabled": cloud})()
     d.client = type("Cli", (), {"token": "t", "client_id": "c"})()
@@ -266,7 +260,9 @@ def fake_dialog(files=None, mode="now", target="", device=None, owner="成员A",
                              count=2 if target else 1)
     d._selected_device = lambda: device
     d._server_now = None
-    d.dt_at = FakeDTEdit(datetime.now() + timedelta(minutes=10))
+    # 「指定时间」换算成绝对时间的方法（真实实现见 _at_datetime，C8 单独验算）
+    d._at_datetime = lambda: (when if when is not None
+                              else datetime.now() + timedelta(minutes=10))
     return d
 
 
@@ -345,6 +341,222 @@ _qss_dark = open(os.path.join(LOCAL, "styles_dark.qss"), encoding="utf-8").read(
 _qss_light = open(os.path.join(LOCAL, "styles_light.qss"), encoding="utf-8").read()
 check("C6 两套主题都显式画单选圆环（不依赖平台原生指示器）",
       "QRadioButton::indicator" in _qss_dark and "QRadioButton::indicator" in _qss_light, "")
+
+# ==================== C7 拖放添加文件 ====================
+print("\n=== C7. 文件表拖放添加 ===")
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl    # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDropEvent         # noqa: E402
+from PySide6.QtWidgets import QLabel                          # noqa: E402
+from publisher_dialog import (                                # noqa: E402
+    MAX_FILES, FileDropTable, local_paths_from_mime, path_key,
+)
+
+DROP_DIR = os.path.join(TMP, "drop_dir")
+os.makedirs(DROP_DIR, exist_ok=True)
+FILE2 = os.path.join(TMP, "b.pdf")
+with open(FILE2, "wb") as _fh:
+    _fh.write(b"%PDF-1.4\n% drop fixture\n")
+EXTRA_FILES = []
+for _i in range(MAX_FILES + 5):
+    _p = os.path.join(TMP, "many_%02d.pdf" % _i)
+    with open(_p, "wb") as _fh:
+        _fh.write(b"%PDF-1.4\n% many\n")
+    EXTRA_FILES.append(_p)
+
+
+_KEEP_MIME = []    # Qt 的事件只持有 QMimeData 的裸指针，Python 侧必须留住它，否则会崩
+
+
+def urls_mime(paths, also_text=""):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    if also_text:
+        mime.setText(also_text)
+    _KEEP_MIME.append(mime)
+    return mime
+
+
+def make_drop_dialog():
+    """真表 + 真 label，只把弹窗换成记录（否则 offscreen 下 QMessageBox 会一直等）。"""
+    dlg = PublisherDialog.__new__(PublisherDialog)
+    dlg.table = FileDropTable(0, 4)
+    dlg.lbl_count = QLabel()
+    dlg.notes = []
+    dlg._report_add_note = lambda notes: dlg.notes.append(list(notes))
+    dlg.table.filesDropped.connect(dlg._add_paths)
+    dlg.table.dragActive.connect(dlg._on_drag_active)
+    dlg._refresh_file_count()
+    return dlg
+
+
+def table_drop(table, paths):
+    ev = QDropEvent(QPointF(8, 8), Qt.CopyAction, urls_mime(paths),
+                    Qt.LeftButton, Qt.NoModifier)
+    table.dropEvent(ev)
+    return ev
+
+
+check("C7 空表提示可拖放（否则没人会想到这张表能接拖放）",
+      "拖到这里" in make_drop_dialog().lbl_count.text())
+
+_dd = make_drop_dialog()
+_enter = QDragEnterEvent(QPointF(8.0, 8.0), Qt.CopyAction, urls_mime([FILE1]),
+                         Qt.LeftButton, Qt.NoModifier)
+_dd.table.dragEnterEvent(_enter)
+check("C7 拖入本地文件时表格接受拖放（画虚线框）", _enter.isAccepted(), _enter.isAccepted())
+_enter_text = QDragEnterEvent(QPointF(8.0, 8.0), Qt.CopyAction, urls_mime([], also_text="纯文字"),
+                              Qt.LeftButton, Qt.NoModifier)
+_dd.table.dragEnterEvent(_enter_text)
+check("C7 纯文本（非文件）不被当成可添加内容", not _enter_text.isAccepted())
+
+_dd = make_drop_dialog()
+table_drop(_dd.table, [FILE1, FILE2, DROP_DIR, FILE1])
+_rows = [_dd.table.item(r, 0).data(Qt.UserRole) for r in range(_dd.table.rowCount())]
+check("C7 拖入 2 个文件 + 1 个文件夹 + 1 个重复 → 只加 2 行",
+      _dd.table.rowCount() == 2, _dd.table.rowCount())
+check("C7 加进来的行保留完整路径（提交要用）",
+      [os.path.basename((r or {}).get("path", "")) for r in _rows] == ["a.pdf", "b.pdf"],
+      _rows)
+_notes = " ".join(_dd.notes[0]) if _dd.notes else ""
+check("C7 文件夹与重复都被说明（不静默丢）",
+      "文件夹" in _notes and "已在列表里" in _notes, _notes)
+check("C7 计数同步更新", "2 个文件" in _dd.lbl_count.text(), _dd.lbl_count.text())
+
+table_drop(_dd.table, [FILE2])
+_last_note = " ".join(_dd.notes[-1]) if _dd.notes else ""
+check("C7 再拖同一个文件不重复加行（只提示已在列表里）",
+      _dd.table.rowCount() == 2 and "已在列表里" in _last_note,
+      "%d / %s" % (_dd.table.rowCount(), _last_note))
+
+_win = make_drop_dialog()
+_win_ev = QDropEvent(QPointF(8, 8), Qt.CopyAction, urls_mime([FILE1]),
+                     Qt.LeftButton, Qt.NoModifier)
+_win.dropEvent(_win_ev)
+check("C7 拖到文件表之外的对话框区域也能加（整窗接拖放）",
+      _win_ev.isAccepted() and _win.table.rowCount() == 1, _win.table.rowCount())
+
+# 真实投递路径：系统拖放是发给 viewport 的（不是直接调表格的方法），
+# 表格若没接住就白搭 —— 这条钉住 viewport → 表格 的转发确实生效。
+_disp = make_drop_dialog()
+_disp.table.show()
+_disp_enter = QDragEnterEvent(QPointF(10.0, 10.0), Qt.CopyAction, urls_mime([FILE1]),
+                              Qt.LeftButton, Qt.NoModifier)
+_app.sendEvent(_disp.table.viewport(), _disp_enter)
+check("C7 真实投递路径（拖到表格 viewport 上）被接受", _disp_enter.isAccepted(),
+      _disp_enter.isAccepted())
+_disp_drop = QDropEvent(QPointF(20.0, 10.0), Qt.CopyAction, urls_mime([FILE1]),
+                        Qt.LeftButton, Qt.NoModifier)
+_app.sendEvent(_disp.table.viewport(), _disp_drop)
+check("C7 真实投递路径的松手会真的加行",
+      _disp_drop.isAccepted() and _disp.table.rowCount() == 1,
+      "%s / %d" % (_disp_drop.isAccepted(), _disp.table.rowCount()))
+
+_cap = make_drop_dialog()
+table_drop(_cap.table, EXTRA_FILES)
+_cap_notes = " ".join(_cap.notes[0]) if _cap.notes else ""
+check("C7 超过 %d 个只加前 %d 个并说明" % (MAX_FILES, MAX_FILES),
+      _cap.table.rowCount() == MAX_FILES and "最多" in _cap_notes,
+      "%d / %s" % (_cap.table.rowCount(), _cap_notes))
+
+check("C7 local_paths_from_mime 对空 MIME 安全", local_paths_from_mime(None) == [])
+check("C7 path_key 归一化大小写与相对路径",
+      path_key(FILE1) == path_key(os.path.join(TMP, ".", "A.PDF")), path_key(FILE1))
+_add_fn = next(n for n in ast.walk(ast.parse(_dlg_src))
+               if isinstance(n, ast.FunctionDef) and n.name == "_on_add_clicked")
+_add_calls = {n.func.attr for n in ast.walk(_add_fn)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+check("C7 选择文件也走同一入口（_on_add_clicked 不另写一套追加逻辑）",
+      "_add_paths" in _add_calls and "_append_file_row" not in _add_calls, _add_calls)
+
+# ==================== C8 指定时间：今天 / 明天 / 后天 ====================
+print("\n=== C8. 指定时间只给今天/明天/后天（不用日历控件）===")
+from PySide6.QtWidgets import QComboBox, QTimeEdit                  # noqa: E402
+from PySide6.QtCore import QTime                                    # noqa: E402
+from publisher_dialog import at_datetime, day_option_labels         # noqa: E402
+
+BASE = datetime(2026, 12, 7, 19, 5, 30)      # 2026-12-07 是周一
+check("C8 今天 + 时:分 → 当天（秒归零）",
+      at_datetime(BASE, 0, 21, 30) == datetime(2026, 12, 7, 21, 30, 0),
+      at_datetime(BASE, 0, 21, 30))
+check("C8 明天 / 后天 → 顺延 1 / 2 天",
+      at_datetime(BASE, 1, 9, 0) == datetime(2026, 12, 8, 9, 0, 0)
+      and at_datetime(BASE, 2, 9, 0) == datetime(2026, 12, 9, 9, 0, 0),
+      at_datetime(BASE, 2, 9, 0))
+check("C8 越界输入被钳住（不会造出第 4 天或 25 点）",
+      at_datetime(BASE, 9, 99, 99) == datetime(2026, 12, 9, 23, 59, 0)
+      and at_datetime(BASE, -3, -1, -1) == datetime(2026, 12, 7, 0, 0, 0),
+      at_datetime(BASE, 9, 99, 99))
+check("C8 三个选项带星期，按服务器日期算",
+      day_option_labels(BASE) == ["今天（周一）", "明天（周二）", "后天（周三）"],
+      day_option_labels(BASE))
+check("C8 跨天（23:50）后仍是今天/明天/后天，星期跟着换",
+      day_option_labels(datetime(2026, 12, 7, 23, 50)) == ["今天（周一）", "明天（周二）",
+                                                           "后天（周三）"]
+      and day_option_labels(datetime(2026, 12, 8, 0, 5)) == ["今天（周二）", "明天（周三）",
+                                                             "后天（周四）"],
+      day_option_labels(datetime(2026, 12, 8, 0, 5)))
+
+# 真控件：日期下拉 + 时分框，按服务器时间换算
+_w = PublisherDialog.__new__(PublisherDialog)
+_w.cmb_day = QComboBox()
+_w.time_at = QTimeEdit()
+_w.lbl_at = QLabel()
+_w.rb_at = type("R", (), {"isChecked": lambda self=None: True})()
+_w._mode = lambda: "at"
+_w._refresh_hints = lambda: None
+_w._server_base = BASE
+_w._server_tick_at = time.monotonic()
+_w._server_now = BASE
+_w._day_base_date = None
+_w.cmb_day.currentIndexChanged.connect(_w._on_day_changed)
+_w.time_at.timeChanged.connect(_w._on_at_time_changed)
+_w._refresh_day_options(force=True)
+check("C8 日期下拉只有 3 项且默认今天",
+      _w.cmb_day.count() == 3 and _w.cmb_day.currentText() == "今天（周一）",
+      [_w.cmb_day.itemText(i) for i in range(_w.cmb_day.count())])
+
+_w._reset_at_defaults()
+check("C8 默认值是 10 分钟后（今天 19:15）",
+      _w.time_at.time().toString("HH:mm") == "19:15"
+      and _w._at_datetime() == datetime(2026, 12, 7, 19, 15),
+      "%s / %s" % (_w.time_at.time().toString("HH:mm"), _w._at_datetime()))
+
+_w.cmb_day.setCurrentIndex(1)          # 明天
+check("C8 选明天 → 绝对时间顺延一天",
+      _w._at_datetime() == datetime(2026, 12, 8, 19, 15), _w._at_datetime())
+check("C8 文案写出绝对的服务器时间（不再让人猜日期）",
+      "2026-12-08 19:15" in _w.lbl_at.text(), _w.lbl_at.text())
+
+_w.cmb_day.setCurrentIndex(0)          # 回到今天
+_w.time_at.setTime(QTime(9, 0))        # 已过的时刻
+_w._bump_at_time_into_future()
+check("C8 今天选了已过的时刻 → 自动挪到 5 分钟后（别让人先撞红字）",
+      _w._at_datetime() > BASE + timedelta(seconds=60),
+      "%s / %s" % (_w.time_at.time().toString("HH:mm"), _w._at_datetime()))
+
+_w.cmb_day.setCurrentIndex(1)
+_w.time_at.setTime(QTime(9, 0))
+_w._bump_at_time_into_future()
+check("C8 明天选 09:00 不动（只对「今天」做过期纠正）",
+      _w._at_datetime() == datetime(2026, 12, 8, 9, 0), _w._at_datetime())
+
+_d = fake_dialog(mode="at", target="TGT",
+                 device={"client_id": "TGT", "sched_proto": 1, "auto_duplex": True},
+                 when=datetime.now() - timedelta(minutes=5))
+check("C8 已过的时间 → 本地拦住",
+      any("已过或太近" in e for e in _d.validate_submission()), _d.validate_submission())
+_d = fake_dialog(mode="at", target="TGT",
+                 device={"client_id": "TGT", "sched_proto": 1, "auto_duplex": True},
+                 when=datetime.now() + timedelta(minutes=5))
+check("C8 5 分钟后 → 放行",
+      not any("已过或太近" in e for e in _d.validate_submission()), _d.validate_submission())
+
+check("C8 对话框里不再有日历控件（QDateTimeEdit / setCalendarPopup）",
+      "QDateTimeEdit" not in _dlg_src and "setCalendarPopup" not in _dlg_src
+      and "QTimeEdit(" in _dlg_src, "")
+check("C8 校验与提交都只认 _at_datetime 一个口径",
+      _dlg_src.count("self._at_datetime()") >= 2 and "dt_at" not in _dlg_src,
+      _dlg_src.count("self._at_datetime()"))
 
 print("=" * 64)
 print("publisher 客户端验收:", "全部通过 ✅" if ok_all else "存在失败 ❌")
