@@ -117,8 +117,25 @@ def _sign(private_key, manifest: dict) -> str:
     return base64.b64encode(private_key.sign(payload)).decode("ascii")
 
 
+def _warn_if_url(manifest: dict) -> None:
+    """清单里若还留着 url，签名前后都提醒一次（2026-12-10 全店卡更事故的入户口）。
+
+    桶已私有，那条 COS 直链对匿名请求恒 403；而客户端只要看到 url 就优先走直链，
+    界面上连「填下载码」的框都不显示 ⇒ 所有人点更新都失败，还以为是网络问题。
+    这里只告警不拒绝（历史清单回滚时仍要能签），把决定权留给发布者。
+    """
+    url = str((manifest or {}).get("url") or "").strip()
+    if not url:
+        return
+    print("[WARN] 清单带 url：COS 桶已私有，客户端会优先走这条直链并拿到 403，"
+          "界面也不会显示下载码入口（2026-12-10 全店卡更事故）。\n"
+          "       正常清单只放 version/md5/sha256/notes，下载地址由 /api/dl/grant 凭码现发。",
+          file=sys.stderr)
+
+
 def cmd_check(path: str) -> int:
     manifest = _read_manifest(path)
+    _warn_if_url(manifest)
     try:
         state = updater.verify_manifest_signature(manifest)
     except updater.ManifestError as e:
@@ -143,6 +160,7 @@ def _hash_detail(manifest: dict) -> tuple[str, str]:
 def cmd_sign(path: str, key_path: str, write: bool) -> int:
     private_key = _load_private_key(key_path)
     manifest = _read_manifest(path)
+    _warn_if_url(manifest)
     # 先做一遍结构/哈希检查（签一份本身不合格的清单没有意义）
     try:
         updater.expected_hash(manifest)

@@ -742,17 +742,17 @@ def run_static():
         check("installer/update.json 可解析", False, str(e))
     if isinstance(manifest, dict):
         check("installer/update.json 可解析", True)
-        validate = api("validate_download_url")
-        if validate is not None and manifest.get("url"):
-            try:
-                validate(manifest.get("url", ""))
-                check("清单 url 在 host 白名单内", True)
-            except ValueError as e:
-                check("清单 url 在 host 白名单内", False, str(e))
-        else:
-            # 2026-11-27 起清单**故意不带 url**：桶已私有，直链匿名 GET 一律 403
-            # （4.7.5/4.7.6 两个对象实测都是 403），下载地址只能由 /api/dl/grant 凭码现发，
-            # 公开用户走 GitHub Release。这里不放松判定 —— 没有 url 必须是「凭码」形态。
+        # ★ 2026-12-10 事故（全店卡更）：清单里那条 COS 直链在桶转私有后就恒 403，可客户端
+        # 只要看到 url 就优先直链、连下载码框都不显示 ⇒ 所有人点更新都是 403，且
+        # /api/dl/grant 当天计数为 0（永远走不到凭码通道）。所以判据不是「url 在不在白名单」，
+        # 而是**根本不许带 url**：下载地址只能由 /api/dl/grant 凭码现发，公开用户走 GitHub。
+        # 以后若真要把包放回 hn-space.cn 托管，先想清楚这条为什么要改，别顺手加回来。
+        url = str(manifest.get("url") or "").strip()
+        check("清单不得带 url（COS 桶已私有，直链匿名 GET 恒 403）",
+              not url,
+              "" if not url else f"发现 url={url[:90]}：删掉它重新签名；"
+                                 "带 url 时客户端走直链、看不到下载码入口")
+        if not url:
             needs_code = api("manifest_needs_code")
             check("清单无 url 时必须是凭下载码形态（manifest_needs_code=True）",
                   bool(needs_code(manifest)) if needs_code is not None else False)

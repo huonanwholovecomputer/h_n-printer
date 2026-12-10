@@ -1,9 +1,8 @@
 {
   "version": "4.9.0",
-  "url": "https://hn-printer-updates-1324480550.cos.ap-guangzhou.myqcloud.com/h_n-printer_setup_4.9.0.exe",
   "md5": "a7812a5428c78bcf91e52788864c337c",
   "sha256": "a8ad6c2182fed862de878842e51e206aa7d0ea64e3f33c80557170a398abfbed",
   "notes": "v4.9.0：超过 60 面的超大单改成按每块 40 面分开送（一块的纸出完再送下一块），提交前先看打印机状态，卡纸/缺纸/门没关/本地端口离线就不往下发；新增「☁ 提交到云端设备…」，可以拖放文件、指定今天到后天的几点几分或倒计时，目标设备离线也排队、断网重启不重复下单；一台电脑挂两台打印机时双面能力按打印队列分开记。手机端：图片和 PDF 不再显示「合计价格 待定」，弱网一次传多个 Word 不再整批 60 秒超时。Windows 覆盖安装不丢配置。",
   "sig_algo": "ed25519",
-  "sig": "tb0AzbqhBWh9gYOZ/e5cd4oYT2YITNgU1/NM0wICSuQxv2WPAC8dZsX7hfeoH1OkOVPHeJuUQKgCYpZrx3g7Ag=="
+  "sig": "26kH2ACLCVJigic/tEKLUXsGA0KLJ46FOtx0MD8yBkncYEbdM6un18+bGkIUPaZbFYVHalEjbJepE3qF94JLDA=="
 }
