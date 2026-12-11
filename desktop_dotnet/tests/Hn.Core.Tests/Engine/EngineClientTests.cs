@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Hn.Engine.Client;
 
@@ -56,9 +57,9 @@ public sealed class EngineClientTests
 
         Assert.Equal("python", ping.Engine);
         Assert.Equal("1", ping.Version);
-        Assert.Equal(1, ping.ApiVersion);
+        Assert.Equal(2, ping.ApiVersion);
         Assert.Equal(
-            new[] { "ping", "plan.duplex", "sheets.count", "price.calc" },
+            new[] { "ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect" },
             ping.Ops.ToArray());
         Assert.True(ping.Pid > 0);
         // 注意：Windows 上 python.exe 可能是启动器桩（会再起一个真解释器子进程），
@@ -328,8 +329,180 @@ public sealed class EngineClientTests
     }
 
     // ------------------------------------------------------------
+    // pdf.inspect：样本用 PyMuPDF 现场生成（不手写 PDF 字节）
+    // ------------------------------------------------------------
+
+    [Fact(Timeout = 30000)]
+    public async Task InspectPdf_reports_pages_and_landscape_pages()
+    {
+        using var temp = new TempDirectory();
+        var threePages = CreatePdf(temp.Path, "three.pdf", 3);
+        var landscape = CreatePdf(temp.Path, "landscape.pdf", 4, landscapePages: 2);
+        using var client = CreateRealEngine();
+
+        var result = await client
+            .InspectPdfAsync(new[] { threePages, landscape })
+            .WaitAsync(TestCap);
+
+        Assert.Equal(2, result.Items.Count);
+
+        Assert.Equal(threePages, result.Items[0].Path);
+        Assert.Equal(3, result.Items[0].Pages);
+        Assert.Empty(result.Items[0].LandscapePages);
+        Assert.False(result.Items[0].Encrypted);
+        Assert.Null(result.Items[0].Error);
+        Assert.True(result.Items[0].ElapsedMs >= 0);
+
+        Assert.Equal(landscape, result.Items[1].Path);
+        Assert.Equal(4, result.Items[1].Pages);
+        Assert.Equal(new[] { 1, 2 }, result.Items[1].LandscapePages);
+        Assert.Null(result.Items[1].Error);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task InspectPdf_keeps_items_when_a_path_is_bad()
+    {
+        using var temp = new TempDirectory();
+        var good = CreatePdf(temp.Path, "good.pdf", 1);
+        var missing = System.IO.Path.Combine(temp.Path, "missing.pdf");
+        using var client = CreateRealEngine();
+
+        var result = await client
+            .InspectPdfAsync(new[] { good, missing })
+            .WaitAsync(TestCap);
+
+        Assert.Equal(2, result.Items.Count);
+        Assert.Null(result.Items[0].Error);
+        Assert.Equal(1, result.Items[0].Pages);
+
+        Assert.Equal(missing, result.Items[1].Path);
+        Assert.NotNull(result.Items[1].Error);
+        Assert.Equal("NOT_FOUND", result.Items[1].Error!.Code);
+        Assert.Null(result.Items[1].Pages);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task InspectPdf_flags_encrypted_and_corrupt_items()
+    {
+        using var temp = new TempDirectory();
+        var encrypted = CreatePdf(temp.Path, "encrypted.pdf", 1, encrypt: true);
+        var corrupt = System.IO.Path.Combine(temp.Path, "corrupt.pdf");
+        File.WriteAllBytes(corrupt, new byte[200]);
+        using var client = CreateRealEngine();
+
+        var result = await client
+            .InspectPdfAsync(new[] { encrypted, corrupt })
+            .WaitAsync(TestCap);
+
+        Assert.Equal(2, result.Items.Count);
+        Assert.Equal("ENCRYPTED", result.Items[0].Error!.Code);
+        Assert.True(result.Items[0].Encrypted);
+        Assert.Null(result.Items[0].Pages);
+
+        Assert.Equal("CORRUPT", result.Items[1].Error!.Code);
+        Assert.Null(result.Items[1].Pages);
+    }
+
+    // ------------------------------------------------------------
     // 小工具
     // ------------------------------------------------------------
+
+    /// <summary>用 PyMuPDF 现场生成样本 PDF（真字节，不手写）。</summary>
+    private static string CreatePdf(
+        string directory,
+        string fileName,
+        int pageCount,
+        int landscapePages = 0,
+        bool encrypt = false)
+    {
+        var path = System.IO.Path.Combine(directory, fileName);
+        const string script =
+            "import sys, pymupdf\n" +
+            "out, pages, landscape, encrypt = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])\n" +
+            "doc = pymupdf.open()\n" +
+            "for index in range(pages):\n" +
+            "    if index < landscape:\n" +
+            "        doc.new_page(width=842, height=595)\n" +
+            "    else:\n" +
+            "        doc.new_page(width=595, height=842)\n" +
+            "if encrypt:\n" +
+            "    doc.save(out, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw='owner', user_pw='user')\n" +
+            "else:\n" +
+            "    doc.save(out)\n" +
+            "doc.close()\n";
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = EngineClientOptions.ResolvePythonExecutable(),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add(script);
+        startInfo.ArgumentList.Add(path);
+        startInfo.ArgumentList.Add(pageCount.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add(landscapePages.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add(encrypt ? "1" : "0");
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("python failed to start for PDF sample generation");
+        if (!process.WaitForExit(20000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception)
+            {
+                // 已经退出/无权杀：下面按超时失败处理
+            }
+
+            throw new InvalidOperationException($"PDF sample generation timed out: {path}");
+        }
+
+        var stderr = process.StandardError.ReadToEnd();
+        var stdout = process.StandardOutput.ReadToEnd();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"PDF sample generation failed (exit {process.ExitCode}): {stderr} {stdout}");
+        }
+
+        Assert.True(File.Exists(path), $"PDF 样本未生成：{path}");
+        return path;
+    }
+
+    /// <summary>测试用的临时目录（Dispose 时尽力删除）。</summary>
+    private sealed class TempDirectory : IDisposable
+    {
+        public TempDirectory()
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "hn-engine-tests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException)
+            {
+                // 文件仍被占用：留给系统临时目录清理
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 同上
+            }
+        }
+    }
 
     private static async Task<bool> WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {

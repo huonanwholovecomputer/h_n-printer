@@ -182,6 +182,27 @@ public sealed class EngineClient : IDisposable, IAsyncDisposable
         return Deserialize<PriceResult>(result);
     }
 
+    /// <summary><c>pdf.inspect</c>：只读检视一批 PDF 的页数与横向页号（逐文件独立成败）。</summary>
+    public Task<PdfInspectResult> InspectPdfAsync(
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        return InspectPdfAsync(
+            new PdfInspectRequest { Paths = paths.ToList() },
+            cancellationToken);
+    }
+
+    /// <summary><c>pdf.inspect</c>：带预算覆盖的完整入参。</summary>
+    public async Task<PdfInspectResult> InspectPdfAsync(
+        PdfInspectRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var result = await CallAsync("pdf.inspect", request, cancellationToken).ConfigureAwait(false);
+        return Deserialize<PdfInspectResult>(result);
+    }
+
     // ============================================================
     // 进程生命周期
     // ============================================================

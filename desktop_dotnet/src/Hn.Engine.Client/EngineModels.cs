@@ -230,3 +230,62 @@ public sealed class PriceResult
     [JsonPropertyName("formula")]
     public string Formula { get; set; } = string.Empty;
 }
+
+/// <summary><c>pdf.inspect</c> 的 args（只读检视一批 PDF）。</summary>
+public sealed class PdfInspectRequest
+{
+    [JsonPropertyName("paths")]
+    public List<string> Paths { get; set; } = new();
+
+    /// <summary>单文件大小上限（字节）；null = 引擎默认 200 MB。</summary>
+    [JsonPropertyName("maxBytes")]
+    public long? MaxBytes { get; set; }
+
+    /// <summary>单文件页数上限；null = 引擎默认 2000。</summary>
+    [JsonPropertyName("maxPages")]
+    public int? MaxPages { get; set; }
+
+    /// <summary>单文件墙钟预算（秒）；null = 引擎默认 2s。</summary>
+    [JsonPropertyName("timeoutSeconds")]
+    public double? TimeoutSeconds { get; set; }
+}
+
+/// <summary>pdf.inspect 的逐文件错误（item 级，不会让整条请求失败）。</summary>
+public sealed class PdfInspectItemError
+{
+    [JsonPropertyName("code")]
+    public string Code { get; set; } = string.Empty;
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+}
+
+/// <summary>pdf.inspect 的一条结果（永远是一条 item，出错也不抛）。</summary>
+public sealed class PdfInspectItem
+{
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = string.Empty;
+
+    [JsonPropertyName("pages")]
+    public int? Pages { get; set; }
+
+    /// <summary>横向页（width &gt; height）的 1-based 页号，升序。</summary>
+    [JsonPropertyName("landscapePages")]
+    public List<int> LandscapePages { get; set; } = new();
+
+    [JsonPropertyName("encrypted")]
+    public bool Encrypted { get; set; }
+
+    [JsonPropertyName("elapsedMs")]
+    public long ElapsedMs { get; set; }
+
+    [JsonPropertyName("error")]
+    public PdfInspectItemError? Error { get; set; }
+}
+
+/// <summary><c>pdf.inspect</c> 的 result。</summary>
+public sealed class PdfInspectResult
+{
+    [JsonPropertyName("items")]
+    public List<PdfInspectItem> Items { get; set; } = new();
+}

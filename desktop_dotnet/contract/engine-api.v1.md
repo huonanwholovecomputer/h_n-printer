@@ -18,8 +18,8 @@
 
 | 字段 | 值 | 说明 |
 |------|----|------|
-| 信封 `v` | `1` | 协议信封版本。缺失或 `v != 1` ⇒ `BAD_REQUEST`（不崩、不退出）。 |
-| `ping.result.apiVersion` | `1` | 引擎能力表版本。op 集合变化必须同时升 `v` 或 `apiVersion`，不做隐式降级。 |
+| 信封 `v` | `1` | 协议信封版本，**恒为 1**。缺失或 `v != 1` ⇒ `BAD_REQUEST`（不崩、不退出）。v1 内追加 op 不改信封。 |
+| `ping.result.apiVersion` | `2` | 引擎能力表版本。2026-12-12 在 v1 内**追加** `pdf.inspect` 后由 1 升到 2（既有 op 字段一个未改）。 |
 | `ping.result.version` | `"1"` | 引擎实现版本（字符串）。 |
 
 ## 3. 信封
@@ -57,6 +57,7 @@
 | `plan.duplex` | 手动双面两趟页序规划（`manual_duplex.plan_passes`） | 无 |
 | `sheets.count` | 张数/计费单元（`count_sheets` + `charge_units`） | 无 |
 | `price.calc` | 金额与计算式（`printer_config.calc_cost`） | 无 |
+| `pdf.inspect` | 只读检视 PDF：页数 + 横向页号（PyMuPDF 惰性导入） | 无（只读打开，不写/不改名/不移动） |
 
 **没有任何打印、渲染、驱动、GUI、写配置的 op。** 引擎不 import 打印驱动/GUI 库（验收脚本 AST 扫描强制）。
 
@@ -69,7 +70,7 @@
 | `engine` | string，恒 `"python"` | 引擎实现语言/身份 |
 | `version` | string，恒 `"1"` | 引擎实现版本 |
 | `apiVersion` | int，恒 `1` | 能力表版本 |
-| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc"]`，顺序稳定 |
+| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc","pdf.inspect"]`，顺序稳定 |
 | `pid` | int | 引擎自身进程号（> 0） |
 
 ### 4.2 `plan.duplex`
@@ -149,6 +150,49 @@
 
 `result`：`{cost, formula}`；`cost` 为 number，**round 到 6 位小数**；`formula` 为引擎给出的人类可读计算式（如 `"6张×0.30"`）。
 
+### 4.5 `pdf.inspect`
+
+只读检视一批 PDF：页数 + 横向页（`page.rect.width > page.rect.height`，1-based）。**每条 path 独立成败**：某个文件出错只写进该 item 的 `error`，整条请求仍 `ok:true`、其余文件照常返回。
+
+`args`：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `paths` | string[] | 必填 | 绝对路径，≤ 200 条；相对路径逐条回 `BAD_PATH`（不是整条 BAD_REQUEST） |
+| `maxBytes` | int ≥ 1 | 209715200（200 MB） | 超过 ⇒ 该条 `TOO_LARGE` |
+| `maxPages` | int ≥ 1 | 2000 | 超过 ⇒ 该条 `TOO_MANY_PAGES`；横向页最多也只扫到这么多页 |
+| `timeoutSeconds` | number | 2 | 单份墙钟预算，上限 60；页循环里按 deadline 检查，超时 ⇒ 该条 `TIMEOUT`（已拿到的 `pages`/`landscapePages` 照填）。生产口径下限 0.2s；引擎为可测性接受更小的显式值（验收脚本用 0.001 触发超时） |
+
+`args.paths` 不是数组、超过 200 条、或元素不是 string ⇒ **整条请求** `BAD_REQUEST`（与其它 op 一致）。
+
+`result`：`{"items": [PdfInspectItem, ...]}`，顺序与 `paths` 一致：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `path` | string | 原样回显入参 |
+| `pages` | int \| null | 页数；打不开 / 没读到 / 超时早于 open 时为 `null` |
+| `landscapePages` | int[] | 横向页的 1-based 页号，升序；出错时给已扫到的前缀（通常 `[]`） |
+| `encrypted` | bool | 检测到加密 / 需要口令时为 `true` |
+| `elapsedMs` | int | 该条墙钟耗时（毫秒，非负） |
+| `error` | object \| null | `null` 表示成功；否则 `{code, message}`，code 见下表 |
+
+item 级错误码（**不占用** §5 的信封错误码）：
+
+| code | 场景 |
+|------|------|
+| `NOT_PDF` | 扩展名不是 `.pdf`（大小写不敏感）；不跟随 `.lnk` |
+| `DIRECTORY` | 路径是目录 |
+| `NOT_FOUND` | 文件不存在 |
+| `BAD_PATH` | 非绝对路径 / 空路径 / 无法 stat |
+| `TOO_LARGE` | 超过 `maxBytes`（默认 200 MB） |
+| `TOO_MANY_PAGES` | 页数超过 `maxPages`（默认 2000） |
+| `ENCRYPTED` | PDF 加密 / 需要口令 |
+| `TIMEOUT` | 单份超过 `timeoutSeconds` 预算 |
+| `CORRUPT` | 不是合法 PDF / 打不开 |
+| `ERROR` | 其它扫描期异常（含 PyMuPDF 不可用） |
+
+只读保证：`pymupdf.open(path)` 只读打开，**绝不写、不重命名、不移动、不跟随 `.lnk`**；PyMuPDF **仅在本 op 内惰性导入**（`ping` / `plan.duplex` / `sheets.count` / `price.calc` 都不加载 fitz）。
+
 ## 5. 错误码
 
 引擎侧只会产生 `BAD_REQUEST`；其余三个由**调用方（C# 客户端）**按故障位置判定并上报。
@@ -161,6 +205,8 @@
 | `TIMEOUT` | 客户端 | 超过 `RequestTimeout` 仍未收到一帧 | **`Kill(entireProcessTree: true)`** 后报错，绝不让调用方挂死 |
 
 `BAD_REQUEST` 的 `message` 必须指名道姓（如 `args.files[0].pages: expected an integer page number`），不接受只说 "invalid request"。
+
+> 上表是**信封级**错误码；`pdf.inspect` 的逐文件 `code`（NOT_PDF / DIRECTORY / ... / CORRUPT）是 **item 级**，见 §4.5，不会让整条请求变成 `ok:false`。
 
 ## 6. 超时与退出语义
 
@@ -180,5 +226,6 @@
 ## 8. v1 明确不做的事
 
 - **不开放任何打印 op**（打印、预览、枚举打印机、查询队列、发 spooler 一律没有）。
+- 除只读 `pdf.inspect` 外，v1 内不追加任何 op；它不打印、不写文件、不改配置。
 - 不支持批量请求（一行多请求）与通知/推送。
 - 不支持引擎主动发起消息（stdout 只放响应帧）。

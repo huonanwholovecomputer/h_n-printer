@@ -1,9 +1,9 @@
 {
   "v": 1,
-  "apiVersion": 1,
+  "apiVersion": 2,
   "protocol": "stdio-line-json",
   "encoding": "utf-8",
-  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1.",
+  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1. apiVersion 2 adds the read-only pdf.inspect op inside the unchanged v1 envelope.",
   "printOps": [],
   "requestEnvelope": {
     "type": "object",
@@ -38,6 +38,18 @@
     "ENGINE_NOT_FOUND": "client-side: executable missing or process failed to start (including bad working directory).",
     "ENGINE_DIED": "client-side: process exited or stdout closed before the response frame; carries stderr tail and exit code.",
     "TIMEOUT": "client-side: no response frame within RequestTimeout (default 10s); the whole process tree is killed."
+  },
+  "itemErrorCodes": {
+    "NOT_PDF": "per-file: extension is not .pdf (case-insensitive); .lnk is never followed.",
+    "DIRECTORY": "per-file: path is a directory.",
+    "NOT_FOUND": "per-file: file does not exist.",
+    "BAD_PATH": "per-file: not an absolute path, empty path, or cannot be stat'ed.",
+    "TOO_LARGE": "per-file: exceeds maxBytes (default 200 MB).",
+    "TOO_MANY_PAGES": "per-file: page count exceeds maxPages (default 2000).",
+    "ENCRYPTED": "per-file: PDF is encrypted / password protected.",
+    "TIMEOUT": "per-file: wall-clock budget timeoutSeconds exceeded inside the page loop.",
+    "CORRUPT": "per-file: not a valid PDF / cannot be opened.",
+    "ERROR": "per-file: any other inspection failure (including PyMuPDF being unavailable)."
   },
   "limits": {
     "maxPagesPerRequest": 20000,
@@ -96,6 +108,34 @@
         "duplex": { "type": "boolean" },
         "secondRotate": { "type": ["boolean", "null"] }
       }
+    },
+    "pdfInspectItem": {
+      "type": "object",
+      "required": ["path", "pages", "landscapePages", "encrypted", "elapsedMs", "error"],
+      "properties": {
+        "path": { "type": "string", "description": "echo of the requested path" },
+        "pages": { "type": ["integer", "null"], "minimum": 0, "description": "null when the page count could not be read" },
+        "landscapePages": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "1-based ascending page numbers where page.rect.width > page.rect.height" },
+        "encrypted": { "type": "boolean" },
+        "elapsedMs": { "type": "integer", "minimum": 0 },
+        "error": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/definitions/pdfItemError" }
+          ]
+        }
+      }
+    },
+    "pdfItemError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["NOT_PDF", "DIRECTORY", "NOT_FOUND", "BAD_PATH", "TOO_LARGE", "TOO_MANY_PAGES", "ENCRYPTED", "TIMEOUT", "CORRUPT", "ERROR"]
+        },
+        "message": { "type": "string" }
+      }
     }
   },
   "ops": {
@@ -112,7 +152,7 @@
           "engine": { "const": "python" },
           "version": { "const": "1" },
           "apiVersion": { "const": 1 },
-          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc"] },
+          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect"] },
           "pid": { "type": "integer", "minimum": 1 }
         }
       }
@@ -205,6 +245,40 @@
         "properties": {
           "cost": { "type": "number", "description": "rounded to 6 decimal places" },
           "formula": { "type": "string", "examples": ["6张×0.30", "3张×0.30+2张×0.20", "(5张×0.20)×2份"] }
+        }
+      }
+    },
+    "pdf.inspect": {
+      "summary": "Read-only PDF inspection: page count and 1-based landscape page numbers (wraps PyMuPDF, lazily imported). Per-path errors are items, never a failed request.",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "required": ["paths"],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "maxItems": 200,
+              "items": { "type": "string" },
+              "description": "absolute paths; a relative path yields a per-item BAD_PATH"
+            },
+            "maxBytes": { "type": "integer", "minimum": 1, "default": 209715200 },
+            "maxPages": { "type": "integer", "minimum": 1, "default": 2000 },
+            "timeoutSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 60,
+              "default": 2,
+              "description": "per-file wall-clock budget; production floor is 0.2s, the acceptance harness passes 0.001 to force TIMEOUT"
+            }
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/definitions/pdfInspectItem" } }
         }
       }
     }

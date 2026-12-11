@@ -23,8 +23,10 @@ import json
 import os
 import pathlib
 import queue
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -34,7 +36,7 @@ ENGINE = ROOT / "local_print_tool" / "engine_cli.py"
 PYTHON = sys.executable or "python"
 
 FORBIDDEN_TOKENS = ("PySide6", "win32print", "pythoncom")
-REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc"]
+REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect"]
 
 PASSED: list[str] = []
 FAILED: list[str] = []
@@ -189,7 +191,7 @@ def _ping_body(engine):
     result = ok_result(engine.call("ping"), "ping")
     expect_equal(result.get("engine"), "python", "ping.engine")
     expect_equal(result.get("version"), "1", "ping.version")
-    expect_equal(result.get("apiVersion"), 1, "ping.apiVersion")
+    expect_equal(result.get("apiVersion"), 2, "ping.apiVersion（追加 pdf.inspect 后升到 2）")
     expect_equal(result.get("ops"), REQUIRED_OPS, "ping.ops（顺序也要一致）")
     expect(
         isinstance(result.get("pid"), int) and result["pid"] > 0,
@@ -703,7 +705,237 @@ def check_ast_no_print_paths():
         raise CheckFailure(
             f"engine_cli.py 出现禁用打印/GUI 符号 {len(hits)} 处（{', '.join(FORBIDDEN_TOKENS)}）"
         )
-    expect_equal(len(REQUIRED_OPS), 4, "契约 op 数")
+    expect_equal(len(REQUIRED_OPS), 5, "契约 op 数")
+
+
+# ============================================================
+# pdf.inspect 样本：用 PyMuPDF **现场生成**（不手写 PDF 字节）
+# ============================================================
+PDF_SAMPLES: dict[str, str] = {}
+_PDF_TMPDIR: pathlib.Path | None = None
+
+
+def prepare_pdf_samples():
+    global _PDF_TMPDIR
+
+    import pymupdf
+
+    _PDF_TMPDIR = pathlib.Path(tempfile.mkdtemp(prefix="hn_engine_cli_"))
+
+    def make(name, page_count, landscape=0):
+        document = pymupdf.open()
+        for index in range(page_count):
+            if index < landscape:
+                document.new_page(width=842, height=595)   # A4 横向
+            else:
+                document.new_page(width=595, height=842)   # A4 纵向
+        path = _PDF_TMPDIR / name
+        document.save(str(path))
+        document.close()
+        return str(path)
+
+    PDF_SAMPLES["one"] = make("one.pdf", 1)
+    PDF_SAMPLES["seven"] = make("seven.pdf", 7)
+    PDF_SAMPLES["thirty_one"] = make("thirty_one.pdf", 31)
+    PDF_SAMPLES["landscape"] = make("landscape.pdf", 4, landscape=2)
+    PDF_SAMPLES["big2000"] = make("big2000.pdf", 2000)
+    PDF_SAMPLES["big2001"] = make("big2001.pdf", 2001)
+
+    encrypted = _PDF_TMPDIR / "encrypted.pdf"
+    document = pymupdf.open()
+    document.new_page(width=595, height=842)
+    document.save(
+        str(encrypted),
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner",
+        user_pw="user",
+    )
+    document.close()
+    PDF_SAMPLES["encrypted"] = str(encrypted)
+
+    corrupt = _PDF_TMPDIR / "corrupt.pdf"
+    corrupt.write_bytes((b"garbage-not-a-pdf " * 20)[:200])
+    PDF_SAMPLES["corrupt"] = str(corrupt)
+
+    not_pdf = _PDF_TMPDIR / "note.txt"
+    not_pdf.write_text("this is not a pdf", encoding="utf-8")
+    PDF_SAMPLES["not_pdf"] = str(not_pdf)
+
+    PDF_SAMPLES["directory"] = str(_PDF_TMPDIR)
+    PDF_SAMPLES["missing"] = str(_PDF_TMPDIR / "missing.pdf")
+    PDF_SAMPLES["relative"] = "relative-does-not-exist.pdf"
+
+
+def cleanup_pdf_samples():
+    global _PDF_TMPDIR
+
+    if _PDF_TMPDIR is not None:
+        shutil.rmtree(_PDF_TMPDIR, ignore_errors=True)
+        _PDF_TMPDIR = None
+    PDF_SAMPLES.clear()
+
+
+def check_pdf_inspect_success():
+    def body(engine):
+        paths = [
+            PDF_SAMPLES["one"],
+            PDF_SAMPLES["seven"],
+            PDF_SAMPLES["thirty_one"],
+            PDF_SAMPLES["landscape"],
+        ]
+        result = ok_result(
+            engine.call("pdf.inspect", {"paths": paths}), "pdf.inspect/四份合法 PDF"
+        )
+        items = result.get("items")
+        expect(isinstance(items, list) and len(items) == 4, f"items 必须 4 条，实际 {result!r}")
+
+        expected_pages = [1, 7, 31, 4]
+        for index, page_count in enumerate(expected_pages):
+            item = items[index]
+            expect_equal(item.get("path"), paths[index], f"items[{index}].path 回显")
+            expect_equal(item.get("pages"), page_count, f"items[{index}].pages")
+            expect_equal(
+                item.get("landscapePages"),
+                [1, 2] if index == 3 else [],
+                f"items[{index}].landscapePages",
+            )
+            expect(item.get("encrypted") is False, f"items[{index}].encrypted 必须 false")
+            expect(item.get("error") is None, f"items[{index}].error 必须 null")
+            expect(
+                isinstance(item.get("elapsedMs"), int) and item["elapsedMs"] >= 0,
+                f"items[{index}].elapsedMs 必须是非负整数",
+            )
+
+        empty = ok_result(engine.call("pdf.inspect", {"paths": []}), "pdf.inspect/空列表")
+        expect_equal(empty.get("items"), [], "空 paths 必须回空 items")
+
+    with_engine(body)
+
+
+def check_pdf_inspect_per_item_errors():
+    def body(engine):
+        paths = [
+            PDF_SAMPLES["missing"],
+            PDF_SAMPLES["directory"],
+            PDF_SAMPLES["not_pdf"],
+            PDF_SAMPLES["relative"],
+            PDF_SAMPLES["corrupt"],
+            PDF_SAMPLES["encrypted"],
+            PDF_SAMPLES["one"],
+            PDF_SAMPLES["thirty_one"],
+        ]
+        result = ok_result(
+            engine.call("pdf.inspect", {"paths": paths}), "pdf.inspect/一条坏不影响其他"
+        )
+        items = result.get("items")
+        expect(isinstance(items, list) and len(items) == len(paths), "每条 path 都要有 item")
+
+        expected = [
+            "NOT_FOUND",
+            "DIRECTORY",
+            "NOT_PDF",
+            "BAD_PATH",
+            "CORRUPT",
+            "ENCRYPTED",
+        ]
+        for index, code in enumerate(expected):
+            item = items[index]
+            error = item.get("error")
+            expect(isinstance(error, dict), f"items[{index}] 必须是结构化 error，实际 {item!r}")
+            expect_equal(error.get("code"), code, f"items[{index}].error.code")
+            expect(
+                isinstance(error.get("message"), str) and error["message"],
+                f"items[{index}].error.message 不能为空",
+            )
+            expect(item.get("pages") is None, f"items[{index}].pages 出错时应为 null")
+            expect(isinstance(item.get("elapsedMs"), int), f"items[{index}].elapsedMs")
+
+        expect(
+            items[5].get("encrypted") is True,
+            f"加密样本必须标记 encrypted=true，实际 {items[5].get('encrypted')!r}",
+        )
+        # 坏文件之后的正常文件照旧返回（互不影响）
+        expect(items[6].get("error") is None, "坏样本之后正常文件必须无 error")
+        expect_equal(items[6].get("pages"), 1, "正常文件 items[6].pages")
+        expect_equal(items[7].get("pages"), 31, "正常文件 items[7].pages")
+
+    with_engine(body)
+
+
+def check_pdf_inspect_limits():
+    def body(engine):
+        # 默认 maxPages=2000：2001 页 ⇒ TOO_MANY_PAGES，页数照填
+        result = ok_result(
+            engine.call("pdf.inspect", {"paths": [PDF_SAMPLES["big2001"]]}),
+            "pdf.inspect/TOO_MANY_PAGES",
+        )
+        item = result["items"][0]
+        expect_equal(item["error"]["code"], "TOO_MANY_PAGES", "2001 页 error.code")
+        expect_equal(item["pages"], 2001, "2001 页 pages 照填")
+        expect_equal(item["landscapePages"], [], "TOO_MANY_PAGES 不扫横向页")
+
+        # maxPages 覆盖
+        result = ok_result(
+            engine.call("pdf.inspect", {"paths": [PDF_SAMPLES["seven"]], "maxPages": 5}),
+            "pdf.inspect/maxPages 覆盖",
+        )
+        expect_equal(result["items"][0]["error"]["code"], "TOO_MANY_PAGES", "maxPages=5 error.code")
+        expect_equal(result["items"][0]["pages"], 7, "maxPages=5 时 pages 照填")
+
+        # maxBytes 覆盖
+        result = ok_result(
+            engine.call("pdf.inspect", {"paths": [PDF_SAMPLES["seven"]], "maxBytes": 16}),
+            "pdf.inspect/maxBytes 覆盖",
+        )
+        expect_equal(result["items"][0]["error"]["code"], "TOO_LARGE", "maxBytes=16 error.code")
+        expect(result["items"][0]["pages"] is None, "TOO_LARGE 时 pages 未知")
+
+        # TIMEOUT：2000 页文档 + 1ms 预算（页循环里按 deadline 收尾）
+        result = ok_result(
+            engine.call(
+                "pdf.inspect",
+                {"paths": [PDF_SAMPLES["big2000"]], "timeoutSeconds": 0.001},
+            ),
+            "pdf.inspect/TIMEOUT",
+        )
+        item = result["items"][0]
+        expect_equal(item["error"]["code"], "TIMEOUT", "1ms 预算 error.code")
+        expect(
+            item["pages"] in (None, 2000),
+            f"TIMEOUT 时 pages 只能是已拿到的 2000 或 null，实际 {item['pages']!r}",
+        )
+        expect(isinstance(item["landscapePages"], list), "TIMEOUT 必须返回已扫到的横向页")
+        expect(isinstance(item["elapsedMs"], int), "TIMEOUT elapsedMs")
+
+        # 超时/大文件之后引擎仍然活着
+        ok_result(engine.call("ping"), "pdf.inspect 限流之后 ping")
+
+    with_engine(body)
+
+
+def check_pdf_inspect_request_validation():
+    def body(engine):
+        cases = [
+            ({}, "args.paths"),
+            ({"paths": "not-an-array"}, "args.paths"),
+            ({"paths": [123]}, "args.paths[0]"),
+            ({"paths": ["a.pdf"] * 201}, "args.paths"),
+            ({"paths": [], "timeoutSeconds": 0}, "args.timeoutSeconds"),
+            ({"paths": [], "timeoutSeconds": 999}, "args.timeoutSeconds"),
+            ({"paths": [], "maxPages": 0}, "args.maxPages"),
+            ({"paths": [], "maxBytes": 0}, "args.maxBytes"),
+        ]
+        for args, needle in cases:
+            message = bad_request(
+                engine.call("pdf.inspect", args), f"pdf.inspect 校验 {args!r}"
+            )
+            expect(
+                needle in message,
+                f"message 必须指到 {needle}，实际 {message!r}",
+            )
+        ok_result(engine.call("ping"), "pdf.inspect 校验失败之后 ping")
+
+    with_engine(body)
 
 
 CHECKS = [
@@ -715,6 +947,10 @@ CHECKS = [
     ("plan.duplex fromPages 封面拆单", check_plan_duplex_from_pages),
     ("sheets.count", check_sheets_count),
     ("price.calc 四组口径", check_price_calc),
+    ("pdf.inspect 1/7/31 页 + 横向页号", check_pdf_inspect_success),
+    ("pdf.inspect 逐条错误隔离（6 类）", check_pdf_inspect_per_item_errors),
+    ("pdf.inspect 限流（TOO_MANY_PAGES/TOO_LARGE/TIMEOUT）", check_pdf_inspect_limits),
+    ("pdf.inspect 入参校验", check_pdf_inspect_request_validation),
     ("未知 op ⇒ BAD_REQUEST 且不崩", check_unknown_op),
     ("非法 JSON 行 ⇒ BAD_REQUEST id=null", check_invalid_json),
     ("v≠1 / 缺 v / v=true ⇒ BAD_REQUEST", check_bad_version),
@@ -735,19 +971,31 @@ def main(argv=None):
     print(f"engine = {ENGINE}")
     print(f"python = {PYTHON}")
     print("")
+    try:
+        prepare_pdf_samples()
+    except Exception as exc:
+        print(f"FAIL 生成 PDF 样本：{type(exc).__name__}: {exc}")
+        cleanup_pdf_samples()
+        return 1
+    print(f"pdf 样本 = {_PDF_TMPDIR}")
+    print("")
+
     started = time.monotonic()
-    for name, fn in CHECKS:
-        try:
-            fn()
-        except CheckFailure as exc:
-            FAILED.append(name)
-            print(f"FAIL {name}\n      {exc}")
-        except Exception as exc:  # 验收脚本自己炸了也算失败，但要打印类型
-            FAILED.append(name)
-            print(f"FAIL {name}\n      {type(exc).__name__}: {exc}")
-        else:
-            PASSED.append(name)
-            print(f"PASS {name}")
+    try:
+        for name, fn in CHECKS:
+            try:
+                fn()
+            except CheckFailure as exc:
+                FAILED.append(name)
+                print(f"FAIL {name}\n      {exc}")
+            except Exception as exc:  # 验收脚本自己炸了也算失败，但要打印类型
+                FAILED.append(name)
+                print(f"FAIL {name}\n      {type(exc).__name__}: {exc}")
+            else:
+                PASSED.append(name)
+                print(f"PASS {name}")
+    finally:
+        cleanup_pdf_samples()
     elapsed = time.monotonic() - started
     print("")
     print(f"汇总: PASS {len(PASSED)} / FAIL {len(FAILED)} / 共 {len(CHECKS)}，耗时 {elapsed:.1f}s")

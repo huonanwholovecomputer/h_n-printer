@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import traceback
 
 # --- 路径自举：先把自己所在目录放进 sys.path，再 import 同目录的纯逻辑模块 -------------
@@ -33,14 +34,24 @@ if _HERE not in sys.path:
 import manual_duplex  # noqa: E402  （必须在 sys.path 补好之后）
 
 ENGINE_VERSION = "1"
-API_VERSION = 1
+# 信封版本恒为 1：v1 内**追加** op 不动信封，只升 apiVersion。
+ENVELOPE_VERSION = 1
+# apiVersion 2（2026-12-12）：v1 信封内**追加** pdf.inspect，既有 op 字段一个不改。
+API_VERSION = 2
 # 契约里**不开放任何打印 op**：这张表就是白名单，别往里加打印动作。
-OPS = ("ping", "plan.duplex", "sheets.count", "price.calc")
+OPS = ("ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect")
 
 # 防御性上限：纯逻辑引擎，别让一条超大请求把调用方的内存拖死。
 MAX_PAGES = 20000
 MAX_COPIES = 1000
 MAX_PAGE_NUMBER = 1_000_000
+
+# pdf.inspect 的默认预算（可由 args 覆盖；契约见 engine-api.v1.md §4.5）
+PDF_INSPECT_MAX_PATHS = 200
+PDF_INSPECT_DEFAULT_MAX_BYTES = 200 * 1024 * 1024   # 200 MB
+PDF_INSPECT_DEFAULT_MAX_PAGES = 2000
+PDF_INSPECT_DEFAULT_TIMEOUT_S = 2.0
+PDF_INSPECT_MAX_TIMEOUT_S = 60.0
 
 
 class BadRequest(Exception):
@@ -304,11 +315,153 @@ def _op_price_calc(args):
     return {"cost": round(float(cost), 6), "formula": formula}
 
 
+def _pdf_item_start(path):
+    """一条 pdf.inspect item 的初始形状（错误也永远是 item，不抛整条请求）。"""
+    return {
+        "path": path,
+        "pages": None,
+        "landscapePages": [],
+        "encrypted": False,
+        "elapsedMs": 0,
+        "error": None,
+    }
+
+
+def _pdf_finish(item, started, code=None, message=None):
+    item["elapsedMs"] = max(0, int(round((time.monotonic() - started) * 1000)))
+    if code is not None:
+        item["error"] = {"code": code, "message": message or code}
+    return item
+
+
+def _inspect_one_pdf(path, max_bytes, max_pages, timeout_seconds, pymupdf):
+    """只读检视一份 PDF；任何异常都收敛成 item 里的 error，绝不外抛。"""
+    started = time.monotonic()
+    deadline = started + timeout_seconds
+    item = _pdf_item_start(path)
+
+    if not isinstance(path, str) or not path.strip():
+        return _pdf_finish(item, started, "BAD_PATH", "path must be a non-empty string")
+    if not os.path.isabs(path):
+        return _pdf_finish(item, started, "BAD_PATH", "path must be absolute")
+
+    try:
+        if os.path.isdir(path):
+            return _pdf_finish(item, started, "DIRECTORY", "path is a directory")
+        if not os.path.exists(path):
+            return _pdf_finish(item, started, "NOT_FOUND", "file does not exist")
+        file_size = os.path.getsize(path)
+    except (OSError, ValueError) as exc:
+        return _pdf_finish(item, started, "BAD_PATH", f"cannot stat path: {exc}")
+
+    if file_size > max_bytes:
+        return _pdf_finish(
+            item, started, "TOO_LARGE",
+            f"file is {file_size} bytes (limit {max_bytes})",
+        )
+    if os.path.splitext(path)[1].lower() != ".pdf":
+        return _pdf_finish(item, started, "NOT_PDF", "file extension is not .pdf")
+    if time.monotonic() > deadline:
+        return _pdf_finish(item, started, "TIMEOUT", f"exceeded {timeout_seconds}s budget")
+
+    try:
+        document = pymupdf.open(path)   # 只读打开；不写、不重命名、不移动
+    except Exception as exc:            # PyMuPDF 的异常类型因版本而异，统一按「打不开」处理
+        return _pdf_finish(item, started, "CORRUPT", f"cannot open PDF: {exc}")
+
+    try:
+        if getattr(document, "needs_pass", False) or getattr(document, "is_encrypted", False):
+            item["encrypted"] = True
+            return _pdf_finish(item, started, "ENCRYPTED", "PDF is encrypted / password protected")
+
+        try:
+            page_count = int(document.page_count)
+        except Exception as exc:
+            return _pdf_finish(item, started, "CORRUPT", f"cannot read page count: {exc}")
+
+        item["pages"] = page_count
+        if page_count > max_pages:
+            return _pdf_finish(
+                item, started, "TOO_MANY_PAGES",
+                f"{page_count} pages exceeds limit {max_pages}",
+            )
+
+        landscape = []
+        page_index = 0
+        try:
+            for page_index in range(page_count):
+                if time.monotonic() > deadline:
+                    item["landscapePages"] = landscape
+                    return _pdf_finish(
+                        item, started, "TIMEOUT",
+                        f"exceeded {timeout_seconds}s budget after {page_index} pages",
+                    )
+                page_rect = document[page_index].rect
+                if page_rect.width > page_rect.height:
+                    landscape.append(page_index + 1)
+        except Exception as exc:
+            item["landscapePages"] = landscape
+            return _pdf_finish(
+                item, started, "ERROR",
+                f"failed while scanning page {page_index + 1}: {exc}",
+            )
+
+        item["landscapePages"] = landscape
+        return _pdf_finish(item, started)
+    finally:
+        try:
+            document.close()
+        except Exception:
+            pass
+
+
+def _op_pdf_inspect(args):
+    """只读检视一批 PDF：页数 + 横向页号（1-based）。每条 path 独立成败，互不影响。"""
+    paths = _as_array(args.get("paths"), "args.paths")
+    if len(paths) > PDF_INSPECT_MAX_PATHS:
+        _fail(f"args.paths: at most {PDF_INSPECT_MAX_PATHS} entries allowed")
+    for index, path in enumerate(paths):
+        if not isinstance(path, str):
+            _fail(f"args.paths[{index}]: expected a string")
+
+    max_bytes = _as_int(
+        args.get("maxBytes", PDF_INSPECT_DEFAULT_MAX_BYTES),
+        "args.maxBytes", minimum=1,
+    )
+    max_pages = _as_int(
+        args.get("maxPages", PDF_INSPECT_DEFAULT_MAX_PAGES),
+        "args.maxPages", minimum=1,
+    )
+    timeout_seconds = _as_number(
+        args.get("timeoutSeconds", PDF_INSPECT_DEFAULT_TIMEOUT_S),
+        "args.timeoutSeconds",
+    )
+    if timeout_seconds <= 0:
+        _fail("args.timeoutSeconds: must be > 0")
+    if timeout_seconds > PDF_INSPECT_MAX_TIMEOUT_S:
+        _fail(f"args.timeoutSeconds: must be <= {PDF_INSPECT_MAX_TIMEOUT_S:g}")
+
+    # PyMuPDF **只在这个 op 里惰性导入**：ping/plan.duplex/sheets.count/price.calc 都不加载 fitz。
+    try:
+        import pymupdf
+    except Exception as exc:
+        message = f"PyMuPDF unavailable: {exc}"
+        return {"items": [dict(_pdf_item_start(path), error={"code": "ERROR", "message": message})
+                          for path in paths]}
+
+    items = [
+        _inspect_one_pdf(path, max_bytes, max_pages, timeout_seconds, pymupdf)
+        for path in paths
+    ]
+    return {"items": items}
+
+
 _HANDLERS = {
     "ping": _op_ping,
     "plan.duplex": _op_plan_duplex,
     "sheets.count": _op_sheets_count,
     "price.calc": _op_price_calc,
+    "pdf.inspect": _op_pdf_inspect,
 }
 
 
@@ -317,7 +470,7 @@ _HANDLERS = {
 # ============================================================
 def _error_response(request_id, message):
     return {
-        "v": API_VERSION,
+        "v": ENVELOPE_VERSION,
         "id": request_id,
         "ok": False,
         "error": {"code": "BAD_REQUEST", "message": message},
@@ -331,9 +484,9 @@ def handle_request(request):
 
     request_id = request.get("id")
     version = request.get("v")
-    if isinstance(version, bool) or version != API_VERSION:
+    if isinstance(version, bool) or version != ENVELOPE_VERSION:
         return _error_response(
-            request_id, f"v: unsupported protocol version (expected {API_VERSION})"
+            request_id, f"v: unsupported protocol version (expected {ENVELOPE_VERSION})"
         )
 
     op = request.get("op")
@@ -358,7 +511,7 @@ def handle_request(request):
         traceback.print_exc(file=sys.stderr)
         return _error_response(request_id, f"{op}: internal error: {exc}")
 
-    return {"v": API_VERSION, "id": request_id, "ok": True, "result": result}
+    return {"v": ENVELOPE_VERSION, "id": request_id, "ok": True, "result": result}
 
 
 def handle_line(line):
