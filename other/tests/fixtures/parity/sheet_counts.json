@@ -1,0 +1,926 @@
+{
+  "schema": "parity.v1",
+  "kind": "sheet_counts",
+  "source": [
+    "manual_duplex.count_sheets",
+    "manual_duplex.charge_units",
+    "manual_duplex.split_simplex_runs"
+  ],
+  "caseCount": 41,
+  "cases": [
+    {
+      "id": "sc_duplex_n01",
+      "input": {
+        "pages": [
+          1
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 1,
+        "duplexSheets": 0,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n02",
+      "input": {
+        "pages": [
+          1,
+          2
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 1,
+        "duplexSheets": 1,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_duplex_n03",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 2,
+        "duplexSheets": 1,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n04",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 2,
+        "duplexSheets": 2,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_duplex_n05",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 2,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n06",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 3,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_duplex_n07",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 3,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n08",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 4,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_duplex_n09",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 5,
+        "duplexSheets": 4,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n10",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 5,
+        "duplexSheets": 5,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_duplex_n11",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 6,
+        "duplexSheets": 5,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_duplex_n12",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 6,
+        "duplexSheets": 6,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_edge_pages_empty",
+      "input": {
+        "pages": [],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 0,
+        "duplexSheets": 0,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_edge_pages_empty_with_simplex",
+      "input": {
+        "pages": [],
+        "simplexPages": [
+          1,
+          2
+        ]
+      },
+      "expected": {
+        "sheetCount": 0,
+        "duplexSheets": 0,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_edge_simplex_all",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 0,
+        "singleSheets": 4
+      }
+    },
+    {
+      "id": "sc_edge_simplex_outside",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "simplexPages": [
+          9,
+          99
+        ]
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 2,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_edge_simplex_zero_and_neg",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          0,
+          -3,
+          20
+        ]
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 3,
+        "singleSheets": 0
+      }
+    },
+    {
+      "id": "sc_mix00_n06_s1",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          1
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 2,
+        "singleSheets": 2
+      }
+    },
+    {
+      "id": "sc_mix01_n06_s3",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          3
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 2,
+        "singleSheets": 2
+      }
+    },
+    {
+      "id": "sc_mix02_n06_s6",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          6
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 2,
+        "singleSheets": 2
+      }
+    },
+    {
+      "id": "sc_mix03_n06_s1-3-6",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          1,
+          3,
+          6
+        ]
+      },
+      "expected": {
+        "sheetCount": 5,
+        "duplexSheets": 1,
+        "singleSheets": 4
+      }
+    },
+    {
+      "id": "sc_mix04_n07_s4",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "simplexPages": [
+          4
+        ]
+      },
+      "expected": {
+        "sheetCount": 5,
+        "duplexSheets": 2,
+        "singleSheets": 3
+      }
+    },
+    {
+      "id": "sc_mix05_n08_s1-2-7-8",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "simplexPages": [
+          1,
+          2,
+          7,
+          8
+        ]
+      },
+      "expected": {
+        "sheetCount": 6,
+        "duplexSheets": 2,
+        "singleSheets": 4
+      }
+    },
+    {
+      "id": "sc_mix06_n12_s1-6-7-12",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "simplexPages": [
+          1,
+          6,
+          7,
+          12
+        ]
+      },
+      "expected": {
+        "sheetCount": 8,
+        "duplexSheets": 4,
+        "singleSheets": 4
+      }
+    },
+    {
+      "id": "sc_mix07_n05_s1",
+      "input": {
+        "pages": [
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          1
+        ]
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 2,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_mix08_n05_s1",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "simplexPages": [
+          1
+        ]
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 2,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_mix09_n05_s1-5",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "simplexPages": [
+          1,
+          5
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 1,
+        "singleSheets": 3
+      }
+    },
+    {
+      "id": "sc_mix10_n06_s1-2",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          1,
+          2
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 2,
+        "singleSheets": 2
+      }
+    },
+    {
+      "id": "sc_mix11_n03_snone",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3
+        ],
+        "simplexPages": []
+      },
+      "expected": {
+        "sheetCount": 2,
+        "duplexSheets": 1,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_simplex_n01",
+      "input": {
+        "pages": [
+          1
+        ],
+        "simplexPages": [
+          1
+        ]
+      },
+      "expected": {
+        "sheetCount": 1,
+        "duplexSheets": 0,
+        "singleSheets": 1
+      }
+    },
+    {
+      "id": "sc_simplex_n02",
+      "input": {
+        "pages": [
+          1,
+          2
+        ],
+        "simplexPages": [
+          1,
+          2
+        ]
+      },
+      "expected": {
+        "sheetCount": 2,
+        "duplexSheets": 0,
+        "singleSheets": 2
+      }
+    },
+    {
+      "id": "sc_simplex_n03",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3
+        ]
+      },
+      "expected": {
+        "sheetCount": 3,
+        "duplexSheets": 0,
+        "singleSheets": 3
+      }
+    },
+    {
+      "id": "sc_simplex_n04",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "expected": {
+        "sheetCount": 4,
+        "duplexSheets": 0,
+        "singleSheets": 4
+      }
+    },
+    {
+      "id": "sc_simplex_n05",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "expected": {
+        "sheetCount": 5,
+        "duplexSheets": 0,
+        "singleSheets": 5
+      }
+    },
+    {
+      "id": "sc_simplex_n06",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      "expected": {
+        "sheetCount": 6,
+        "duplexSheets": 0,
+        "singleSheets": 6
+      }
+    },
+    {
+      "id": "sc_simplex_n07",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "expected": {
+        "sheetCount": 7,
+        "duplexSheets": 0,
+        "singleSheets": 7
+      }
+    },
+    {
+      "id": "sc_simplex_n08",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "expected": {
+        "sheetCount": 8,
+        "duplexSheets": 0,
+        "singleSheets": 8
+      }
+    },
+    {
+      "id": "sc_simplex_n09",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      "expected": {
+        "sheetCount": 9,
+        "duplexSheets": 0,
+        "singleSheets": 9
+      }
+    },
+    {
+      "id": "sc_simplex_n10",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      "expected": {
+        "sheetCount": 10,
+        "duplexSheets": 0,
+        "singleSheets": 10
+      }
+    },
+    {
+      "id": "sc_simplex_n11",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
+      },
+      "expected": {
+        "sheetCount": 11,
+        "duplexSheets": 0,
+        "singleSheets": 11
+      }
+    },
+    {
+      "id": "sc_simplex_n12",
+      "input": {
+        "pages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "simplexPages": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ]
+      },
+      "expected": {
+        "sheetCount": 12,
+        "duplexSheets": 0,
+        "singleSheets": 12
+      }
+    }
+  ]
+}
