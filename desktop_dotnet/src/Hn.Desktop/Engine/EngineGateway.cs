@@ -116,5 +116,14 @@ public sealed class EngineGateway : IDisposable
         return await _client.PlanDuplexAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary><c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。</summary>
+    public async Task<PdfInspectResult> InspectPdfAsync(
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        return await _client.InspectPdfAsync(paths, cancellationToken).ConfigureAwait(false);
+    }
+
     public void Dispose() => _client.Dispose();
 }

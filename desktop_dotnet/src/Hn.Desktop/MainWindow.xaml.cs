@@ -22,6 +22,9 @@ public partial class MainWindow : Window
 {
     private const int MaxLogEntries = 50;
 
+    /// <summary>单次 pdf.inspect 最多 200 条（契约 §4.5），超过分批。</summary>
+    public const int InspectBatchSize = 200;
+
     private readonly EngineGateway _gateway;
     private bool _gatewayDisposed;
 
@@ -37,7 +40,7 @@ public partial class MainWindow : Window
         LogList.ItemsSource = Logs;
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
         PushLog("启动：预演模式（无打印能力；契约 v1 只有 ping / plan.duplex / sheets.count / price.calc）");
-        PushLog("页数：PDF 解析未接入（D2）；请在「页数」列手填后再预演。");
+        PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
     }
 
     // ============================================================
@@ -104,6 +107,94 @@ public partial class MainWindow : Window
         else if (skipped > 0)
         {
             PushLog($"没有新增文件（跳过 {skipped} 个目录/重复项）。");
+        }
+    }
+
+    /// <summary>添加文件（先同步落列表）→ 再对新增 .pdf 批量调引擎 <c>pdf.inspect</c> 取页数。</summary>
+    public async Task AddPathsAsync(IEnumerable<string> paths)
+    {
+        var list = (paths ?? Enumerable.Empty<string>())
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToList();
+        if (list.Count == 0)
+        {
+            return;
+        }
+
+        var before = Files.Count;
+        AddPaths(list);
+        var added = Files.Skip(before).ToList();
+        if (added.Count == 0)
+        {
+            return;
+        }
+
+        await InspectPdfPagesAsync(added).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 对指定行（默认全部）批量调 <c>pdf.inspect</c>：≤200 条/次，超了分批；
+    /// item 级错误逐行标中文（不影响其它行）；引擎级故障也不崩界面。
+    /// 手填过页数的行只记录引擎返回值，不覆盖显示值。
+    /// </summary>
+    public async Task InspectPdfPagesAsync(IReadOnlyList<FileRow>? rows = null)
+    {
+        var targets = (rows ?? Files.ToList()).Where(row => row.IsPdf).ToList();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var inspected = 0;
+        var failed = 0;
+        try
+        {
+            foreach (var chunk in targets.Chunk(InspectBatchSize))
+            {
+                var batch = chunk.ToList();
+                var result = await _gateway
+                    .InspectPdfAsync(batch.Select(row => row.Path).ToList())
+                    .ConfigureAwait(true);
+
+                for (var i = 0; i < batch.Count && i < result.Items.Count; i++)
+                {
+                    var row = batch[i];
+                    var item = result.Items[i];
+                    if (item.Error is { } error)
+                    {
+                        row.ApplyInspectError(error.Code, error.Message);
+                        failed++;
+                        PushLog($"页数读取失败：{row.Label} → {row.InspectErrorText}");
+                    }
+                    else if (item.Pages is int pages)
+                    {
+                        row.ApplyInspect(pages, item.LandscapePages);
+                        inspected++;
+                    }
+                    else
+                    {
+                        row.ApplyInspectError("ERROR", "引擎返回 pages=null 且没有 error（契约 v1 异常）");
+                        failed++;
+                    }
+                }
+            }
+
+            var summary = $"页数：引擎 pdf.inspect 读取 {inspected} 份成功"
+                          + (failed > 0 ? $"，{failed} 份失败（行内已标中文原因）" : string.Empty)
+                          + "。";
+            PushLog(summary);
+            StatusBlock.Text = summary;
+        }
+        catch (Exception exception)
+        {
+            var human = UiErrorText.Describe(exception);
+            foreach (var row in targets)
+            {
+                row.ApplyInspectFailureText(human);
+            }
+
+            PushLog("页数读取失败（整批）：" + human);
+            StatusBlock.Text = "页数读取失败（整批，界面未崩）：" + human;
         }
     }
 
@@ -342,17 +433,17 @@ public partial class MainWindow : Window
     // 事件处理
     // ============================================================
 
-    private void OnAddFilesClick(object sender, RoutedEventArgs e)
+    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "添加文件（本轮不解析 PDF）",
+            Title = "添加文件（PDF 页数由引擎读取）",
             Filter = "PDF 文件|*.pdf|所有文件|*.*",
             Multiselect = true,
         };
         if (dialog.ShowDialog(this) == true)
         {
-            AddPaths(dialog.FileNames);
+            await AddPathsAsync(dialog.FileNames);
         }
     }
 
@@ -393,11 +484,11 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OnFilesDrop(object sender, DragEventArgs e)
+    private async void OnFilesDrop(object sender, DragEventArgs e)
     {
         if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
         {
-            AddPaths(paths);
+            await AddPathsAsync(paths);
         }
 
         e.Handled = true;

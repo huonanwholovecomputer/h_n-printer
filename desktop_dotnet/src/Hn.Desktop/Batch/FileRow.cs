@@ -1,18 +1,23 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using Hn.Desktop.Engine;
 using PageRangeCore = Hn.Core.Pages.PageRange;
 
 namespace Hn.Desktop.Batch;
 
 /// <summary>
-/// 文件列表的一行（纯 UI 状态，不解析 PDF、不读文件内容）。
+/// 文件列表的一行（不解析 PDF 本体；页数来自引擎 <c>pdf.inspect</c>）。
 ///
 /// 诚实口径：
-///   · 页数没有真实来源（PDF 解析未接入，D2）——「页数」列显式标「未接入（D2）」，
-///     另给一个**手填**输入框作为 D2 之前的临时页数来源，真实页数永远不假装；
-///   · 页码范围只做语法/越界提示，行内标红，不弹窗阻塞；
-///   · 整批/逐行的真正页序一律由引擎 <c>plan.duplex</c> 算，本类不参与。
+///   · 页数 = 引擎 <c>pdf.inspect</c> 的返回值；读到之前/读取失败时显式标「未接入（D2）」/ 行内中文错误，
+///     绝不显示 0 或假数字；
+///   · 用户手填过页数的行（<see cref="PagesManualOverride"/>）不被后续 inspect 覆盖（显示值保留手填），
+///     但引擎真实返回值另存 <see cref="PagesFromInspect"/>，互不混淆；
+///   · 横幅页号（<see cref="LandscapePages"/>）来自引擎，行内提示「含 N 页横向（3,4）」；
+///   · 页码范围只做格式/越界提示，行内标红，不弹窗阻塞；
+///   · 真正的页序一律由引擎 <c>plan.duplex</c> 算，本类不参与。
 /// </summary>
 public sealed class FileRow : INotifyPropertyChanged
 {
@@ -23,6 +28,13 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _pageRange = string.Empty;
     private bool _firstPageSimplex;
 
+    private int? _pagesFromInspect;
+    private IReadOnlyList<int> _landscapePages = Array.Empty<int>();
+    private string? _inspectErrorCode;
+    private string? _inspectErrorMessage;
+    private bool _pagesManualOverride;
+    private bool _suppressManualOverride;
+
     public FileRow(string path)
     {
         Path = path ?? string.Empty;
@@ -30,34 +42,40 @@ public sealed class FileRow : INotifyPropertyChanged
         Revalidate();
     }
 
-    /// <summary>完整路径（只用于显示/去重，不读取文件内容）。</summary>
+    /// <summary>完整路径（只用于显示/去重/送引擎，不读取文件内容）。</summary>
     public string Path { get; }
 
     /// <summary>文件名（列表标签）。</summary>
     public string Label { get; }
 
-    /// <summary>页数的真实来源：未接入（D2）。</summary>
-    public string PageCountSource => "未接入（D2）";
-
     public bool IsPdf => Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
-    public string FormatNote => IsPdf ? "PDF（未解析，D2）" : "非 PDF（本轮只列示）";
+    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）" : "非 PDF（本轮只列示）";
 
-    /// <summary>手填页数（D2 之前唯一可用的页数来源；不是解析结果，不是默认假数据）。</summary>
+    /// <summary>可编辑页数（引擎 pdf.inspect 回填；用户手填优先）。</summary>
     public string PageCountText
     {
         get => _pageCountText;
         set
         {
-            if (SetField(ref _pageCountText, value))
+            if (!SetField(ref _pageCountText, value))
             {
-                Revalidate();
+                return;
             }
+
+            if (!_suppressManualOverride)
+            {
+                _pagesManualOverride = true;
+                OnPropertyChanged(nameof(PagesManualOverride));
+                OnPropertyChanged(nameof(PageCountSourceText));
+            }
+
+            Revalidate();
         }
     }
 
-    /// <summary>手填页数解析结果；空/非法为 null。</summary>
-    public int? PageCount => TryParsePageCount(PageCountText, out var value) ? value : null;
+    /// <summary>当前显示页数（手填或引擎回填）；空/非法为 null。</summary>
+    public int? PageCount => TryParsePageCount(PageCountText) ? ParseInt(PageCountText) : null;
 
     /// <summary>本行份数输入（引擎 plan.duplex 没有逐文件 copies，组装时按重复 FileSpec 送达）。</summary>
     public string CopiesText
@@ -102,6 +120,49 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public string FirstPageSimplexHint => FirstPageSimplex ? "走 fromPages（simplexPages=[1]）" : string.Empty;
 
+    /// <summary>引擎 pdf.inspect 读到的页数（null = 未读取/失败/非 PDF）；与显示值分开保存。</summary>
+    public int? PagesFromInspect => _pagesFromInspect;
+
+    /// <summary>用户手填过页数 ⇒ 后续 inspect 不覆盖显示值。</summary>
+    public bool PagesManualOverride => _pagesManualOverride;
+
+    /// <summary>引擎读到的横向页号（1-based，升序）。</summary>
+    public IReadOnlyList<int> LandscapePages => _landscapePages;
+
+    /// <summary>pdf.inspect 的 item 级错误码（null = 无错误）。</summary>
+    public string? InspectErrorCode => _inspectErrorCode;
+
+    public string? InspectErrorMessage => _inspectErrorMessage;
+
+    /// <summary>行内错误人话（保留原 code）；失败时非空。</summary>
+    public string? InspectErrorText { get; private set; }
+
+    public bool HasInspectError => !string.IsNullOrEmpty(InspectErrorText);
+
+    /// <summary>页数来源标注（列内显示，绝不假装真数据）。</summary>
+    public string PageCountSourceText
+    {
+        get
+        {
+            if (_pagesManualOverride && PageCount is not null)
+            {
+                return "手填（覆盖引擎）";
+            }
+
+            if (_pagesFromInspect is not null)
+            {
+                return "引擎 pdf.inspect";
+            }
+
+            return HasInspectError ? "读取失败（见备注）" : "未接入（D2）";
+        }
+    }
+
+    /// <summary>横向页提示；没有横向页时为空。</summary>
+    public string LandscapeHint => _landscapePages.Count == 0
+        ? string.Empty
+        : $"含 {_landscapePages.Count} 页横向（{string.Join(",", _landscapePages)}）";
+
     /// <summary>行内校验错误（会标红；阻止预演）。</summary>
     public string? RangeError { get; private set; }
 
@@ -118,19 +179,109 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    // ============================================================
+    // pdf.inspect 回填
+    // ============================================================
+
+    /// <summary>把引擎 pdf.inspect 的页数/横向页写进本行（手填显示值不被覆盖）。</summary>
+    public void ApplyInspect(int pages, IEnumerable<int>? landscapePages = null)
+    {
+        _pagesFromInspect = pages;
+        _landscapePages = (landscapePages ?? Array.Empty<int>()).Where(page => page >= 1).OrderBy(page => page).ToList();
+        _inspectErrorCode = null;
+        _inspectErrorMessage = null;
+        InspectErrorText = null;
+
+        if (!_pagesManualOverride)
+        {
+            SetPageCountTextWithoutOverride(pages.ToString(CultureInfo.InvariantCulture));
+        }
+
+        RaiseInspectChanged();
+        Revalidate();
+    }
+
+    /// <summary>把 pdf.inspect 的 item 级错误写进本行（中文人话 + 原始 code）。</summary>
+    public void ApplyInspectError(string code, string? message)
+    {
+        _inspectErrorCode = string.IsNullOrWhiteSpace(code) ? "ERROR" : code.Trim();
+        _inspectErrorMessage = message;
+        InspectErrorText = UiErrorText.DescribePdfInspect(_inspectErrorCode, message);
+        _pagesFromInspect = null;
+        _landscapePages = Array.Empty<int>();
+
+        if (!_pagesManualOverride)
+        {
+            SetPageCountTextWithoutOverride(string.Empty);
+        }
+
+        RaiseInspectChanged();
+        Revalidate();
+    }
+
+    /// <summary>整批引擎故障（如引擎缺失）时把整段人话写进行内。</summary>
+    public void ApplyInspectFailureText(string text)
+    {
+        _inspectErrorCode = null;
+        _inspectErrorMessage = null;
+        InspectErrorText = string.IsNullOrWhiteSpace(text) ? "[ERROR] 页数读取失败" : text;
+        _pagesFromInspect = null;
+        _landscapePages = Array.Empty<int>();
+
+        if (!_pagesManualOverride)
+        {
+            SetPageCountTextWithoutOverride(string.Empty);
+        }
+
+        RaiseInspectChanged();
+        Revalidate();
+    }
+
+    private void SetPageCountTextWithoutOverride(string value)
+    {
+        _suppressManualOverride = true;
+        try
+        {
+            PageCountText = value;
+        }
+        finally
+        {
+            _suppressManualOverride = false;
+        }
+    }
+
+    private void RaiseInspectChanged()
+    {
+        OnPropertyChanged(nameof(PagesFromInspect));
+        OnPropertyChanged(nameof(PagesManualOverride));
+        OnPropertyChanged(nameof(LandscapePages));
+        OnPropertyChanged(nameof(InspectErrorCode));
+        OnPropertyChanged(nameof(InspectErrorMessage));
+        OnPropertyChanged(nameof(InspectErrorText));
+        OnPropertyChanged(nameof(HasInspectError));
+        OnPropertyChanged(nameof(PageCountSourceText));
+        OnPropertyChanged(nameof(LandscapeHint));
+    }
+
+    // ============================================================
+    // 校验
+    // ============================================================
+
     private void Revalidate()
     {
         string? rangeError = null;
         string? rangeWarning = null;
         string? copiesError = null;
 
-        if (PageCountText.Trim().Length > 0 && !TryParsePageCount(PageCountText, out _))
+        if (PageCountText.Trim().Length > 0 && !TryParsePageCount(PageCountText))
         {
-            rangeError = "页数需为 1–1000000 的整数（PDF 解析未接入，本轮请手填）。";
+            rangeError = "页数需为 1–1000000 的整数（引擎页数只做回填，手填可覆盖）。";
         }
         else if (PageCountText.Trim().Length == 0)
         {
-            rangeWarning = "页数未填：预演前请在「页数」列手填（PDF 解析未接入，D2）。";
+            rangeWarning = HasInspectError
+                ? "页数未读取（PDF 检视失败，见备注）：预演前可在「页数」列手填。"
+                : "页数未填：PDF 由引擎 pdf.inspect 读取；也可在「页数」列手填覆盖。";
         }
 
         var normalized = PageRangeCore.Normalize(PageRange);
@@ -191,7 +342,7 @@ public sealed class FileRow : INotifyPropertyChanged
                 var pages = PageRangeCore.Parse(normalized, pageCount);
                 if (pages.Count == 0)
                 {
-                    rangeWarning = "范围没有命中有效页：按现有口径会回落为全部页，请核对页数（手填）。";
+                    rangeWarning = "范围没有命中有效页：按现有口径会回落为全部页，请核对页数。";
                 }
             }
         }
@@ -211,6 +362,7 @@ public sealed class FileRow : INotifyPropertyChanged
 
         OnPropertyChanged(nameof(PageCount));
         OnPropertyChanged(nameof(Copies));
+        OnPropertyChanged(nameof(PageCountSourceText));
         OnPropertyChanged(nameof(RangeError));
         OnPropertyChanged(nameof(RangeWarning));
         OnPropertyChanged(nameof(CopiesError));
@@ -219,22 +371,18 @@ public sealed class FileRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasCopiesError));
     }
 
-    private static bool TryParsePageCount(string? text, out int value)
+    private static bool TryParsePageCount(string? text)
     {
-        value = 0;
         if (!int.TryParse((text ?? string.Empty).Trim(), out var parsed))
         {
             return false;
         }
 
-        if (parsed is < 1 or > 1_000_000)
-        {
-            return false;
-        }
-
-        value = parsed;
-        return true;
+        return parsed is >= 1 and <= 1_000_000;
     }
+
+    private static int ParseInt(string? text) =>
+        int.TryParse((text ?? string.Empty).Trim(), out var parsed) ? parsed : 0;
 
     /// <summary>正整数解析（不做范围裁剪）；非法返回 0。</summary>
     private static int TryParseRangeValue(string? text, int min, int max)

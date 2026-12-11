@@ -1,9 +1,8 @@
 using System.IO;
 using System.Text;
 using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
 using Hn.Desktop.SelfTest;
 
@@ -11,10 +10,10 @@ namespace Hn.Desktop;
 
 /// <summary>
 /// 应用入口：
-///   · 默认：显示一屏主窗口（无打印能力，只有引擎页序预演）；
+///   · 默认：显示一屏主窗口（无打印能力，只有引擎页序预演/页数读取）；
 ///   · <c>--selftest</c>：无头跑断言，exit code 判死（0 全过 / 1 任何一条失败）；
 ///   · <c>--engine-probe</c>：只 ping 引擎并打印人话结果（引擎缺失模拟用；可控失败也 exit 0）；
-///   · <c>--render &lt;png&gt;</c>：把主窗口渲染成 PNG（不依赖屏幕是否可见，用于夜间证据留档）。
+///   · <c>--render &lt;png&gt;</c>：真文件/真引擎把主窗口渲染成 PNG（夜间证据留档，不依赖屏幕）。
 /// </summary>
 public partial class App : Application
 {
@@ -35,9 +34,9 @@ public partial class App : Application
             return;
         }
 
-        if (TryGetArgumentValue(args, "--render", out var renderPath))
+        if (HasArgument(args, "--render"))
         {
-            RenderSnapshot(renderPath);
+            RunRender(args);
             return;
         }
 
@@ -49,72 +48,56 @@ public partial class App : Application
     private static bool HasArgument(IEnumerable<string> args, string expected) =>
         args.Any(arg => string.Equals(arg, expected, StringComparison.OrdinalIgnoreCase));
 
-    private static bool TryGetArgumentValue(IEnumerable<string> args, string name, out string value)
+    private static string? ArgumentValue(IReadOnlyList<string> args, string name)
     {
-        value = string.Empty;
-        var list = args as string[] ?? args.ToArray();
-        for (var i = 0; i < list.Length - 1; i++)
+        for (var i = 0; i < args.Count - 1; i++)
         {
-            if (string.Equals(list[i], name, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
             {
-                value = list[i + 1];
-                return true;
+                return args[i + 1];
             }
         }
 
-        return false;
+        return null;
     }
 
-    /// <summary>
-    /// 把主窗口用 <see cref="RenderTargetBitmap"/> 渲染成 PNG。
-    /// 用途：夜间无人值守时留一眼「布局是不是真的搭起来了」的证据 —— 屏幕锁屏/黑屏也能出图，
-    /// 因为渲染走的是 WPF 自己的视觉树，不依赖桌面合成器。不是验收判据。
-    /// </summary>
-    private void RenderSnapshot(string path)
+    /// <summary><c>--render docs\overnight_cs\ui-render2.png</c>：无头渲染一屏 UI 到 PNG。</summary>
+    private void RunRender(IReadOnlyList<string> args)
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         TryUseUtf8Console();
+        var outputPath = ArgumentValue(args, "--render") ?? Path.Combine("docs", "overnight_cs", "ui-render2.png");
 
+        var frame = new DispatcherFrame();
+        var exitCode = 1;
+        Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+        {
+            try
+            {
+                exitCode = await UiRenderCommand.RunAsync(outputPath).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("RENDER FAIL " + exception);
+                exitCode = 1;
+            }
+            finally
+            {
+                frame.Continue = false;
+            }
+        }));
+
+        Dispatcher.PushFrame(frame);
         try
         {
-            var window = new MainWindow { Width = 1280, Height = 820, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0 };
-            MainWindow = window;
-            window.Show();
-            window.UpdateLayout();
-
-            // 等一轮布局/绑定 settle（ApplicationIdle 之后视觉树才是最终状态）。
-            var frame = new DispatcherFrame();
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
-            Dispatcher.PushFrame(frame);
-
-            var width = (int)Math.Ceiling(window.ActualWidth <= 0 ? window.Width : window.ActualWidth);
-            var height = (int)Math.Ceiling(window.ActualHeight <= 0 ? window.Height : window.ActualHeight);
-            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(window);
-
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            var fullPath = Path.GetFullPath(path);
-            var directory = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            using (var stream = File.Create(fullPath))
-            {
-                encoder.Save(stream);
-            }
-
-            Console.WriteLine($"RENDER OK {width}x{height} -> {fullPath}");
-            window.Close();
-            Environment.Exit(0);
+            Console.Out.Flush();
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            Console.WriteLine("RENDER FAIL " + exception.GetType().Name + ": " + exception.Message);
-            Environment.Exit(1);
+            // 无控制台宿主时忽略
         }
+
+        Environment.Exit(exitCode);
     }
 
     private void RunSelfTest()

@@ -62,4 +62,37 @@ public static class UiErrorText
 
         return builder.ToString();
     }
+
+    /// <summary>
+    /// <c>pdf.inspect</c> 的 item 级错误 → 行内中文人话（保留原 code，绝不静默留空）。
+    /// code 见契约 §4.5：NOT_PDF / DIRECTORY / NOT_FOUND / BAD_PATH / TOO_LARGE /
+    /// TOO_MANY_PAGES / ENCRYPTED / TIMEOUT / CORRUPT / ERROR。
+    /// </summary>
+    public static string DescribePdfInspect(string? code, string? detail)
+    {
+        var normalized = string.IsNullOrWhiteSpace(code) ? "ERROR" : code.Trim();
+        var human = normalized switch
+        {
+            "NOT_PDF" => "不是 PDF 文件（扩展名不对），无法读取页数。",
+            "DIRECTORY" => "这是目录，不是文件。",
+            "NOT_FOUND" => "文件不存在（可能已被移动或删除）。",
+            "BAD_PATH" => "路径不合法（需要绝对路径），无法读取页数。",
+            "TOO_LARGE" => "文件超过 200 MB 上限，未读取页数。",
+            "TOO_MANY_PAGES" => "页数超过 2000 页上限，未读取页数。",
+            "ENCRYPTED" => "PDF 已加密（需要口令），引擎无法读取页数。",
+            "TIMEOUT" => "解析超时（单份 2 秒预算），未读完页数。",
+            "CORRUPT" => "PDF 已损坏或不是有效的 PDF，无法读取页数。",
+            "ERROR" => "读取页数时发生未知错误。",
+            _ => "读取页数失败（未识别的 item 错误码）。",
+        };
+
+        var builder = new StringBuilder();
+        builder.Append('[').Append(normalized).Append("] ").Append(human);
+        if (!string.IsNullOrWhiteSpace(detail))
+        {
+            builder.Append(" 详情：").Append(detail);
+        }
+
+        return builder.ToString();
+    }
 }

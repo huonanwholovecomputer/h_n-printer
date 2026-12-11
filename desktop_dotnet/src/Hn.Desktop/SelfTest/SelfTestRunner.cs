@@ -22,13 +22,14 @@ namespace Hn.Desktop.SelfTest;
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 8;
+    private const int Total = 10;
 
     public static async Task<int> RunAsync()
     {
         var index = 0;
         MainWindow? window = null;
         MainWindow? brokenWindow = null;
+        PdfFixtures? fixtures = null;
 
         void Pass(string name)
         {
@@ -265,7 +266,138 @@ internal static class SelfTestRunner
                 "最新日志不是最后一条");
             Pass(logName);
 
-            // ---------- 8. 引擎缺失：人话错误、不崩、不挂死 ----------
+            // ---------- 8. pdf.inspect 真页数 + 横向页 ----------
+            const string inspectName = "pdf.inspect真页数横向页";
+            fixtures = PdfFixtures.Create();
+            window.Files.Clear();
+            await window.AddPathsAsync(new[]
+            {
+                fixtures.OnePagePath,
+                fixtures.SevenPagePath,
+                fixtures.ThirtyOnePagePath,
+            }).ConfigureAwait(true);
+
+            Assert(window.Files.Count == 3, inspectName, $"添加 3 份 PDF 后行数={window.Files.Count}");
+            var oneRow = window.Files.Single(row => row.Path == fixtures.OnePagePath);
+            var sevenRow = window.Files.Single(row => row.Path == fixtures.SevenPagePath);
+            var thirtyOneRow = window.Files.Single(row => row.Path == fixtures.ThirtyOnePagePath);
+            Assert(oneRow.PagesFromInspect == 1, inspectName, $"1 页 PDF 引擎返回 pages={oneRow.PagesFromInspect}");
+            Assert(sevenRow.PagesFromInspect == 7, inspectName, $"7 页 PDF 引擎返回 pages={sevenRow.PagesFromInspect}");
+            Assert(thirtyOneRow.PagesFromInspect == 31, inspectName, $"31 页 PDF 引擎返回 pages={thirtyOneRow.PagesFromInspect}");
+            Assert(
+                oneRow.PageCount == 1 && sevenRow.PageCount == 7 && thirtyOneRow.PageCount == 31,
+                inspectName,
+                "引擎页数没有回填到「页数」列");
+            Assert(
+                !oneRow.PagesManualOverride && !sevenRow.PagesManualOverride && !thirtyOneRow.PagesManualOverride,
+                inspectName,
+                "引擎回填被错误标成手填");
+            Assert(
+                oneRow.PageCountText == "1" && thirtyOneRow.PageCountText == "31",
+                inspectName,
+                "页数列文本不是引擎页数");
+            Assert(
+                thirtyOneRow.PageCountSourceText.Contains("pdf.inspect", StringComparison.Ordinal),
+                inspectName,
+                "页数来源标注不是引擎 pdf.inspect");
+
+            var directInspect = await window.Gateway.InspectPdfAsync(new[] { fixtures.ThirtyOnePagePath }).ConfigureAwait(true);
+            var directThirtyOne = directInspect.Items.Single();
+            Assert(
+                directThirtyOne.Error is null && directThirtyOne.Pages == 31,
+                inspectName,
+                "引擎直查 31 页 PDF 失败：" + directThirtyOne.Error?.Message);
+            Assert(
+                thirtyOneRow.LandscapePages.SequenceEqual(directThirtyOne.LandscapePages),
+                inspectName,
+                "行内横向页号与引擎返回值不一致");
+            Assert(
+                directThirtyOne.LandscapePages.Count == 2,
+                inspectName,
+                $"引擎返回横向页数={directThirtyOne.LandscapePages.Count}，生成时是 2 页");
+            Assert(
+                thirtyOneRow.LandscapeHint.Contains("横向", StringComparison.Ordinal),
+                inspectName,
+                "横向页提示文案没有生成");
+            foreach (var landscapePage in directThirtyOne.LandscapePages)
+            {
+                Assert(
+                    thirtyOneRow.LandscapeHint.Contains(landscapePage.ToString(), StringComparison.Ordinal),
+                    inspectName,
+                    $"横向页 {landscapePage} 没有出现在提示里（只丢数字不算完成）");
+            }
+
+            Pass(inspectName);
+
+            // ---------- 9. pdf.inspect 失败可见 + 手填覆盖 ----------
+            const string inspectErrorName = "pdf.inspect错误可见与手填覆盖";
+            await window.AddPathsAsync(new[] { fixtures.EncryptedPath, fixtures.CorruptPath }).ConfigureAwait(true);
+            Assert(window.Files.Count == 5, inspectErrorName, $"追加 2 份坏样本后行数={window.Files.Count}");
+            var encryptedRow = window.Files.Single(row => row.Path == fixtures.EncryptedPath);
+            var corruptRow = window.Files.Single(row => row.Path == fixtures.CorruptPath);
+
+            var directErrors = (await window.Gateway
+                .InspectPdfAsync(new[] { fixtures.EncryptedPath, fixtures.CorruptPath })
+                .ConfigureAwait(true)).Items;
+            var directEncrypted = directErrors.Single(item =>
+                string.Equals(item.Path, fixtures.EncryptedPath, StringComparison.OrdinalIgnoreCase));
+            var directCorrupt = directErrors.Single(item =>
+                string.Equals(item.Path, fixtures.CorruptPath, StringComparison.OrdinalIgnoreCase));
+
+            Assert(
+                encryptedRow.InspectErrorCode == directEncrypted.Error?.Code,
+                inspectErrorName,
+                $"加密行 code={encryptedRow.InspectErrorCode}，引擎={directEncrypted.Error?.Code}");
+            Assert(
+                corruptRow.InspectErrorCode == directCorrupt.Error?.Code,
+                inspectErrorName,
+                $"损坏行 code={corruptRow.InspectErrorCode}，引擎={directCorrupt.Error?.Code}");
+            Assert(
+                encryptedRow.InspectErrorCode == "ENCRYPTED" && corruptRow.InspectErrorCode == "CORRUPT",
+                inspectErrorName,
+                $"加密/损坏没有映射成 ENCRYPTED/CORRUPT（实得 {encryptedRow.InspectErrorCode}/{corruptRow.InspectErrorCode}）");
+            Assert(
+                encryptedRow.PageCount is null && corruptRow.PageCount is null,
+                inspectErrorName,
+                "失败行出现了页数（不许 0 或假数字）");
+            Assert(
+                encryptedRow.PageCountSourceText.Contains("读取失败", StringComparison.Ordinal)
+                && corruptRow.PageCountSourceText.Contains("读取失败", StringComparison.Ordinal),
+                inspectErrorName,
+                "失败行的页数来源没有标「读取失败」");
+            foreach (var row in new[] { encryptedRow, corruptRow })
+            {
+                var text = row.InspectErrorText;
+                Assert(!string.IsNullOrWhiteSpace(text), inspectErrorName, "失败行没有行内错误文本");
+                Assert(
+                    text!.Contains(row.InspectErrorCode!, StringComparison.Ordinal),
+                    inspectErrorName,
+                    "行内错误没有保留原始 code");
+                Assert(text.Any(IsChinese), inspectErrorName, "行内错误没有中文人话");
+            }
+
+            Assert(
+                oneRow.PagesFromInspect == 1 && sevenRow.PagesFromInspect == 7 && thirtyOneRow.PagesFromInspect == 31,
+                inspectErrorName,
+                "坏样本影响了其它行的页数（item 级错误不应整批失败）");
+
+            // 手填优先：用户改过的页数不能被后续 inspect 冲掉（引擎真值另存）
+            sevenRow.PageCountText = "9";
+            Assert(sevenRow.PagesManualOverride, inspectErrorName, "手填后 PagesManualOverride 没有置位");
+            await window.InspectPdfPagesAsync(new[] { sevenRow }).ConfigureAwait(true);
+            Assert(
+                sevenRow.PageCountText == "9" && sevenRow.PageCount == 9,
+                inspectErrorName,
+                "手填页数被 inspect 覆盖了");
+            Assert(sevenRow.PagesFromInspect == 7, inspectErrorName, "引擎实际返回值没有保留（应只影响显示）");
+            Assert(
+                sevenRow.PageCountSourceText.Contains("手填", StringComparison.Ordinal),
+                inspectErrorName,
+                "页数来源没标「手填（覆盖引擎）」");
+
+            Pass(inspectErrorName);
+
+            // ---------- 10. 引擎缺失：人话错误、不崩、不挂死 ----------
             const string missingName = "引擎缺失模拟";
             brokenWindow = new MainWindow(EngineGateway.CreateForMissingEngineForTest());
             brokenWindow.Files.Add(new FileRow(@"D:\selftest\missing.pdf") { PageCountText = "5", PageRange = "1-5" });
@@ -308,6 +440,7 @@ internal static class SelfTestRunner
         {
             window?.DisposeForSelfTest();
             brokenWindow?.DisposeForSelfTest();
+            fixtures?.Dispose();
             try
             {
                 Console.Out.Flush();

@@ -113,7 +113,7 @@
                               Drop="OnFilesDrop">
                         <ListView.View>
                             <GridView>
-                                <GridViewColumn Header="文件名" Width="230">
+                                <GridViewColumn Header="文件名" Width="170">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -121,19 +121,21 @@
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
 
-                                <GridViewColumn Header="页数（手填）" Width="110">
+                                <GridViewColumn Header="页数" Width="190">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <StackPanel>
                                                 <TextBox Text="{Binding PageCountText, UpdateSourceTrigger=PropertyChanged}" Width="76" HorizontalAlignment="Left"
-                                                         ToolTip="PDF 解析未接入（D2）；手填页数只用于本轮预演。" />
-                                                <TextBlock Text="未接入（D2）" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" />
+                                                         ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先，引擎返回值另存）。" />
+                                                <TextBlock Text="{Binding PageCountSourceText}" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" />
+                                                <TextBlock Text="{Binding LandscapeHint}" Style="{StaticResource WarningHintStyle}" />
+                                                <TextBlock Text="{Binding InspectErrorText}" Style="{StaticResource ErrorHintStyle}" />
                                             </StackPanel>
                                         </DataTemplate>
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
 
-                                <GridViewColumn Header="份数" Width="64">
+                                <GridViewColumn Header="份数" Width="55">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <TextBox Text="{Binding CopiesText, UpdateSourceTrigger=PropertyChanged}" Width="48" HorizontalAlignment="Left"
@@ -142,7 +144,7 @@
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
 
-                                <GridViewColumn Header="页码范围（行内校验）" Width="200">
+                                <GridViewColumn Header="页码范围（行内校验）" Width="165">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <StackPanel>
@@ -155,7 +157,7 @@
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
 
-                                <GridViewColumn Header="首页单面" Width="90">
+                                <GridViewColumn Header="首页单面" Width="70">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <CheckBox IsChecked="{Binding FirstPageSimplex, Mode=TwoWay}" Content="拆单"
@@ -165,7 +167,7 @@
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
 
-                                <GridViewColumn Header="备注" Width="150">
+                                <GridViewColumn Header="备注" Width="110">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <TextBlock Text="{Binding FormatNote}" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11"
@@ -215,8 +217,8 @@
 
                     <TextBlock Text="数据只来自引擎 plan.duplex 的返回值；前端不计算页序、不解析 PDF。"
                                Style="{StaticResource SubtleTextStyle}" Margin="0,8,0,0" />
-                    <TextBlock Text="页数：PDF 解析未接入（D2），页数列需手填（不是解析结果）。"
-                               Style="{StaticResource WarningHintStyle}" Margin="0,6,0,0" />
+                    <TextBlock Text="页数：PDF 由引擎 pdf.inspect 读取；手填可覆盖。"
+                               Style="{StaticResource SubtleTextStyle}" Margin="0,6,0,0" />
                 </StackPanel>
             </Border>
         </Grid>
