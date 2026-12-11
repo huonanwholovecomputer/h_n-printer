@@ -1,0 +1,212 @@
+{
+  "v": 1,
+  "apiVersion": 1,
+  "protocol": "stdio-line-json",
+  "encoding": "utf-8",
+  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1.",
+  "printOps": [],
+  "requestEnvelope": {
+    "type": "object",
+    "required": ["v", "id", "op"],
+    "properties": {
+      "v": { "const": 1, "description": "protocol envelope version; missing or != 1 => BAD_REQUEST" },
+      "id": { "type": "string", "description": "caller-generated uuid, echoed back verbatim" },
+      "op": { "type": "string", "enum": ["ping", "plan.duplex", "sheets.count", "price.calc"] },
+      "args": { "type": "object", "description": "op-specific arguments; absent == {}" }
+    }
+  },
+  "responseEnvelope": {
+    "type": "object",
+    "required": ["v", "id", "ok"],
+    "properties": {
+      "v": { "const": 1 },
+      "id": { "type": ["string", "null"], "description": "request id, or null when the line could not yield one" },
+      "ok": { "type": "boolean" },
+      "result": { "type": "object", "description": "present when ok == true" },
+      "error": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string", "enum": ["BAD_REQUEST", "ENGINE_NOT_FOUND", "ENGINE_DIED", "TIMEOUT"] },
+          "message": { "type": "string", "description": "names the offending field, e.g. args.files[0].pages: expected an integer page number" }
+        }
+      }
+    }
+  },
+  "errorCodes": {
+    "BAD_REQUEST": "engine-side: invalid JSON, missing v/op, v != 1, unknown op, invalid argument types or values. Process stays alive.",
+    "ENGINE_NOT_FOUND": "client-side: executable missing or process failed to start (including bad working directory).",
+    "ENGINE_DIED": "client-side: process exited or stdout closed before the response frame; carries stderr tail and exit code.",
+    "TIMEOUT": "client-side: no response frame within RequestTimeout (default 10s); the whole process tree is killed."
+  },
+  "limits": {
+    "maxPagesPerRequest": 20000,
+    "pageNumber": { "min": 1, "max": 1000000 },
+    "copies": { "min": 1, "max": 1000 },
+    "defaultRequestTimeoutMs": 10000
+  },
+  "definitions": {
+    "fileSpec": {
+      "type": "object",
+      "required": ["pages"],
+      "properties": {
+        "label": { "type": "string", "default": "" },
+        "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "1-based page numbers after page-range filtering" },
+        "duplex": { "type": "boolean", "default": true },
+        "secondRotate": { "type": ["boolean", "null"], "default": null, "description": "per-file 180-degree compensation; null = follow secondRotate180" }
+      }
+    },
+    "fromPagesSpec": {
+      "type": "object",
+      "required": ["pages"],
+      "properties": {
+        "label": { "type": "string", "default": "" },
+        "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "duplex": { "type": "boolean", "default": true },
+        "simplexPages": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "default": [] },
+        "secondRotate": { "type": ["boolean", "null"], "default": null }
+      }
+    },
+    "sheet": {
+      "type": "object",
+      "required": ["label", "a", "b", "rot"],
+      "properties": {
+        "label": { "type": "string" },
+        "a": { "type": ["integer", "null"], "description": "first side page (1-based) or null when blank" },
+        "b": { "type": ["integer", "null"], "description": "second side page (1-based) or null when blank" },
+        "rot": { "type": "boolean", "description": "rotate second-side content by 180 degrees" }
+      }
+    },
+    "passSlot": {
+      "type": "object",
+      "required": ["label", "page", "sheet", "rot"],
+      "properties": {
+        "label": { "type": "string" },
+        "page": { "type": ["integer", "null"], "description": "1-based page or null for a blank placeholder" },
+        "sheet": { "type": "integer", "minimum": 0, "description": "0-based sheet index" },
+        "rot": { "type": "boolean" }
+      }
+    },
+    "filePlanJson": {
+      "type": "object",
+      "required": ["label", "pages", "duplex", "secondRotate"],
+      "properties": {
+        "label": { "type": "string" },
+        "pages": { "type": "array", "items": { "type": "integer" } },
+        "duplex": { "type": "boolean" },
+        "secondRotate": { "type": ["boolean", "null"] }
+      }
+    }
+  },
+  "ops": {
+    "ping": {
+      "summary": "Handshake: engine identity, capability list and pid.",
+      "effects": "read-only",
+      "request": {
+        "args": { "type": "object", "description": "ignored (reserved)" }
+      },
+      "result": {
+        "type": "object",
+        "required": ["engine", "version", "apiVersion", "ops", "pid"],
+        "properties": {
+          "engine": { "const": "python" },
+          "version": { "const": "1" },
+          "apiVersion": { "const": 1 },
+          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc"] },
+          "pid": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "plan.duplex": {
+      "summary": "Manual duplex two-pass page planning (wraps manual_duplex.plan_passes).",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "properties": {
+            "files": { "type": "array", "items": { "$ref": "#/definitions/fileSpec" }, "default": [] },
+            "fromPages": { "$ref": "#/definitions/fromPagesSpec", "description": "cover-split entry point; mutually exclusive with non-empty files" },
+            "copies": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1 },
+            "first": { "type": "string", "enum": ["odd", "even"], "default": "odd" },
+            "reverseSecond": { "type": "boolean", "default": true },
+            "secondRotate180": { "type": "boolean", "default": true }
+          },
+          "constraints": ["files and fromPages are mutually exclusive: non-empty files together with fromPages => BAD_REQUEST"]
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["sheets", "firstPass", "secondPass", "sheetCount", "blankSlotsFirst", "blankSlotsSecond", "copies", "first", "reverseSecond", "notes"],
+        "properties": {
+          "sheets": { "type": "array", "items": { "$ref": "#/definitions/sheet" } },
+          "firstPass": { "type": "array", "items": { "$ref": "#/definitions/passSlot" } },
+          "secondPass": { "type": "array", "items": { "$ref": "#/definitions/passSlot" } },
+          "sheetCount": { "type": "integer", "minimum": 0 },
+          "blankSlotsFirst": { "type": "integer", "minimum": 0 },
+          "blankSlotsSecond": { "type": "integer", "minimum": 0 },
+          "copies": { "type": "integer", "minimum": 1 },
+          "first": { "type": "string", "enum": ["odd", "even"] },
+          "reverseSecond": { "type": "boolean" },
+          "notes": { "type": "array", "items": { "type": "string" } },
+          "filePlans": { "type": "array", "items": { "$ref": "#/definitions/filePlanJson" }, "description": "only present for fromPages requests" }
+        }
+      }
+    },
+    "sheets.count": {
+      "summary": "Sheet count and charge units for a page sequence (manual_duplex.count_sheets + charge_units).",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "required": ["pages"],
+          "properties": {
+            "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+            "simplexPages": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "default": [] }
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["sheetCount", "duplexSheets", "singleSheets"],
+        "properties": {
+          "sheetCount": { "type": "integer", "minimum": 0 },
+          "duplexSheets": { "type": "integer", "minimum": 0 },
+          "singleSheets": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "price.calc": {
+      "summary": "Cost and human-readable formula (wraps printer_config.calc_cost).",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "required": ["pageCount", "duplex"],
+          "properties": {
+            "pageCount": { "type": "integer", "minimum": 0 },
+            "copies": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1 },
+            "duplex": { "type": "string", "enum": ["on", "off"], "default": "on" },
+            "simplexPrice": { "type": "number", "default": 0.2 },
+            "duplexPrice": { "type": "number", "default": 0.3 },
+            "pageRange": { "type": "string", "default": "" },
+            "simplexPages": {
+              "oneOf": [
+                { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                { "type": "string", "description": "range string such as 1,3-5" }
+              ],
+              "default": []
+            }
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["cost", "formula"],
+        "properties": {
+          "cost": { "type": "number", "description": "rounded to 6 decimal places" },
+          "formula": { "type": "string", "examples": ["6张×0.30", "3张×0.30+2张×0.20", "(5张×0.20)×2份"] }
+        }
+      }
+    }
+  }
+}

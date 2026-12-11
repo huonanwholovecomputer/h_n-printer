@@ -1,0 +1,763 @@
+#!/usr/bin/env python3
+"""verify_engine_cli.py — 引擎 CLI（local_print_tool/engine_cli.py）的验收。
+
+判据（本脚本 exit code 即判定）：
+  1. 四个 op（ping / plan.duplex / sheets.count / price.calc）在**真引擎子进程**上跑通；
+  2. 坏协议（非法 JSON / v≠1 / 未知 op / 缺字段）回结构化 BAD_REQUEST，进程不崩；
+  3. 两种入口（`python -m local_print_tool.engine_cli` 与 `python <脚本路径>`）都可用；
+  4. EOF ⇒ 退出码 0；
+  5. **进程被杀后调用方不挂死**；
+  6. **引擎缺失**（不存在的解释器）⇒ 启动失败能被调用方识别；
+  7. **超时**：请求没写完时调用方按 2s 收尾，不无限等；
+  8. AST 扫描 engine_cli.py：PySide6 / win32print / pythoncom 命中 0 处（命中即 exit 1）。
+
+不联网、不碰打印机；所有子进程都在 finally 里收尸（p.kill()），不会留孤儿 python。
+
+用法：python other/tests/verify_engine_cli.py
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import pathlib
+import queue
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ENGINE = ROOT / "local_print_tool" / "engine_cli.py"
+PYTHON = sys.executable or "python"
+
+FORBIDDEN_TOKENS = ("PySide6", "win32print", "pythoncom")
+REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc"]
+
+PASSED: list[str] = []
+FAILED: list[str] = []
+
+
+class CheckFailure(AssertionError):
+    """某条判据不成立。"""
+
+
+class EngineDied(RuntimeError):
+    """引擎在应答前退出（stdout 关闭）。"""
+
+
+def expect(condition, message):
+    if not condition:
+        raise CheckFailure(message)
+
+
+def expect_equal(actual, expected, what):
+    if actual != expected:
+        raise CheckFailure(f"{what}: 期望 {expected!r}，实际 {actual!r}")
+
+
+# ============================================================
+# 子进程驱动：一行一帧 + 读线程（Windows 管道不能 select，超时只能靠队列）
+# ============================================================
+class Engine:
+    def __init__(self, argv=None, cwd=ROOT):
+        self.argv = list(argv or [PYTHON, "-m", "local_print_tool.engine_cli"])
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        self.proc = subprocess.Popen(
+            self.argv,
+            cwd=str(cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        self._frames: queue.Queue = queue.Queue()
+        self._stderr_lines: list[bytes] = []
+        threading.Thread(
+            target=self._pump_stdout, args=(self.proc.stdout,), daemon=True
+        ).start()
+        threading.Thread(
+            target=self._pump_stderr, args=(self.proc.stderr,), daemon=True
+        ).start()
+
+    # --- 后台泵：把字节行塞进队列；EOF 用 None 当哨兵 ---
+    def _pump_stdout(self, stream):
+        try:
+            for line in stream:
+                self._frames.put(line)
+        except Exception:
+            pass
+        finally:
+            self._frames.put(None)
+
+    def _pump_stderr(self, stream):
+        try:
+            for line in stream:
+                self._stderr_lines.append(line)
+        except Exception:
+            pass
+
+    def send(self, payload):
+        if isinstance(payload, bytes):
+            data = payload
+        else:
+            data = (json.dumps(payload) + "\n").encode("utf-8")
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
+
+    def recv(self, timeout=5.0):
+        try:
+            line = self._frames.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"{timeout:.1f}s 内没有响应帧（stderr: {self.stderr_tail()!r}）")
+        if line is None:
+            raise EngineDied(
+                f"引擎在应答前退出（rc={self.proc.poll()}；stderr: {self.stderr_tail()!r}）"
+            )
+        return json.loads(line.decode("utf-8"))
+
+    def call(self, op, args=None, timeout=5.0):
+        request_id = uuid.uuid4().hex
+        self.send({"v": 1, "id": request_id, "op": op, "args": args or {}})
+        response = self.recv(timeout=timeout)
+        expect_equal(response.get("id"), request_id, "响应 id 必须原样回显")
+        expect_equal(response.get("v"), 1, "响应 v")
+        return response
+
+    def call_raw(self, payload, timeout=5.0):
+        """故意绕过 v/op 校验发一帧（测坏信封），仍然读一帧回来。"""
+        request_id = payload.get("id", uuid.uuid4().hex)
+        body = dict(payload)
+        body.setdefault("id", request_id)
+        self.send(body)
+        return self.recv(timeout=timeout)
+
+    def stderr_tail(self, limit=800):
+        return b"".join(self._stderr_lines)[-limit:].decode("utf-8", "replace")
+
+    def close(self):
+        """关 stdin（引擎应自己退出 0）→ 超时再 terminate → 最后 kill。绝不留孤儿。"""
+        try:
+            if self.proc.stdin and not self.proc.stdin.closed:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=3)
+
+
+def with_engine(fn, argv=None):
+    engine = Engine(argv)
+    try:
+        return fn(engine)
+    finally:
+        engine.close()
+
+
+def ok_result(response, op):
+    expect(response.get("ok") is True, f"{op}: 应成功，实际 {response!r}")
+    expect("error" not in response, f"{op}: 成功响应不应带 error")
+    result = response.get("result")
+    expect(isinstance(result, dict), f"{op}: result 必须是对象")
+    return result
+
+
+def bad_request(response, op):
+    expect(response.get("ok") is False, f"{op}: 应失败，实际 {response!r}")
+    error = response.get("error") or {}
+    expect_equal(error.get("code"), "BAD_REQUEST", f"{op}: 错误码")
+    message = error.get("message") or ""
+    expect(isinstance(message, str) and message.strip(), f"{op}: BAD_REQUEST 必须带可读 message")
+    return message
+
+
+# ============================================================
+# 判据实现
+# ============================================================
+def _ping_body(engine):
+    result = ok_result(engine.call("ping"), "ping")
+    expect_equal(result.get("engine"), "python", "ping.engine")
+    expect_equal(result.get("version"), "1", "ping.version")
+    expect_equal(result.get("apiVersion"), 1, "ping.apiVersion")
+    expect_equal(result.get("ops"), REQUIRED_OPS, "ping.ops（顺序也要一致）")
+    expect(
+        isinstance(result.get("pid"), int) and result["pid"] > 0,
+        f"ping.pid 必须是正整数，实际 {result.get('pid')!r}",
+    )
+    expect_equal(result["pid"], engine.proc.pid, "ping.pid 必须是引擎自己的进程号")
+
+
+def check_ping():
+    with_engine(_ping_body)
+
+
+def check_both_invocations():
+    with_engine(_ping_body, argv=[PYTHON, "-m", "local_print_tool.engine_cli"])
+    with_engine(_ping_body, argv=[PYTHON, str(ENGINE)])
+
+
+def check_plan_duplex_single_page():
+    def body(engine):
+        result = ok_result(
+            engine.call(
+                "plan.duplex",
+                {
+                    "files": [{"label": "one.pdf", "pages": [1], "duplex": True}],
+                    "copies": 1,
+                    "first": "odd",
+                    "reverseSecond": True,
+                    "secondRotate180": True,
+                },
+            ),
+            "plan.duplex/1页",
+        )
+        expect_equal(result["sheetCount"], 1, "1 页 sheetCount")
+        expect_equal(
+            result["sheets"],
+            [{"label": "one.pdf", "a": 1, "b": None, "rot": True}],
+            "1 页 sheets（空白面必须是 null）",
+        )
+        expect_equal(
+            result["firstPass"],
+            [{"label": "one.pdf", "page": 1, "sheet": 0, "rot": False}],
+            "1 页 firstPass（第 1 趟恒不旋转）",
+        )
+        expect_equal(
+            result["secondPass"],
+            [{"label": "one.pdf", "page": None, "sheet": 0, "rot": True}],
+            "1 页 secondPass（背面空白 = null）",
+        )
+        expect_equal(result["blankSlotsFirst"], 0, "1 页 blankSlotsFirst")
+        expect_equal(result["blankSlotsSecond"], 1, "1 页 blankSlotsSecond")
+        expect_equal(result["copies"], 1, "1 页 copies")
+        expect_equal(result["first"], "odd", "1 页 first")
+        expect(result["reverseSecond"] is True, "1 页 reverseSecond")
+        expect(isinstance(result["notes"], list), "1 页 notes 必须是数组")
+        expect("filePlans" not in result, "非 fromPages 调用不应返回 filePlans")
+
+    with_engine(body)
+
+
+def check_plan_duplex_twelve_pages():
+    def body(engine):
+        pages = list(range(1, 13))
+        result = ok_result(
+            engine.call(
+                "plan.duplex",
+                {
+                    "files": [{"label": "doc.pdf", "pages": pages, "duplex": True}],
+                    "copies": 1,
+                    "first": "odd",
+                    "reverseSecond": True,
+                    "secondRotate180": True,
+                },
+            ),
+            "plan.duplex/12页",
+        )
+        expect_equal(result["sheetCount"], 6, "12 页 sheetCount")
+        expect_equal(
+            [sheet["a"] for sheet in result["sheets"]], [1, 3, 5, 7, 9, 11], "12 页 sheets.a"
+        )
+        expect_equal(
+            [sheet["b"] for sheet in result["sheets"]], [2, 4, 6, 8, 10, 12], "12 页 sheets.b"
+        )
+        expect_equal(
+            [slot["page"] for slot in result["firstPass"]],
+            [1, 3, 5, 7, 9, 11],
+            "12 页第 1 趟页序",
+        )
+        expect_equal(
+            [slot["page"] for slot in result["secondPass"]],
+            [12, 10, 8, 6, 4, 2],
+            "12 页第 2 趟页序（整叠原样放回 = 逆序）",
+        )
+        expect_equal(
+            [slot["sheet"] for slot in result["secondPass"]],
+            [5, 4, 3, 2, 1, 0],
+            "12 页第 2 趟 sheet 索引（逆序映射）",
+        )
+        expect_equal(result["blankSlotsFirst"], 0, "12 页 blankSlotsFirst")
+        expect_equal(result["blankSlotsSecond"], 0, "12 页 blankSlotsSecond")
+        expect(
+            all(sheet["rot"] is True for sheet in result["sheets"]),
+            "secondRotate180 默认 True ⇒ 每张纸第 2 面都要转",
+        )
+
+    with_engine(body)
+
+
+def check_plan_duplex_copies():
+    def body(engine):
+        result = ok_result(
+            engine.call(
+                "plan.duplex",
+                {
+                    "files": [
+                        {"label": "doc.pdf", "pages": list(range(1, 13)), "duplex": True}
+                    ],
+                    "copies": 2,
+                },
+            ),
+            "plan.duplex/copies=2",
+        )
+        expect_equal(result["copies"], 2, "copies=2 copies")
+        expect_equal(result["sheetCount"], 12, "copies=2 sheetCount")
+        expect_equal(len(result["sheets"]), 12, "copies=2 sheets 长度")
+        expect_equal(
+            [slot["page"] for slot in result["firstPass"]],
+            [1, 3, 5, 7, 9, 11, 1, 3, 5, 7, 9, 11],
+            "copies=2 第 1 趟页序（整批重复）",
+        )
+        expect_equal(
+            [slot["page"] for slot in result["secondPass"]],
+            [12, 10, 8, 6, 4, 2, 12, 10, 8, 6, 4, 2],
+            "copies=2 第 2 趟页序",
+        )
+
+    with_engine(body)
+
+
+def check_plan_duplex_from_pages():
+    def body(engine):
+        result = ok_result(
+            engine.call(
+                "plan.duplex",
+                {
+                    "fromPages": {
+                        "label": "cover.pdf",
+                        "pages": list(range(1, 9)),
+                        "duplex": True,
+                        "simplexPages": [1],
+                    },
+                    "copies": 1,
+                },
+            ),
+            "plan.duplex/fromPages",
+        )
+        expect_equal(result["sheetCount"], 5, "fromPages sheetCount")
+        expect_equal(
+            result["sheets"],
+            [
+                {"label": "cover.pdf", "a": 1, "b": None, "rot": True},
+                {"label": "cover.pdf", "a": 2, "b": 3, "rot": True},
+                {"label": "cover.pdf", "a": 4, "b": 5, "rot": True},
+                {"label": "cover.pdf", "a": 6, "b": 7, "rot": True},
+                {"label": "cover.pdf", "a": 8, "b": None, "rot": True},
+            ],
+            "fromPages sheets（封面单面独占一张纸、双面段不跨段配对）",
+        )
+        expect_equal(
+            [slot["page"] for slot in result["firstPass"]],
+            [1, 2, 4, 6, 8],
+            "fromPages 第 1 趟页序",
+        )
+        expect_equal(
+            [slot["page"] for slot in result["secondPass"]],
+            [None, 7, 5, 3, None],
+            "fromPages 第 2 趟页序（逆序）",
+        )
+        expect_equal(result["blankSlotsSecond"], 2, "fromPages 空白槽数")
+        file_plans = result.get("filePlans")
+        expect(isinstance(file_plans, list), "fromPages 必须返回 filePlans")
+        expect_equal(len(file_plans), 2, "fromPages filePlans 长度")
+        expect_equal(file_plans[0]["pages"], [1], "filePlans[0].pages")
+        expect(file_plans[0]["duplex"] is False, "filePlans[0].duplex 必须是 False（单面段）")
+        expect_equal(file_plans[1]["pages"], list(range(2, 9)), "filePlans[1].pages")
+        expect(file_plans[1]["duplex"] is True, "filePlans[1].duplex 必须是 True（双面段）")
+        expect(
+            file_plans[0]["secondRotate"] is None and file_plans[1]["secondRotate"] is None,
+            "filePlans.secondRotate 缺省应为 null（交给 secondRotate180 默认值）",
+        )
+
+    with_engine(body)
+
+
+def check_sheets_count():
+    def body(engine):
+        result = ok_result(
+            engine.call(
+                "sheets.count",
+                {"pages": list(range(1, 11)), "simplexPages": [1, 2]},
+            ),
+            "sheets.count",
+        )
+        expect_equal(result["sheetCount"], 6, "sheets.count sheetCount")
+        expect_equal(result["duplexSheets"], 4, "sheets.count duplexSheets")
+        expect_equal(result["singleSheets"], 2, "sheets.count singleSheets")
+        expect_equal(
+            set(result.keys()), {"sheetCount", "duplexSheets", "singleSheets"}, "sheets.count 字段集"
+        )
+
+    with_engine(body)
+
+
+def check_price_calc():
+    def body(engine):
+        duplex_on = ok_result(
+            engine.call(
+                "price.calc",
+                {
+                    "pageCount": 12,
+                    "copies": 1,
+                    "duplex": "on",
+                    "simplexPrice": 0.2,
+                    "duplexPrice": 0.3,
+                    "pageRange": "",
+                    "simplexPages": [],
+                },
+            ),
+            "price.calc/双面",
+        )
+        expect_equal(duplex_on["cost"], 1.8, "12 页双面 cost（round 到 6 位）")
+        expect_equal(duplex_on["formula"], "6张×0.30", "12 页双面 formula")
+
+        simplex = ok_result(
+            engine.call(
+                "price.calc",
+                {
+                    "pageCount": 10,
+                    "copies": 1,
+                    "duplex": "off",
+                    "simplexPrice": 0.2,
+                    "duplexPrice": 0.3,
+                    "pageRange": "1-5",
+                    "simplexPages": [],
+                },
+            ),
+            "price.calc/单面+范围",
+        )
+        expect_equal(simplex["cost"], 1.0, "单面 1-5 页 cost")
+        expect_equal(simplex["formula"], "5张×0.20", "单面 1-5 页 formula")
+
+        mixed = ok_result(
+            engine.call(
+                "price.calc",
+                {
+                    "pageCount": 8,
+                    "copies": 1,
+                    "duplex": "on",
+                    "simplexPrice": 0.2,
+                    "duplexPrice": 0.3,
+                    "pageRange": "",
+                    "simplexPages": [1],
+                },
+            ),
+            "price.calc/封面单面",
+        )
+        expect_equal(mixed["cost"], 1.3, "8 页混排 cost（3 张双面 + 2 张单面）")
+        expect_equal(mixed["formula"], "3张×0.30+2张×0.20", "8 页混排 formula")
+
+        copied = ok_result(
+            engine.call(
+                "price.calc",
+                {"pageCount": 5, "copies": 2, "duplex": "off", "pageRange": ""},
+            ),
+            "price.calc/份数",
+        )
+        expect_equal(copied["cost"], 2.0, "5 页单面 ×2 份 cost")
+        expect_equal(copied["formula"], "(5张×0.20)×2份", "5 页单面 ×2 份 formula")
+
+    with_engine(body)
+
+
+def check_unknown_op():
+    def body(engine):
+        message = bad_request(engine.call("printer.print", {"file": "x"}), "未知 op")
+        expect("printer.print" in message, f"未知 op 的 message 应包含 op 名，实际 {message!r}")
+        # 坏 op 之后进程还活着：同一进程继续 ping
+        ok_result(engine.call("ping"), "未知 op 之后 ping")
+
+    with_engine(body)
+
+
+def check_invalid_json():
+    def body(engine):
+        engine.send(b'{"v":1,"id":"bad-json","op":\n')
+        response = engine.recv()
+        expect_equal(response.get("id"), None, "非法 JSON 取不到 id ⇒ 必须填 null")
+        bad_request(response, "非法 JSON")
+        engine.send(b"not-json-at-all\n")
+        response = engine.recv()
+        expect_equal(response.get("id"), None, "纯文本行 id 必须是 null")
+        bad_request(response, "纯文本行")
+        ok_result(engine.call("ping"), "坏行之后 ping")
+
+    with_engine(body)
+
+
+def check_bad_version():
+    def body(engine):
+        response = engine.call_raw({"v": 2, "id": "v2", "op": "ping", "args": {}})
+        expect_equal(response.get("id"), "v2", "v≠1 时 id 仍要回显")
+        bad_request(response, "v≠1")
+        response = engine.call_raw({"id": "nov", "op": "ping"})
+        bad_request(response, "缺 v")
+        response = engine.call_raw({"v": True, "id": "boolv", "op": "ping"})
+        bad_request(response, "v=true（JSON 布尔不能冒充 1）")
+        ok_result(engine.call("ping"), "坏版本之后 ping")
+
+    with_engine(body)
+
+
+def check_missing_fields():
+    def body(engine):
+        message = bad_request(
+            engine.call(
+                "plan.duplex",
+                {"files": [{"label": "x.pdf", "pages": "1,2", "duplex": True}]},
+            ),
+            "plan.duplex pages 类型错",
+        )
+        expect(
+            "args.files[0].pages" in message,
+            f"message 必须指到 args.files[0].pages，实际 {message!r}",
+        )
+
+        message = bad_request(
+            engine.call(
+                "plan.duplex",
+                {"files": [{"label": "x.pdf", "pages": [1], "duplex": True}], "first": "sideways"},
+            ),
+            "plan.duplex first 非法",
+        )
+        expect("args.first" in message, f"message 必须指到 args.first，实际 {message!r}")
+
+        message = bad_request(
+            engine.call("price.calc", {"pageCount": 8, "duplex": "maybe"}),
+            "price.calc duplex 非法",
+        )
+        expect("args.duplex" in message, f"message 必须指到 args.duplex，实际 {message!r}")
+
+        message = bad_request(
+            engine.call("price.calc", {"duplex": "on"}), "price.calc 缺 pageCount"
+        )
+        expect("args.pageCount" in message, f"message 必须指到 args.pageCount，实际 {message!r}")
+
+        message = bad_request(
+            engine.call(
+                "plan.duplex",
+                {
+                    "files": [{"label": "x", "pages": [1], "duplex": True}],
+                    "fromPages": {"label": "f", "pages": [1], "duplex": True},
+                },
+            ),
+            "plan.duplex files 与 fromPages 并存",
+        )
+        expect("args.files" in message, f"message 必须指到 args.files，实际 {message!r}")
+
+        ok_result(engine.call("ping"), "缺字段之后 ping")
+
+    with_engine(body)
+
+
+def check_eof_exit_code():
+    engine = Engine()
+    try:
+        ok_result(engine.call("ping"), "EOF 前 ping")
+    finally:
+        engine.close()
+    expect_equal(engine.proc.returncode, 0, "EOF 后引擎退出码")
+    # 无残留：close() 已 wait，进程必须真的结束
+    expect(engine.proc.poll() is not None, "EOF 后进程必须已退出（不留孤儿）")
+
+
+def check_killed_engine_does_not_hang():
+    engine = Engine()
+    try:
+        ok_result(engine.call("ping"), "杀进程前 ping")
+        engine.proc.kill()
+        engine.proc.wait(timeout=5)
+        started = time.monotonic()
+        try:
+            engine.call("ping", timeout=2.0)
+        except (EngineDied, TimeoutError, OSError) as exc:
+            elapsed = time.monotonic() - started
+            expect(
+                elapsed < 3.0,
+                f"进程被杀后调用方必须快速收尾，实际等了 {elapsed:.2f}s（{type(exc).__name__}）",
+            )
+        else:
+            raise CheckFailure("进程已被杀，调用不应成功")
+    finally:
+        engine.close()
+    expect(engine.proc.poll() is not None, "被杀进程必须已结束")
+
+
+def check_engine_missing():
+    missing = ROOT / "no-such-python-interpreter-hn-test.exe"
+    expect(not missing.exists(), "测试用解释器路径本来就不存在")
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            [str(missing), "-m", "local_print_tool.engine_cli"],
+            cwd=str(ROOT),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except (FileNotFoundError, OSError) as exc:
+        elapsed = time.monotonic() - started
+        expect(elapsed < 5.0, f"缺引擎必须立刻失败，实际 {elapsed:.2f}s")
+        expect("no-such-python" in str(exc) or "WinError 2" in str(exc), f"错误信息应指向路径：{exc}")
+        return
+    proc.kill()
+    proc.wait(timeout=5)
+    raise CheckFailure("不存在的解释器竟然启动成功了")
+
+
+def check_timeout():
+    engine = Engine()
+    try:
+        ok_result(engine.call("ping"), "超时前 ping")
+        # 只写半个请求（不带换行）：引擎按行读，永远等不到完整帧 ⇒ 调用方必须靠超时收尾
+        engine.send(b'{"v":1,"id":"half","op":"ping","args":{}}')
+        started = time.monotonic()
+        try:
+            engine.recv(timeout=2.0)
+        except TimeoutError:
+            elapsed = time.monotonic() - started
+            expect(
+                1.5 <= elapsed < 3.5,
+                f"2s 超时必须准时收尾，实际 {elapsed:.2f}s",
+            )
+        else:
+            raise CheckFailure("半个请求不应得到响应")
+    finally:
+        engine.close()
+    expect(engine.proc.poll() is not None, "超时收尾后进程必须已被收尸")
+
+
+def check_ast_no_print_paths():
+    """AST 扫描：import / 名字 / 属性 / 动态 import 的参数里不得出现禁用符号。
+
+    文档字符串（模块/函数/类说明）不计 —— 那里出现「不许用 X」是约束说明，不是引用；
+    注释同理不进 AST。import 语句后面加的注释也不会被当成名字。
+    """
+    source = ENGINE.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(ENGINE))
+    lines = source.splitlines()
+    hits: list[tuple[int, str]] = []
+
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                docstrings.add(id(body[0].value))
+
+    def record(node, text):
+        hits.append((getattr(node, "lineno", 0), text))
+
+    def scan_text(node, value):
+        for token in FORBIDDEN_TOKENS:
+            if token.lower() in value.lower():
+                record(node, f"{token} ← {value}")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                scan_text(node, alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            scan_text(node, node.module or "")
+            for alias in node.names:
+                scan_text(node, alias.name)
+        elif isinstance(node, ast.Name):
+            scan_text(node, node.id)
+        elif isinstance(node, ast.Attribute):
+            scan_text(node, node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in docstrings:
+                continue
+            scan_text(node, node.value)
+        elif isinstance(node, ast.Call):
+            # __import__("x") / importlib.import_module("x") 这种动态导入也要拦
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if name in ("__import__", "import_module"):
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        scan_text(node, arg.value)
+
+    if hits:
+        print("")
+        for lineno, text in hits:
+            snippet = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+            print(f"  ✗ 禁用符号命中 {ENGINE}:{lineno}: {text}")
+            print(f"      {snippet.strip()}")
+        raise CheckFailure(
+            f"engine_cli.py 出现禁用打印/GUI 符号 {len(hits)} 处（{', '.join(FORBIDDEN_TOKENS)}）"
+        )
+    expect_equal(len(REQUIRED_OPS), 4, "契约 op 数")
+
+
+CHECKS = [
+    ("两种入口都能起（-m / 脚本路径）", check_both_invocations),
+    ("ping 字段与 pid", check_ping),
+    ("plan.duplex 1 页（空白面 null）", check_plan_duplex_single_page),
+    ("plan.duplex 12 页双面页序", check_plan_duplex_twelve_pages),
+    ("plan.duplex copies=2", check_plan_duplex_copies),
+    ("plan.duplex fromPages 封面拆单", check_plan_duplex_from_pages),
+    ("sheets.count", check_sheets_count),
+    ("price.calc 四组口径", check_price_calc),
+    ("未知 op ⇒ BAD_REQUEST 且不崩", check_unknown_op),
+    ("非法 JSON 行 ⇒ BAD_REQUEST id=null", check_invalid_json),
+    ("v≠1 / 缺 v / v=true ⇒ BAD_REQUEST", check_bad_version),
+    ("缺字段/类型错 ⇒ message 指到字段", check_missing_fields),
+    ("EOF ⇒ 退出码 0", check_eof_exit_code),
+    ("进程被杀后调用方不挂死", check_killed_engine_does_not_hang),
+    ("引擎缺失 ⇒ 启动失败可识别", check_engine_missing),
+    ("半帧请求 ⇒ 2s 超时收尾", check_timeout),
+    ("AST 扫描 0 处 PySide6/win32print/pythoncom", check_ast_no_print_paths),
+]
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not ENGINE.exists():
+        print(f"FAIL 引擎不存在：{ENGINE}")
+        return 1
+    print(f"engine = {ENGINE}")
+    print(f"python = {PYTHON}")
+    print("")
+    started = time.monotonic()
+    for name, fn in CHECKS:
+        try:
+            fn()
+        except CheckFailure as exc:
+            FAILED.append(name)
+            print(f"FAIL {name}\n      {exc}")
+        except Exception as exc:  # 验收脚本自己炸了也算失败，但要打印类型
+            FAILED.append(name)
+            print(f"FAIL {name}\n      {type(exc).__name__}: {exc}")
+        else:
+            PASSED.append(name)
+            print(f"PASS {name}")
+    elapsed = time.monotonic() - started
+    print("")
+    print(f"汇总: PASS {len(PASSED)} / FAIL {len(FAILED)} / 共 {len(CHECKS)}，耗时 {elapsed:.1f}s")
+    if FAILED:
+        for name in FAILED:
+            print(f"  ✗ {name}")
+        return 1
+    print("ALL PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

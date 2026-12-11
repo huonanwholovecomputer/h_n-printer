@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Engine.Client\Hn.Engine.Client.csproj" />
   </ItemGroup>
 
 </Project>
