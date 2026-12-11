@@ -38,8 +38,8 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONPATH = ''
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
-if (-not $py) {
-    $candidate = 'C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe'
+if (-not $py -and $env:LOCALAPPDATA) {
+    $candidate = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
     if (Test-Path $candidate) { $py = $candidate }
 }
 if ($py) {
