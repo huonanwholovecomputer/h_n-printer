@@ -1,0 +1,37 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        浅色主题 token（默认）。深色覆盖见 Themes/Tokens.Dark.xaml（同名 key，运行时切换）。
+        规矩：控件一律用 {DynamicResource ...} 引用这里的 key，不在窗口/控件里写死颜色。
+        本轮只做 token，不做完整主题系统（AMENDMENT §B.5）。
+    -->
+
+    <!-- 颜色 -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F4F6F8" />
+    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="PanelAltBackgroundBrush" Color="#EEF2F6" />
+    <SolidColorBrush x:Key="ForegroundBrush" Color="#1B1F24" />
+    <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#5B6470" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#D5DBE3" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#2F6FEB" />
+    <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#C62828" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#B26A00" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#2E7D32" />
+    <SolidColorBrush x:Key="LogBackgroundBrush" Color="#FAFBFD" />
+    <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#E8EDF4" />
+
+    <!-- 字体 -->
+    <FontFamily x:Key="AppFontFamily">Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="MonoFontFamily">Consolas</FontFamily>
+
+    <!-- 间距 / 圆角（不要用字面量写颜色；间距可复用 token） -->
+    <Thickness x:Key="WindowPadding">16</Thickness>
+    <Thickness x:Key="PanelPadding">12</Thickness>
+    <Thickness x:Key="PanelMargin">0,0,0,10</Thickness>
+    <Thickness x:Key="ItemSpacing">0,0,0,6</Thickness>
+    <Thickness x:Key="InlineSpacing">8,0,8,0</Thickness>
+    <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+
+</ResourceDictionary>
