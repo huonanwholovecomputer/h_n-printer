@@ -23,7 +23,7 @@ public sealed class DuplexDifferentialFuzzTests
     public async Task CsCore_Matches_PythonEngine_For_2000_Random_Cases()
     {
         using var client = new EngineClient(EngineClientOptions.ForPythonEngine(RepositoryRoot));
-        var ping = await client.PingAsync().ConfigureAwait(false);
+        var ping = await client.PingAsync();
         Assert.True(ping.ApiVersion >= 2, $"引擎可达性兜底失败：apiVersion={ping.ApiVersion}");
 
         var cases = FuzzCase.Generate(Seed, CaseCount);
@@ -33,7 +33,7 @@ public sealed class DuplexDifferentialFuzzTests
         {
             var current = cases[i];
             var (core, coreFiles) = FuzzCase.ComputeCore(current);
-            var actual = await client.PlanDuplexAsync(current.ToRequest()).ConfigureAwait(false);
+            var actual = await client.PlanDuplexAsync(current.ToRequest());
             var diffs = FuzzCase.Diff(core, coreFiles, actual);
             if (diffs.Count == 0)
             {
@@ -50,7 +50,7 @@ public sealed class DuplexDifferentialFuzzTests
                 foreach (var smaller in minimal.Shrink())
                 {
                     var (mc, mf) = FuzzCase.ComputeCore(smaller);
-                    var result = await client.PlanDuplexAsync(smaller.ToRequest()).ConfigureAwait(false);
+                    var result = await client.PlanDuplexAsync(smaller.ToRequest());
                     var smallerDiffs = FuzzCase.Diff(mc, mf, result);
                     if (smallerDiffs.Count == 0)
                     {
