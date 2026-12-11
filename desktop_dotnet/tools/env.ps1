@@ -1,4 +1,4 @@
-# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
+﻿# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
 #
 # 用法（每个新 shell / 每个 agent 第一步）：
 #   . D:\hn-desktop-cs\desktop_dotnet\tools\env.ps1
