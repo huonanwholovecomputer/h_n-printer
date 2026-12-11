@@ -14,8 +14,9 @@ namespace Hn.Core.Tests.Fuzz;
 /// </summary>
 public sealed class DuplexDifferentialFuzzTests
 {
-    private const int Seed = 20261212;
-    private const int CaseCount = 2000;
+    // 默认 2000 例 / 种子 20261212；可用环境变量放大做一次性扫荡（不进 CI 的默认值）。
+    private static readonly int CaseCount = ReadInt("HN_FUZZ_CASES", 2000);
+    private static readonly int Seed = ReadInt("HN_FUZZ_SEED", 20261212);
 
     private static string RepositoryRoot { get; } = FindRepositoryRoot();
 
@@ -79,6 +80,9 @@ public sealed class DuplexDifferentialFuzzTests
         lines.AddRange(diffs.Take(12).Select(d => "  " + d));
         return string.Join(Environment.NewLine, lines);
     }
+
+    private static int ReadInt(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var value) && value > 0 ? value : fallback;
 
     private static string FindRepositoryRoot()
     {
