@@ -250,3 +250,15 @@ mobile_apps/printer-backend/ops/reports/
 
 # 站点接入包（含服务器地址、tailnet 网段规划与运维命令，只留本地；公开仓库别带）
 other/ops/
+
+# ============================================================
+# C# 桌面重构（2026-12-11，分支 refactor/csharp-desktop）
+# 只忽略构建产物；源码/夹具/契约必须入库（夹具是 C# 测试的 oracle）。
+# ============================================================
+desktop_dotnet/**/bin/
+desktop_dotnet/**/obj/
+desktop_dotnet/**/TestResults/
+desktop_dotnet/**/publish/
+desktop_dotnet/**/*.user
+desktop_dotnet/**/*.binlog
+desktop_dotnet/.vs/
