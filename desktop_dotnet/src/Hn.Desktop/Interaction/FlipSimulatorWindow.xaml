@@ -30,7 +30,10 @@
                 BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
             <StackPanel>
-                <TextBlock x:Name="StatusBlock" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,10" />
+                <TextBlock x:Name="OrderBlock" FontWeight="SemiBold" Visibility="Collapsed"
+                           Margin="0,0,0,8" />
+                <TextBlock x:Name="StatusBlock" FontWeight="SemiBold" TextWrapping="Wrap"
+                           Focusable="True" Margin="0,0,0,10" />
                 <TextBlock x:Name="DetailBlock" TextWrapping="Wrap" Margin="0,0,0,6" />
                 <TextBlock x:Name="CountdownBlock" Foreground="{DynamicResource WarningBrush}"
                            TextWrapping="Wrap" Margin="0,0,0,10" />
@@ -40,11 +43,14 @@
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="ContinueButton" Content="▶ 继续打第 2 趟（纸出齐就点）"
                             Click="OnContinueClick" Padding="16,6" Margin="0,0,10,0"
+                            IsDefault="False" IsCancel="False"
                             Background="{DynamicResource AccentBrush}"
                             Foreground="{DynamicResource AccentForegroundBrush}" />
                     <Button x:Name="SkipButton" Content="⏭ 跳过本任务"
-                            Click="OnSkipClick" Padding="14,6" Margin="0,0,10,0" />
-                    <Button Content="重新开始预演" Click="OnRestartClick" Padding="14,6" />
+                            Click="OnSkipClick" Padding="14,6" Margin="0,0,10,0"
+                            IsDefault="False" IsCancel="False" />
+                    <Button Content="重新开始预演" Click="OnRestartClick" Padding="14,6"
+                            IsDefault="False" IsCancel="False" />
                 </StackPanel>
             </StackPanel>
         </Border>

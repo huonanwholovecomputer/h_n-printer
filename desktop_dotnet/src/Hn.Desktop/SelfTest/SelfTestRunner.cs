@@ -25,11 +25,12 @@ namespace Hn.Desktop.SelfTest;
 ///  10) pdf.inspect 缓存：同文件二次读命中、文件换内容后失效重解析（D2）；
 ///  11) dry-run：7 页双面两趟真渲成 PNG（7 个文件）+ manifest，旋转开关只影响第 2 趟产物字节；
 ///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录；
-///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败。
+///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败；
+///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 13;
+    private const int Total = 14;
 
     public static async Task<int> RunAsync()
     {
@@ -571,6 +572,65 @@ internal static class SelfTestRunner
                 $"跳过后状态={skipped.Session.Mode}");
             Assert(!skipped.ContinueEnabled, flipName, "跳过后按钮仍可点");
             Pass(flipName);
+
+            // ---------- 14. 翻纸窗控件语义（焦点 / 订单号 / 关窗） ----------
+            const string flipWindowName = "翻纸窗控件语义";
+            double windowNow = 0.0;
+            var flipWindow = new Hn.Desktop.Interaction.FlipSimulatorWindow(() => windowNow, autoTick: false);
+
+            Assert(
+                !flipWindow.ContinueButton.IsDefault && !flipWindow.SkipButton.IsDefault,
+                flipWindowName,
+                "按钮被设成了默认按钮：回车/空格会替操作员做决定（2026-11-16 现场）");
+            Assert(flipWindow.StatusBlock.Focusable, flipWindowName, "状态文本不可聚焦，窗口焦点无处可放");
+
+            flipWindow.SetOrderNumber("HN20261212-0002");
+            Assert(
+                flipWindow.OrderBlock.Visibility == Visibility.Visible
+                && flipWindow.OrderBlock.Text.Contains("HN20261212-0002", StringComparison.Ordinal),
+                flipWindowName,
+                $"订单号没有显示：{flipWindow.OrderBlock.Text}");
+            flipWindow.SetOrderNumber("   ");
+            Assert(
+                flipWindow.OrderBlock.Visibility == Visibility.Collapsed
+                && flipWindow.OrderBlock.Text.Length == 0,
+                flipWindowName,
+                "空订单号仍留了「订单号：」空壳");
+
+            Assert(
+                flipWindow.StatusBlock.Text.Contains("正在送第 1 趟", StringComparison.Ordinal),
+                flipWindowName,
+                $"第 1 趟状态文案不对：{flipWindow.StatusBlock.Text}");
+            Assert(
+                flipWindow.SkipButton.Content?.ToString() == "⏭ 跳过本任务",
+                flipWindowName,
+                $"第 1 趟跳过按钮文案不对：{flipWindow.SkipButton.Content}");
+
+            windowNow = 29.0;
+            flipWindow.Refresh();
+            Assert(flipWindow.ClickContinue(), flipWindowName, "放行后点击没有进入第 2 趟");
+            Assert(
+                flipWindow.StatusBlock.Text.Contains("正在打印第 2 趟", StringComparison.Ordinal),
+                flipWindowName,
+                $"第 2 趟状态文案不对：{flipWindow.StatusBlock.Text}");
+            Assert(!flipWindow.SkipButton.IsEnabled, flipWindowName, "第 2 趟打印中「跳过」仍可点");
+
+            var closing = new Hn.Desktop.Interaction.FlipSimulatorWindow(() => windowNow, autoTick: false);
+            closing.CloseFromOperator();
+            Assert(
+                closing.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Skipped,
+                flipWindowName,
+                $"第 1 趟中关窗没有记跳过：{closing.Session.Mode}");
+
+            var waitingClose = new Hn.Desktop.Interaction.FlipSimulatorWindow(() => windowNow, autoTick: false);
+            waitingClose.Session.AnnounceWaiting(40.0, 0.6, 5.0);
+            waitingClose.Refresh();
+            waitingClose.CloseFromOperator();
+            Assert(
+                waitingClose.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Waiting,
+                flipWindowName,
+                $"等待态关窗被误判成跳过：{waitingClose.Session.Mode}");
+            Pass(flipWindowName);
 
             return 0;
         }

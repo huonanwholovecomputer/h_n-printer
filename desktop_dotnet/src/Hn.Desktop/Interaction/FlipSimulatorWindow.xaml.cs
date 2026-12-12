@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Hn.Core.Interaction;
 
@@ -29,7 +31,14 @@ public partial class FlipSimulatorWindow : Window
         _timer.Tick += (_, _) => Refresh();
         if (autoTick)
         {
-            Loaded += (_, _) => _timer.Start();
+            Loaded += (_, _) =>
+            {
+                // 焦点放在窗口内容本身（不是任何一个按钮）：回车/空格不许替操作员做决定。
+                // 对应 gui.ManualDuplexDialog.showEvent 的 setFocus(Qt.OtherFocusReason)。
+                StatusBlock.Focus();
+                Keyboard.Focus(StatusBlock);
+                _timer.Start();
+            };
             Closed += (_, _) => _timer.Stop();
         }
 
@@ -65,6 +74,34 @@ public partial class FlipSimulatorWindow : Window
     {
         Session.Skip();
         Refresh();
+    }
+
+    /// <summary>
+    /// 顶部「订单号：…」。空串/空白 ⇒ 整行隐藏，**不留「订单号：」空壳**
+    /// （对应 gui.ManualDuplexDialog.set_order_number，2026-12-02 用户要求）。
+    /// </summary>
+    public void SetOrderNumber(string? orderNumber)
+    {
+        var text = (orderNumber ?? string.Empty).Trim();
+        OrderBlock.Text = text.Length == 0 ? string.Empty : $"订单号：{text}";
+        OrderBlock.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>
+    /// 操作员关窗（供自检与宿主调用；真实关窗走 <see cref="OnClosing"/>）。
+    /// 第 1 趟中 / 翻纸态 = 跳过；等待态、确认态、第 2 趟中关窗不判跳过（状态机里判断）。
+    /// </summary>
+    public void CloseFromOperator()
+    {
+        Session.RequestClose();
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        // 关窗语义唯一入口：Session.RequestClose 只在 Pass1/Flip 记跳过。
+        Session.RequestClose();
+        base.OnClosing(e);
     }
 
     public void Refresh()
@@ -112,13 +149,25 @@ public partial class FlipSimulatorWindow : Window
             : string.Empty;
 
         ContinueButton.IsEnabled = snap.ContinueEnabled;
-        SkipButton.IsEnabled = snap.Mode is not (DuplexSessionMode.Pass2 or DuplexSessionMode.Skipped
-            or DuplexSessionMode.Done or DuplexSessionMode.Prev2Confirmed);
+        // 第 2 趟中 / 已确认上一批 ⇒ 不许再点；Skipped/Done 时这个按钮变成「关闭」。
+        SkipButton.IsEnabled = snap.Mode is not (DuplexSessionMode.Pass2 or DuplexSessionMode.Prev2Confirmed);
+        SkipButton.Content = snap.Mode is DuplexSessionMode.Skipped or DuplexSessionMode.Done
+            ? "关闭"
+            : "⏭ 跳过本任务";
     }
 
     private void OnContinueClick(object sender, RoutedEventArgs e) => ClickContinue();
 
-    private void OnSkipClick(object sender, RoutedEventArgs e) => ClickSkip();
+    private void OnSkipClick(object sender, RoutedEventArgs e)
+    {
+        if (Session.Mode is DuplexSessionMode.Skipped or DuplexSessionMode.Done)
+        {
+            CloseFromOperator();
+            return;
+        }
+
+        ClickSkip();
+    }
 
     private void OnRestartClick(object sender, RoutedEventArgs e)
     {
