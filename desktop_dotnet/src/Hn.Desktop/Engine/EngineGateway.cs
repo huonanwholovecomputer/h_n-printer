@@ -168,6 +168,20 @@ public sealed class EngineGateway : IDisposable
     }
 
     /// <summary>
+    /// <c>queue.inspect</c> 只读本机打印队列（落盘快照）。
+    /// <paramref name="configPath"/> 为空用引擎默认配置路径；自检/测试可喂临时文件。
+    /// </summary>
+    public async Task<QueueInspectResult> InspectQueueAsync(
+        string? configPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = string.IsNullOrWhiteSpace(configPath)
+            ? null
+            : new QueueInspectRequest { ConfigPath = configPath };
+        return await _client.InspectQueueAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// <c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。
     /// 命中缓存的不再发引擎；返回顺序与入参**严格一致**（缓存与未命中按位拼回）。
     /// </summary>

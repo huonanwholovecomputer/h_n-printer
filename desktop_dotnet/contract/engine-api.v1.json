@@ -1,9 +1,9 @@
 {
   "v": 1,
-  "apiVersion": 3,
+  "apiVersion": 4,
   "protocol": "stdio-line-json",
   "encoding": "utf-8",
-  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1. apiVersion 2 added read-only pdf.inspect; apiVersion 3 adds read-only stack.inspect (stack-mode paper ledger) inside the unchanged v1 envelope.",
+  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1. apiVersion 2 added read-only pdf.inspect; apiVersion 3 added read-only stack.inspect; apiVersion 4 adds read-only queue.inspect (persisted local print queue) inside the unchanged v1 envelope.",
   "printOps": [],
   "requestEnvelope": {
     "type": "object",
@@ -11,7 +11,7 @@
     "properties": {
       "v": { "const": 1, "description": "protocol envelope version; missing or != 1 => BAD_REQUEST" },
       "id": { "type": "string", "description": "caller-generated uuid, echoed back verbatim" },
-      "op": { "type": "string", "enum": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"] },
+      "op": { "type": "string", "enum": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect", "queue.inspect"] },
       "args": { "type": "object", "description": "op-specific arguments; absent == {}" }
     }
   },
@@ -151,8 +151,8 @@
         "properties": {
           "engine": { "const": "python" },
           "version": { "const": "1" },
-          "apiVersion": { "const": 3 },
-          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"] },
+          "apiVersion": { "const": 4 },
+          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect", "queue.inspect"] },
           "pid": { "type": "integer", "minimum": 1 }
         }
       }
@@ -344,6 +344,62 @@
                       "taken": { "type": "boolean" },
                       "secondBlank": { "type": "boolean" },
                       "secondPages": { "type": "array", "items": { "type": ["integer", "null"] } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "queue.inspect": {
+      "summary": "Read-only snapshot of the persisted local print queue (the 'printing list' batches saved in print_config.json). Never prints and never writes the config.",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "properties": {
+            "configPath": {
+              "type": "string",
+              "description": "absolute path to print_config.json; omitted => %APPDATA%/HN打印工具/print_config.json"
+            }
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["configPath", "exists", "readable", "hasQueue", "count", "items"],
+        "properties": {
+          "configPath": { "type": "string" },
+          "exists": { "type": "boolean" },
+          "readable": { "type": "boolean" },
+          "error": { "type": ["string", "null"] },
+          "hasQueue": { "type": "boolean" },
+          "stackMode": { "type": "boolean" },
+          "count": { "type": "integer" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "integer" },
+                "tab": { "type": "string" },
+                "created": { "type": "number" },
+                "resume": { "type": "boolean" },
+                "jobCount": { "type": "integer" },
+                "pageCount": { "type": "integer" },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": { "type": "string" },
+                      "pageCount": { "type": "integer" },
+                      "pageRange": { "type": "string" },
+                      "copies": { "type": "integer" },
+                      "duplex": { "type": "string", "enum": ["on", "off"] }
                     }
                   }
                 }

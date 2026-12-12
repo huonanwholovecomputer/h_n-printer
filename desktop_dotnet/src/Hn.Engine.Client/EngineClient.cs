@@ -216,6 +216,18 @@ public sealed class EngineClient : IDisposable, IAsyncDisposable
         return Deserialize<StackInspectResult>(result);
     }
 
+    /// <summary>
+    /// <c>queue.inspect</c>：只读查看本机打印队列（`print_config.json` 的 `print_queue` 快照）。
+    /// 只读 op：不打印、不写配置、不构造 PrinterConfig。
+    /// </summary>
+    public async Task<QueueInspectResult> InspectQueueAsync(
+        QueueInspectRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await CallAsync("queue.inspect", request, cancellationToken).ConfigureAwait(false);
+        return Deserialize<QueueInspectResult>(result);
+    }
+
     // ============================================================
     // 进程生命周期
     // ============================================================

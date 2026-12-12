@@ -57,9 +57,9 @@ public sealed class EngineClientTests
 
         Assert.Equal("python", ping.Engine);
         Assert.Equal("1", ping.Version);
-        Assert.Equal(3, ping.ApiVersion);
+        Assert.Equal(4, ping.ApiVersion);
         Assert.Equal(
-            new[] { "ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect" },
+            new[] { "ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect", "queue.inspect" },
             ping.Ops.ToArray());
         Assert.True(ping.Pid > 0);
         // 注意：Windows 上 python.exe 可能是启动器桩（会再起一个真解释器子进程），

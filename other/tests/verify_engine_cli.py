@@ -41,7 +41,7 @@ if str(ROOT / "local_print_tool") not in sys.path:
     sys.path.insert(0, str(ROOT / "local_print_tool"))
 
 FORBIDDEN_TOKENS = ("PySide6", "win32print", "pythoncom")
-REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"]
+REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect", "queue.inspect"]
 
 PASSED: list[str] = []
 FAILED: list[str] = []
@@ -196,7 +196,7 @@ def _ping_body(engine):
     result = ok_result(engine.call("ping"), "ping")
     expect_equal(result.get("engine"), "python", "ping.engine")
     expect_equal(result.get("version"), "1", "ping.version")
-    expect_equal(result.get("apiVersion"), 3, "ping.apiVersion（追加 pdf.inspect / stack.inspect 后升到 3）")
+    expect_equal(result.get("apiVersion"), 4, "ping.apiVersion（追加 pdf.inspect / stack.inspect / queue.inspect 后升到 4）")
     expect_equal(result.get("ops"), REQUIRED_OPS, "ping.ops（顺序也要一致）")
     expect(
         isinstance(result.get("pid"), int) and result["pid"] > 0,
@@ -710,7 +710,7 @@ def check_ast_no_print_paths():
         raise CheckFailure(
             f"engine_cli.py 出现禁用打印/GUI 符号 {len(hits)} 处（{', '.join(FORBIDDEN_TOKENS)}）"
         )
-    expect_equal(len(REQUIRED_OPS), 6, "契约 op 数")
+    expect_equal(len(REQUIRED_OPS), 7, "契约 op 数")
 
 
 # ============================================================
@@ -1063,6 +1063,86 @@ def check_stack_inspect():
     with_engine(body)
 
 
+def check_queue_inspect():
+    """queue.inspect：只读 print_config.json 的 print_queue 快照（不写回、不建文件）。"""
+
+    def body(engine):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "no-config.json")
+            result = ok_result(
+                engine.call("queue.inspect", {"configPath": missing}), "queue.inspect/缺配置"
+            )
+            expect_equal(result.get("exists"), False, "缺配置时 exists=false")
+            expect_equal(result.get("hasQueue"), False, "缺配置时 hasQueue=false")
+            expect_equal(result.get("count"), 0, "缺配置时 count=0")
+            expect(not os.path.exists(missing), "queue.inspect 不许创建配置文件")
+
+            config = os.path.join(tmp, "print_config.json")
+            payload = {
+                "duplex_stack_mode": True,
+                "print_queue": [
+                    {"id": 2, "tab": "tab-b", "created": 100.5, "resume": True,
+                     "jobs": [{"display_name": "b.docx", "page_count": 3, "copies": 2,
+                               "duplex": "off", "page_range": "1-3"}]},
+                    {"id": 1, "tab": "tab-a", "created": 99.0,
+                     "jobs": [
+                         {"display_name": "a.pdf", "page_count": 5, "copies": 1,
+                          "duplex": "on", "page_range": ""},
+                         {"file_path": "C:/docs/no-name.pdf", "page_count": 2,
+                          "copies": 1, "duplex": "on"},
+                     ]},
+                    {"id": 3, "tab": "empty", "jobs": []},     # 空批次：恢复后也打不出纸，必须忽略
+                    "junk",
+                ],
+            }
+            pathlib.Path(config).write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+            before = pathlib.Path(config).read_bytes()
+
+            result = ok_result(engine.call("queue.inspect", {"configPath": config}), "queue.inspect")
+            expect_equal(result.get("exists"), True, "exists")
+            expect_equal(result.get("readable"), True, "readable")
+            expect_equal(result.get("stackMode"), True, "stackMode")
+            expect_equal(result.get("hasQueue"), True, "hasQueue")
+            expect_equal(result.get("count"), 2, "count（空批次被忽略）")
+            expect_equal(result.get("truncated"), False, "truncated")
+            items = result.get("items") or []
+            expect_equal([it.get("id") for it in items], [1, 2], "按 id 升序")
+            first = items[0]
+            expect_equal(first.get("tab"), "tab-a", "tab")
+            expect_equal(first.get("jobCount"), 2, "jobCount")
+            expect_equal(first.get("pageCount"), 7, "pageCount（5 + 2）")
+            expect_equal(first.get("resume"), True, "resume 缺省按 True（不能开机自动出纸）")
+            labels = [j.get("label") for j in first.get("jobs") or []]
+            expect_equal(labels, ["a.pdf", "no-name.pdf"], "label：display_name 优先，否则文件名")
+            expect_equal(first["jobs"][0].get("pageRange"), "", "pageRange")
+            expect_equal(first["jobs"][0].get("copies"), 1, "copies")
+            second = items[1]
+            expect_equal(second.get("resume"), True, "resume=true 原样透传")
+            expect_equal(second["jobs"][0].get("duplex"), "off", "duplex")
+
+            # 只读自证：字节不变
+            expect_equal(pathlib.Path(config).read_bytes(), before, "queue.inspect 不许写配置文件")
+
+            # 坏 JSON ⇒ readable=false + 人话，不抛
+            bad = os.path.join(tmp, "bad.json")
+            pathlib.Path(bad).write_text("{not json", encoding="utf-8")
+            result = ok_result(engine.call("queue.inspect", {"configPath": bad}), "queue.inspect/坏 JSON")
+            expect_equal(result.get("readable"), False, "坏 JSON readable=false")
+            expect(result.get("error"), "坏 JSON 要带 error 人话")
+
+            # 相对路径 ⇒ BAD_REQUEST
+            message = bad_request(
+                engine.call("queue.inspect", {"configPath": "relative.json"}),
+                "queue.inspect/相对路径",
+            )
+            expect("args.configPath" in message, f"message 必须指到 args.configPath，实际 {message!r}")
+            ok_result(engine.call("ping"), "queue.inspect 之后 ping")
+
+    with_engine(body)
+
+
 CHECKS = [
     ("两种入口都能起（-m / 脚本路径）", check_both_invocations),
     ("ping 字段与 pid", check_ping),
@@ -1077,6 +1157,7 @@ CHECKS = [
     ("pdf.inspect 限流（TOO_MANY_PAGES/TOO_LARGE/TIMEOUT）", check_pdf_inspect_limits),
     ("pdf.inspect 入参校验", check_pdf_inspect_request_validation),
     ("stack.inspect 只读账本（真值/取走/坏清单/默认根）", check_stack_inspect),
+    ("queue.inspect 只读打印队列（快照/空批次/resume/坏 JSON）", check_queue_inspect),
     ("未知 op ⇒ BAD_REQUEST 且不崩", check_unknown_op),
     ("非法 JSON 行 ⇒ BAD_REQUEST id=null", check_invalid_json),
     ("v≠1 / 缺 v / v=true ⇒ BAD_REQUEST", check_bad_version),

@@ -19,7 +19,7 @@
 | 字段 | 值 | 说明 |
 |------|----|------|
 | 信封 `v` | `1` | 协议信封版本，**恒为 1**。缺失或 `v != 1` ⇒ `BAD_REQUEST`（不崩、不退出）。v1 内追加 op 不改信封。 |
-| `ping.result.apiVersion` | `3` | 引擎能力表版本。2026-12-12 依次在 v1 内**追加** `pdf.inspect`（→2）与 `stack.inspect`（→3），既有 op 字段一个未改。 |
+| `ping.result.apiVersion` | `4` | 引擎能力表版本。2026-12-12 依次在 v1 内**追加** `pdf.inspect`（→2）、`stack.inspect`（→3）、`queue.inspect`（→4），既有 op 字段一个未改。 |
 | `ping.result.version` | `"1"` | 引擎实现版本（字符串）。 |
 
 ## 3. 信封
@@ -59,6 +59,7 @@
 | `price.calc` | 金额与计算式（`printer_config.calc_cost`） | 无 |
 | `pdf.inspect` | 只读检视 PDF：页数 + 横向页号（PyMuPDF 惰性导入） | 无（只读打开，不写/不改名/不移动） |
 | `stack.inspect` | 只读查看攒批纸叠账本：还欠第 2 趟的那一叠（`duplex_stack` 清单） | 无（只读清单；默认路径**不建目录**） |
+| `queue.inspect` | 只读本机打印队列（`print_config.json` 的 `print_queue` 快照） | 无（只读配置；不构造 PrinterConfig） |
 
 **没有任何打印、渲染、驱动、GUI、写配置的 op。** 引擎不 import 打印驱动/GUI 库（验收脚本 AST 扫描强制）。
 
@@ -70,8 +71,8 @@
 |------|------|------|
 | `engine` | string，恒 `"python"` | 引擎实现语言/身份 |
 | `version` | string，恒 `"1"` | 引擎实现版本 |
-| `apiVersion` | int，恒 `3` | 能力表版本 |
-| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc","pdf.inspect","stack.inspect"]`，顺序稳定 |
+| `apiVersion` | int，恒 `4` | 能力表版本 |
+| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc","pdf.inspect","stack.inspect","queue.inspect"]`，顺序稳定 |
 | `pid` | int | 引擎自身进程号（> 0） |
 
 ### 4.2 `plan.duplex`
@@ -226,6 +227,33 @@ item 级错误码（**不占用** §5 的信封错误码）：
 `filePlans[]`：`label/pages/duplex/secondRotate/taken/secondBlank/secondPages`。`taken` = 该份纸已被操作员取走（第 2 趟不再送）；`secondBlank` = 该份第 2 趟全为空白占位（可整份取走）；`secondPages` 是第 2 趟槽位序列，`null` = 空白占位。
 
 只读保证：只调 `duplex_stack.find_pending_batch` / `load_manifest`；`duplex_stack` 仅在本 op 内惰性导入（`ping` / `plan.duplex` / `sheets.count` / `price.calc` 都不加载它）。清单损坏 / 缺目录 ⇒ `hasBatch:false`，不抛错、不清理。
+
+### 4.7 `queue.inspect`
+
+只读查看「本机打印队列」——`print_config.json` 里 `print_queue` 的**落盘快照**（GUI「🖨 打印列表」同源）：打印机忙时排进去的批次；`resume=true` 表示重启后从磁盘捡回、必须等操作员点「▶ 继续队列」才开打。**不构造 PrinterConfig、不落盘、不改任何状态**。
+
+`args`：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `configPath` | string \| 省略 | `%APPDATA%/HN打印工具/print_config.json` | 给了必须是绝对路径，否则 `BAD_REQUEST` |
+
+`result`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `configPath` | string | 实际读取的绝对路径 |
+| `exists` | bool | 文件是否存在；`false` ⇒ 其余为空/0 |
+| `readable` | bool | 是否成功解析成 JSON 对象 |
+| `error` | string \| null | 读/解析失败的人话（不抛错） |
+| `stackMode` | bool | 配置里的 `duplex_stack_mode`（只读） |
+| `hasQueue` / `count` | bool / int | 队列是否非空 / 批次数 |
+| `truncated` | bool | 超过 200 批时截断（防御上限，只读不改文件） |
+| `items` | QueueItem[] | 按 `id`、`created` 升序 |
+
+`QueueItem`：`id / tab / created / resume / jobCount / pageCount / jobs[]`；`jobs[]` 只留显示字段：`label（display_name 或文件名）/ pageCount / pageRange / copies / duplex(on|off)`。
+
+只读保证：`json.load` 打开配置，**绝不写回**；不 import `printer_config`（避免构造配置对象带来的迁移/落盘副作用）。
 
 ## 5. 错误码
 

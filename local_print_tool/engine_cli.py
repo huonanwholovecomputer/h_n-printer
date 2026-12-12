@@ -39,9 +39,11 @@ ENGINE_VERSION = "1"
 ENVELOPE_VERSION = 1
 # apiVersion 2（2026-12-12）：v1 信封内**追加** pdf.inspect，既有 op 字段一个不改。
 # apiVersion 3（2026-12-12）：追加只读 stack.inspect（攒批纸叠账本），为 C# 只读攒批窗提供数据。
-API_VERSION = 3
+# apiVersion 4（2026-12-12）：追加只读 queue.inspect（本机打印队列 / 排队原因），填攒批窗右栏。
+API_VERSION = 4
 # 契约里**不开放任何打印 op**：这张表就是白名单，别往里加打印动作。
-OPS = ("ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect")
+OPS = ("ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect",
+       "stack.inspect", "queue.inspect")
 
 # 防御性上限：纯逻辑引擎，别让一条超大请求把调用方的内存拖死。
 MAX_PAGES = 20000
@@ -54,6 +56,10 @@ PDF_INSPECT_DEFAULT_MAX_BYTES = 200 * 1024 * 1024   # 200 MB
 PDF_INSPECT_DEFAULT_MAX_PAGES = 2000
 PDF_INSPECT_DEFAULT_TIMEOUT_S = 2.0
 PDF_INSPECT_MAX_TIMEOUT_S = 60.0
+
+# queue.inspect 的防御上限：真实队列只有个位数，超过这个数说明配置被写坏了；
+# 只截断返回，不修改文件。
+QUEUE_MAX_ITEMS = 200
 
 
 class BadRequest(Exception):
@@ -606,6 +612,109 @@ def _stack_entry_json(entry):
     }
 
 
+def _op_queue_inspect(args):
+    """只读查看「本机打印队列」（`print_config.json` 里的 print_queue 快照）。
+
+    这是**落盘形态**，与 GUI「🖨 打印列表」同源：打印机忙时排进去的批次；`resume=true`
+    表示是重启后从磁盘捡回来的，必须等操作员点「▶ 继续队列」才会开打（绝不自动出纸）。
+    读的是配置文件的只读快照，不构造 PrinterConfig、不落盘、不改任何状态。
+    """
+    raw_path = args.get("configPath")
+    if raw_path is None:
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        path = os.path.join(base, "HN打印工具", "print_config.json")
+    else:
+        path = _as_string(raw_path, "args.configPath")
+        if not os.path.isabs(path):
+            _fail("args.configPath: must be an absolute path")
+    path = os.path.abspath(path)
+
+    result = {
+        "configPath": path,
+        "exists": os.path.isfile(path),
+        "readable": False,
+        "error": None,
+        "hasQueue": False,
+        "stackMode": False,
+        "count": 0,
+        "truncated": False,
+        "items": [],
+    }
+    if not result["exists"]:
+        return result
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
+
+    result["readable"] = True
+    if not isinstance(data, dict):
+        result["error"] = "config root is not an object"
+        return result
+
+    result["stackMode"] = bool(data.get("duplex_stack_mode", False))
+    queue = data.get("print_queue")
+    if not isinstance(queue, list):
+        return result
+
+    items = []
+    for raw in queue:
+        if not isinstance(raw, dict):
+            continue
+        jobs = [j for j in (raw.get("jobs") or []) if isinstance(j, dict)]
+        if not jobs:
+            continue
+        try:
+            item_id = int(raw.get("id") or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        try:
+            created = float(raw.get("created") or 0.0)
+        except (TypeError, ValueError):
+            created = 0.0
+        job_rows = []
+        for job in jobs:
+            name = str(job.get("display_name") or "").strip()
+            if not name:
+                name = os.path.basename(str(job.get("file_path") or ""))
+            try:
+                page_count = int(job.get("page_count") or 0)
+            except (TypeError, ValueError):
+                page_count = 0
+            try:
+                copies = int(job.get("copies") or 1)
+            except (TypeError, ValueError):
+                copies = 1
+            job_rows.append({
+                "label": name,
+                "pageCount": max(0, page_count),
+                "pageRange": str(job.get("page_range") or ""),
+                "copies": max(1, copies),
+                "duplex": str(job.get("duplex") or "on"),
+            })
+        items.append({
+            "id": item_id,
+            "tab": str(raw.get("tab") or ""),
+            "created": created,
+            "resume": bool(raw.get("resume", True)),
+            "jobCount": len(job_rows),
+            "pageCount": sum(row["pageCount"] for row in job_rows),
+            "jobs": job_rows,
+        })
+
+    items.sort(key=lambda row: (row["id"], row["created"]))
+    result["count"] = len(items)
+    if len(items) > QUEUE_MAX_ITEMS:
+        result["truncated"] = True
+        items = items[:QUEUE_MAX_ITEMS]
+    result["hasQueue"] = bool(items)
+    result["items"] = items
+    return result
+
+
 _HANDLERS = {
     "ping": _op_ping,
     "plan.duplex": _op_plan_duplex,
@@ -613,6 +722,7 @@ _HANDLERS = {
     "price.calc": _op_price_calc,
     "pdf.inspect": _op_pdf_inspect,
     "stack.inspect": _op_stack_inspect,
+    "queue.inspect": _op_queue_inspect,
 }
 
 
