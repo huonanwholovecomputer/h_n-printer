@@ -77,10 +77,10 @@
                               BorderThickness="0">
                         <ListView.View>
                             <GridView>
-                                <GridViewColumn Header="文件" Width="130" DisplayMemberBinding="{Binding Label}" />
-                                <GridViewColumn Header="页码" Width="110" DisplayMemberBinding="{Binding PagesText}" />
-                                <GridViewColumn Header="双面" Width="50" DisplayMemberBinding="{Binding DuplexText}" />
-                                <GridViewColumn Header="第 2 趟" Width="150" DisplayMemberBinding="{Binding SecondText}" />
+                                <GridViewColumn Header="文件" Width="100" DisplayMemberBinding="{Binding Label}" />
+                                <GridViewColumn Header="页码" Width="75" DisplayMemberBinding="{Binding PagesText}" />
+                                <GridViewColumn Header="双面" Width="45" DisplayMemberBinding="{Binding DuplexText}" />
+                                <GridViewColumn Header="第 2 趟" Width="120" DisplayMemberBinding="{Binding SecondText}" />
                             </GridView>
                         </ListView.View>
                     </ListView>

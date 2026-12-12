@@ -52,6 +52,12 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--render-stack"))
+        {
+            RunRenderStack(args);
+            return;
+        }
+
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
@@ -71,6 +77,24 @@ public partial class App : Application
         }
 
         return null;
+    }
+
+    /// <summary><c>--render-stack &lt;png&gt;</c>：攒批窗（演示数据）截图。</summary>
+    private void RunRenderStack(IReadOnlyList<string> args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        TryUseUtf8Console();
+        var outputPath = ArgumentValue(args, "--render-stack")
+            ?? Path.Combine("docs", "overnight_cs", "ui-stack-window.png");
+        try
+        {
+            Environment.Exit(StackRenderCommand.Run(outputPath));
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine("RENDER-STACK FAIL " + exception);
+            Environment.Exit(1);
+        }
     }
 
     /// <summary><c>--render-flip &lt;png&gt; [--at 秒]</c>：翻纸窗预演截图（假时钟，可复现）。</summary>

@@ -647,62 +647,7 @@ internal static class SelfTestRunner
                 stackName,
                 $"空账本文案不对：{stackWindow.SummaryText}");
 
-            var synthetic = new StackInspectResult
-            {
-                HasBatch = true,
-                BatchId = "selftest",
-                Capacity = 90,
-                First = "odd",
-                EntryCount = 2,
-                TotalSheets = 3,
-                PresentSheetCount = 3,
-                OriginalSheetCount = 4,
-                TakenSheetCount = 1,
-                Remaining = 87,
-            };
-            synthetic.Entries.Add(new StackEntryInfo
-            {
-                Seq = 1,
-                Title = "单1",
-                OrderNumber = "HN20261212-0001",
-                State = "pass1_done",
-                SheetCount = 2,
-                PresentSheets = 2,
-                OriginalSheets = 2,
-                FilePlans =
-                {
-                    new StackFilePlanInfo
-                    {
-                        Label = "a.pdf",
-                        Pages = { 1, 2, 3, 4 },
-                        Duplex = true,
-                        SecondPages = { 2, 4 },
-                        SecondRotate = true,
-                    },
-                },
-            });
-            synthetic.Entries.Add(new StackEntryInfo
-            {
-                Seq = 2,
-                Title = "单2",
-                State = "pass1_done",
-                SheetCount = 0,
-                PresentSheets = 0,
-                OriginalSheets = 2,
-                TakenPlans = { 0 },
-                FilePlans =
-                {
-                    new StackFilePlanInfo
-                    {
-                        Label = "b.pdf",
-                        Pages = { 1, 2 },
-                        Duplex = false,
-                        Taken = true,
-                        SecondBlank = true,
-                        SecondPages = { null, null },
-                    },
-                },
-            });
+            var synthetic = Hn.Desktop.Interaction.InteractionSamples.Stack();
 
             stackWindow.ApplyResult(synthetic);
             Assert(stackWindow.EntryCount == 2, stackName, $"映射后单数={stackWindow.EntryCount}（期望 2）");
@@ -737,43 +682,7 @@ internal static class SelfTestRunner
                 queueName,
                 $"缺配置文件文案不对：{stackWindow.QueueSummary}");
 
-            var queueResult = new QueueInspectResult
-            {
-                ConfigPath = missingConfig,
-                Exists = true,
-                Readable = true,
-                HasQueue = true,
-                StackMode = true,
-                Count = 2,
-                Items =
-                {
-                    new QueueItemInfo
-                    {
-                        Id = 1,
-                        Tab = "tab-a",
-                        Resume = true,
-                        JobCount = 2,
-                        PageCount = 7,
-                        Jobs =
-                        {
-                            new QueueJobInfo { Label = "a.pdf", PageCount = 5, Copies = 1, Duplex = "on" },
-                            new QueueJobInfo { Label = "b.pdf", PageCount = 2, Copies = 1, Duplex = "on" },
-                        },
-                    },
-                    new QueueItemInfo
-                    {
-                        Id = 2,
-                        Tab = "tab-b",
-                        Resume = false,
-                        JobCount = 1,
-                        PageCount = 3,
-                        Jobs =
-                        {
-                            new QueueJobInfo { Label = "c.docx", PageCount = 3, Copies = 2, Duplex = "off" },
-                        },
-                    },
-                },
-            };
+            var queueResult = Hn.Desktop.Interaction.InteractionSamples.Queue();
             stackWindow.ApplyQueueResult(queueResult);
             Assert(stackWindow.QueueCount == 2, queueName, $"队列行数={stackWindow.QueueCount}（期望 2）");
             Assert(
