@@ -1,4 +1,5 @@
 using System.Globalization;
+using Hn.Core.Duplex;
 using Hn.Core.Pages;
 
 namespace Hn.Core.Pricing;
@@ -46,7 +47,8 @@ public static class PrintPriceCalculator
         // 双面（可能混排「部分页单面」）：双面张 + 单面张。
         var selected = PageRange.SelectedPages(pageRange, pageCount);
         var simplex = PageRange.SimplexPageSet(pageRange, pageCount, simplexPages);
-        var (pairs, remainder) = ChargeUnits.Compute(selected, simplex);
+        // 计费单元只此一处：Hn.Core.Duplex.ManualDuplexPlanner.ChargeUnits（不再有 Pricing 私有副本）。
+        var (pairs, remainder) = ManualDuplexPlanner.ChargeUnits(selected, simplex);
         var total = (pairs * duplexPrice + remainder * simplexPrice) * copies;
 
         var parts = new List<string>(2);
