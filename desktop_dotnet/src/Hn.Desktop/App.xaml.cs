@@ -34,6 +34,12 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--dry-run"))
+        {
+            Environment.Exit(RunDryRun(args));
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);
@@ -136,6 +142,82 @@ public partial class App : Application
         }
 
         Environment.Exit(exitCode);
+    }
+
+    /// <summary>
+    /// <c>--dry-run &lt;输出目录&gt; &lt;pdf&gt; [--pages 1-3] [--dpi 100] [--copies 1] [--first even]
+    /// [--no-reverse] [--no-rotate]</c>：把两趟页序真渲成 PNG + manifest.json（不打印）。
+    /// 失败 exit 1（诊断命令，不能假装成功）。
+    /// </summary>
+    private static int RunDryRun(IReadOnlyList<string> args)
+    {
+        TryUseUtf8Console();
+
+        var flagIndex = -1;
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (string.Equals(args[i], "--dry-run", StringComparison.OrdinalIgnoreCase))
+            {
+                flagIndex = i;
+                break;
+            }
+        }
+
+        if (flagIndex < 0 || args.Count < flagIndex + 3)
+        {
+            Console.WriteLine(
+                "用法：--dry-run <输出目录> <pdf> [--pages 1-3] [--dpi 100] [--copies 1] "
+                + "[--first odd|even] [--no-reverse] [--no-rotate]");
+            return 2;
+        }
+
+        var outputDirectory = args[flagIndex + 1];
+        var pdfPath = args[flagIndex + 2];
+        var pageRange = ArgumentValue(args, "--pages") ?? string.Empty;
+        var dpi = ParseDouble(ArgumentValue(args, "--dpi"), 100);
+        var copies = (int)ParseDouble(ArgumentValue(args, "--copies"), 1);
+        var first = ArgumentValue(args, "--first") ?? "odd";
+        var reverseSecond = !HasArgument(args, "--no-reverse");
+        var secondRotate180 = !HasArgument(args, "--no-rotate");
+
+        using var gateway = EngineGateway.CreateDefault();
+        try
+        {
+            var manifest = DryRunCommand.ExecuteAsync(
+                    gateway,
+                    pdfPath,
+                    outputDirectory,
+                    pageRange,
+                    Math.Max(1, copies),
+                    first,
+                    reverseSecond,
+                    secondRotate180,
+                    dpi)
+                .GetAwaiter()
+                .GetResult();
+            Console.WriteLine(
+                $"DRYRUN OK sheets={manifest.SheetCount} slots={manifest.Slots.Count} "
+                + $"files={manifest.RenderedFiles} dpi={manifest.Dpi:0.###} first={manifest.First} "
+                + $"reverseSecond={manifest.ReverseSecond} rotateSecond={manifest.SecondRotate180} "
+                + $"out={Path.GetFullPath(outputDirectory)}");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine("DRYRUN FAILED " + UiErrorText.Describe(exception));
+            return 1;
+        }
+    }
+
+    private static double ParseDouble(string? text, double fallback)
+    {
+        return double.TryParse(
+            text,
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var value)
+            ? value
+            : fallback;
     }
 
     private static int RunEngineProbe()

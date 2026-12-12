@@ -1,8 +1,10 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
     <ProjectReference Include="..\Hn.Engine.Client\Hn.Engine.Client.csproj" />
+    <!-- 诊断里的 dry-run 用它把两趟计划渲成 PNG；界面主流程不依赖渲染。 -->
+    <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

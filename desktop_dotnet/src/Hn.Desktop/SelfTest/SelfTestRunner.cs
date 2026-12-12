@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Media;
 using Hn.Core.Duplex;
 using Hn.Desktop.Batch;
+using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
 using Hn.Desktop.Themes;
 using Hn.Engine.Client;
@@ -22,11 +23,12 @@ namespace Hn.Desktop.SelfTest;
 ///   8) pdf.inspect 真页数 + 横向页提示；
 ///   9) pdf.inspect 失败可见（ENCRYPTED/CORRUPT）+ 手填覆盖；
 ///  10) pdf.inspect 缓存：同文件二次读命中、文件换内容后失效重解析（D2）；
-///  11) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录。
+///  11) dry-run：7 页双面两趟真渲成 PNG（7 个文件）+ manifest，旋转开关只影响第 2 趟产物字节；
+///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 11;
+    private const int Total = 12;
 
     public static async Task<int> RunAsync()
     {
@@ -432,7 +434,65 @@ internal static class SelfTestRunner
             Assert(window.Gateway.InspectCacheCount > 0, cacheName, "缓存条目数为 0（从没写进去）");
             Pass(cacheName);
 
-            // ---------- 10. 引擎缺失：人话错误、不崩、不挂死 ----------
+            // ---------- 12. dry-run：两趟真渲成 PNG + 清单（不打印） ----------
+            const string dryRunName = "dry-run两趟产物与清单";
+            var dryRootA = Path.Combine(fixtures.DirectoryPath, "dryrun-rotate-on");
+            var dryRootB = Path.Combine(fixtures.DirectoryPath, "dryrun-rotate-off");
+            var rotatedRun = await DryRunCommand.ExecuteAsync(
+                window.Gateway,
+                fixtures.SevenPagePath,
+                dryRootA,
+                "1-7",
+                copies: 1,
+                first: "odd",
+                reverseSecond: true,
+                secondRotate180: true,
+                dpi: 72).ConfigureAwait(true);
+            var uprightRun = await DryRunCommand.ExecuteAsync(
+                window.Gateway,
+                fixtures.SevenPagePath,
+                dryRootB,
+                "1-7",
+                copies: 1,
+                first: "odd",
+                reverseSecond: true,
+                secondRotate180: false,
+                dpi: 72).ConfigureAwait(true);
+
+            Assert(rotatedRun.SheetCount == 4, dryRunName, $"7 页双面张数={rotatedRun.SheetCount}（期望 4）");
+            Assert(rotatedRun.Slots.Count == 8, dryRunName, $"槽位={rotatedRun.Slots.Count}（两趟各 4）");
+            Assert(rotatedRun.RenderedFiles == 7, dryRunName, $"产物={rotatedRun.RenderedFiles}（期望 7：末尾空白面不出图）");
+            Assert(!rotatedRun.PrintAttempted, dryRunName, "dry-run 标记了 PrintAttempted=true");
+            Assert(
+                File.Exists(Path.Combine(dryRootA, "manifest.json")),
+                dryRunName,
+                "manifest.json 没写出来");
+            Assert(
+                rotatedRun.Slots.Where(slot => slot.Pass == 2 && slot.File is not null).All(slot => slot.Rotated),
+                dryRunName,
+                "第 2 趟槽位没有全部带 rot");
+            Assert(
+                uprightRun.Slots.Where(slot => slot.Pass == 2 && slot.File is not null).All(slot => !slot.Rotated),
+                dryRunName,
+                "关闭 secondRotate180 后第 2 趟仍标 rot");
+
+            foreach (var slot in rotatedRun.Slots.Where(slot => slot.File is not null))
+            {
+                var relative = slot.File!.Replace('/', Path.DirectorySeparatorChar);
+                var bytesOn = File.ReadAllBytes(Path.Combine(dryRootA, relative));
+                var bytesOff = File.ReadAllBytes(Path.Combine(dryRootB, relative));
+                var same = bytesOn.AsSpan().SequenceEqual(bytesOff);
+                var expectSame = slot.Pass == 1 || !slot.Rotated;
+                Assert(
+                    same == expectSame,
+                    dryRunName,
+                    $"pass={slot.Pass} sheet={slot.Sheet} page={slot.Page} rot={slot.Rotated} "
+                    + $"字节{(same ? "相同" : "不同")}，期望{(expectSame ? "相同" : "不同")}");
+            }
+
+            Pass(dryRunName);
+
+            // ---------- 13. 引擎缺失：人话错误、不崩、不挂死 ----------
             const string missingName = "引擎缺失模拟";
             brokenWindow = new MainWindow(EngineGateway.CreateForMissingEngineForTest());
             brokenWindow.Files.Add(new FileRow(@"D:\selftest\missing.pdf") { PageCountText = "5", PageRange = "1-5" });
