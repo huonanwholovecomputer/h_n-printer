@@ -34,6 +34,12 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--agent-probe"))
+        {
+            Environment.Exit(RunAgentProbe());
+            return;
+        }
+
         if (HasArgument(args, "--dry-run"))
         {
             Environment.Exit(RunDryRun(args));
@@ -269,8 +275,40 @@ public partial class App : Application
             : fallback;
     }
 
-    private static int RunEngineProbe()
+    /// <summary>
+    /// <c>--agent-probe</c>：读 agent_api.json 调一次 status + tabs_list，证明 C# 能连上
+    /// 正在运行的 Python 主程序。连接失败也 exit 0（可控失败，不重试、不出纸）。
+    /// </summary>
+    private static int RunAgentProbe()
     {
+        TryUseUtf8Console();
+        try
+        {
+            using var client = new Hn.Agent.Client.AgentClient();
+            var status = client.StatusAsync().GetAwaiter().GetResult();
+            var tabs = client.TabsListAsync().GetAwaiter().GetResult();
+            Console.WriteLine(
+                $"AGENT OK version={status.Version} pid={status.Pid} "
+                + $"port={client.LastState?.Port} busy={status.Busy} stack={status.StackMode} "
+                + $"tabs={status.TabCount} current={status.CurrentTab}");
+            foreach (var tab in tabs.Tabs.Take(10))
+            {
+                Console.WriteLine(
+                    $"  tab={tab.Tab} files={tab.Files} pages={tab.Pages} "
+                    + $"cost={tab.Cost:0.00} frozen={tab.Frozen} owner={tab.OwnerName}");
+            }
+
+            return 0;
+        }
+        catch (Hn.Agent.Client.AgentException exception)
+        {
+            Console.WriteLine($"AGENT HANDLED-FAILURE [{exception.Code}] {exception.Message}");
+            Console.WriteLine("（已捕获：没重试、没出纸；exit 0 表示这是一次可控失败）");
+            return 0;
+        }
+    }
+
+    private static int RunEngineProbe()    {
         TryUseUtf8Console();
         using var gateway = EngineGateway.CreateDefault();
         try

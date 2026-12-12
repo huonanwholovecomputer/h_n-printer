@@ -5,6 +5,7 @@
     <ProjectReference Include="..\Hn.Engine.Client\Hn.Engine.Client.csproj" />
     <!-- 诊断里的 dry-run 用它把两趟计划渲成 PNG；界面主流程不依赖渲染。 -->
     <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
+    <ProjectReference Include="..\Hn.Agent.Client\Hn.Agent.Client.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
