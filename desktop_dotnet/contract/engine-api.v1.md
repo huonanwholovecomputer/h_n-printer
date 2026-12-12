@@ -19,7 +19,7 @@
 | 字段 | 值 | 说明 |
 |------|----|------|
 | 信封 `v` | `1` | 协议信封版本，**恒为 1**。缺失或 `v != 1` ⇒ `BAD_REQUEST`（不崩、不退出）。v1 内追加 op 不改信封。 |
-| `ping.result.apiVersion` | `2` | 引擎能力表版本。2026-12-12 在 v1 内**追加** `pdf.inspect` 后由 1 升到 2（既有 op 字段一个未改）。 |
+| `ping.result.apiVersion` | `3` | 引擎能力表版本。2026-12-12 依次在 v1 内**追加** `pdf.inspect`（→2）与 `stack.inspect`（→3），既有 op 字段一个未改。 |
 | `ping.result.version` | `"1"` | 引擎实现版本（字符串）。 |
 
 ## 3. 信封
@@ -58,6 +58,7 @@
 | `sheets.count` | 张数/计费单元（`count_sheets` + `charge_units`） | 无 |
 | `price.calc` | 金额与计算式（`printer_config.calc_cost`） | 无 |
 | `pdf.inspect` | 只读检视 PDF：页数 + 横向页号（PyMuPDF 惰性导入） | 无（只读打开，不写/不改名/不移动） |
+| `stack.inspect` | 只读查看攒批纸叠账本：还欠第 2 趟的那一叠（`duplex_stack` 清单） | 无（只读清单；默认路径**不建目录**） |
 
 **没有任何打印、渲染、驱动、GUI、写配置的 op。** 引擎不 import 打印驱动/GUI 库（验收脚本 AST 扫描强制）。
 
@@ -69,8 +70,8 @@
 |------|------|------|
 | `engine` | string，恒 `"python"` | 引擎实现语言/身份 |
 | `version` | string，恒 `"1"` | 引擎实现版本 |
-| `apiVersion` | int，恒 `1` | 能力表版本 |
-| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc","pdf.inspect"]`，顺序稳定 |
+| `apiVersion` | int，恒 `3` | 能力表版本 |
+| `ops` | string[] | 固定 `["ping","plan.duplex","sheets.count","price.calc","pdf.inspect","stack.inspect"]`，顺序稳定 |
 | `pid` | int | 引擎自身进程号（> 0） |
 
 ### 4.2 `plan.duplex`
@@ -192,6 +193,39 @@ item 级错误码（**不占用** §5 的信封错误码）：
 | `ERROR` | 其它扫描期异常（含 PyMuPDF 不可用） |
 
 只读保证：`pymupdf.open(path)` 只读打开，**绝不写、不重命名、不移动、不跟随 `.lnk`**；PyMuPDF **仅在本 op 内惰性导入**（`ping` / `plan.duplex` / `sheets.count` / `price.calc` 都不加载 fitz）。
+
+### 4.6 `stack.inspect`
+
+只读查看「攒批模式」当前还欠第 2 趟的那一叠纸（`duplex_stack` 的批次清单）。**不打印、不落盘、不改任何状态**；只读清单文件，不创建目录。数据口径全部来自 `duplex_stack.StackEntry / DuplexStack` 的只读属性，引擎不另算一套。
+
+`args`：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `storeRoot` | string \| 省略 | `%APPDATA%/HN打印工具/duplex_stack` | 批次根目录；给了必须是**绝对路径**，否则 `BAD_REQUEST`。默认路径刻意不用 `paths.duplex_stack_dir()`（那个函数会 `makedirs`），保证本 op 零副作用 |
+
+`result`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `storeRoot` | string | 实际读取的绝对根目录（原样回显） |
+| `hasBatch` | bool | 是否找到「有清单 + 有单」的批次；`false` 时其余计数字段为 0、`entries` 为 `[]` |
+| `batchId` | string | 批次号（清单里的 `batch_id`，缺省回落目录名） |
+| `capacity` / `warnAfterSec` | int | 出纸槽容量阈值 / 变红预警秒数（只预警，不自动跳过） |
+| `first` | `"odd"` \| `"even"` | 整叠第 1 趟约定 |
+| `rotate` | bool \| null | 整叠第 2 趟 180° 补偿；`null` = 旧清单没记 |
+| `tainted` / `taintReason` | bool / string | 清单自洽校验失败（页序存疑，必须人工核对） |
+| `pass2Inflight` | bool | 清单里留着「第 2 趟开打过、没走到结束」的崩溃痕迹（重启续打必须提示，绝不能整叠重打） |
+| `entryCount` | int | 单数 |
+| `totalSheets` | int | 当前在叠张数（容量判断用它） |
+| `presentSheetCount` | int | 第 2 趟**要送**的纸数（进纸盒里应该有的张数，落机对账基准） |
+| `originalSheetCount` / `takenSheetCount` | int | 第 1 趟原始张数 / 已被取走的张数 |
+| `remaining` | int | 容量剩余 |
+| `entries` | StackEntry[] | 每单：`seq/title/orderNumber/state/pageCount/sheetCount/presentSheets/originalSheets/takenPlans/rotate/createdAt/filePlans` |
+
+`filePlans[]`：`label/pages/duplex/secondRotate/taken/secondBlank/secondPages`。`taken` = 该份纸已被操作员取走（第 2 趟不再送）；`secondBlank` = 该份第 2 趟全为空白占位（可整份取走）；`secondPages` 是第 2 趟槽位序列，`null` = 空白占位。
+
+只读保证：只调 `duplex_stack.find_pending_batch` / `load_manifest`；`duplex_stack` 仅在本 op 内惰性导入（`ping` / `plan.duplex` / `sheets.count` / `price.calc` 都不加载它）。清单损坏 / 缺目录 ⇒ `hasBatch:false`，不抛错、不清理。
 
 ## 5. 错误码
 

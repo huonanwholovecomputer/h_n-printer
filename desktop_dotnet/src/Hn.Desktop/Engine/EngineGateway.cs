@@ -154,6 +154,20 @@ public sealed class EngineGateway : IDisposable
     }
 
     /// <summary>
+    /// <c>stack.inspect</c> 只读攒批账本（还欠第 2 趟的那一叠纸）。
+    /// <paramref name="storeRoot"/> 为空用引擎默认目录；自检/测试可喂临时根。
+    /// </summary>
+    public async Task<StackInspectResult> InspectStackAsync(
+        string? storeRoot = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = string.IsNullOrWhiteSpace(storeRoot)
+            ? null
+            : new StackInspectRequest { StoreRoot = storeRoot };
+        return await _client.InspectStackAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// <c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。
     /// 命中缓存的不再发引擎；返回顺序与入参**严格一致**（缓存与未命中按位拼回）。
     /// </summary>

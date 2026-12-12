@@ -38,9 +38,10 @@ ENGINE_VERSION = "1"
 # 信封版本恒为 1：v1 内**追加** op 不动信封，只升 apiVersion。
 ENVELOPE_VERSION = 1
 # apiVersion 2（2026-12-12）：v1 信封内**追加** pdf.inspect，既有 op 字段一个不改。
-API_VERSION = 2
+# apiVersion 3（2026-12-12）：追加只读 stack.inspect（攒批纸叠账本），为 C# 只读攒批窗提供数据。
+API_VERSION = 3
 # 契约里**不开放任何打印 op**：这张表就是白名单，别往里加打印动作。
-OPS = ("ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect")
+OPS = ("ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect")
 
 # 防御性上限：纯逻辑引擎，别让一条超大请求把调用方的内存拖死。
 MAX_PAGES = 20000
@@ -500,12 +501,118 @@ def _op_pdf_inspect(args):
     return {"items": items}
 
 
+def _op_stack_inspect(args):
+    """只读查看「攒批模式」当前还欠第 2 趟的纸叠账本（不打印、不落盘、不改任何状态）。
+
+    数据源与 GUI 同源：`paths.duplex_stack_dir()` 下的批次目录 + `duplex_stack.load_manifest`。
+    为了让测试能喂沙箱目录，接受显式 `storeRoot`（必须是绝对路径）；不给则用 %APPDATA%
+    下的正式目录。**默认路径刻意不用 `paths.duplex_stack_dir()`**：那个函数会 `makedirs`，
+    而这个 op 承诺零副作用（不许因为"看一眼"就在用户目录里建目录）。
+    """
+    import duplex_stack  # 局部导入：ping/plan.duplex/sheets.count/price.calc 不加载账本模块
+
+    raw_root = args.get("storeRoot")
+    if raw_root is None:
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        root = os.path.join(base, "HN打印工具", "duplex_stack")
+    else:
+        root = _as_string(raw_root, "args.storeRoot")
+        if not os.path.isabs(root):
+            _fail("args.storeRoot: must be an absolute path")
+    root = os.path.abspath(root)
+
+    result = {
+        "storeRoot": root,
+        "hasBatch": False,
+        "batchId": "",
+        "capacity": duplex_stack.DEFAULT_CAPACITY,
+        "warnAfterSec": duplex_stack.DEFAULT_WARN_AFTER_SEC,
+        "first": manual_duplex.FIRST_ODD,
+        "rotate": None,
+        "tainted": False,
+        "taintReason": "",
+        "pass2Inflight": False,
+        "entryCount": 0,
+        "totalSheets": 0,
+        "presentSheetCount": 0,
+        "originalSheetCount": 0,
+        "takenSheetCount": 0,
+        "remaining": duplex_stack.DEFAULT_CAPACITY,
+        "entries": [],
+    }
+
+    found = duplex_stack.find_pending_batch(root)
+    if found is None:
+        return result
+
+    batch_dir, stack = found
+    result.update({
+        "hasBatch": True,
+        "batchId": str(stack.batch_id or os.path.basename(batch_dir) or ""),
+        "capacity": int(stack.capacity),
+        "warnAfterSec": int(stack.warn_after_sec),
+        "first": str(stack.first or manual_duplex.FIRST_ODD),
+        "rotate": None if stack.rotate is None else bool(stack.rotate),
+        "tainted": bool(stack.tainted),
+        "taintReason": str(getattr(stack, "taint_reason", "") or ""),
+        "pass2Inflight": bool(stack.pass2_inflight_active()),
+        "entryCount": int(stack.count),
+        "totalSheets": int(stack.total_sheets),
+        "presentSheetCount": int(stack.present_sheet_count),
+        "originalSheetCount": int(stack.original_sheets_count),
+        "takenSheetCount": int(stack.taken_sheet_count),
+        "remaining": int(stack.remaining),
+        "entries": [_stack_entry_json(entry) for entry in stack.entries],
+    })
+    return result
+
+
+def _stack_entry_json(entry):
+    """一单纸叠的只读视图（字段口径全部来自 duplex_stack.StackEntry，别另算）。"""
+    plans = []
+    for index, plan in enumerate(entry.file_plans or []):
+        if not isinstance(plan, dict):
+            continue
+        pages = []
+        for page in (plan.get("pages") or []):
+            if isinstance(page, int) and not isinstance(page, bool):
+                pages.append(page)
+        second_rotate = plan.get("second_rotate")
+        plans.append({
+            "label": str(plan.get("label", "") or ""),
+            "pages": pages,
+            "duplex": bool(plan.get("duplex", True)),
+            "secondRotate": second_rotate if isinstance(second_rotate, bool) else None,
+            "taken": bool(entry.is_plan_taken(index)),
+            "secondBlank": bool(entry.plan_blank_second(index)),
+            "secondPages": entry.plan_second_pages(index),
+        })
+    return {
+        "seq": int(entry.seq or 0),
+        "title": str(entry.title or ""),
+        "orderNumber": str(entry.order_number or ""),
+        "state": str(entry.state or ""),
+        "pageCount": int(entry.page_count or 0),
+        "sheetCount": int(entry.sheet_count or 0),
+        "presentSheets": int(entry.present_sheet_value()),
+        "originalSheets": int(entry.original_sheet_value()),
+        "takenPlans": sorted({
+            int(x) for x in (entry.taken_plans or [])
+            if isinstance(x, int) and not isinstance(x, bool)
+        }),
+        "rotate": bool(entry.rotate),
+        "createdAt": str(entry.created_at or ""),
+        "filePlans": plans,
+    }
+
+
 _HANDLERS = {
     "ping": _op_ping,
     "plan.duplex": _op_plan_duplex,
     "sheets.count": _op_sheets_count,
     "price.calc": _op_price_calc,
     "pdf.inspect": _op_pdf_inspect,
+    "stack.inspect": _op_stack_inspect,
 }
 
 

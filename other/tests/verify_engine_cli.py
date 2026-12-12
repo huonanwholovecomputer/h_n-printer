@@ -35,8 +35,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "local_print_tool" / "engine_cli.py"
 PYTHON = sys.executable or "python"
 
+# stack.inspect 的 oracle 要 import 真实 duplex_stack / manual_duplex（引擎侧的 sys.path
+# 自举只对子进程生效；验收进程自己要补一次）。
+if str(ROOT / "local_print_tool") not in sys.path:
+    sys.path.insert(0, str(ROOT / "local_print_tool"))
+
 FORBIDDEN_TOKENS = ("PySide6", "win32print", "pythoncom")
-REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect"]
+REQUIRED_OPS = ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"]
 
 PASSED: list[str] = []
 FAILED: list[str] = []
@@ -191,7 +196,7 @@ def _ping_body(engine):
     result = ok_result(engine.call("ping"), "ping")
     expect_equal(result.get("engine"), "python", "ping.engine")
     expect_equal(result.get("version"), "1", "ping.version")
-    expect_equal(result.get("apiVersion"), 2, "ping.apiVersion（追加 pdf.inspect 后升到 2）")
+    expect_equal(result.get("apiVersion"), 3, "ping.apiVersion（追加 pdf.inspect / stack.inspect 后升到 3）")
     expect_equal(result.get("ops"), REQUIRED_OPS, "ping.ops（顺序也要一致）")
     expect(
         isinstance(result.get("pid"), int) and result["pid"] > 0,
@@ -705,7 +710,7 @@ def check_ast_no_print_paths():
         raise CheckFailure(
             f"engine_cli.py 出现禁用打印/GUI 符号 {len(hits)} 处（{', '.join(FORBIDDEN_TOKENS)}）"
         )
-    expect_equal(len(REQUIRED_OPS), 5, "契约 op 数")
+    expect_equal(len(REQUIRED_OPS), 6, "契约 op 数")
 
 
 # ============================================================
@@ -938,6 +943,126 @@ def check_pdf_inspect_request_validation():
     with_engine(body)
 
 
+def check_stack_inspect():
+    """stack.inspect：只读攒批账本；真值来自真实 duplex_stack（不手抄字段）。"""
+
+    def body(engine):
+        import duplex_stack
+        import manual_duplex
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # ① 目录不存在 ⇒ hasBatch=false，且**不创建**目录（零副作用）
+            missing = os.path.join(tmp, "no-such-root")
+            result = ok_result(
+                engine.call("stack.inspect", {"storeRoot": missing}), "stack.inspect/缺目录"
+            )
+            expect_equal(result.get("hasBatch"), False, "缺目录时 hasBatch 必须 false")
+            expect_equal(result.get("entries"), [], "缺目录时 entries 必须为空")
+            expect_equal(result.get("storeRoot"), os.path.abspath(missing), "storeRoot 原样回显")
+            expect(not os.path.exists(missing), "stack.inspect 不许创建 storeRoot 目录")
+
+            # ② 真实清单：两单，其中一单的单面文件被整份取走
+            root = os.path.join(tmp, "root")
+            bdir = os.path.join(root, "batch_test")
+            os.makedirs(bdir)
+            stack = duplex_stack.DuplexStack(capacity=40, warn_after_sec=600)
+            stack.new_batch("batch_test")
+            stack.first = manual_duplex.FIRST_ODD
+            stack.rotate = True
+            stack.add(duplex_stack.StackEntry(
+                seq=1,
+                title="单1",
+                order_number="HN20261212-0001",
+                page_count=4,
+                sheet_count=2,
+                state=duplex_stack.STATE_DONE,
+                file_plans=[{"label": "a.pdf", "pages": [1, 2, 3, 4], "duplex": True}],
+                rotate=True,
+            ))
+            stack.add(duplex_stack.StackEntry(
+                seq=2,
+                title="单2",
+                order_number="",
+                page_count=3,
+                sheet_count=3,
+                state=duplex_stack.STATE_DONE,
+                file_plans=[{"label": "b.pdf", "pages": [1, 2, 3], "duplex": False}],
+                rotate=True,
+            ))
+            ok, reason = stack.toggle_taken(2, 0, True)
+            expect(ok, f"toggle_taken 被拒（测试前置失败）：{reason}")
+            expect(duplex_stack.save_manifest(bdir, stack), "save_manifest 失败")
+            manifest = pathlib.Path(duplex_stack.manifest_path(bdir))
+            before = manifest.read_bytes()
+
+            result = ok_result(
+                engine.call("stack.inspect", {"storeRoot": root}), "stack.inspect/真实清单"
+            )
+            expect_equal(result.get("hasBatch"), True, "hasBatch")
+            expect_equal(result.get("batchId"), stack.batch_id, "batchId")
+            expect_equal(result.get("capacity"), stack.capacity, "capacity")
+            expect_equal(result.get("warnAfterSec"), stack.warn_after_sec, "warnAfterSec")
+            expect_equal(result.get("first"), stack.first, "first")
+            expect_equal(result.get("rotate"), stack.rotate, "rotate")
+            expect_equal(result.get("entryCount"), stack.count, "entryCount")
+            expect_equal(result.get("totalSheets"), stack.total_sheets, "totalSheets")
+            expect_equal(
+                result.get("presentSheetCount"), stack.present_sheet_count, "presentSheetCount"
+            )
+            expect_equal(
+                result.get("originalSheetCount"), stack.original_sheets_count, "originalSheetCount"
+            )
+            expect_equal(
+                result.get("takenSheetCount"), stack.taken_sheet_count, "takenSheetCount"
+            )
+            expect_equal(result.get("remaining"), stack.remaining, "remaining")
+            expect_equal(result.get("tainted"), stack.tainted, "tainted")
+
+            entries = result.get("entries") or []
+            expect_equal([e.get("seq") for e in entries], [e.seq for e in stack.entries], "单序")
+            first = entries[0]
+            expect_equal(first.get("orderNumber"), "HN20261212-0001", "orderNumber")
+            expect_equal(first.get("presentSheets"), 2, "第 1 单在叠张数")
+            expect_equal(first.get("takenPlans"), [], "第 1 单未被取走")
+            second = entries[1]
+            expect_equal(second.get("takenPlans"), [0], "第 2 单取走标记")
+            expect_equal(second.get("sheetCount"), 0, "第 2 单取走后 sheetCount")
+            expect_equal(second.get("originalSheets"), 3, "第 2 单原始张数")
+            plan = (second.get("filePlans") or [{}])[0]
+            expect_equal(plan.get("taken"), True, "filePlans[0].taken")
+            expect_equal(plan.get("secondBlank"), True, "filePlans[0].secondBlank（单面文件第 2 趟全空）")
+            expect_equal(plan.get("secondPages"), [None, None, None], "单面文件第 2 趟三个空白槽")
+
+            # ③ 只读自证：两次读之间清单字节不变
+            ok_result(engine.call("stack.inspect", {"storeRoot": root}), "stack.inspect/二次读")
+            expect_equal(manifest.read_bytes(), before, "stack.inspect 不许改清单")
+
+            # ④ 坏清单 ⇒ hasBatch=false，不抛错
+            bad_root = os.path.join(tmp, "bad")
+            bad_dir = os.path.join(bad_root, "batch_bad")
+            os.makedirs(bad_dir)
+            pathlib.Path(os.path.join(bad_dir, "stack.json")).write_text("{not json", encoding="utf-8")
+            bad = ok_result(
+                engine.call("stack.inspect", {"storeRoot": bad_root}), "stack.inspect/坏清单"
+            )
+            expect_equal(bad.get("hasBatch"), False, "坏清单必须 hasBatch=false")
+
+            # ⑤ 默认根 = %APPDATA%/HN打印工具/duplex_stack（不创建目录）
+            base = os.environ.get("APPDATA") or os.path.expanduser("~")
+            expected_root = os.path.abspath(os.path.join(base, "HN打印工具", "duplex_stack"))
+            default = ok_result(engine.call("stack.inspect"), "stack.inspect/默认根")
+            expect_equal(default.get("storeRoot"), expected_root, "默认 storeRoot")
+
+            # ⑥ 相对路径 ⇒ 整条 BAD_REQUEST
+            message = bad_request(
+                engine.call("stack.inspect", {"storeRoot": "relative"}), "stack.inspect/相对路径"
+            )
+            expect("args.storeRoot" in message, f"message 必须指到 args.storeRoot，实际 {message!r}")
+            ok_result(engine.call("ping"), "stack.inspect 之后 ping")
+
+    with_engine(body)
+
+
 CHECKS = [
     ("两种入口都能起（-m / 脚本路径）", check_both_invocations),
     ("ping 字段与 pid", check_ping),
@@ -951,6 +1076,7 @@ CHECKS = [
     ("pdf.inspect 逐条错误隔离（6 类）", check_pdf_inspect_per_item_errors),
     ("pdf.inspect 限流（TOO_MANY_PAGES/TOO_LARGE/TIMEOUT）", check_pdf_inspect_limits),
     ("pdf.inspect 入参校验", check_pdf_inspect_request_validation),
+    ("stack.inspect 只读账本（真值/取走/坏清单/默认根）", check_stack_inspect),
     ("未知 op ⇒ BAD_REQUEST 且不崩", check_unknown_op),
     ("非法 JSON 行 ⇒ BAD_REQUEST id=null", check_invalid_json),
     ("v≠1 / 缺 v / v=true ⇒ BAD_REQUEST", check_bad_version),

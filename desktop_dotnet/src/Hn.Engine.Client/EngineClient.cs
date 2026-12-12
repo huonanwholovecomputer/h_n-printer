@@ -203,6 +203,19 @@ public sealed class EngineClient : IDisposable, IAsyncDisposable
         return Deserialize<PdfInspectResult>(result);
     }
 
+    /// <summary>
+    /// <c>stack.inspect</c>：只读查看攒批纸叠账本（还欠第 2 趟的那一叠）。
+    /// 只读 op：不打印、不落盘；<see cref="StackInspectRequest.StoreRoot"/> 为空时引擎用
+    /// %APPDATA% 下的正式目录（且不创建目录）。
+    /// </summary>
+    public async Task<StackInspectResult> InspectStackAsync(
+        StackInspectRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await CallAsync("stack.inspect", request, cancellationToken).ConfigureAwait(false);
+        return Deserialize<StackInspectResult>(result);
+    }
+
     // ============================================================
     // 进程生命周期
     // ============================================================

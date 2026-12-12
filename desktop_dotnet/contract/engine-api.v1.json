@@ -1,9 +1,9 @@
 {
   "v": 1,
-  "apiVersion": 2,
+  "apiVersion": 3,
   "protocol": "stdio-line-json",
   "encoding": "utf-8",
-  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1. apiVersion 2 adds the read-only pdf.inspect op inside the unchanged v1 envelope.",
+  "description": "HN desktop engine API v1. One JSON object per line over child-process stdin/stdout; stdout carries protocol frames only, stderr is diagnostics. Read-only ops; no print op is exposed in v1. apiVersion 2 added read-only pdf.inspect; apiVersion 3 adds read-only stack.inspect (stack-mode paper ledger) inside the unchanged v1 envelope.",
   "printOps": [],
   "requestEnvelope": {
     "type": "object",
@@ -11,7 +11,7 @@
     "properties": {
       "v": { "const": 1, "description": "protocol envelope version; missing or != 1 => BAD_REQUEST" },
       "id": { "type": "string", "description": "caller-generated uuid, echoed back verbatim" },
-      "op": { "type": "string", "enum": ["ping", "plan.duplex", "sheets.count", "price.calc"] },
+      "op": { "type": "string", "enum": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"] },
       "args": { "type": "object", "description": "op-specific arguments; absent == {}" }
     }
   },
@@ -151,8 +151,8 @@
         "properties": {
           "engine": { "const": "python" },
           "version": { "const": "1" },
-          "apiVersion": { "const": 1 },
-          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect"] },
+          "apiVersion": { "const": 3 },
+          "ops": { "type": "array", "items": { "type": "string" }, "const": ["ping", "plan.duplex", "sheets.count", "price.calc", "pdf.inspect", "stack.inspect"] },
           "pid": { "type": "integer", "minimum": 1 }
         }
       }
@@ -279,6 +279,77 @@
         "required": ["items"],
         "properties": {
           "items": { "type": "array", "items": { "$ref": "#/definitions/pdfInspectItem" } }
+        }
+      }
+    },
+    "stack.inspect": {
+      "summary": "Read-only stack-mode (manual duplex batching) ledger: the pending paper stack that still owes a second pass. Reads duplex_stack manifests only; never prints, never writes.",
+      "effects": "read-only",
+      "request": {
+        "args": {
+          "type": "object",
+          "properties": {
+            "storeRoot": {
+              "type": "string",
+              "description": "absolute path to the batch root; omitted => %APPDATA%/HN打印工具/duplex_stack (computed without creating the directory)"
+            }
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["storeRoot", "hasBatch", "batchId", "entryCount", "totalSheets", "presentSheetCount", "entries"],
+        "properties": {
+          "storeRoot": { "type": "string" },
+          "hasBatch": { "type": "boolean" },
+          "batchId": { "type": "string" },
+          "capacity": { "type": "integer" },
+          "warnAfterSec": { "type": "integer" },
+          "first": { "type": "string", "enum": ["odd", "even"] },
+          "rotate": { "type": ["boolean", "null"] },
+          "tainted": { "type": "boolean" },
+          "taintReason": { "type": "string" },
+          "pass2Inflight": { "type": "boolean" },
+          "entryCount": { "type": "integer" },
+          "totalSheets": { "type": "integer" },
+          "presentSheetCount": { "type": "integer" },
+          "originalSheetCount": { "type": "integer" },
+          "takenSheetCount": { "type": "integer" },
+          "remaining": { "type": "integer" },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": { "type": "integer" },
+                "title": { "type": "string" },
+                "orderNumber": { "type": "string" },
+                "state": { "type": "string" },
+                "pageCount": { "type": "integer" },
+                "sheetCount": { "type": "integer" },
+                "presentSheets": { "type": "integer" },
+                "originalSheets": { "type": "integer" },
+                "takenPlans": { "type": "array", "items": { "type": "integer" } },
+                "rotate": { "type": "boolean" },
+                "createdAt": { "type": "string" },
+                "filePlans": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": { "type": "string" },
+                      "pages": { "type": "array", "items": { "type": "integer" } },
+                      "duplex": { "type": "boolean" },
+                      "secondRotate": { "type": ["boolean", "null"] },
+                      "taken": { "type": "boolean" },
+                      "secondBlank": { "type": "boolean" },
+                      "secondPages": { "type": "array", "items": { "type": ["integer", "null"] } }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
