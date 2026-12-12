@@ -147,6 +147,7 @@ public partial class MainWindow : Window
 
         var inspected = 0;
         var failed = 0;
+        var cacheHitsBefore = _gateway.InspectCacheHits;
         try
         {
             foreach (var chunk in targets.Chunk(InspectBatchSize))
@@ -179,7 +180,9 @@ public partial class MainWindow : Window
                 }
             }
 
+            var cacheHits = _gateway.InspectCacheHits - cacheHitsBefore;
             var summary = $"页数：引擎 pdf.inspect 读取 {inspected} 份成功"
+                          + (cacheHits > 0 ? $"（其中缓存命中 {cacheHits} 份，未重复解析）" : string.Empty)
                           + (failed > 0 ? $"，{failed} 份失败（行内已标中文原因）" : string.Empty)
                           + "。";
             PushLog(summary);

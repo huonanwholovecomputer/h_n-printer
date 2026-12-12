@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using Hn.Core.Duplex;
@@ -18,11 +19,14 @@ namespace Hn.Desktop.SelfTest;
 ///   5) 四个错误码 → 非空中文人话且保留原始 code；
 ///   6) 封面拆单：31 页 + 首页单面 ⇒ fromPages 的 filePlans > 1、sheetCount 来自引擎；
 ///   7) 日志 50 条环形上限；
-///   8) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录。
+///   8) pdf.inspect 真页数 + 横向页提示；
+///   9) pdf.inspect 失败可见（ENCRYPTED/CORRUPT）+ 手填覆盖；
+///  10) pdf.inspect 缓存：同文件二次读命中、文件换内容后失效重解析（D2）；
+///  11) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 10;
+    private const int Total = 11;
 
     public static async Task<int> RunAsync()
     {
@@ -396,6 +400,37 @@ internal static class SelfTestRunner
                 "页数来源没标「手填（覆盖引擎）」");
 
             Pass(inspectErrorName);
+
+            // ---------- 11. pdf.inspect 缓存：命中不重解析、文件变了必失效 ----------
+            const string cacheName = "pdf.inspect缓存命中与失效";
+            var cacheProbe = Path.Combine(fixtures.DirectoryPath, "cache copy.pdf");
+            File.Copy(fixtures.OnePagePath, cacheProbe, overwrite: true);
+
+            var hitsBefore = window.Gateway.InspectCacheHits;
+            var firstRead = (await window.Gateway.InspectPdfAsync(new[] { cacheProbe }).ConfigureAwait(true)).Items[0];
+            Assert(firstRead.Pages == 1, cacheName, $"首读页数={firstRead.Pages?.ToString() ?? "null"}（期望 1）");
+            Assert(window.Gateway.InspectCacheHits == hitsBefore, cacheName, "首读不应命中缓存");
+
+            var secondRead = (await window.Gateway.InspectPdfAsync(new[] { cacheProbe }).ConfigureAwait(true)).Items[0];
+            Assert(secondRead.Pages == 1, cacheName, $"缓存读页数={secondRead.Pages?.ToString() ?? "null"}");
+            Assert(
+                window.Gateway.InspectCacheHits == hitsBefore + 1,
+                cacheName,
+                $"同文件第二次读没有命中缓存（命中数 {window.Gateway.InspectCacheHits}，期望 {hitsBefore + 1}）");
+
+            // 换内容（1 页 → 7 页，长度与 mtime 都变）⇒ 键变了，必须重新解析而不是喂旧页数
+            File.Copy(fixtures.SevenPagePath, cacheProbe, overwrite: true);
+            var thirdRead = (await window.Gateway.InspectPdfAsync(new[] { cacheProbe }).ConfigureAwait(true)).Items[0];
+            Assert(
+                thirdRead.Pages == 7,
+                cacheName,
+                $"文件变了仍返回 {thirdRead.Pages?.ToString() ?? "null"} 页（缓存没失效）");
+            Assert(
+                window.Gateway.InspectCacheHits == hitsBefore + 1,
+                cacheName,
+                "文件变了的读取不应命中缓存");
+            Assert(window.Gateway.InspectCacheCount > 0, cacheName, "缓存条目数为 0（从没写进去）");
+            Pass(cacheName);
 
             // ---------- 10. 引擎缺失：人话错误、不崩、不挂死 ----------
             const string missingName = "引擎缺失模拟";

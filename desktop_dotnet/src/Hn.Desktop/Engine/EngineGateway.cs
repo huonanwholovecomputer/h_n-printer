@@ -20,12 +20,25 @@ public sealed class EngineGateway : IDisposable
     public const string RepositoryRootEnv = "HN_REPO_ROOT";
 
     private readonly EngineClient _client;
+    private readonly PdfInspectCache _inspectCache = new();
 
     public EngineGateway(EngineClient client, string? repositoryRoot)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         RepositoryRoot = repositoryRoot;
     }
+
+    /// <summary>累计缓存命中（≤ 请求条数；界面日志/自检用）。</summary>
+    public int InspectCacheHits => _inspectCache.Hits;
+
+    /// <summary>累计缓存未命中（真正发往引擎的条数）。</summary>
+    public int InspectCacheMisses => _inspectCache.Misses;
+
+    /// <summary>当前缓存条目数。</summary>
+    public int InspectCacheCount => _inspectCache.Count;
+
+    /// <summary>清空页数缓存（文件批量替换/诊断用）。</summary>
+    public void ClearInspectCache() => _inspectCache.Clear();
 
     /// <summary>找到的仓库根（含 <c>local_print_tool/engine_cli.py</c>）；找不到为 null。</summary>
     public string? RepositoryRoot { get; }
@@ -140,13 +153,63 @@ public sealed class EngineGateway : IDisposable
         return await _client.PlanDuplexAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary><c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。</summary>
+    /// <summary>
+    /// <c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。
+    /// 命中缓存的不再发引擎；返回顺序与入参**严格一致**（缓存与未命中按位拼回）。
+    /// </summary>
     public async Task<PdfInspectResult> InspectPdfAsync(
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        return await _client.InspectPdfAsync(paths, cancellationToken).ConfigureAwait(false);
+        if (paths.Count == 0)
+        {
+            return new PdfInspectResult();
+        }
+
+        var results = new PdfInspectItem?[paths.Count];
+        var misses = new List<int>();
+        for (var i = 0; i < paths.Count; i++)
+        {
+            if (_inspectCache.TryGet(paths[i], out var cached))
+            {
+                results[i] = cached;
+            }
+            else
+            {
+                misses.Add(i);
+            }
+        }
+
+        if (misses.Count > 0)
+        {
+            var missPaths = misses.Select(index => paths[index]).ToList();
+            var fresh = await _client.InspectPdfAsync(missPaths, cancellationToken).ConfigureAwait(false);
+            for (var k = 0; k < misses.Count; k++)
+            {
+                var slot = misses[k];
+                if (k < fresh.Items.Count)
+                {
+                    results[slot] = fresh.Items[k];
+                    _inspectCache.Put(paths[slot], fresh.Items[k]);
+                }
+                else
+                {
+                    // 契约保证同序同数；真出现偏差也不静默丢文件（逐条可见）。
+                    results[slot] = new PdfInspectItem
+                    {
+                        Path = paths[slot],
+                        Error = new PdfInspectItemError
+                        {
+                            Code = "ERROR",
+                            Message = "引擎返回条目数与请求不一致（契约 v1 异常）",
+                        },
+                    };
+                }
+            }
+        }
+
+        return new PdfInspectResult { Items = results.Select(item => item!).ToList() };
     }
 
     public void Dispose() => _client.Dispose();
