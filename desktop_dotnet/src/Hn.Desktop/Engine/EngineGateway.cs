@@ -16,6 +16,9 @@ public sealed class EngineGateway : IDisposable
     /// <summary>可执行文件覆盖：给「引擎缺失模拟」用，不影响正常启动。</summary>
     public const string EngineExecutableEnv = "HN_ENGINE_EXE";
 
+    /// <summary>仓库根覆盖（发布版 exe 不在仓库里时用；env.ps1 会设）。</summary>
+    public const string RepositoryRootEnv = "HN_REPO_ROOT";
+
     private readonly EngineClient _client;
 
     public EngineGateway(EngineClient client, string? repositoryRoot)
@@ -50,6 +53,15 @@ public sealed class EngineGateway : IDisposable
         options.Arguments.Add("-m");
         options.Arguments.Add("local_print_tool.engine_cli");
 
+        if (root is null)
+        {
+            // 探测失败 ⇒ 不 spawn python（否则会变成 ModuleNotFoundError → ENGINE_DIED，误导排障）。
+            // 报 ENGINE_NOT_FOUND + 可操作提示；界面仍然可用。
+            options.UnavailableReason =
+                "找不到引擎仓库根（需要包含 local_print_tool/engine_cli.py）："
+                + "把本程序放在仓库根旁边，或把环境变量 HN_REPO_ROOT 指向仓库根。";
+        }
+
         return new EngineGateway(new EngineClient(options), root)
         {
             _executableDisplay = executable,
@@ -81,15 +93,24 @@ public sealed class EngineGateway : IDisposable
         };
     }
 
-    /// <summary>从 <paramref name="startDirectory"/>（默认 AppContext.BaseDirectory）逐级上找仓库根。</summary>
+    /// <summary>
+    /// 找仓库根（含 <c>local_print_tool/engine_cli.py</c>）：
+    /// 先认 <c>HN_REPO_ROOT</c>（必须真含引擎脚本，否则忽略），再从起点逐级向上。
+    /// </summary>
     public static string? FindRepositoryRoot(string? startDirectory = null)
     {
+        var fromEnvironment = Environment.GetEnvironmentVariable(RepositoryRootEnv);
+        if (!string.IsNullOrWhiteSpace(fromEnvironment) && HasEngineScript(fromEnvironment))
+        {
+            return Path.GetFullPath(fromEnvironment.Trim());
+        }
+
         foreach (var start in new[] { startDirectory ?? AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
             var directory = string.IsNullOrWhiteSpace(start) ? null : new DirectoryInfo(start);
             while (directory is not null)
             {
-                if (File.Exists(Path.Combine(directory.FullName, "local_print_tool", "engine_cli.py")))
+                if (HasEngineScript(directory.FullName))
                 {
                     return directory.FullName;
                 }
@@ -100,6 +121,9 @@ public sealed class EngineGateway : IDisposable
 
         return null;
     }
+
+    private static bool HasEngineScript(string repositoryRoot) =>
+        File.Exists(Path.Combine(repositoryRoot, "local_print_tool", "engine_cli.py"));
 
     /// <summary><c>ping</c> 握手（只读）。</summary>
     public async Task<EnginePingResult> PingAsync(CancellationToken cancellationToken = default)

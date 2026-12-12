@@ -8,7 +8,8 @@
   3. >260 长路径（总长 > 300，逐级嵌套生成）的 C:\\ 写法 ⇒ 结构化；
   4. >260 长路径的 \\\\?\\C:\\ 写法 ⇒ 正常出页数，path 原样回显（不被归一化）；
   5. 现存 UNC 路径（\\\\localhost\\C$\\...）⇒ 正常出页数，限时内返回；
-  6. 不存在的 UNC 共享 ⇒ NOT_FOUND（不是整条 BAD_REQUEST，也不卡死）；
+  6. 不存在的 UNC 共享 ⇒ NOT_FOUND 或条目级 TIMEOUT（stat 受每份 timeoutSeconds 预算约束；
+     不得卡死、也不得变成整条请求 TIMEOUT）；
   7. 0 字节 PDF ⇒ CORRUPT，pages=null；
   8. 假 PDF（.pdf 扩展名 + 200 字节垃圾）⇒ CORRUPT；
   9. 加密 PDF（AES-256，user_pw）⇒ ENCRYPTED + encrypted=true + pages=null；
@@ -20,7 +21,9 @@
      （阈值见 THRESHOLDS，实测值会打印）；
  14. 引擎中途被杀 ⇒ 调用方在限时内拿到 ENGINE_DIED（带 stderr/退出码）而不是挂死；
      重启新引擎后调用恢复；收尸后本脚本登记过的引擎进程一个不剩（含按命令行含
-     engine_cli 过滤的孤儿检查）。
+     engine_cli 过滤的孤儿检查）；
+ 15. stat 超预算（D2）：os.path.exists 人为睡 3s + 预算 0.5s ⇒ 条目级 TIMEOUT 且 ~0.5s 返回
+     （反证：预算 10s 时同路径正常出页数），证明坏 UNC 不会再拖成整条请求 TIMEOUT。
 
 「失败注入清单」在最后打印：每个对抗样本的 期望错误码 → 实测错误码 对照。
 
@@ -405,6 +408,11 @@ def record_injection(name, expected, actual):
     INJECTIONS.append((name, expected, actual, expected == actual))
 
 
+def record_injection_any(name, allowed, actual):
+    """期望值是一组合法码时用这个（例如坏 UNC 的 NOT_FOUND / TIMEOUT）。"""
+    INJECTIONS.append((name, "|".join(sorted(allowed)), actual, actual in allowed))
+
+
 # ============================================================
 # 进程指标 / 孤儿检查（psutil 优先；没有 psutil 用 Win32 API 兜底）
 # ============================================================
@@ -644,6 +652,12 @@ def check_unc_existing(ctx):
 
 
 def check_unc_missing(ctx):
+    """不存在的 UNC：stat 必须在每份 timeoutSeconds 预算内收敛成条目级错误。
+
+    注（2026-12-12 D2 起）：stat 走 `_stat_with_budget`，坏共享的 SMB 超时（实测首次 4.11s）
+    不再拖住主线程 —— 默认 2s 预算下这一条现在报 **TIMEOUT**；命中系统负缓存后（0 ms）
+    仍会报 NOT_FOUND。判据因此接受两种码，但**必须限时返回、不得挂死**。
+    """
     samples = ctx["samples"]
     started = time.monotonic()
     paths = [samples.bad_unc, samples.bad_unc_prefixed]
@@ -651,16 +665,20 @@ def check_unc_missing(ctx):
     elapsed = time.monotonic() - started
     for item, path in zip(items, paths):
         structural(item, path, f"不存在的 UNC {path}")
-    record_injection("不存在的 UNC 共享", "NOT_FOUND", failure_code(items[0]))
-    record_injection("不存在的 UNC（\\\\?\\UNC 写法）", "NOT_FOUND", failure_code(items[1]))
-    expect_equal(failure_code(items[0]), "NOT_FOUND", "不存在 UNC 错误码")
-    expect_equal(failure_code(items[1]), "NOT_FOUND", "不存在 UNC（\\\\?\\UNC）错误码")
+
+    allowed = {"NOT_FOUND", "TIMEOUT"}
+    code_first = failure_code(items[0])
+    code_second = failure_code(items[1])
+    record_injection_any("不存在的 UNC 共享", allowed, code_first)
+    record_injection_any("不存在的 UNC（\\\\?\\UNC 写法）", allowed, code_second)
+    expect(code_first in allowed, f"不存在 UNC 错误码应为 {sorted(allowed)}，实际 {code_first!r}")
+    expect(code_second in allowed, f"不存在 UNC（\\\\?\\\\UNC）错误码应为 {sorted(allowed)}，实际 {code_second!r}")
     expect(items[0].get("pages") is None, "不存在 UNC pages 必须为 null")
     expect(
-        elapsed < BAD_UNC_LIMIT_S,
-        f"不存在 UNC 应快速结构化报错而不是卡住：实测 {elapsed:.1f}s ≥ {BAD_UNC_LIMIT_S:.0f}s",
+        elapsed < 8.0,
+        f"不存在 UNC 必须限时返回（每份 2s 预算，两份 ≤4s）：实测 {elapsed:.1f}s",
     )
-    print(f"      INFO 不存在 UNC 实测 {elapsed:.2f}s → NOT_FOUND（SMB 超时，非挂死）")
+    print(f"      INFO 不存在 UNC 实测 {elapsed:.2f}s → {code_first} / {code_second}（逐条错误，非整条请求 TIMEOUT）")
 
 
 def check_zero_byte(ctx):
@@ -906,6 +924,48 @@ def check_killed_engine_then_restart(ctx):
 # ============================================================
 # 收尾：孤儿进程 + 临时目录清理
 # ============================================================
+def check_stat_budget(ctx):
+    """stat 本身必须在 timeoutSeconds 预算内（坏 UNC 的 os.path.exists 实测可阻塞 4~25s）。
+
+    直接在本进程 import engine_cli 并把 os.path.exists 换成「睡 3 秒」，预算 0.5s：
+    调用必须 ~0.5s 返回逐条 TIMEOUT，而不是等满 3 秒（更不能把整条请求拖成客户端 TIMEOUT）。
+    反证：同一路径给 10s 预算时必须正常出页数 —— 防止「一律 TIMEOUT」也算通过。
+    """
+    import importlib
+
+    import pymupdf
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    cli = importlib.import_module("local_print_tool.engine_cli")
+
+    target = ctx["samples"].spaces
+    real_exists = cli.os.path.exists
+
+    def slow_exists(path):
+        time.sleep(3.0)
+        return real_exists(path)
+
+    cli.os.path.exists = slow_exists
+    try:
+        began = time.monotonic()
+        item = cli._inspect_one_pdf(target, 200 * 1024 * 1024, 2000, 0.5, pymupdf)
+        elapsed = time.monotonic() - began
+    finally:
+        cli.os.path.exists = real_exists
+
+    expect(item["error"] is not None, "stat 超预算时应返回结构化错误，实际成功")
+    expect_equal(item["error"]["code"], "TIMEOUT", "stat 超预算的错误码")
+    expect(
+        elapsed < 1.5,
+        f"stat 超预算应在 ~0.5s 内返回，实测 {elapsed:.2f}s（预算没起作用？）",
+    )
+    record_injection("stat 阻塞 3s + 预算 0.5s", "TIMEOUT", item["error"]["code"])
+    item_ok = cli._inspect_one_pdf(target, 200 * 1024 * 1024, 2000, 10.0, pymupdf)
+    expect(item_ok["error"] is None, f"预算充足时不应报错：{item_ok['error']}")
+    expect_equal(item_ok["pages"], 1, "预算充足时的页数")
+
+
 def check_orphans(ctx):
     """本脚本登记过的引擎进程，收尸后一个不剩；按命令行含 engine_cli 过滤报告全局计数。"""
     # 先把所有还开着的引擎（含贯穿前面判据的主引擎）关掉收尸，再查进程表
@@ -981,6 +1041,7 @@ CHECKS = [
     ("混合批逐条隔离", check_mixed_batch),
     ("连跑 50 轮（句柄/工作集不增长）", check_fifty_runs),
     ("引擎中途被杀 → ENGINE_DIED → 重启成功", check_killed_engine_then_restart),
+    ("stat 超预算（坏 UNC 形态）", check_stat_budget),
     ("孤儿进程清理", check_orphans),
 ]
 

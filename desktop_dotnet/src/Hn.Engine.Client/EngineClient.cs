@@ -216,6 +216,14 @@ public sealed class EngineClient : IDisposable, IAsyncDisposable
 
         DisposeProcess();
 
+        // 调用方已经知道引擎不可用（例：发布目录旁边没有仓库根）⇒ 不 spawn，报可操作的 NOT_FOUND。
+        if (!string.IsNullOrWhiteSpace(_options.UnavailableReason))
+        {
+            throw new EngineException(
+                EngineErrorCode.EngineNotFound,
+                _options.UnavailableReason!);
+        }
+
         var startInfo = BuildStartInfo();
         var process = new Process { StartInfo = startInfo };
         process.ErrorDataReceived += (_, eventArgs) =>
@@ -610,11 +618,27 @@ public sealed class EngineClient : IDisposable, IAsyncDisposable
     private EngineException CreateDiedException(string message, Exception? innerException = null)
     {
         var exitCode = TryGetExitCode();
+        var stderr = StderrTail();
         var exitText = exitCode?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
+
+        // cwd 里没有引擎仓库时，Python 报的是 ModuleNotFoundError：这不是「引擎崩了」，
+        // 而是「引擎根本没找到」。按 NOT_FOUND 报并给可操作提示，别让人去查 Python 依赖。
+        if (stderr is not null
+            && stderr.Contains("No module named 'local_print_tool'", StringComparison.Ordinal))
+        {
+            return new EngineException(
+                EngineErrorCode.EngineNotFound,
+                $"{message} (exit code: {exitText})：引擎工作目录里没有 local_print_tool/engine_cli.py。"
+                + "把发布目录放在仓库根旁边，或设置 HN_REPO_ROOT 指向仓库根。",
+                stderr,
+                exitCode,
+                innerException);
+        }
+
         return new EngineException(
             EngineErrorCode.EngineDied,
             $"{message} (exit code: {exitText})",
-            StderrTail(),
+            stderr,
             exitCode,
             innerException);
     }

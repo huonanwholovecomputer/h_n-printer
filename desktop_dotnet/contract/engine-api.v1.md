@@ -161,7 +161,7 @@
 | `paths` | string[] | 必填 | 绝对路径，≤ 200 条；相对路径逐条回 `BAD_PATH`（不是整条 BAD_REQUEST） |
 | `maxBytes` | int ≥ 1 | 209715200（200 MB） | 超过 ⇒ 该条 `TOO_LARGE` |
 | `maxPages` | int ≥ 1 | 2000 | 超过 ⇒ 该条 `TOO_MANY_PAGES`；横向页最多也只扫到这么多页 |
-| `timeoutSeconds` | number | 2 | 单份墙钟预算，上限 60；页循环里按 deadline 检查，超时 ⇒ 该条 `TIMEOUT`（已拿到的 `pages`/`landscapePages` 照填）。生产口径下限 0.2s；引擎为可测性接受更小的显式值（验收脚本用 0.001 触发超时） |
+| `timeoutSeconds` | number | 2 | 单份墙钟预算，上限 60；**存在性/大小 stat 与页循环都在同一预算内**（坏 UNC 的 `os.path.exists()` 实测可阻塞 4~25s，已在可放弃线程里跑；超预算 ⇒ 该条 `TIMEOUT`，不再把整条请求拖成客户端 TIMEOUT）。页循环超时 ⇒ 该条 `TIMEOUT`（已拿到的 `pages`/`landscapePages` 照填）。生产口径下限 0.2s；引擎为可测性接受更小的显式值（验收脚本用 0.001 触发超时） |
 
 `args.paths` 不是数组、超过 200 条、或元素不是 string ⇒ **整条请求** `BAD_REQUEST`（与其它 op 一致）。
 
@@ -200,7 +200,7 @@ item 级错误码（**不占用** §5 的信封错误码）：
 | code | 谁产生 | 场景 | 客户端行为 |
 |------|--------|------|------------|
 | `BAD_REQUEST` | 引擎 | 非法 JSON / 缺 `v` 或 `op` / `v != 1` / 未知 op / 参数类型或取值不合法 | 原样透出引擎的 `message`（含字段路径），进程继续可用 |
-| `ENGINE_NOT_FOUND` | 客户端 | 可执行文件不存在 / 进程无法启动（含 cwd 不存在） | 不重试；报错并提示检查解释器与 cwd |
+| `ENGINE_NOT_FOUND` | 客户端 | 可执行文件不存在 / 进程无法启动（含 cwd 不存在）/ **仓库根探测失败**（cwd 里没有 `local_print_tool/engine_cli.py`，Python 报 `ModuleNotFoundError`；调用方也可先用 `EngineClientOptions.UnavailableReason` 直接短路，不 spawn） | 不重试；报错并提示检查解释器、cwd 与 `HN_REPO_ROOT` |
 | `ENGINE_DIED` | 客户端 | 应答前进程退出，或 stdout 关闭 | 附带 stderr 尾部与退出码；下一次请求允许重新拉起 |
 | `TIMEOUT` | 客户端 | 超过 `RequestTimeout` 仍未收到一帧 | **`Kill(entireProcessTree: true)`** 后报错，绝不让调用方挂死 |
 

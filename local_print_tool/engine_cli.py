@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 
@@ -334,6 +335,40 @@ def _pdf_finish(item, started, code=None, message=None):
     return item
 
 
+def _stat_with_budget(path, remaining_seconds):
+    """在**可放弃的线程**里做一次 stat，最多等 ``remaining_seconds``。
+
+    为什么不能直接 `os.path.exists()`：坏 UNC / 不可达主机的 stat 实测可阻塞 4~25 s，
+    远超 `pdf.inspect` 的 timeoutSeconds；在主线程里调时 deadline 根本等不到检查机会，
+    调用方只会看到**整条** TIMEOUT（而不是逐条 NOT_FOUND）。放进 daemon 线程后，
+    预算一耗尽就返回 None —— 卡住的系统调用随进程退出一起丢，不阻塞收尸。
+
+    Returns:
+        dict(kind="file"|"directory"|"missing"|"error", size=?, message=?) 或 None（超预算）。
+    """
+    result = {}
+
+    def work():
+        try:
+            if os.path.isdir(path):
+                result["kind"] = "directory"
+            elif not os.path.exists(path):
+                result["kind"] = "missing"
+            else:
+                result["kind"] = "file"
+                result["size"] = os.path.getsize(path)
+        except (OSError, ValueError) as exc:
+            result["kind"] = "error"
+            result["message"] = str(exc)
+
+    worker = threading.Thread(target=work, name="hn-pdf-stat", daemon=True)
+    worker.start()
+    worker.join(max(0.0, remaining_seconds))
+    if worker.is_alive():
+        return None
+    return result
+
+
 def _inspect_one_pdf(path, max_bytes, max_pages, timeout_seconds, pymupdf):
     """只读检视一份 PDF；任何异常都收敛成 item 里的 error，绝不外抛。"""
     started = time.monotonic()
@@ -345,14 +380,23 @@ def _inspect_one_pdf(path, max_bytes, max_pages, timeout_seconds, pymupdf):
     if not os.path.isabs(path):
         return _pdf_finish(item, started, "BAD_PATH", "path must be absolute")
 
-    try:
-        if os.path.isdir(path):
-            return _pdf_finish(item, started, "DIRECTORY", "path is a directory")
-        if not os.path.exists(path):
-            return _pdf_finish(item, started, "NOT_FOUND", "file does not exist")
-        file_size = os.path.getsize(path)
-    except (OSError, ValueError) as exc:
-        return _pdf_finish(item, started, "BAD_PATH", f"cannot stat path: {exc}")
+    # stat 本身必须受预算约束（坏 UNC 不在主线程阻塞，见 _stat_with_budget）。
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _pdf_finish(item, started, "TIMEOUT", f"exceeded {timeout_seconds}s budget")
+    stat = _stat_with_budget(path, remaining)
+    if stat is None:
+        return _pdf_finish(
+            item, started, "TIMEOUT",
+            f"exceeded {timeout_seconds}s budget while stat'ing path",
+        )
+    if stat["kind"] == "directory":
+        return _pdf_finish(item, started, "DIRECTORY", "path is a directory")
+    if stat["kind"] == "missing":
+        return _pdf_finish(item, started, "NOT_FOUND", "file does not exist")
+    if stat["kind"] == "error":
+        return _pdf_finish(item, started, "BAD_PATH", f"cannot stat path: {stat['message']}")
+    file_size = stat["size"]
 
     if file_size > max_bytes:
         return _pdf_finish(

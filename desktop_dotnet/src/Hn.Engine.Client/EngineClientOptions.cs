@@ -22,6 +22,14 @@ public sealed class EngineClientOptions
     public IDictionary<string, string>? EnvironmentVariables { get; set; }
 
     /// <summary>
+    /// 启动前的「引擎不可用」判定（非空即不 spawn，直接抛
+    /// <see cref="EngineErrorCode.EngineNotFound"/>）。
+    /// 用途：调用方先探测仓库根（含 <c>local_print_tool/engine_cli.py</c>），探测失败时给出
+    /// 可操作的提示，而不是让 python 报 <c>ModuleNotFoundError</c> 被误判成 <c>ENGINE_DIED</c>。
+    /// </summary>
+    public string? UnavailableReason { get; set; }
+
+    /// <summary>
     /// 「按 Python 模块启动仓库里的引擎」的常见配置：
     /// <c>python -m local_print_tool.engine_cli</c>，cwd = 仓库根。
     /// 解释器优先取环境变量 <c>HN_PYTHON</c>（desktop_dotnet/tools/env.ps1 会设），否则用 PATH 上的 python。

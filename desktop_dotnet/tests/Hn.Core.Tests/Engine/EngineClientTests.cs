@@ -239,6 +239,51 @@ public sealed class EngineClientTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task Unavailable_reason_reports_not_found_without_spawning()
+    {
+        var options = new EngineClientOptions
+        {
+            FileName = Path.Combine(RepositoryRoot, "no-such-engine-executable.exe"),
+            WorkingDirectory = RepositoryRoot,
+            RequestTimeout = TimeSpan.FromSeconds(2),
+            // 调用方（EngineGateway）已探测失败时传这个：不该再 spawn，秒回可操作提示。
+            UnavailableReason = "找不到引擎仓库根（HINT-HN_REPO_ROOT）",
+        };
+        using var client = new EngineClient(options);
+
+        var stopwatch = Stopwatch.StartNew();
+        var exception = await Assert.ThrowsAsync<EngineException>(
+            () => client.PingAsync().WaitAsync(TestCap));
+        stopwatch.Stop();
+
+        Assert.Equal(EngineErrorCode.EngineNotFound, exception.Code);
+        Assert.Contains("HINT-HN_REPO_ROOT", exception.Message);
+        Assert.InRange(stopwatch.Elapsed.TotalSeconds, 0, 1);
+        Assert.True(client.HasExited);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Missing_repo_next_to_cwd_reports_not_found_not_died()
+    {
+        // 发布目录场景：cwd 里没有 local_print_tool/engine_cli.py ⇒ Python 报 ModuleNotFoundError。
+        // 这必须映射成 ENGINE_NOT_FOUND + 仓库根提示，而不是 ENGINE_DIED（后者会把人引向「依赖缺失」）。
+        using var temp = new TempDirectory();
+        var options = EngineClientOptions.ForPythonEngine(temp.Path);
+        options.RequestTimeout = TimeSpan.FromSeconds(5);
+        options.EnvironmentVariables = new Dictionary<string, string> { ["PYTHONPATH"] = string.Empty };
+        using var client = new EngineClient(options);
+
+        var exception = await Assert.ThrowsAsync<EngineException>(
+            () => client.PingAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+
+        Assert.Equal(EngineErrorCode.EngineNotFound, exception.Code);
+        Assert.Contains("local_print_tool/engine_cli.py", exception.Message);
+        Assert.Contains("HN_REPO_ROOT", exception.Message);
+        Assert.NotNull(exception.StderrTail);
+        Assert.Contains("ModuleNotFoundError", exception.StderrTail!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task Engine_died_when_process_exits_before_answering()
     {
         var options = new EngineClientOptions
