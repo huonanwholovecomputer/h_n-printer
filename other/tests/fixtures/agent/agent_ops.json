@@ -1,0 +1,25 @@
+{
+  "schema": "agent_ops.v1",
+  "source": "local_print_tool/agent_ops.py",
+  "note": "从 Python 真实 _OPS 表生成；C# 客户端只消费其中一部分，但 op 名必须逐字一致。",
+  "ops": [
+    "bundles.list",
+    "cloud.order_owner",
+    "cloud.orders",
+    "files.add",
+    "files.bundle",
+    "files.remove",
+    "files.reorder",
+    "files.unbundle",
+    "files.update",
+    "status",
+    "tabs.clear",
+    "tabs.create",
+    "tabs.delete",
+    "tabs.get",
+    "tabs.list",
+    "tabs.price_detail",
+    "tabs.print",
+    "tabs.update"
+  ]
+}

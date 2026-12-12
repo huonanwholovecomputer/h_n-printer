@@ -111,7 +111,7 @@ public sealed class AgentClientTests
         Assert.Equal(2, detail.Jobs[0].Copies);
         Assert.Equal(7, detail.Jobs[0].OrderId);
         using var body = JsonDocument.Parse(handler.LastBody!);
-        Assert.Equal("tabs_get", body.RootElement.GetProperty("op").GetString());
+        Assert.Equal("tabs.get", body.RootElement.GetProperty("op").GetString());
         Assert.Equal("a", body.RootElement.GetProperty("params").GetProperty("tab").GetString());
     }
 
@@ -128,7 +128,7 @@ public sealed class AgentClientTests
         Assert.True(result.Started);
         Assert.Equal(2, result.Files);
         using var body = JsonDocument.Parse(handler.LastBody!);
-        Assert.Equal("tabs_print", body.RootElement.GetProperty("op").GetString());
+        Assert.Equal("tabs.print", body.RootElement.GetProperty("op").GetString());
         Assert.True(body.RootElement.GetProperty("params").GetProperty("confirm").GetBoolean());
     }
 
@@ -213,6 +213,103 @@ public sealed class AgentClientTests
         finally
         {
             File.Delete(stateFile);
+        }
+    }
+
+    [Fact]
+    public void Every_wrapped_op_exists_in_python_contract_fixture()
+    {
+        var contract = AgentContractFixture.Ops();
+
+        foreach (var op in AgentOpNames.All)
+        {
+            Assert.Contains(op, contract);
+        }
+
+        Assert.Equal(AgentOpNames.All.Count, AgentOpNames.All.Distinct(StringComparer.Ordinal).Count());
+        foreach (var alias in new[]
+                 {
+                     "tabs_list", "tabs_get", "tabs_create", "tabs_update", "tabs_print",
+                     "files_add", "files_update", "files_remove", "files_reorder",
+                 })
+        {
+            Assert.DoesNotContain(alias, contract);
+        }
+    }
+
+    [Fact]
+    public async Task Files_update_sends_dotted_op_and_fields()
+    {
+        var handler = new StubHandler(_ => Json("""
+            {"ok":true,"result":{"index":1,"name":"b.pdf","copies":2,"page_range":"1-3"}}
+            """));
+        using var client = NewClient(handler);
+
+        var job = await client.FilesUpdateAsync(
+            "a",
+            1,
+            new Dictionary<string, object?> { ["copies"] = 2, ["page_range"] = "1-3" });
+
+        Assert.Equal(1, job.Index);
+        Assert.Equal("b.pdf", job.Name);
+        using var body = JsonDocument.Parse(handler.LastBody!);
+        Assert.Equal("files.update", body.RootElement.GetProperty("op").GetString());
+        var parameters = body.RootElement.GetProperty("params");
+        Assert.Equal("a", parameters.GetProperty("tab").GetString());
+        Assert.Equal(1, parameters.GetProperty("index").GetInt32());
+        Assert.Equal(2, parameters.GetProperty("copies").GetInt32());
+        Assert.Equal("1-3", parameters.GetProperty("page_range").GetString());
+    }
+
+    [Fact]
+    public async Task Files_remove_and_reorder_send_dotted_ops()
+    {
+        var handler = new StubHandler(body => body.Contains("\"files.remove\"", StringComparison.Ordinal)
+            ? Json("""{"ok":true,"result":{"tab":"a","removed":"b.pdf","files":1}}""")
+            : Json("""{"ok":true,"result":{"tab":"a","changed":true,"moved":1,"start":0,"files":[]}}"""));
+        using var client = NewClient(handler);
+
+        var removed = await client.FilesRemoveAsync("a", 1);
+        Assert.Equal("b.pdf", removed.Removed);
+        using (var body = JsonDocument.Parse(handler.LastBody!))
+        {
+            Assert.Equal("files.remove", body.RootElement.GetProperty("op").GetString());
+            Assert.Equal(1, body.RootElement.GetProperty("params").GetProperty("index").GetInt32());
+        }
+
+        var reordered = await client.FilesReorderAsync("a", 1, delta: -1);
+        Assert.True(reordered.Changed);
+        using (var body = JsonDocument.Parse(handler.LastBody!))
+        {
+            Assert.Equal("files.reorder", body.RootElement.GetProperty("op").GetString());
+            Assert.Equal(-1, body.RootElement.GetProperty("params").GetProperty("delta").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task Tabs_create_and_update_send_dotted_ops()
+    {
+        var handler = new StubHandler(body => body.Contains("\"tabs.create\"", StringComparison.Ordinal)
+            ? Json("""{"ok":true,"result":{"tab":"5","current_tab":"5"}}""")
+            : Json("""{"ok":true,"result":{"tab":"a","files":1,"remark":"加急"}}"""));
+        using var client = NewClient(handler);
+
+        var tab = await client.TabsCreateAsync(switchTo: false);
+        Assert.Equal("5", tab);
+        using (var body = JsonDocument.Parse(handler.LastBody!))
+        {
+            Assert.Equal("tabs.create", body.RootElement.GetProperty("op").GetString());
+            Assert.False(body.RootElement.GetProperty("params").GetProperty("switch").GetBoolean());
+        }
+
+        var brief = await client.TabsUpdateAsync(
+            "a",
+            new Dictionary<string, object?> { ["remark"] = "加急" });
+        Assert.Equal("加急", brief.Remark);
+        using (var body = JsonDocument.Parse(handler.LastBody!))
+        {
+            Assert.Equal("tabs.update", body.RootElement.GetProperty("op").GetString());
+            Assert.Equal("加急", body.RootElement.GetProperty("params").GetProperty("remark").GetString());
         }
     }
 

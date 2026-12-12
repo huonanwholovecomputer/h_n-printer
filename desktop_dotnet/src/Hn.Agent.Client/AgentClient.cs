@@ -59,14 +59,14 @@ public sealed class AgentClient : IDisposable
     public AgentState? LastState { get; private set; }
 
     public async Task<AgentStatus> StatusAsync(CancellationToken cancellationToken = default) =>
-        await CallAsync<AgentStatus>("status", null, cancellationToken).ConfigureAwait(false);
+        await CallAsync<AgentStatus>(AgentOpNames.Status, null, cancellationToken).ConfigureAwait(false);
 
     public async Task<AgentTabList> TabsListAsync(CancellationToken cancellationToken = default) =>
-        await CallAsync<AgentTabList>("tabs_list", null, cancellationToken).ConfigureAwait(false);
+        await CallAsync<AgentTabList>(AgentOpNames.TabsList, null, cancellationToken).ConfigureAwait(false);
 
     public async Task<AgentTabDetail> TabsGetAsync(string tab, CancellationToken cancellationToken = default) =>
         await CallAsync<AgentTabDetail>(
-            "tabs_get",
+            AgentOpNames.TabsGet,
             new Dictionary<string, object?> { ["tab"] = tab },
             cancellationToken).ConfigureAwait(false);
 
@@ -75,7 +75,7 @@ public sealed class AgentClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         var result = await CallAsync<JsonElement>(
-            "tabs_create",
+            AgentOpNames.TabsCreate,
             new Dictionary<string, object?> { ["switch"] = switchTo },
             cancellationToken).ConfigureAwait(false);
         return result.TryGetProperty("tab", out var tab) ? tab.GetString() ?? string.Empty : string.Empty;
@@ -92,7 +92,7 @@ public sealed class AgentClient : IDisposable
             parameters[pair.Key] = pair.Value;
         }
 
-        return await CallAsync<AgentTabBrief>("tabs_update", parameters, cancellationToken)
+        return await CallAsync<AgentTabBrief>(AgentOpNames.TabsUpdate, parameters, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -124,7 +124,7 @@ public sealed class AgentClient : IDisposable
             parameters["options"] = options;
         }
 
-        return await CallAsync<AgentFilesAddResult>("files_add", parameters, cancellationToken)
+        return await CallAsync<AgentFilesAddResult>(AgentOpNames.FilesAdd, parameters, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -144,7 +144,7 @@ public sealed class AgentClient : IDisposable
             parameters[pair.Key] = pair.Value;
         }
 
-        return await CallAsync<AgentJob>("files_update", parameters, cancellationToken)
+        return await CallAsync<AgentJob>(AgentOpNames.FilesUpdate, parameters, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -153,7 +153,7 @@ public sealed class AgentClient : IDisposable
         int index,
         CancellationToken cancellationToken = default) =>
         await CallAsync<AgentFilesRemoveResult>(
-            "files_remove",
+            AgentOpNames.FilesRemove,
             new Dictionary<string, object?> { ["tab"] = tab, ["index"] = index },
             cancellationToken).ConfigureAwait(false);
 
@@ -186,7 +186,7 @@ public sealed class AgentClient : IDisposable
             parameters["position"] = position;
         }
 
-        return await CallAsync<AgentReorderResult>("files_reorder", parameters, cancellationToken)
+        return await CallAsync<AgentReorderResult>(AgentOpNames.FilesReorder, parameters, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -195,7 +195,7 @@ public sealed class AgentClient : IDisposable
         string tab,
         CancellationToken cancellationToken = default) =>
         await CallAsync<AgentPrintResult>(
-            "tabs_print",
+            AgentOpNames.TabsPrint,
             new Dictionary<string, object?> { ["tab"] = tab, ["confirm"] = true },
             cancellationToken).ConfigureAwait(false);
 

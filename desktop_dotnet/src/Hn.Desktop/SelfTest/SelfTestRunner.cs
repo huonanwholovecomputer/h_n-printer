@@ -830,14 +830,14 @@ internal sealed class AgentStubHandler : HttpMessageHandler
                  "stack_mode":false,"printer_name":"HP 1020","members":1,
                  "cloud_enabled":false,"cloud_connected":false,"pending_calls":0,"notes":[]}}
                 """,
-            "tabs_list" => """
+            "tabs.list" => """
                 {"ok":true,"result":{"current_tab":"a","tabs":[
                  {"tab":"a","files":2,"pages":7,"cost":1.1,"pages_unknown":false,
                   "frozen":false,"printing":false,"owner_name":"张三",
                   "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
                   "urgency":"低","cover_page":false,"remark":""}]}}
                 """,
-            "tabs_get" => """
+            "tabs.get" => """
                 {"ok":true,"result":{"tab":"a","files":2,"pages":7,"cost":1.1,
                  "pages_unknown":false,"frozen":false,"printing":false,"owner_name":"张三",
                  "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
