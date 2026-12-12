@@ -39,7 +39,7 @@ public partial class MainWindow : Window
         FileList.ItemsSource = Files;
         LogList.ItemsSource = Logs;
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
-        PushLog("启动：预演模式（无打印能力；契约 v1 只有 ping / plan.duplex / sheets.count / price.calc）");
+        PushLog("启动：预演模式（无打印能力；契约 v1 apiVersion 3：ping / plan.duplex / sheets.count / price.calc / pdf.inspect / stack.inspect）");
         PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
     }
 
@@ -514,6 +514,13 @@ public partial class MainWindow : Window
         var simulator = new Interaction.FlipSimulatorWindow { Owner = this };
         simulator.ShowDialog();
         PushLog("翻纸窗预演：状态机演示结束（未送纸、未调打印机）。");
+    }
+
+    private void OnStackWindowClick(object sender, RoutedEventArgs e)
+    {
+        var stackWindow = new Interaction.StackWindow(_gateway) { Owner = this };
+        stackWindow.ShowDialog();
+        PushLog("攒批窗：只读查看结束（未打印、未改账本）。");
     }
 
     private void OnBatchDuplexChanged(object sender, RoutedEventArgs e)

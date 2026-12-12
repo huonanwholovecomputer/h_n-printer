@@ -85,6 +85,8 @@
             <StackPanel Grid.Column="2" Orientation="Horizontal">
                 <Button Content="翻纸窗预演…" Click="OnFlipSimulatorClick" Padding="12,4" Margin="0,0,8,0"
                         ToolTip="只演示手动双面翻纸窗的状态机：放行比例上锁、点击即第 1 趟终点、跳过不判失败。不送纸。" />
+                <Button Content="攒批窗（只读）…" Click="OnStackWindowClick" Padding="12,4" Margin="0,0,8,0"
+                        ToolTip="只读查看引擎 stack.inspect 的攒批纸叠账本：单/张数/取走状态。不打印、不改账本。" />
                 <Button x:Name="ThemeButton" Content="深色主题" Click="OnThemeClick" Padding="12,4" />
             </StackPanel>
         </Grid>

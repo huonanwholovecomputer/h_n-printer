@@ -26,11 +26,12 @@ namespace Hn.Desktop.SelfTest;
 ///  11) dry-run：7 页双面两趟真渲成 PNG（7 个文件）+ manifest，旋转开关只影响第 2 趟产物字节；
 ///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录；
 ///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败；
-///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走。
+///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走；
+///  15) 攒批只读窗：空账本走真引擎 stack.inspect；映射不打印、状态人话、取走标记可见。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 14;
+    private const int Total = 15;
 
     public static async Task<int> RunAsync()
     {
@@ -631,6 +632,95 @@ internal static class SelfTestRunner
                 flipWindowName,
                 $"等待态关窗被误判成跳过：{waitingClose.Session.Mode}");
             Pass(flipWindowName);
+
+            // ---------- 15. 攒批只读窗（空账本走真引擎 + 映射） ----------
+            const string stackName = "攒批只读窗空态与映射";
+            var emptyRoot = Path.Combine(
+                Path.GetTempPath(), "hn-selftest-stack-" + Guid.NewGuid().ToString("N"));
+            var stackWindow = new Hn.Desktop.Interaction.StackWindow(window.Gateway);
+            await stackWindow.RefreshAsync(emptyRoot).ConfigureAwait(true);
+            Assert(!stackWindow.HasBatch, stackName, "不存在的批次根却 hasBatch=true");
+            Assert(stackWindow.EntryCount == 0, stackName, $"空账本却有 {stackWindow.EntryCount} 单");
+            Assert(
+                stackWindow.SummaryText.Contains("没有待第 2 趟", StringComparison.Ordinal),
+                stackName,
+                $"空账本文案不对：{stackWindow.SummaryText}");
+
+            var synthetic = new StackInspectResult
+            {
+                HasBatch = true,
+                BatchId = "selftest",
+                Capacity = 90,
+                First = "odd",
+                EntryCount = 2,
+                TotalSheets = 3,
+                PresentSheetCount = 3,
+                OriginalSheetCount = 4,
+                TakenSheetCount = 1,
+                Remaining = 87,
+            };
+            synthetic.Entries.Add(new StackEntryInfo
+            {
+                Seq = 1,
+                Title = "单1",
+                OrderNumber = "HN20261212-0001",
+                State = "pass1_done",
+                SheetCount = 2,
+                PresentSheets = 2,
+                OriginalSheets = 2,
+                FilePlans =
+                {
+                    new StackFilePlanInfo
+                    {
+                        Label = "a.pdf",
+                        Pages = { 1, 2, 3, 4 },
+                        Duplex = true,
+                        SecondPages = { 2, 4 },
+                        SecondRotate = true,
+                    },
+                },
+            });
+            synthetic.Entries.Add(new StackEntryInfo
+            {
+                Seq = 2,
+                Title = "单2",
+                State = "pass1_done",
+                SheetCount = 0,
+                PresentSheets = 0,
+                OriginalSheets = 2,
+                TakenPlans = { 0 },
+                FilePlans =
+                {
+                    new StackFilePlanInfo
+                    {
+                        Label = "b.pdf",
+                        Pages = { 1, 2 },
+                        Duplex = false,
+                        Taken = true,
+                        SecondBlank = true,
+                        SecondPages = { null, null },
+                    },
+                },
+            });
+
+            stackWindow.ApplyResult(synthetic);
+            Assert(stackWindow.EntryCount == 2, stackName, $"映射后单数={stackWindow.EntryCount}（期望 2）");
+            Assert(
+                stackWindow.SummaryText.Contains("批次 selftest", StringComparison.Ordinal)
+                && stackWindow.SummaryText.Contains("在叠 3 张", StringComparison.Ordinal),
+                stackName,
+                $"汇总文案不对：{stackWindow.SummaryText}");
+            Assert(
+                stackWindow.Entries[0].StateText == "第 1 趟已完成",
+                stackName,
+                $"状态没有人话：{stackWindow.Entries[0].StateText}");
+            stackWindow.SelectEntry(1);
+            Assert(
+                stackWindow.Plans.Count == 1
+                && stackWindow.Plans[0].SecondText.Contains("已取走", StringComparison.Ordinal),
+                stackName,
+                $"取走标记没有显示：{(stackWindow.Plans.Count > 0 ? stackWindow.Plans[0].SecondText : "<无计划>")}");
+            Pass(stackName);
 
             return 0;
         }
