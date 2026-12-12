@@ -47,12 +47,16 @@ public static class PdfRasterizer
         }
     }
 
-    /// <summary>渲染一页到 PNG（1-based 页码）；返回像素尺寸/耗时，不保留缓冲。</summary>
+    /// <summary>
+    /// 渲染一页到 PNG（1-based 页码）；返回像素尺寸/耗时，不保留缓冲。
+    /// <paramref name="rotate180"/> 用于手动双面第 2 趟的旋转（<c>rotate_second</c>）。
+    /// </summary>
     public static RasterPageInfo RenderPageToPng(
         string pdfPath,
         int pageNumber,
         double dpi,
-        string outputPath)
+        string outputPath,
+        bool rotate180 = false)
     {
         EnsurePdfExists(pdfPath);
         if (string.IsNullOrWhiteSpace(outputPath))
@@ -93,6 +97,11 @@ public static class PdfRasterizer
             rawBytes = image.LongLength;
             try
             {
+                if (rotate180)
+                {
+                    RasterTransforms.Rotate180(image, width, height);
+                }
+
                 PngWriter.WriteBgraAsPng(outputPath, image, width, height);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
