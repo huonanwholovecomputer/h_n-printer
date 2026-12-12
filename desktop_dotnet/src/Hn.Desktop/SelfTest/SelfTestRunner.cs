@@ -38,11 +38,14 @@ namespace Hn.Desktop.SelfTest;
 ///  19) 操作端 files.update：op/params 正确、写后重新 tabs.get 读回并保持选中；
 ///  20) 操作端写失败（409 frozen/busy）：人话带错误码、表格回到原值（不留下已改的假象）；
 ///  21) 操作端 busy / 冻结：CanWrite=false、写按钮全部禁用并显示原因，空闲后恢复；
-///  22) 操作端 files.remove / files.reorder：op/params 正确、顺序与行数重新读回。
+///  22) 操作端 files.remove / files.reorder：op/params 正确、顺序与行数重新读回；
+///  23) 操作端打印入口：未确认/闸门关 ⇒ 0 请求，闸门开 ⇒ 恰好 1 次 tabs.print(confirm=true)；
+///  24) 操作端打印错误（409 frozen/pages_pending/busy）：人话带码、不重试（请求数 1）；
+///  25) 操作端轮询：只发 status、连接条/按钮随 busy/printing_tab/pending_calls 变、断线禁用。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 22;
+    private const int Total = 25;
 
     public static async Task<int> RunAsync()
     {
@@ -1026,6 +1029,200 @@ internal static class SelfTestRunner
 
             Pass(agentOrderName);
 
+            // ---------- 23. 打印入口：未确认 / 闸门关 / 闸门开 ----------
+            const string agentPrintName = "操作端打印入口与闸门";
+            var closedPrintStub = new AgentStubHandler();
+            using (var closedPrintClient = NewAgentClient(closedPrintStub))
+            {
+                var closedWindow = new Hn.Desktop.Agent.AgentWindow(closedPrintClient);
+                await closedWindow.RefreshAsync().ConfigureAwait(true);
+                await closedWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(!closedWindow.CanPrint, agentPrintName, "打印闸门关着 CanPrint 仍为 true");
+                Assert(!closedWindow.PrintButtonEnabled, agentPrintName, "闸门关着「开始打印」没有禁用");
+                Assert(
+                    closedWindow.PrintHintText.Contains("HN_AGENT_ALLOW_PRINT", StringComparison.Ordinal),
+                    agentPrintName,
+                    $"闸门关着没有写明开启方式：{closedWindow.PrintHintText}");
+
+                closedPrintStub.Requests.Clear();
+                var unconfirmed = await closedWindow
+                    .StartPrintAsync("a", confirmed: false).ConfigureAwait(true);
+                Assert(!unconfirmed, agentPrintName, "confirmed=false 的打印返回了 true");
+                Assert(
+                    closedPrintStub.RequestCount == 0,
+                    agentPrintName,
+                    $"未确认仍给主程序发了 {closedPrintStub.RequestCount} 个请求");
+
+                var blocked = await closedWindow
+                    .StartPrintAsync("a", confirmed: true).ConfigureAwait(true);
+                Assert(!blocked, agentPrintName, "打印闸门关着却返回 true");
+                Assert(
+                    closedPrintStub.RequestCount == 0,
+                    agentPrintName,
+                    $"打印闸门关着仍给主程序发了 {closedPrintStub.RequestCount} 个请求");
+                Assert(
+                    closedWindow.LastPrintError is not null
+                    && closedWindow.LastPrintError.Contains("print_disabled", StringComparison.Ordinal)
+                    && closedWindow.LastPrintError.Any(IsChinese),
+                    agentPrintName,
+                    $"闸门关闭的错误不是带码人话：{closedWindow.LastPrintError}");
+            }
+
+            var openPrintStub = new AgentStubHandler();
+            using (var openPrintClient = NewAgentClient(openPrintStub, allowPrint: true))
+            {
+                var openWindow = new Hn.Desktop.Agent.AgentWindow(openPrintClient);
+                await openWindow.RefreshAsync().ConfigureAwait(true);
+                await openWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(
+                    openWindow.CanPrint,
+                    agentPrintName,
+                    "闸门开启、空闲、有文件时 CanPrint=false：" + openWindow.PrintHintText);
+                Assert(openWindow.PrintButtonEnabled, agentPrintName, "闸门开启后「开始打印」仍禁用");
+
+                openPrintStub.Requests.Clear();
+                var openUnconfirmed = await openWindow
+                    .StartPrintAsync("a", confirmed: false).ConfigureAwait(true);
+                Assert(!openUnconfirmed, agentPrintName, "闸门开着时 confirmed=false 的打印返回了 true");
+                Assert(
+                    openPrintStub.RequestCount == 0,
+                    agentPrintName,
+                    $"闸门开着时未确认仍给主程序发了 {openPrintStub.RequestCount} 个请求");
+
+                var started = await openWindow
+                    .StartPrintAsync("a", confirmed: true).ConfigureAwait(true);
+                Assert(started, agentPrintName, "合法打印没有成功：" + openWindow.LastPrintError);
+                Assert(
+                    openWindow.LastPrintError is null,
+                    agentPrintName,
+                    "打印成功后 LastPrintError 不是空：" + openWindow.LastPrintError);
+
+                var printRequests = openPrintStub.Requests
+                    .Where(request => request.Op == "tabs.print")
+                    .ToList();
+                Assert(
+                    printRequests.Count == 1,
+                    agentPrintName,
+                    $"tabs.print 请求数={printRequests.Count}（期望恰好 1，不许重试）");
+                var printParams = printRequests[0].Params;
+                Assert(
+                    printParams.GetProperty("tab").GetString() == "a"
+                    && printParams.GetProperty("confirm").GetBoolean(),
+                    agentPrintName,
+                    "tabs.print 的 params 不对：" + printParams.GetRawText());
+                Assert(
+                    openWindow.PrintHintText.Contains("已开始打印", StringComparison.Ordinal)
+                    && openWindow.PrintHintText.Contains("标签页 a", StringComparison.Ordinal),
+                    agentPrintName,
+                    $"打印成功文案不对：{openWindow.PrintHintText}");
+                Assert(
+                    openPrintStub.Requests.Any(request => request.Op == "status"),
+                    agentPrintName,
+                    "打印成功后没有立刻刷一次 status");
+            }
+
+            Pass(agentPrintName);
+
+            // ---------- 24. 打印错误码：人话带码、不重试 ----------
+            const string agentPrintErrorName = "操作端打印错误码人话";
+            var printFailStub = new AgentStubHandler();
+            using (var printFailClient = NewAgentClient(printFailStub, allowPrint: true))
+            {
+                var printFailWindow = new Hn.Desktop.Agent.AgentWindow(printFailClient);
+                await printFailWindow.RefreshAsync().ConfigureAwait(true);
+                await printFailWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+
+                foreach (var code in new[] { "frozen", "pages_pending", "busy" })
+                {
+                    printFailStub.PrintFailureCode = code;
+                    printFailStub.PrintFailureStatus = 409;
+                    printFailStub.Requests.Clear();
+
+                    var failed = await printFailWindow
+                        .StartPrintAsync("a", confirmed: true).ConfigureAwait(true);
+                    Assert(!failed, agentPrintErrorName, $"主程序回 {code} 却返回 true");
+                    Assert(
+                        printFailWindow.LastPrintError is not null
+                        && printFailWindow.LastPrintError.Contains(code, StringComparison.Ordinal)
+                        && printFailWindow.LastPrintError.Any(IsChinese),
+                        agentPrintErrorName,
+                        $"{code} 的错误不是带码人话：{printFailWindow.LastPrintError}");
+                    Assert(
+                        printFailStub.Requests.Count(request => request.Op == "tabs.print") == 1,
+                        agentPrintErrorName,
+                        $"{code} 的 tabs.print 请求数不是 1（重试了？）");
+                }
+            }
+
+            Pass(agentPrintErrorName);
+
+            // ---------- 25. 轮询：只发 status、不重建表格、断线禁用 ----------
+            const string agentPollName = "操作端轮询只发status与断线禁用";
+            var pollStub = new AgentStubHandler();
+            using (var pollClient = NewAgentClient(pollStub, allowPrint: true))
+            {
+                var pollWindow = new Hn.Desktop.Agent.AgentWindow(pollClient);
+                await pollWindow.RefreshAsync().ConfigureAwait(true);
+                await pollWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                var tabsBefore = pollWindow.Tabs.Count;
+                var jobsBefore = pollWindow.Jobs.Count;
+                var selectedJobBefore = pollWindow.SelectedJob?.Name;
+
+                pollStub.Requests.Clear();
+                pollStub.Busy = true;
+                pollStub.PrintingTab = "a";
+                pollStub.PendingCalls = 2;
+                await pollWindow.PollOnceAsync().ConfigureAwait(true);
+
+                Assert(
+                    pollWindow.HeaderText.Contains("忙碌", StringComparison.Ordinal)
+                    && pollWindow.HeaderText.Contains("待处理请求 2", StringComparison.Ordinal),
+                    agentPollName,
+                    $"轮询后连接条没有反映 busy/printing_tab/pending_calls：{pollWindow.HeaderText}");
+                Assert(!pollWindow.CanWrite, agentPollName, "轮询到 busy=true 后 CanWrite 仍为 true");
+                Assert(!pollWindow.CanPrint, agentPollName, "轮询到 busy=true 后 CanPrint 仍为 true");
+                Assert(!pollWindow.WriteButtonsEnabled, agentPollName, "轮询到 busy 后写按钮没有禁用");
+                Assert(!pollWindow.PrintButtonEnabled, agentPollName, "轮询到 busy 后打印按钮没有禁用");
+                Assert(
+                    pollStub.Requests.All(request => request.Op == "status"),
+                    agentPollName,
+                    "轮询发了 status 以外的请求："
+                    + string.Join(",", pollStub.Requests.Select(request => request.Op)));
+                Assert(
+                    pollWindow.Tabs.Count == tabsBefore
+                    && pollWindow.Jobs.Count == jobsBefore
+                    && pollWindow.SelectedJob?.Name == selectedJobBefore,
+                    agentPollName,
+                    "轮询重建了标签页/文件表或丢了选中行");
+
+                pollStub.Busy = false;
+                pollStub.PrintingTab = string.Empty;
+                pollStub.PendingCalls = 0;
+                await pollWindow.PollOnceAsync().ConfigureAwait(true);
+                Assert(pollWindow.CanWrite, agentPollName, "busy 解除后 CanWrite 没有恢复");
+                Assert(pollWindow.CanPrint, agentPollName, "busy 解除后 CanPrint 没有恢复");
+                Assert(
+                    pollWindow.HeaderText.Contains("空闲", StringComparison.Ordinal),
+                    agentPollName,
+                    $"busy 解除后连接条没有恢复：{pollWindow.HeaderText}");
+            }
+
+            using (var deadPollClient = NewAgentClient(new AgentDeadHandler()))
+            {
+                var deadWindow = new Hn.Desktop.Agent.AgentWindow(deadPollClient);
+                await deadWindow.PollOnceAsync().ConfigureAwait(true);
+                Assert(!deadWindow.CanWrite, agentPollName, "断线后 CanWrite 仍为 true");
+                Assert(!deadWindow.CanPrint, agentPollName, "断线后 CanPrint 仍为 true");
+                Assert(!deadWindow.WriteButtonsEnabled, agentPollName, "断线后写按钮没有禁用");
+                Assert(!deadWindow.PrintButtonEnabled, agentPollName, "断线后打印按钮没有禁用");
+                Assert(
+                    deadWindow.HeaderText.Contains("未连接", StringComparison.Ordinal),
+                    agentPollName,
+                    $"断线后连接条没有变「未连接」：{deadWindow.HeaderText}");
+            }
+
+            Pass(agentPollName);
+
             return 0;
         }
         catch (SelfTestFailure failure)
@@ -1054,13 +1251,16 @@ internal static class SelfTestRunner
         }
     }
 
-    private static Hn.Agent.Client.AgentClient NewAgentClient(HttpMessageHandler handler) =>
+    private static Hn.Agent.Client.AgentClient NewAgentClient(
+        HttpMessageHandler handler,
+        bool allowPrint = false) =>
         new(
             new Hn.Agent.Client.AgentClientOptions
             {
                 BaseUrl = "http://127.0.0.1:10056",
                 Token = new string('a', 64),
                 RequestTimeout = TimeSpan.FromSeconds(5),
+                AllowPrint = allowPrint,
             },
             handler);
 
@@ -1148,10 +1348,21 @@ internal sealed class AgentStubHandler : HttpMessageHandler
     /// <summary>tabs.get / tabs.list 的 frozen（写按钮应全部禁用）。</summary>
     public bool FrozenTab { get; set; }
 
+    /// <summary>status.printing_tab（与 <see cref="Busy"/> 一起用，验证连接条）。</summary>
+    public string PrintingTab { get; set; } = string.Empty;
+
+    /// <summary>status.pending_calls（验证连接条刷新）。</summary>
+    public int PendingCalls { get; set; }
+
     /// <summary>非空时 files.* 一律回 <see cref="WriteFailureStatus"/> + 该错误码。</summary>
     public string? WriteFailureCode { get; set; }
 
     public int WriteFailureStatus { get; set; } = 409;
+
+    /// <summary>非空时 tabs.print 一律回 <see cref="PrintFailureStatus"/> + 该错误码。</summary>
+    public string? PrintFailureCode { get; set; }
+
+    public int PrintFailureStatus { get; set; } = 409;
 
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
@@ -1177,15 +1388,20 @@ internal sealed class AgentStubHandler : HttpMessageHandler
                 : "标签页 a 的文件正在打印，不能改";
             return Task.FromResult(Json(
                 (HttpStatusCode)WriteFailureStatus,
-                Serialize(new Dictionary<string, object?>
-                {
-                    ["ok"] = false,
-                    ["error"] = new Dictionary<string, object?>
-                    {
-                        ["code"] = failureCode,
-                        ["message"] = message,
-                    },
-                })));
+                ErrorEnvelope(failureCode, message)));
+        }
+
+        if (PrintFailureCode is { } printCode && op == "tabs.print")
+        {
+            var message = printCode switch
+            {
+                "pages_pending" => "还有文件在统计页数",
+                "busy" => "打印机还有任务在处理",
+                _ => "标签页 a 已冻结（打印过的订单快照，不能重复打）",
+            };
+            return Task.FromResult(Json(
+                (HttpStatusCode)PrintFailureStatus,
+                ErrorEnvelope(printCode, message)));
         }
 
         var json = op switch
@@ -1193,14 +1409,11 @@ internal sealed class AgentStubHandler : HttpMessageHandler
             "status" => SerializeStatus(),
             "tabs.list" => SerializeTabList(),
             "tabs.get" => SerializeTabDetail(),
+            "tabs.print" => HandlePrint(),
             "files.update" => HandleUpdate(parameters),
             "files.remove" => HandleRemove(parameters),
             "files.reorder" => HandleReorder(parameters),
-            _ => Serialize(new Dictionary<string, object?>
-            {
-                ["ok"] = false,
-                ["error"] = new Dictionary<string, object?> { ["code"] = "unknown_op", ["message"] = "未实现" },
-            }),
+            _ => ErrorEnvelope("unknown_op", "未实现"),
         };
 
         return Task.FromResult(Json(HttpStatusCode.OK, json));
@@ -1218,6 +1431,23 @@ internal sealed class AgentStubHandler : HttpMessageHandler
     {
         ["ok"] = true,
         ["result"] = result,
+    });
+
+    private static string ErrorEnvelope(string code, string message) => Serialize(new Dictionary<string, object?>
+    {
+        ["ok"] = false,
+        ["error"] = new Dictionary<string, object?>
+        {
+            ["code"] = code,
+            ["message"] = message,
+        },
+    });
+
+    private string HandlePrint() => Envelope(new Dictionary<string, object?>
+    {
+        ["started"] = true,
+        ["tab"] = "a",
+        ["files"] = _jobs.Count,
     });
 
     private Dictionary<string, object?> TabBrief() => new()
@@ -1265,14 +1495,14 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         ["pid"] = 42,
         ["tab_count"] = 1,
         ["current_tab"] = "a",
-        ["printing_tab"] = string.Empty,
+        ["printing_tab"] = PrintingTab,
         ["busy"] = Busy,
         ["stack_mode"] = false,
         ["printer_name"] = "HP 1020",
         ["members"] = 1,
         ["cloud_enabled"] = false,
         ["cloud_connected"] = false,
-        ["pending_calls"] = 0,
+        ["pending_calls"] = PendingCalls,
         ["notes"] = Array.Empty<string>(),
     });
 

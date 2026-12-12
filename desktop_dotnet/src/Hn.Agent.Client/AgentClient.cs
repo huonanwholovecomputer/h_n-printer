@@ -80,6 +80,9 @@ public sealed class AgentClient : IDisposable
     /// <summary>最近一次成功调用用到的状态（端口/版本），供界面显示。</summary>
     public AgentState? LastState { get; private set; }
 
+    /// <summary>打印安全闸门是否打开（界面据此禁用「开始打印」并说明原因）。</summary>
+    public bool PrintEnabled => _options.AllowPrint;
+
     public async Task<AgentStatus> StatusAsync(CancellationToken cancellationToken = default) =>
         await CallAsync<AgentStatus>(AgentOpNames.Status, null, cancellationToken).ConfigureAwait(false);
 

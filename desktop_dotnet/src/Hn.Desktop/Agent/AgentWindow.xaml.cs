@@ -2,20 +2,24 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Hn.Agent.Client;
 
 namespace Hn.Desktop.Agent;
 
 /// <summary>
 /// 操作端：连本机 Python 主程序的 agent API，显示状态、标签页与文件，并做**必须人工确认**的
-/// 文件级写动作（改份数/页码范围、删除文件、上移/下移/置顶）。
+/// 写动作（改份数/页码范围、删除文件、上移/下移/置顶）与打印。
 ///
-/// 三条边界：
-///   · 写动作**只改主程序里的文件列表**，不打印、不碰打印管线；
-///   · 确认框只在 UI 事件处理器里弹，本类暴露的方法（<see cref="ApplyFileEditAsync"/> 等）
-///     一律不弹框，<c>confirmed=false</c> 时连一个 HTTP 请求都不发（自检用假 handler 计数）；
-///   · 写完（成功或失败）都重新 <c>tabs.get</c> 读回主程序里的真实值，表格绝不留在「以为改了」的状态。
-/// 读数据仍只来自 <c>status</c> / <c>tabs.list</c> / <c>tabs.get</c>；连接失败只显示人话，不重试。
+/// 边界：
+///   · 文件写动作**只改主程序里的文件列表**，不碰打印管线；打印必须过两道闸门
+///     （<c>AgentClient.PrintEnabled</c> 本地闸门 + 窗口二次确认），客户端每次只发一次
+///     <c>tabs.print</c>，不重试、不循环；
+///   · 确认框只在 UI 事件处理器里弹，本类暴露的方法（<see cref="ApplyFileEditAsync"/>、
+///     <see cref="StartPrintAsync"/> 等）一律不弹框，<c>confirmed=false</c> 时连一个 HTTP 请求都不发；
+///   · 写完（成功或失败）都重新 <c>tabs.get</c> 读回主程序里的真实值，表格绝不留在「以为改了」的状态；
+///   · 窗口 <c>Loaded</c> 后每 2 秒轮询一次 <c>status</c>（<see cref="PollOnceAsync"/>），
+///     只刷连接条与按钮状态，不重建标签页/文件表、不打断操作员选中；关窗停表。
 /// </summary>
 public partial class AgentWindow : Window
 {
@@ -26,7 +30,13 @@ public partial class AgentWindow : Window
     public const int MoveToTopDelta = int.MinValue;
 
     private readonly AgentClient _client;
+    private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _suppressTabSelection;
+    private bool _pollInFlight;
+    private bool _closed;
+    private bool _needsFullRefreshOnReconnect;
+    private string? _lastWriteBlocked;
+    private string? _lastPrintBlocked;
 
     public AgentWindow(AgentClient client)
     {
@@ -35,7 +45,9 @@ public partial class AgentWindow : Window
         TabList.ItemsSource = Tabs;
         JobList.ItemsSource = Jobs;
         UpdateWriteControls();
-        Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
+        _pollTimer.Tick += OnPollTick;
+        Loaded += OnWindowLoaded;
+        Closed += OnWindowClosed;
     }
 
     public ObservableCollection<AgentTabRow> Tabs { get; } = new();
@@ -51,10 +63,27 @@ public partial class AgentWindow : Window
     /// <summary>最近一次写失败的人话（带错误码）；成功或未写过时为 null。</summary>
     public string? LastWriteError { get; private set; }
 
+    /// <summary>最近一次打印失败的人话（带错误码）；成功或未打印过时为 null。</summary>
+    public string? LastPrintError { get; private set; }
+
     public AgentJob? SelectedJob => JobList.SelectedItem as AgentJob;
 
     /// <summary>主程序空闲、且当前标签页既没冻结也没在打印时才允许写。</summary>
     public bool CanWrite => WriteBlockedReason() is null;
+
+    /// <summary>
+    /// 允许打印的条件：连接正常 + 打印闸门开启 + 有选中标签页 + 未 busy/冻结/打印中 +
+    /// 标签页里有文件 + 页数都已统计出来。
+    /// </summary>
+    public bool CanPrint =>
+        Status is { } status
+        && _client.PrintEnabled
+        && SelectedTab is { } tab
+        && !status.Busy
+        && !tab.Frozen
+        && !tab.Printing
+        && tab.Files > 0
+        && !tab.PagesUnknown;
 
     /// <summary>写按钮的实际可用状态（自检用；busy/冻结时必须全部为 false）。</summary>
     public bool WriteButtonsEnabled =>
@@ -64,8 +93,14 @@ public partial class AgentWindow : Window
         && MoveDownButton.IsEnabled
         && MoveTopButton.IsEnabled;
 
+    /// <summary>「开始打印」按钮的实际可用状态（自检用）。</summary>
+    public bool PrintButtonEnabled => PrintButton.IsEnabled;
+
     /// <summary>写面板的提示/禁用原因文案。</summary>
     public string WriteHintText => WriteHintBlock.Text;
+
+    /// <summary>打印面板的提示/状态文案。</summary>
+    public string PrintHintText => PrintHintBlock.Text;
 
     /// <summary>错误条当前是否可见（失败必须可见）。</summary>
     public bool WriteErrorVisible => WriteErrorBar.Visibility == Visibility.Visible;
@@ -86,6 +121,7 @@ public partial class AgentWindow : Window
             Status = await _client.StatusAsync().ConfigureAwait(true);
             var tabs = await _client.TabsListAsync().ConfigureAwait(true);
             LastError = null;
+            _needsFullRefreshOnReconnect = false;
             ApplyStatusAndTabs(Status, tabs, keepTab);
         }
         catch (AgentException exception)
@@ -97,6 +133,7 @@ public partial class AgentWindow : Window
             Jobs.Clear();
             JobsHeader.Text = "文件（未连接）";
             HeaderBlock.Text = "未连接：" + Friendly(exception);
+            _needsFullRefreshOnReconnect = true;
             UpdateWriteControls();
             return;
         }
@@ -302,6 +339,65 @@ public partial class AgentWindow : Window
     }
 
     // ══════════════════════════════════════════════════════════════════
+    // 打印（不弹框；二次确认在 UI 事件处理器里做）
+    // ══════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// 开始打印：<c>tabs.print</c>（params: tab, confirm=true），**每次只发一次**，绝不重试
+    /// （打印重试 = 重复出纸）。<paramref name="confirmed"/> 为 false 时一个请求都不发、直接返回 false；
+    /// 本地打印闸门（<see cref="AgentClient.PrintEnabled"/>）关着时同样不发请求。
+    /// </summary>
+    public async Task<bool> StartPrintAsync(string tab, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(tab))
+        {
+            ShowPrintError("[invalid] 没有指定要打印的标签页。");
+            return false;
+        }
+
+        if (SelectedTab is not { } selected || !string.Equals(selected.Tab, tab, StringComparison.Ordinal))
+        {
+            ShowPrintError($"[invalid] 只能打印当前选中的标签页（现在选中 {SelectedTab?.Tab ?? "无"}）。");
+            return false;
+        }
+
+        if (!_client.PrintEnabled)
+        {
+            ShowPrintError(PrintDisabledMessage());
+            return false;
+        }
+
+        if (!CanPrint)
+        {
+            ShowPrintError(BlockedPrintError());
+            return false;
+        }
+
+        ClearErrorBar();
+        LastPrintError = null;
+        try
+        {
+            var result = await _client.PrintAsync(tab).ConfigureAwait(true);
+
+            // 立刻刷一次 status（只读）：busy/printing_tab 与按钮状态马上反映出来。
+            await RefreshStatusOnlyAsync().ConfigureAwait(true);
+            SetPrintHint($"已开始打印：标签页 {tab}（{result.Files} 个文件）", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            // 不重试：失败只报人话，打印请求只发过这一次。
+            ShowPrintError(DescribePrintError(exception));
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
     // 内部：刷新 / 映射
     // ══════════════════════════════════════════════════════════════════
 
@@ -313,17 +409,7 @@ public partial class AgentWindow : Window
             Tabs.Add(new AgentTabRow(tab));
         }
 
-        var port = _client.LastState?.Port;
-        HeaderBlock.Text =
-            $"已连接 v{status.Version}（pid {status.Pid}"
-            + (port is > 0 ? $"，端口 {port}" : string.Empty)
-            + $"）· {(status.Busy ? "忙碌" : "空闲")}"
-            + $" · 攒批 {(status.StackMode ? "开" : "关")}"
-            + (string.IsNullOrWhiteSpace(status.PrinterName) ? string.Empty : $" · {status.PrinterName}")
-            + (status.CloudEnabled
-                ? $" · 云端 {(status.CloudConnected ? "已连" : "未连")}"
-                : string.Empty)
-            + $" · 共 {list.Tabs.Count} 个标签页";
+        HeaderBlock.Text = BuildHeaderText(status, list.Tabs.Count);
 
         if (Tabs.Count == 0)
         {
@@ -356,6 +442,96 @@ public partial class AgentWindow : Window
         _suppressTabSelection = true;
         TabList.SelectedIndex = index;
         _suppressTabSelection = false;
+    }
+
+    private string BuildHeaderText(AgentStatus status, int tabCount)
+    {
+        var port = _client.LastState?.Port;
+        var state = status.Busy
+            ? string.IsNullOrEmpty(status.PrintingTab)
+                ? "忙碌"
+                : $"忙碌（正在打印标签页 {status.PrintingTab}）"
+            : "空闲";
+        return $"已连接 v{status.Version}（pid {status.Pid}"
+            + (port is > 0 ? $"，端口 {port}" : string.Empty)
+            + $"）· {state}"
+            + $" · 攒批 {(status.StackMode ? "开" : "关")}"
+            + (string.IsNullOrWhiteSpace(status.PrinterName) ? string.Empty : $" · {status.PrinterName}")
+            + (status.CloudEnabled
+                ? $" · 云端 {(status.CloudConnected ? "已连" : "未连")}"
+                : string.Empty)
+            + $" · 共 {tabCount} 个标签页"
+            + $" · 待处理请求 {status.PendingCalls}";
+    }
+
+    /// <summary>
+    /// Q2 轮询：每 2 秒只发一次 <c>status</c>，只刷连接条与按钮；不重建标签页/文件表
+    /// （避免打断操作员选中）。上一拍没回来时跳过这一拍；断线后恢复会自动做一次完整只读刷新。
+    /// </summary>
+    public async Task PollOnceAsync()
+    {
+        if (_closed || _pollInFlight)
+        {
+            return;
+        }
+
+        _pollInFlight = true;
+        try
+        {
+            var connected = await RefreshStatusOnlyAsync().ConfigureAwait(true);
+            if (!connected)
+            {
+                _needsFullRefreshOnReconnect = true;
+            }
+            else if (_needsFullRefreshOnReconnect)
+            {
+                // 断线恢复：先显示已连接，再做一次完整只读刷新把标签页/文件表拉回真实值。
+                _needsFullRefreshOnReconnect = false;
+                await RefreshAsync().ConfigureAwait(true);
+            }
+        }
+        finally
+        {
+            _pollInFlight = false;
+        }
+    }
+
+    /// <summary>只发 status：连接条（busy/printing_tab/pending_calls/stack_mode）+ 按钮状态。</summary>
+    private async Task<bool> RefreshStatusOnlyAsync()
+    {
+        try
+        {
+            Status = await _client.StatusAsync().ConfigureAwait(true);
+            LastError = null;
+            if (SelectedTab is not null)
+            {
+                // status.printing_tab 只在 busy 时有值：借它及时解除「正在打印」，
+                // 否则打印结束后 CanWrite/CanPrint 要等下一次完整刷新才恢复。
+                SelectedTab.Printing = string.Equals(
+                    Status.PrintingTab,
+                    SelectedTab.Tab,
+                    StringComparison.Ordinal);
+            }
+
+            HeaderBlock.Text = BuildHeaderText(Status, Tabs.Count);
+            ApplyPolledStatus();
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            Status = null;
+            LastError = $"[{exception.Code}] {exception.Message}";
+            HeaderBlock.Text = "未连接：" + Friendly(exception);
+            ApplyPolledStatus();
+            return false;
+        }
+    }
+
+    private void ApplyPolledStatus()
+    {
+        UpdateControlStates();
+        UpdateWriteHint(force: false);
+        UpdatePrintHint(force: false);
     }
 
     /// <summary>
@@ -636,11 +812,136 @@ public partial class AgentWindow : Window
         return $"[{exception.Code}] {human}";
     }
 
+    private static string PrintDisabledHint() =>
+        "打印闸门未开启：设置环境变量 HN_AGENT_ALLOW_PRINT=1 后重启 C# 操作端。";
+
+    private static string PrintDisabledMessage() => "[print_disabled] " + PrintDisabledHint();
+
+    private string? PrintBlockedReason()
+    {
+        if (Status is null)
+        {
+            return "还没有连接主程序（点「刷新」读取状态）。";
+        }
+
+        if (!_client.PrintEnabled)
+        {
+            return PrintDisabledHint();
+        }
+
+        if (SelectedTab is null)
+        {
+            return "先选中一个标签页。";
+        }
+
+        if (Status.Busy)
+        {
+            return "主程序正忙（打印或攒批中），等它空闲后再点「开始打印」。";
+        }
+
+        if (SelectedTab.Frozen)
+        {
+            return $"标签页 {SelectedTab.Tab} 已冻结（打印过的订单快照），不能重复打印。";
+        }
+
+        if (SelectedTab.Printing)
+        {
+            return $"标签页 {SelectedTab.Tab} 正在打印。";
+        }
+
+        if (SelectedTab.Files <= 0)
+        {
+            return "这个标签页里没有文件。";
+        }
+
+        if (SelectedTab.PagesUnknown)
+        {
+            return "还有文件没统计出页数，等页数出来再打印。";
+        }
+
+        return null;
+    }
+
+    private string BlockedPrintError()
+    {
+        if (Status is null)
+        {
+            return "[not_running] 还没有连接主程序，先点「刷新」。";
+        }
+
+        if (!_client.PrintEnabled)
+        {
+            return PrintDisabledMessage();
+        }
+
+        if (SelectedTab is null)
+        {
+            return "[not_found] 还没有选中标签页。";
+        }
+
+        if (Status.Busy)
+        {
+            return "[busy] 主程序正忙（打印或攒批中），等它空闲再打。";
+        }
+
+        if (SelectedTab.Frozen)
+        {
+            return $"[frozen] 标签页 {SelectedTab.Tab} 已冻结（打印过的订单快照），不能重复打印。";
+        }
+
+        if (SelectedTab.Printing)
+        {
+            return $"[busy] 标签页 {SelectedTab.Tab} 正在打印。";
+        }
+
+        if (SelectedTab.Files <= 0)
+        {
+            return "[empty] 这个标签页里没有文件。";
+        }
+
+        if (SelectedTab.PagesUnknown)
+        {
+            return "[pages_pending] 还有文件没统计出页数，等页数出来再打印。";
+        }
+
+        return "[invalid] 现在不能打印。";
+    }
+
+    private static string DescribePrintError(AgentException exception)
+    {
+        if (exception.Code == "unauthorized" || exception.HttpStatus == 401)
+        {
+            return $"[{exception.Code}] 令牌不对（agent_api.json 与主程序不一致；重开主程序会刷新）。";
+        }
+
+        var human = exception.Code switch
+        {
+            "frozen" => "这个标签页打印过/已冻结，不能重复打印（防止重复出纸）。",
+            "busy" => "打印机或主程序还有任务在处理，等这一批结束再打。",
+            "confirm_required" => "主程序没收到确认位（操作端必须显式确认才出纸）。",
+            "pages_pending" => "还有文件在统计页数，等页数出来再打印。",
+            "print_blocked" => "打印没有启动（主程序可能正忙或打印机不可用，去看主程序日志）。",
+            "no_member" => "本机还没有成员，先在主程序里添加成员再打印。",
+            AgentErrorCodes.PrintDisabled => PrintDisabledHint(),
+            AgentErrorCodes.Timeout => "主程序在超时时间内没有响应（可能被对话框挡住或正在打印）。",
+            AgentErrorCodes.NotRunning => "主程序未运行或已退出（连不上回环控制接口）。",
+            "invalid" => "主程序认为参数不合法：" + exception.Message,
+            _ => string.IsNullOrWhiteSpace(exception.Message) ? "主程序拒绝了这次打印。" : exception.Message,
+        };
+
+        return $"[{exception.Code}] {human}";
+    }
+
+    private void ClearErrorBar()
+    {
+        WriteErrorBlock.Text = string.Empty;
+        WriteErrorBar.Visibility = Visibility.Collapsed;
+    }
+
     private void ClearWriteError()
     {
         LastWriteError = null;
-        WriteErrorBlock.Text = string.Empty;
-        WriteErrorBar.Visibility = Visibility.Collapsed;
+        ClearErrorBar();
     }
 
     private void ShowWriteError(string text, bool reloaded)
@@ -653,7 +954,16 @@ public partial class AgentWindow : Window
                 ? "写操作没有生效；表格已重新从主程序读回真实值。"
                 : "写操作没有发出请求（参数或当前状态不满足）。",
             warning: true);
-        UpdateWriteButtonStates();
+        UpdateControlStates();
+    }
+
+    private void ShowPrintError(string text)
+    {
+        LastPrintError = text;
+        WriteErrorBlock.Text = text;
+        WriteErrorBar.Visibility = Visibility.Visible;
+        SetPrintHint("打印没有开始；原因见上方错误条（不会自动重试）。", warning: true);
+        UpdateControlStates();
     }
 
     private void SetWriteHint(string text, bool warning = false, bool success = false)
@@ -666,11 +976,38 @@ public partial class AgentWindow : Window
         }
     }
 
-    private void UpdateWriteControls()
+    private void SetPrintHint(string text, bool warning = false, bool success = false)
+    {
+        PrintHintBlock.Text = text;
+        var key = warning ? "WarningBrush" : success ? "SuccessBrush" : "SubtleForegroundBrush";
+        if (TryFindResource(key) is Brush brush)
+        {
+            PrintHintBlock.Foreground = brush;
+        }
+    }
+
+    private void UpdateControlStates()
     {
         UpdateWriteButtonStates();
+        PrintButton.IsEnabled = CanPrint;
+    }
 
+    private void UpdateWriteControls()
+    {
+        UpdateControlStates();
+        UpdateWriteHint(force: true);
+        UpdatePrintHint(force: true);
+    }
+
+    private void UpdateWriteHint(bool force)
+    {
         var reason = WriteBlockedReason();
+        if (!force && string.Equals(reason, _lastWriteBlocked, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastWriteBlocked = reason;
         if (reason is not null)
         {
             SetWriteHint(reason, warning: true);
@@ -682,6 +1019,25 @@ public partial class AgentWindow : Window
         else if (LastWriteError is null)
         {
             SetWriteHint("改完点「应用修改」；每次写都会先弹确认框，只改列表，不打印。");
+        }
+    }
+
+    private void UpdatePrintHint(bool force)
+    {
+        var reason = PrintBlockedReason();
+        if (!force && string.Equals(reason, _lastPrintBlocked, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastPrintBlocked = reason;
+        if (reason is not null)
+        {
+            SetPrintHint(reason, warning: true);
+        }
+        else if (LastPrintError is null)
+        {
+            SetPrintHint("打印闸门已开启：点「开始打印」会先弹确认框；打印会真的出纸，无法撤销。");
         }
     }
 
@@ -720,6 +1076,18 @@ public partial class AgentWindow : Window
         }
     }
 
+    private async Task RunPrintAsync(Func<Task<bool>> action)
+    {
+        try
+        {
+            await action().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            ShowPrintError("[internal] 操作端内部错误：" + exception.Message);
+        }
+    }
+
     private static string Friendly(AgentException exception) => exception.Code switch
     {
         AgentErrorCodes.NotRunning =>
@@ -739,6 +1107,76 @@ public partial class AgentWindow : Window
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         await RefreshAsync().ConfigureAwait(true);
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            if (!_closed)
+            {
+                _pollTimer.Start();
+            }
+        }
+    }
+
+    private async void OnPollTick(object? sender, EventArgs e)
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        await PollOnceAsync().ConfigureAwait(true);
+    }
+
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        // 关窗后不许再有请求：停表 + 摘掉 tick；in-flight 的那一拍由 _closed 兜住。
+        _closed = true;
+        _pollTimer.Stop();
+        _pollTimer.Tick -= OnPollTick;
+    }
+
+    private async void OnPrintClick(object sender, RoutedEventArgs e)
+    {
+        if (SelectedTab is not { } tab)
+        {
+            ShowPrintError("[not_found] 先在左边选中一个标签页。");
+            return;
+        }
+
+        if (!CanPrint)
+        {
+            ShowPrintError(BlockedPrintError());
+            return;
+        }
+
+        if (!ConfirmPrint(tab.Tab, tab.Files, tab.Pages))
+        {
+            return;
+        }
+
+        await RunPrintAsync(() => StartPrintAsync(tab.Tab, confirmed: true)).ConfigureAwait(true);
+    }
+
+    /// <summary>打印二次确认：默认按钮必须是「取消」；文案写清标签页/文件/页数与不可撤销。</summary>
+    private bool ConfirmPrint(string tab, int files, int pages)
+    {
+        var answer = MessageBox.Show(
+            this,
+            "确认开始打印？\n\n"
+            + $"标签页 {tab} / {files} 个文件 / {pages} 页\n\n"
+            + "会真的出纸，而且无法撤销。",
+            "请确认打印",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Warning,
+            MessageBoxResult.Cancel);
+        return answer == MessageBoxResult.OK;
     }
 
     private async void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)

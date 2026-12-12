@@ -148,7 +148,18 @@ public sealed class AgentClientTests
 
         Assert.Equal(AgentErrorCodes.PrintDisabled, exception.Code);
         Assert.Contains("HN_AGENT_ALLOW_PRINT", exception.Message);
+        Assert.False(client.PrintEnabled);
         Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public void Print_enabled_follows_option()
+    {
+        using var off = NewClient(new StubHandler(_ => Json("""{"ok":true,"result":{}}""")));
+        using var on = NewClient(new StubHandler(_ => Json("""{"ok":true,"result":{}}""")), allowPrint: true);
+
+        Assert.False(off.PrintEnabled);
+        Assert.True(on.PrintEnabled);
     }
 
     [Fact]
