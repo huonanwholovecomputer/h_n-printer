@@ -14,6 +14,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -29,8 +30,13 @@
                            Foreground="{DynamicResource SubtleForegroundBrush}"
                            Text="尚未连接。点「刷新」读取本机主程序状态。" />
             </StackPanel>
-            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
-                    Padding="14,4" VerticalAlignment="Top" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button x:Name="StackEntryButton" Content="攒批/队列（只读）…" Click="OnOpenStackClick"
+                        Padding="12,4" Margin="0,0,8,0"
+                        ToolTip="打开已有的攒批/队列只读窗（不会打印；数据在打开或点刷新时读取）" />
+                <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
+                        Padding="14,4" />
+            </StackPanel>
         </Grid>
 
         <Border Grid.Row="1" Padding="10" Margin="0,0,0,8"
@@ -38,7 +44,34 @@
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
             <StackPanel>
-                <TextBlock Text="文件编辑（写操作只改主程序里的文件列表，不打印）" FontWeight="SemiBold" />
+                <TextBlock Text="标签页编辑（备注 / 加急 / 新建）" FontWeight="SemiBold" />
+                <TextBlock x:Name="SelectedTabBlock" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Foreground="{DynamicResource SubtleForegroundBrush}"
+                           Text="当前标签页：未选中" />
+                <WrapPanel Margin="0,8,0,0" Orientation="Horizontal">
+                    <TextBlock Text="备注" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox x:Name="RemarkBox" Width="220" VerticalAlignment="Center" Margin="0,0,14,0"
+                             ToolTip="显示在标签页上的备注，可留空" />
+                    <TextBlock Text="加急" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox x:Name="UrgencyBox" Width="90" VerticalAlignment="Center" Margin="0,0,14,0"
+                             ToolTip="合法档位由主程序配置决定；填错会显示主程序的提示" />
+                    <Button x:Name="ApplyTabButton" Content="应用标签页修改" Click="OnApplyTabClick"
+                            Padding="12,4" Margin="0,0,16,0" IsEnabled="False" />
+                    <Button x:Name="CreateTabButton" Content="新建标签页" Click="OnCreateTabClick"
+                            Padding="12,4" IsEnabled="False" />
+                </WrapPanel>
+                <TextBlock x:Name="TabEditHintBlock" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Foreground="{DynamicResource SubtleForegroundBrush}"
+                           Text="选中标签页后可改备注/加急；新建标签页会创建并切过去。都会先弹确认框，不打印。" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Padding="10" Margin="0,0,0,8"
+                Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="文件编辑（添加/删除/修改只改主程序列表，不打印）" FontWeight="SemiBold" />
                 <TextBlock x:Name="SelectedFileBlock" Margin="0,4,0,0" TextWrapping="Wrap"
                            Foreground="{DynamicResource SubtleForegroundBrush}"
                            Text="选中行：未选中" />
@@ -47,9 +80,14 @@
                     <TextBox x:Name="CopiesBox" Width="52" VerticalAlignment="Center" Margin="0,0,14,0"
                              ToolTip="1~99 的整数" />
                     <TextBlock Text="页码范围" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <TextBox x:Name="PageRangeBox" Width="110" VerticalAlignment="Center" Margin="0,0,14,0"
+                    <TextBox x:Name="PageRangeBox" Width="100" VerticalAlignment="Center" Margin="0,0,14,0"
                              ToolTip="如 1-3,5；留空表示全部页" />
+                    <TextBlock Text="显示名" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox x:Name="DisplayNameBox" Width="140" VerticalAlignment="Center" Margin="0,0,14,0"
+                             ToolTip="文件在列表里的显示名（不是标签页名）；留空表示不改" />
                     <Button x:Name="ApplyEditButton" Content="应用修改" Click="OnApplyEditClick"
+                            Padding="12,4" Margin="0,0,8,0" IsEnabled="False" />
+                    <Button x:Name="AddFilesButton" Content="添加文件…" Click="OnAddFilesClick"
                             Padding="12,4" Margin="0,0,8,0" IsEnabled="False" />
                     <Button x:Name="RemoveButton" Content="删除文件" Click="OnRemoveClick"
                             Padding="12,4" Margin="0,0,20,0" IsEnabled="False" />
@@ -66,7 +104,7 @@
             </StackPanel>
         </Border>
 
-        <Border Grid.Row="2" Padding="10" Margin="0,0,0,8"
+        <Border Grid.Row="3" Padding="10" Margin="0,0,0,8"
                 Background="{DynamicResource PanelBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -86,7 +124,7 @@
             </Grid>
         </Border>
 
-        <Border Grid.Row="3" x:Name="WriteErrorBar" Visibility="Collapsed" Padding="10" Margin="0,0,0,8"
+        <Border Grid.Row="4" x:Name="WriteErrorBar" Visibility="Collapsed" Padding="10" Margin="0,0,0,8"
                 Background="{DynamicResource PanelBackgroundBrush}"
                 BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -94,7 +132,7 @@
                        Foreground="{DynamicResource DangerBrush}" />
         </Border>
 
-        <Grid Grid.Row="4" Margin="0,0,0,8">
+        <Grid Grid.Row="5" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="2*" />
                 <ColumnDefinition Width="3*" />
@@ -148,7 +186,7 @@
             </Border>
         </Grid>
 
-        <TextBlock Grid.Row="5" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap"
-                   Text="写操作只改主程序里的标签页与文件列表（份数、页码范围、删除、顺序），不会打印；每次写前都要在确认框里点「确定」，失败会重新读取主程序里的真实值。打印会真的出纸、无法撤销：默认闸门关闭（设置环境变量 HN_AGENT_ALLOW_PRINT=1 后重启才可用），点「开始打印」仍要二次确认。" />
+        <TextBlock Grid.Row="6" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap"
+                   Text="添加/删除/修改文件和标签页设置都只改主程序里的列表，不会打印；每次写前都要在确认框里点「确定」，失败会重新读取主程序里的真实值。打印会真的出纸、无法撤销：默认闸门关闭（设置环境变量 HN_AGENT_ALLOW_PRINT=1 后重启才可用），点「开始打印」仍要二次确认。" />
     </Grid>
 </Window>

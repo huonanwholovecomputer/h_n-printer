@@ -41,11 +41,16 @@ namespace Hn.Desktop.SelfTest;
 ///  22) 操作端 files.remove / files.reorder：op/params 正确、顺序与行数重新读回；
 ///  23) 操作端打印入口：未确认/闸门关 ⇒ 0 请求，闸门开 ⇒ 恰好 1 次 tabs.print(confirm=true)；
 ///  24) 操作端打印错误（409 frozen/pages_pending/busy）：人话带码、不重试（请求数 1）；
-///  25) 操作端轮询：只发 status、连接条/按钮随 busy/printing_tab/pending_calls 变、断线禁用。
+///  25) 操作端轮询：只发 status、连接条/按钮随 busy/printing_tab/pending_calls 变、断线禁用；
+///  26) 操作端新建标签页：未确认 0 请求，确认后 1 次 tabs.create(switch=true) + 刷新并选中新页；
+///  27) 操作端标签页备注/加急：tabs.update 参数、409 frozen / 400 invalid 带码人话与读回原值；
+///  28) 操作端文件显示名：files.update 只带 index/display_name，读回新名字并保持选中；
+///  29) 操作端添加文件：未确认 0 请求，确认后 1 次 files.add（tab+paths）并读回文件数增加；
+///  30) 操作端攒批/队列（只读）入口按钮存在且可用（弹窗路径需人工点一次）。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 25;
+    private const int Total = 30;
 
     public static async Task<int> RunAsync()
     {
@@ -1223,6 +1228,248 @@ internal static class SelfTestRunner
 
             Pass(agentPollName);
 
+            // ---------- 26. 新建标签页：未确认 0 请求；确认后 create + 刷新 + 选中新页 ----------
+            const string agentCreateTabName = "操作端新建标签页";
+            var createTabStub = new AgentStubHandler();
+            using (var createTabClient = NewAgentClient(createTabStub))
+            {
+                var createTabWindow = new Hn.Desktop.Agent.AgentWindow(createTabClient);
+                await createTabWindow.RefreshAsync().ConfigureAwait(true);
+                await createTabWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(createTabWindow.Tabs.Count == 1, agentCreateTabName, $"初始标签页数={createTabWindow.Tabs.Count}（期望 1）");
+                createTabStub.Requests.Clear();
+
+                var unconfirmed = await createTabWindow.CreateTabAsync(confirmed: false).ConfigureAwait(true);
+                Assert(!unconfirmed, agentCreateTabName, "confirmed=false 的新建标签页返回了 true");
+                Assert(
+                    createTabStub.RequestCount == 0,
+                    agentCreateTabName,
+                    $"未确认仍给主程序发了 {createTabStub.RequestCount} 个请求");
+
+                var created = await createTabWindow.CreateTabAsync(confirmed: true).ConfigureAwait(true);
+                Assert(created, agentCreateTabName, "新建标签页失败：" + createTabWindow.LastWriteError);
+                var createRequests = createTabStub.Requests
+                    .Where(request => request.Op == "tabs.create")
+                    .ToList();
+                Assert(
+                    createRequests.Count == 1,
+                    agentCreateTabName,
+                    $"tabs.create 请求数={createRequests.Count}（期望 1）");
+                Assert(
+                    createRequests[0].Params.GetProperty("switch").GetBoolean(),
+                    agentCreateTabName,
+                    "tabs.create 的 switch 不是 true：" + createRequests[0].Params.GetRawText());
+                Assert(
+                    createTabStub.Requests.Any(request => request.Op == "tabs.list"),
+                    agentCreateTabName,
+                    "新建后没有重新 tabs.list 刷新");
+                Assert(
+                    createTabStub.Requests.Any(request => request.Op == "tabs.get"),
+                    agentCreateTabName,
+                    "新建后没有重新 tabs.get 刷新");
+                Assert(
+                    createTabWindow.Tabs.Count == 2,
+                    agentCreateTabName,
+                    $"新建后标签页数={createTabWindow.Tabs.Count}（期望 2）");
+                Assert(
+                    createTabWindow.SelectedTab?.Tab == "b",
+                    agentCreateTabName,
+                    $"没有选中新页（选中 {createTabWindow.SelectedTab?.Tab ?? "无"}）");
+            }
+
+            Pass(agentCreateTabName);
+
+            // ---------- 27. 标签页备注/加急：op/params、失败读回原值 ----------
+            const string agentUpdateTabName = "操作端标签页备注加急";
+            var tabUpdateStub = new AgentStubHandler();
+            using (var tabUpdateClient = NewAgentClient(tabUpdateStub))
+            {
+                var tabUpdateWindow = new Hn.Desktop.Agent.AgentWindow(tabUpdateClient);
+                await tabUpdateWindow.RefreshAsync().ConfigureAwait(true);
+                await tabUpdateWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                tabUpdateStub.Requests.Clear();
+
+                var unconfirmed = await tabUpdateWindow
+                    .UpdateTabAsync("a", "加急处理", "高", confirmed: false).ConfigureAwait(true);
+                Assert(!unconfirmed, agentUpdateTabName, "confirmed=false 的标签页修改返回了 true");
+                Assert(
+                    tabUpdateStub.RequestCount == 0,
+                    agentUpdateTabName,
+                    $"未确认仍给主程序发了 {tabUpdateStub.RequestCount} 个请求");
+
+                var applied = await tabUpdateWindow
+                    .UpdateTabAsync("a", "加急处理", "高", confirmed: true).ConfigureAwait(true);
+                Assert(applied, agentUpdateTabName, "标签页修改失败：" + tabUpdateWindow.LastWriteError);
+                var updateRequests = tabUpdateStub.Requests
+                    .Where(request => request.Op == "tabs.update")
+                    .ToList();
+                Assert(
+                    updateRequests.Count == 1,
+                    agentUpdateTabName,
+                    $"tabs.update 请求数={updateRequests.Count}（期望 1）");
+                var updateParams = updateRequests[0].Params;
+                Assert(
+                    updateParams.GetProperty("tab").GetString() == "a"
+                    && updateParams.GetProperty("remark").GetString() == "加急处理"
+                    && updateParams.GetProperty("urgency").GetString() == "高",
+                    agentUpdateTabName,
+                    "tabs.update 的 params 不对：" + updateParams.GetRawText());
+                Assert(
+                    tabUpdateWindow.SelectedTab?.Remark == "加急处理"
+                    && tabUpdateWindow.SelectedTab?.Urgency == "高",
+                    agentUpdateTabName,
+                    "标签页修改后没有读回新值");
+
+                tabUpdateStub.TabUpdateFailureCode = "frozen";
+                tabUpdateStub.TabUpdateFailureStatus = 409;
+                tabUpdateStub.Requests.Clear();
+                var frozen = await tabUpdateWindow
+                    .UpdateTabAsync("a", "不应该生效", "低", confirmed: true).ConfigureAwait(true);
+                Assert(!frozen, agentUpdateTabName, "主程序回 409 frozen 却返回 true");
+                Assert(
+                    tabUpdateWindow.LastWriteError is not null
+                    && tabUpdateWindow.LastWriteError.Contains("frozen", StringComparison.Ordinal)
+                    && tabUpdateWindow.LastWriteError.Any(IsChinese),
+                    agentUpdateTabName,
+                    $"frozen 的错误不是带码人话：{tabUpdateWindow.LastWriteError}");
+                Assert(
+                    tabUpdateWindow.SelectedTab?.Remark == "加急处理",
+                    agentUpdateTabName,
+                    "失败后没有读回原备注：" + tabUpdateWindow.SelectedTab?.Remark);
+
+                tabUpdateStub.TabUpdateFailureCode = "invalid";
+                tabUpdateStub.TabUpdateFailureStatus = 400;
+                var invalid = await tabUpdateWindow
+                    .UpdateTabAsync("a", "加急处理", "急急急", confirmed: true).ConfigureAwait(true);
+                Assert(!invalid, agentUpdateTabName, "主程序回 400 invalid 却返回 true");
+                Assert(
+                    tabUpdateWindow.LastWriteError is not null
+                    && tabUpdateWindow.LastWriteError.Contains("invalid", StringComparison.Ordinal)
+                    && tabUpdateWindow.LastWriteError.Any(IsChinese),
+                    agentUpdateTabName,
+                    $"invalid 的错误不是带码人话：{tabUpdateWindow.LastWriteError}");
+            }
+
+            Pass(agentUpdateTabName);
+
+            // ---------- 28. 文件显示名：files.update 带 index/display_name 并读回 ----------
+            const string agentRenameName = "操作端文件显示名";
+            var renameStub = new AgentStubHandler();
+            using (var renameClient = NewAgentClient(renameStub))
+            {
+                var renameWindow = new Hn.Desktop.Agent.AgentWindow(renameClient);
+                await renameWindow.RefreshAsync().ConfigureAwait(true);
+                await renameWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                renameStub.Requests.Clear();
+
+                var unconfirmed = await renameWindow
+                    .RenameFileAsync(1, "封面-新名字.pdf", confirmed: false).ConfigureAwait(true);
+                Assert(!unconfirmed, agentRenameName, "confirmed=false 的改名返回了 true");
+                Assert(
+                    renameStub.RequestCount == 0,
+                    agentRenameName,
+                    $"未确认仍给主程序发了 {renameStub.RequestCount} 个请求");
+
+                var renamed = await renameWindow
+                    .RenameFileAsync(1, "封面-新名字.pdf", confirmed: true).ConfigureAwait(true);
+                Assert(renamed, agentRenameName, "改名失败：" + renameWindow.LastWriteError);
+                var renameRequests = renameStub.Requests
+                    .Where(request => request.Op == "files.update")
+                    .ToList();
+                Assert(
+                    renameRequests.Count == 1,
+                    agentRenameName,
+                    $"files.update 请求数={renameRequests.Count}（期望 1）");
+                var renameParams = renameRequests[0].Params;
+                Assert(
+                    renameParams.GetProperty("index").GetInt32() == 1
+                    && renameParams.GetProperty("display_name").GetString() == "封面-新名字.pdf"
+                    && !renameParams.TryGetProperty("copies", out _),
+                    agentRenameName,
+                    "改名的 params 不对（应只带 index/display_name）：" + renameParams.GetRawText());
+                Assert(
+                    renameWindow.Jobs[1].Name == "封面-新名字.pdf",
+                    agentRenameName,
+                    "改名后没有读回新名字：" + DescribeAgentJobs(renameWindow));
+                Assert(
+                    renameWindow.SelectedJob?.Name == "封面-新名字.pdf",
+                    agentRenameName,
+                    "改名后没有保持选中同一份文件");
+            }
+
+            Pass(agentRenameName);
+
+            // ---------- 29. 添加文件：未确认 0 请求；确认后 files.add 读回文件数增加 ----------
+            const string agentAddFilesName = "操作端添加文件";
+            var addFilesStub = new AgentStubHandler();
+            using (var addFilesClient = NewAgentClient(addFilesStub))
+            {
+                var addFilesWindow = new Hn.Desktop.Agent.AgentWindow(addFilesClient);
+                await addFilesWindow.RefreshAsync().ConfigureAwait(true);
+                await addFilesWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(addFilesWindow.Jobs.Count == 2, agentAddFilesName, $"初始文件数={addFilesWindow.Jobs.Count}（期望 2）");
+                addFilesStub.Requests.Clear();
+
+                var paths = new[] { @"C:\selftest\new1.pdf", @"C:\selftest\new2.docx" };
+                var unconfirmed = await addFilesWindow
+                    .AddFilesAsync("a", paths, confirmed: false).ConfigureAwait(true);
+                Assert(!unconfirmed, agentAddFilesName, "confirmed=false 的添加文件返回了 true");
+                Assert(
+                    addFilesStub.RequestCount == 0,
+                    agentAddFilesName,
+                    $"未确认仍给主程序发了 {addFilesStub.RequestCount} 个请求");
+
+                var added = await addFilesWindow
+                    .AddFilesAsync("a", paths, confirmed: true).ConfigureAwait(true);
+                Assert(added, agentAddFilesName, "添加文件失败：" + addFilesWindow.LastWriteError);
+                var addRequests = addFilesStub.Requests
+                    .Where(request => request.Op == "files.add")
+                    .ToList();
+                Assert(
+                    addRequests.Count == 1,
+                    agentAddFilesName,
+                    $"files.add 请求数={addRequests.Count}（期望 1）");
+                var addParams = addRequests[0].Params;
+                Assert(
+                    addParams.GetProperty("tab").GetString() == "a"
+                    && addParams.GetProperty("paths").GetArrayLength() == 2,
+                    agentAddFilesName,
+                    "files.add 的 params 不对：" + addParams.GetRawText());
+                Assert(
+                    addFilesWindow.Jobs.Count == 4,
+                    agentAddFilesName,
+                    $"读回后文件数={addFilesWindow.Jobs.Count}（期望 4）：" + DescribeAgentJobs(addFilesWindow));
+                Assert(
+                    addFilesWindow.Jobs.Any(job => job.Name == "new1.pdf")
+                    && addFilesWindow.Jobs.Any(job => job.Name == "new2.docx"),
+                    agentAddFilesName,
+                    "读回后没有新加的文件：" + DescribeAgentJobs(addFilesWindow));
+                Assert(
+                    addFilesWindow.SelectedJob?.Name == "new1.pdf",
+                    agentAddFilesName,
+                    "没有选中新加的第一份文件");
+            }
+
+            Pass(agentAddFilesName);
+
+            // ---------- 30. Q4：攒批/队列（只读）入口按钮存在且可用（弹窗需人工点） ----------
+            const string agentStackEntryName = "操作端攒批窗入口按钮";
+            var stackEntryStub = new AgentStubHandler();
+            using (var stackEntryClient = NewAgentClient(stackEntryStub))
+            {
+                var stackEntryWindow = new Hn.Desktop.Agent.AgentWindow(stackEntryClient);
+                Assert(
+                    stackEntryWindow.StackEntryEnabled,
+                    agentStackEntryName,
+                    "「攒批/队列（只读）」按钮不可用");
+                Assert(
+                    stackEntryWindow.StackEntryButton.Content?.ToString()?.Contains("攒批", StringComparison.Ordinal) == true,
+                    agentStackEntryName,
+                    $"入口按钮文案不对：{stackEntryWindow.StackEntryButton.Content}");
+            }
+
+            Pass(agentStackEntryName);
+
             return 0;
         }
         catch (SelfTestFailure failure)
@@ -1317,7 +1564,7 @@ internal sealed class AgentStubHandler : HttpMessageHandler
 
         public int Index { get; set; }
 
-        public string Name { get; }
+        public string Name { get; set; }
 
         public string Path { get; }
 
@@ -1332,11 +1579,36 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         public string PageRange { get; set; } = string.Empty;
     }
 
-    private readonly List<StubJob> _jobs = new()
+    private sealed class StubTab
     {
-        new StubJob(0, "a.pdf", @"C:\a.pdf", 5, "on", 0.8),
-        new StubJob(1, "b.pdf", @"C:\b.pdf", 2, "off", 0.3),
-    };
+        public StubTab(string key)
+        {
+            Key = key;
+        }
+
+        public string Key { get; }
+
+        public string Remark { get; set; } = string.Empty;
+
+        public string Urgency { get; set; } = "低";
+
+        public List<StubJob> Jobs { get; } = new();
+    }
+
+    private readonly List<StubTab> _tabs = CreateTabs();
+    private string _currentTab = "a";
+
+    private static List<StubTab> CreateTabs()
+    {
+        var tab = new StubTab("a");
+        tab.Jobs.Add(new StubJob(0, "a.pdf", @"C:\a.pdf", 5, "on", 0.8));
+        tab.Jobs.Add(new StubJob(1, "b.pdf", @"C:\b.pdf", 2, "off", 0.3));
+        return new List<StubTab> { tab };
+    }
+
+    private StubTab CurrentTab => _tabs.First(tab => tab.Key == _currentTab);
+
+    private List<StubJob> _jobs => CurrentTab.Jobs;
 
     public List<AgentStubRequest> Requests { get; } = new();
 
@@ -1363,6 +1635,11 @@ internal sealed class AgentStubHandler : HttpMessageHandler
     public string? PrintFailureCode { get; set; }
 
     public int PrintFailureStatus { get; set; } = 409;
+
+    /// <summary>非空时 tabs.update 一律回 <see cref="TabUpdateFailureStatus"/> + 该错误码。</summary>
+    public string? TabUpdateFailureCode { get; set; }
+
+    public int TabUpdateFailureStatus { get; set; } = 409;
 
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
@@ -1404,12 +1681,23 @@ internal sealed class AgentStubHandler : HttpMessageHandler
                 ErrorEnvelope(printCode, message)));
         }
 
+        if (TabUpdateFailureCode is { } tabCode && op == "tabs.update")
+        {
+            var message = tabCode == "invalid" ? "未知加急档: 急急急" : "标签页 a 已冻结（打印过的订单快照，不能改）";
+            return Task.FromResult(Json(
+                (HttpStatusCode)TabUpdateFailureStatus,
+                ErrorEnvelope(tabCode, message)));
+        }
+
         var json = op switch
         {
             "status" => SerializeStatus(),
             "tabs.list" => SerializeTabList(),
-            "tabs.get" => SerializeTabDetail(),
+            "tabs.get" => SerializeTabDetail(parameters),
+            "tabs.create" => HandleTabsCreate(parameters),
+            "tabs.update" => HandleTabsUpdate(parameters),
             "tabs.print" => HandlePrint(),
+            "files.add" => HandleFilesAdd(parameters),
             "files.update" => HandleUpdate(parameters),
             "files.remove" => HandleRemove(parameters),
             "files.reorder" => HandleReorder(parameters),
@@ -1446,16 +1734,16 @@ internal sealed class AgentStubHandler : HttpMessageHandler
     private string HandlePrint() => Envelope(new Dictionary<string, object?>
     {
         ["started"] = true,
-        ["tab"] = "a",
+        ["tab"] = _currentTab,
         ["files"] = _jobs.Count,
     });
 
-    private Dictionary<string, object?> TabBrief() => new()
+    private Dictionary<string, object?> TabBrief(StubTab tab) => new()
     {
-        ["tab"] = "a",
-        ["files"] = _jobs.Count,
-        ["pages"] = _jobs.Sum(job => job.PageCount * job.Copies),
-        ["cost"] = Math.Round(_jobs.Sum(job => job.Cost * job.Copies), 2),
+        ["tab"] = tab.Key,
+        ["files"] = tab.Jobs.Count,
+        ["pages"] = tab.Jobs.Sum(job => job.PageCount * job.Copies),
+        ["cost"] = Math.Round(tab.Jobs.Sum(job => job.Cost * job.Copies), 2),
         ["pages_unknown"] = false,
         ["frozen"] = FrozenTab,
         ["printing"] = false,
@@ -1463,9 +1751,9 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         ["is_admin_print"] = false,
         ["delivery_enabled"] = false,
         ["delivery_location"] = string.Empty,
-        ["urgency"] = "低",
+        ["urgency"] = tab.Urgency,
         ["cover_page"] = false,
-        ["remark"] = string.Empty,
+        ["remark"] = tab.Remark,
     };
 
     private static Dictionary<string, object?> JobBrief(StubJob job) => new()
@@ -1493,8 +1781,8 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         ["app"] = "h_n-printer",
         ["version"] = "4.9.0",
         ["pid"] = 42,
-        ["tab_count"] = 1,
-        ["current_tab"] = "a",
+        ["tab_count"] = _tabs.Count,
+        ["current_tab"] = _currentTab,
         ["printing_tab"] = PrintingTab,
         ["busy"] = Busy,
         ["stack_mode"] = false,
@@ -1508,15 +1796,94 @@ internal sealed class AgentStubHandler : HttpMessageHandler
 
     private string SerializeTabList() => Envelope(new Dictionary<string, object?>
     {
-        ["current_tab"] = "a",
-        ["tabs"] = new List<object?> { TabBrief() },
+        ["current_tab"] = _currentTab,
+        ["tabs"] = _tabs.Select(TabBrief).ToList(),
     });
 
-    private string SerializeTabDetail()
+    private string SerializeTabDetail(JsonElement parameters)
     {
-        var detail = TabBrief();
-        detail["jobs"] = _jobs.Select(JobBrief).ToList();
+        var key = parameters.TryGetProperty("tab", out var tabElement)
+            ? tabElement.GetString()
+            : null;
+        var tab = _tabs.FirstOrDefault(item =>
+            string.Equals(item.Key, key ?? _currentTab, StringComparison.Ordinal));
+        if (tab is null)
+        {
+            return ErrorEnvelope("not_found", "标签页不存在");
+        }
+
+        var detail = TabBrief(tab);
+        detail["jobs"] = tab.Jobs.Select(JobBrief).ToList();
         return Envelope(detail);
+    }
+
+    private string HandleTabsCreate(JsonElement parameters)
+    {
+        var previous = _currentTab;
+        var key = ((char)('a' + _tabs.Count)).ToString();
+        _tabs.Add(new StubTab(key));
+        _currentTab = key;
+        if (parameters.TryGetProperty("switch", out var switchElement)
+            && switchElement.ValueKind == JsonValueKind.False)
+        {
+            _currentTab = previous;
+        }
+
+        return Envelope(new Dictionary<string, object?>
+        {
+            ["tab"] = key,
+            ["current_tab"] = _currentTab,
+        });
+    }
+
+    private string HandleTabsUpdate(JsonElement parameters)
+    {
+        var key = parameters.TryGetProperty("tab", out var tabElement)
+            ? tabElement.GetString()
+            : null;
+        var tab = _tabs.FirstOrDefault(item =>
+            string.Equals(item.Key, key ?? _currentTab, StringComparison.Ordinal));
+        if (tab is null)
+        {
+            return ErrorEnvelope("not_found", "标签页不存在");
+        }
+
+        if (parameters.TryGetProperty("remark", out var remark))
+        {
+            tab.Remark = remark.GetString() ?? string.Empty;
+        }
+
+        if (parameters.TryGetProperty("urgency", out var urgency))
+        {
+            tab.Urgency = urgency.GetString() ?? tab.Urgency;
+        }
+
+        return Envelope(TabBrief(tab));
+    }
+
+    private string HandleFilesAdd(JsonElement parameters)
+    {
+        var added = new List<StubJob>();
+        if (parameters.TryGetProperty("paths", out var paths)
+            && paths.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var pathElement in paths.EnumerateArray())
+            {
+                var path = pathElement.GetString() ?? string.Empty;
+                var job = new StubJob(_jobs.Count, Path.GetFileName(path), path, 3, "off", 0.3);
+                _jobs.Add(job);
+                added.Add(job);
+            }
+        }
+
+        Reindex();
+        return Envelope(new Dictionary<string, object?>
+        {
+            ["tab"] = _currentTab,
+            ["added"] = added.Count,
+            ["requested"] = added.Count,
+            ["jobs"] = added.Select(JobBrief).ToList(),
+        });
     }
 
     private string HandleUpdate(JsonElement parameters)
@@ -1533,6 +1900,15 @@ internal sealed class AgentStubHandler : HttpMessageHandler
             job.PageRange = pageRange.GetString() ?? string.Empty;
         }
 
+        if (parameters.TryGetProperty("display_name", out var displayName))
+        {
+            var name = displayName.GetString();
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                job.Name = name;
+            }
+        }
+
         return Envelope(JobBrief(job));
     }
 
@@ -1544,7 +1920,7 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         Reindex();
         return Envelope(new Dictionary<string, object?>
         {
-            ["tab"] = "a",
+            ["tab"] = _currentTab,
             ["removed"] = job.Name,
             ["files"] = _jobs.Count,
         });
@@ -1572,7 +1948,7 @@ internal sealed class AgentStubHandler : HttpMessageHandler
         Reindex();
         return Envelope(new Dictionary<string, object?>
         {
-            ["tab"] = "a",
+            ["tab"] = _currentTab,
             ["changed"] = index != target,
             ["moved"] = 1,
             ["start"] = target,

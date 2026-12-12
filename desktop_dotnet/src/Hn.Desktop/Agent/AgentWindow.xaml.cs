@@ -4,6 +4,8 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Hn.Agent.Client;
+using Hn.Desktop.Engine;
+using Microsoft.Win32;
 
 namespace Hn.Desktop.Agent;
 
@@ -88,6 +90,7 @@ public partial class AgentWindow : Window
     /// <summary>写按钮的实际可用状态（自检用；busy/冻结时必须全部为 false）。</summary>
     public bool WriteButtonsEnabled =>
         ApplyEditButton.IsEnabled
+        && AddFilesButton.IsEnabled
         && RemoveButton.IsEnabled
         && MoveUpButton.IsEnabled
         && MoveDownButton.IsEnabled
@@ -95,6 +98,9 @@ public partial class AgentWindow : Window
 
     /// <summary>「开始打印」按钮的实际可用状态（自检用）。</summary>
     public bool PrintButtonEnabled => PrintButton.IsEnabled;
+
+    /// <summary>「攒批/队列（只读）…」按钮是否可用（Q4 只做无头断言，弹窗需人工点）。</summary>
+    public bool StackEntryEnabled => StackEntryButton.IsEnabled;
 
     /// <summary>写面板的提示/禁用原因文案。</summary>
     public string WriteHintText => WriteHintBlock.Text;
@@ -134,6 +140,7 @@ public partial class AgentWindow : Window
             JobsHeader.Text = "文件（未连接）";
             HeaderBlock.Text = "未连接：" + Friendly(exception);
             _needsFullRefreshOnReconnect = true;
+            SyncTabEditFields();
             UpdateWriteControls();
             return;
         }
@@ -159,6 +166,7 @@ public partial class AgentWindow : Window
             SyncTabSelection(tab);
             LoadJobs(detail.Jobs, preferredIndex: -1, preferredName: null, selectRow: true);
             UpdateJobsHeader();
+            SyncTabEditFields();
         }
         catch (AgentException exception)
         {
@@ -167,6 +175,7 @@ public partial class AgentWindow : Window
             Jobs.Clear();
             JobList.SelectedIndex = -1;
             JobsHeader.Text = "文件（读取失败）";
+            SyncTabEditFields();
         }
 
         UpdateWriteControls();
@@ -194,7 +203,26 @@ public partial class AgentWindow : Window
     /// 改份数 + 页码范围：<c>files.update</c>（params: tab, index, copies, page_range）。
     /// <paramref name="confirmed"/> 为 false 时**不发任何请求**，直接返回 false。
     /// </summary>
-    public async Task<bool> ApplyFileEditAsync(int index, int copies, string pageRange, bool confirmed)
+    public Task<bool> ApplyFileEditAsync(int index, int copies, string pageRange, bool confirmed) =>
+        ApplyFileChangesAsync(index, copies, pageRange, displayName: null, confirmed);
+
+    /// <summary>
+    /// 改文件显示名：<c>files.update</c>（params: tab, index, display_name）。
+    /// <paramref name="confirmed"/> 为 false 时一个请求都不发。
+    /// </summary>
+    public Task<bool> RenameFileAsync(int index, string displayName, bool confirmed) =>
+        ApplyFileChangesAsync(index, copies: null, pageRange: null, displayName, confirmed);
+
+    /// <summary>
+    /// files.update 的统一实现：份数 / 页码范围 / 显示名可以一次提交
+    /// （界面「应用修改」只发一次请求；null = 本次不改该字段）。
+    /// </summary>
+    private async Task<bool> ApplyFileChangesAsync(
+        int index,
+        int? copies,
+        string? pageRange,
+        string? displayName,
+        bool confirmed)
     {
         if (!confirmed)
         {
@@ -207,9 +235,22 @@ public partial class AgentWindow : Window
             return false;
         }
 
-        if (!TryValidateEdit(copies, pageRange, out var range, out var validationError))
+        var range = pageRange;
+        if (copies is { } copiesValue)
         {
-            ShowWriteError(validationError!, reloaded: false);
+            if (!TryValidateEdit(copiesValue, pageRange ?? string.Empty, out var normalizedRange, out var validationError))
+            {
+                ShowWriteError(validationError!, reloaded: false);
+                return false;
+            }
+
+            range = normalizedRange;
+        }
+
+        var newName = displayName?.Trim();
+        if (displayName is not null && string.IsNullOrEmpty(newName))
+        {
+            ShowWriteError("[invalid] 显示名不能为空（留空表示不改名）。", reloaded: false);
             return false;
         }
 
@@ -219,27 +260,53 @@ public partial class AgentWindow : Window
             return false;
         }
 
-        ClearWriteError();
-        var name = job.Name;
-        var fields = new Dictionary<string, object?>
+        var fields = new Dictionary<string, object?>();
+        if (copies is { } copiesParameter)
         {
-            ["copies"] = copies,
-            ["page_range"] = range,
-        };
+            fields["copies"] = copiesParameter;
+        }
+
+        if (range is not null)
+        {
+            fields["page_range"] = range;
+        }
+
+        if (newName is not null)
+        {
+            fields["display_name"] = newName;
+        }
+
+        ClearWriteError();
+        var oldName = job.Name;
+        var changes = new List<string>();
+        if (copies is { } copiesText)
+        {
+            changes.Add($"份数 {copiesText}");
+        }
+
+        if (range is not null)
+        {
+            changes.Add($"页码范围 {DisplayRange(range)}");
+        }
+
+        if (newName is not null)
+        {
+            changes.Add($"显示名 {newName}");
+        }
 
         try
         {
             await _client.FilesUpdateAsync(tab, index, fields).ConfigureAwait(true);
-            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, index, newName ?? oldName).ConfigureAwait(true);
             SetWriteHint(
-                $"已应用：{name} 份数 {copies}、页码范围 {DisplayRange(range)}（已重新读取核对）。",
+                $"已应用：{newName ?? oldName} {string.Join("、", changes)}（已重新读取核对）。",
                 success: true);
             return true;
         }
         catch (AgentException exception)
         {
             var message = DescribeWriteError(exception);
-            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, index, oldName).ConfigureAwait(true);
             ShowWriteError(message, reloaded: true);
             return false;
         }
@@ -339,6 +406,168 @@ public partial class AgentWindow : Window
     }
 
     // ══════════════════════════════════════════════════════════════════
+    // 标签页 / 添加文件（不弹框；确认在 UI 事件处理器里做）
+    // ══════════════════════════════════════════════════════════════════
+
+    /// <summary>新建标签页并切过去：<c>tabs.create</c>（switch=true）。未确认不发请求。</summary>
+    public async Task<bool> CreateTabAsync(bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (Status is null)
+        {
+            ShowWriteError("[not_running] 还没有连接主程序，先点「刷新」。", reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        try
+        {
+            var tab = await _client.TabsCreateAsync(switchTo: true).ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(tab))
+            {
+                ShowWriteError("[internal] 主程序没有返回新标签页号。", reloaded: false);
+                return false;
+            }
+
+            await RefreshAfterWriteAsync(tab, preferredIndex: -1, preferredName: null).ConfigureAwait(true);
+            SetTabHint($"已新建并切到标签页 {tab}（已重新读取）。", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAsync().ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 改标签页备注/加急：<c>tabs.update</c>（params: tab, remark, urgency）。
+    /// 加急的合法值来自主程序配置，本地不猜；服务端 <c>invalid</c> 时把人话原样显示。
+    /// 未确认不发请求。
+    /// </summary>
+    public async Task<bool> UpdateTabAsync(string tab, string remark, string urgency, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (SelectedTab is null || !string.Equals(SelectedTab.Tab, tab, StringComparison.Ordinal))
+        {
+            ShowWriteError(
+                $"[invalid] 只能改当前选中的标签页（现在选中 {SelectedTab?.Tab ?? "无"}）。",
+                reloaded: false);
+            return false;
+        }
+
+        var urgencyText = (urgency ?? string.Empty).Trim();
+        if (urgencyText.Length == 0)
+        {
+            ShowWriteError("[invalid] 加急不能为空：按主程序配置填写（例如 低/中/高）。", reloaded: false);
+            return false;
+        }
+
+        if (!CanWrite)
+        {
+            ShowWriteError(BlockedWriteError(), reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        var fields = new Dictionary<string, object?>
+        {
+            ["remark"] = remark ?? string.Empty,
+            ["urgency"] = urgencyText,
+        };
+
+        try
+        {
+            await _client.TabsUpdateAsync(tab, fields).ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, SelectedJob?.Index ?? -1, SelectedJob?.Name).ConfigureAwait(true);
+            SetTabHint($"已应用标签页 {tab} 的备注/加急（已重新读取）。", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAfterWriteAsync(tab, SelectedJob?.Index ?? -1, SelectedJob?.Name).ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 往当前标签页添加文件：<c>files.add</c>（params: tab, paths, new_tab=false, switch=true）。
+    /// 只加列表、不打印；未确认不发请求。
+    /// </summary>
+    public async Task<bool> AddFilesAsync(string tab, IReadOnlyList<string> paths, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (SelectedTab is null || !string.Equals(SelectedTab.Tab, tab, StringComparison.Ordinal))
+        {
+            ShowWriteError(
+                $"[invalid] 只能往当前选中的标签页添加文件（现在选中 {SelectedTab?.Tab ?? "无"}）。",
+                reloaded: false);
+            return false;
+        }
+
+        if (paths is null || paths.Count == 0)
+        {
+            ShowWriteError("[invalid] 没有要添加的文件。", reloaded: false);
+            return false;
+        }
+
+        if (!CanWrite)
+        {
+            ShowWriteError(BlockedWriteError(), reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        try
+        {
+            var result = await _client
+                .FilesAddAsync(tab, paths, newTab: false, switchTo: true)
+                .ConfigureAwait(true);
+            if (result.Added <= 0)
+            {
+                await RefreshAfterWriteAsync(tab, preferredIndex: -1, preferredName: null).ConfigureAwait(true);
+                ShowWriteError(
+                    "[rejected] 没有文件被加入（可能已在列表里，或格式不支持/被拒）；详见主程序日志。",
+                    reloaded: true);
+                return false;
+            }
+
+            await RefreshAfterWriteAsync(tab, preferredIndex: -1, preferredName: null).ConfigureAwait(true);
+            var firstName = result.Jobs.FirstOrDefault()?.Name;
+            if (!string.IsNullOrEmpty(firstName))
+            {
+                SelectJobByName(firstName);
+            }
+
+            SetWriteHint($"已添加 {result.Added} 个文件到标签页 {tab}（已重新读取）。", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAfterWriteAsync(tab, preferredIndex: -1, preferredName: null).ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
     // 打印（不弹框；二次确认在 UI 事件处理器里做）
     // ══════════════════════════════════════════════════════════════════
 
@@ -419,6 +648,7 @@ public partial class AgentWindow : Window
             _suppressTabSelection = true;
             TabList.SelectedIndex = -1;
             _suppressTabSelection = false;
+            SyncTabEditFields();
             UpdateWriteControls();
             return;
         }
@@ -557,6 +787,7 @@ public partial class AgentWindow : Window
             SelectedTab = null;
             Jobs.Clear();
             JobsHeader.Text = "文件（主程序里还没有标签页）";
+            SyncTabEditFields();
             UpdateWriteControls();
             return;
         }
@@ -568,6 +799,7 @@ public partial class AgentWindow : Window
             SyncTabSelection(key);
             LoadJobs(detail.Jobs, preferredIndex, preferredName, selectRow: true);
             UpdateJobsHeader();
+            SyncTabEditFields();
         }
         catch (AgentException exception)
         {
@@ -610,6 +842,32 @@ public partial class AgentWindow : Window
         }
 
         JobList.SelectedItem = target ?? Jobs[0];
+    }
+
+    private void SelectJobByName(string name)
+    {
+        var target = Jobs.FirstOrDefault(job => string.Equals(job.Name, name, StringComparison.Ordinal));
+        if (target is not null)
+        {
+            JobList.SelectedItem = target;
+        }
+    }
+
+    /// <summary>把当前标签页的备注/加急/摘要同步到编辑框（读回后也走这里）。</summary>
+    private void SyncTabEditFields()
+    {
+        if (SelectedTab is { } tab)
+        {
+            RemarkBox.Text = tab.Remark;
+            UrgencyBox.Text = tab.Urgency;
+            SelectedTabBlock.Text = $"当前标签页：{tab.Tab}（{tab.Files} 个文件 / {tab.Pages} 页）";
+        }
+        else
+        {
+            RemarkBox.Text = string.Empty;
+            UrgencyBox.Text = string.Empty;
+            SelectedTabBlock.Text = "当前标签页：未选中";
+        }
     }
 
     private void UpdateJobsHeader()
@@ -728,6 +986,9 @@ public partial class AgentWindow : Window
     private static string DisplayRange(string range) =>
         string.IsNullOrWhiteSpace(range) ? "全部页" : range;
 
+    private static string DisplayText(string value) =>
+        string.IsNullOrWhiteSpace(value) ? "（空）" : value;
+
     private string? WriteBlockedReason()
     {
         if (Status is null)
@@ -804,6 +1065,7 @@ public partial class AgentWindow : Window
             "invalid" => "主程序认为参数不合法：" + exception.Message,
             "confirm_required" => "主程序要求显式确认，操作端没有带确认位。",
             "empty" => "标签页里没有文件。",
+            "rejected" => "没有文件被加入（可能已在列表里、格式不支持，或全部被拒）；详见主程序日志。",
             AgentErrorCodes.NotRunning => "主程序未运行或已退出（连不上回环控制接口）。",
             AgentErrorCodes.Timeout => "主程序在超时时间内没有响应（可能被对话框挡住或正在打印）。",
             _ => string.IsNullOrWhiteSpace(exception.Message) ? "主程序拒绝了这次修改。" : exception.Message,
@@ -986,10 +1248,23 @@ public partial class AgentWindow : Window
         }
     }
 
+    private void SetTabHint(string text, bool warning = false, bool success = false)
+    {
+        TabEditHintBlock.Text = text;
+        var key = warning ? "WarningBrush" : success ? "SuccessBrush" : "SubtleForegroundBrush";
+        if (TryFindResource(key) is Brush brush)
+        {
+            TabEditHintBlock.Foreground = brush;
+        }
+    }
+
     private void UpdateControlStates()
     {
         UpdateWriteButtonStates();
         PrintButton.IsEnabled = CanPrint;
+        AddFilesButton.IsEnabled = CanWrite;
+        ApplyTabButton.IsEnabled = CanWrite;
+        CreateTabButton.IsEnabled = Status is not null;
     }
 
     private void UpdateWriteControls()
@@ -1018,7 +1293,7 @@ public partial class AgentWindow : Window
         }
         else if (LastWriteError is null)
         {
-            SetWriteHint("改完点「应用修改」；每次写都会先弹确认框，只改列表，不打印。");
+            SetWriteHint("添加/删除/修改都只改主程序列表，不打印；每次写都会先弹确认框。");
         }
     }
 
@@ -1056,7 +1331,7 @@ public partial class AgentWindow : Window
     {
         var answer = MessageBox.Show(
             this,
-            $"确认{action}？\n\n{detail}\n\n只改主程序里的文件列表，不会打印。",
+            $"确认{action}？\n\n{detail}\n\n只改主程序里的列表/设置，不会打印。",
             "请确认写操作",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Warning,
@@ -1198,6 +1473,7 @@ public partial class AgentWindow : Window
         {
             CopiesBox.Text = job.Copies.ToString();
             PageRangeBox.Text = job.PageRange;
+            DisplayNameBox.Text = job.Name;
             var tab = SelectedTab?.Tab ?? "—";
             SelectedFileBlock.Text =
                 $"选中行：标签页 {tab} · 第 {job.Index + 1} 个文件 {job.Name}"
@@ -1239,16 +1515,24 @@ public partial class AgentWindow : Window
             return;
         }
 
+        var displayName = DisplayNameBox.Text.Trim();
+        var renameTo = !string.IsNullOrEmpty(displayName)
+                       && !string.Equals(displayName, job.Name, StringComparison.Ordinal)
+            ? displayName
+            : null;
+
         var detail =
             $"标签页 {tab} / 文件 {job.Name}（第 {job.Index + 1} 个）\n"
             + $"份数：{job.Copies} → {copies}\n"
-            + $"页码范围：{DisplayRange(job.PageRange)} → {DisplayRange(normalizedRange)}";
+            + $"页码范围：{DisplayRange(job.PageRange)} → {DisplayRange(normalizedRange)}"
+            + (renameTo is null ? string.Empty : $"\n显示名：{job.Name} → {renameTo}");
         if (!ConfirmWrite("应用修改", detail))
         {
             return;
         }
 
-        await RunWriteAsync(() => ApplyFileEditAsync(job.Index, copies, normalizedRange, confirmed: true))
+        await RunWriteAsync(() =>
+                ApplyFileChangesAsync(job.Index, copies, normalizedRange, renameTo, confirmed: true))
             .ConfigureAwait(true);
     }
 
@@ -1274,6 +1558,110 @@ public partial class AgentWindow : Window
         }
 
         await RunWriteAsync(() => RemoveFileAsync(job.Index, confirmed: true)).ConfigureAwait(true);
+    }
+
+    private async void OnCreateTabClick(object sender, RoutedEventArgs e)
+    {
+        if (Status is null)
+        {
+            ShowWriteError("[not_running] 还没有连接主程序，先点「刷新」。", reloaded: false);
+            return;
+        }
+
+        if (!ConfirmWrite("新建标签页", "新建一个空标签页并切换过去（只改主程序列表，不打印）。"))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => CreateTabAsync(confirmed: true)).ConfigureAwait(true);
+    }
+
+    private async void OnApplyTabClick(object sender, RoutedEventArgs e)
+    {
+        if (SelectedTab is not { } tab)
+        {
+            ShowWriteError("[not_found] 先在左边选中一个标签页。", reloaded: false);
+            return;
+        }
+
+        var urgency = UrgencyBox.Text.Trim();
+        if (urgency.Length == 0)
+        {
+            ShowWriteError("[invalid] 加急不能为空：按主程序配置填写（例如 低/中/高）。", reloaded: false);
+            return;
+        }
+
+        var remark = RemarkBox.Text;
+        var detail =
+            $"标签页 {tab.Tab}\n"
+            + $"备注：{DisplayText(tab.Remark)} → {DisplayText(remark)}\n"
+            + $"加急：{DisplayText(tab.Urgency)} → {DisplayText(urgency)}";
+        if (!ConfirmWrite("应用标签页修改", detail))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => UpdateTabAsync(tab.Tab, remark, urgency, confirmed: true))
+            .ConfigureAwait(true);
+    }
+
+    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
+    {
+        if (SelectedTab is not { } tab)
+        {
+            ShowWriteError("[not_found] 先在左边选中一个标签页。", reloaded: false);
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择要添加的文件",
+            Multiselect = true,
+            CheckFileExists = true,
+            Filter = "支持的文件|*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.txt;*.md;*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"
+                     + "|所有文件|*.*",
+        };
+        if (dialog.ShowDialog(this) != true || dialog.FileNames.Length == 0)
+        {
+            return;
+        }
+
+        var paths = dialog.FileNames;
+        var names = string.Join(
+            "、",
+            paths.Take(6).Select(path => System.IO.Path.GetFileName(path)));
+        var more = paths.Length > 6 ? $" 等 {paths.Length} 个" : string.Empty;
+        var detail =
+            $"标签页 {tab.Tab} / 将添加 {paths.Length} 个文件：\n{names}{more}\n只改主程序列表，不打印。";
+        if (!ConfirmWrite("添加文件", detail))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => AddFilesAsync(tab.Tab, paths, confirmed: true)).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 攒批/队列只读窗：复用 <see cref="Hn.Desktop.Interaction.StackWindow"/>，不新增轮询，
+    /// 只在打开/点它自己的「刷新」时发 stack.inspect / queue.inspect。弹窗路径需人工点一次。
+    /// </summary>
+    private void OnOpenStackClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var gateway = EngineGateway.CreateDefault();
+            var window = new Hn.Desktop.Interaction.StackWindow(gateway) { Owner = this };
+            window.ShowDialog();
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(
+                this,
+                "打开攒批/队列窗失败：" + exception.Message,
+                "攒批/队列（只读）",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private async void OnMoveUpClick(object sender, RoutedEventArgs e) =>
