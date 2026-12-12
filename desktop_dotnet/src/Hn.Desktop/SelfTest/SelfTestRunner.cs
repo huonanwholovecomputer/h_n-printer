@@ -24,11 +24,12 @@ namespace Hn.Desktop.SelfTest;
 ///   9) pdf.inspect 失败可见（ENCRYPTED/CORRUPT）+ 手填覆盖；
 ///  10) pdf.inspect 缓存：同文件二次读命中、文件换内容后失效重解析（D2）；
 ///  11) dry-run：7 页双面两趟真渲成 PNG（7 个文件）+ manifest，旋转开关只影响第 2 趟产物字节；
-///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录。
+///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录；
+///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 12;
+    private const int Total = 13;
 
     public static async Task<int> RunAsync()
     {
@@ -518,6 +519,58 @@ internal static class SelfTestRunner
                 "日志没有记录 ENGINE_NOT_FOUND");
             Assert(!string.IsNullOrWhiteSpace(brokenWindow.StatusText), missingName, "状态栏没有提示");
             Pass(missingName);
+
+            // ---------- 13. 翻纸窗状态机（硬规矩 12，假时钟） ----------
+            const string flipName = "翻纸窗状态机放行比例";
+            double fakeNow = 0.0;
+            var simulator = new Hn.Desktop.Interaction.FlipSimulatorWindow(() => fakeNow, autoTick: false);
+
+            // 40s × 60% + 5s = 29s 才允许按
+            Assert(!simulator.ContinueEnabled, flipName, "批次一开始按钮就是亮的（没有按比例上锁）");
+            Assert(
+                simulator.CountdownText.Contains("放行比例 60%", StringComparison.Ordinal)
+                && simulator.CountdownText.Contains("00:29", StringComparison.Ordinal),
+                flipName,
+                $"锁着时没有交代为什么/还要多久：{simulator.CountdownText}");
+
+            fakeNow = 9.0;
+            simulator.Refresh();
+            Assert(!simulator.ContinueEnabled, flipName, "第 1 趟 9 秒时按钮已亮（现场误触就是这么来的）");
+            Assert(!simulator.ClickContinue(), flipName, "锁着时点击被当成第 1 趟结束");
+            Assert(
+                simulator.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Pass1,
+                flipName,
+                $"锁着时点击改变了状态：{simulator.Session.Mode}");
+
+            fakeNow = 28.9;
+            simulator.Refresh();
+            Assert(!simulator.ContinueEnabled, flipName, "差 0.1 秒就提前松手了");
+
+            fakeNow = 29.0;
+            simulator.Refresh();
+            Assert(simulator.ContinueEnabled, flipName, "到放行点按钮没有解锁");
+            Assert(
+                simulator.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Pass1,
+                flipName,
+                "到点自己发了第 2 趟（只许放开按钮）");
+            Assert(simulator.ClickContinue(), flipName, "放开后点击没有进入第 2 趟");
+            Assert(
+                simulator.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Pass2,
+                flipName,
+                $"点击后状态={simulator.Session.Mode}（期望 Pass2）");
+            Assert(
+                Math.Abs(simulator.Session.Pass1FinalSeconds - 29.0) < 1e-9,
+                flipName,
+                $"冻结值={simulator.Session.Pass1FinalSeconds}（期望点击那一刻 29.0）");
+
+            var skipped = new Hn.Desktop.Interaction.FlipSimulatorWindow(() => fakeNow, autoTick: false);
+            skipped.ClickSkip();
+            Assert(
+                skipped.Session.Mode == Hn.Core.Interaction.DuplexSessionMode.Skipped,
+                flipName,
+                $"跳过后状态={skipped.Session.Mode}");
+            Assert(!skipped.ContinueEnabled, flipName, "跳过后按钮仍可点");
+            Pass(flipName);
 
             return 0;
         }

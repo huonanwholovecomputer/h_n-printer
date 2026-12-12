@@ -46,6 +46,12 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--render-flip"))
+        {
+            RunRenderFlip(args);
+            return;
+        }
+
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
@@ -65,6 +71,25 @@ public partial class App : Application
         }
 
         return null;
+    }
+
+    /// <summary><c>--render-flip &lt;png&gt; [--at 秒]</c>：翻纸窗预演截图（假时钟，可复现）。</summary>
+    private void RunRenderFlip(IReadOnlyList<string> args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        TryUseUtf8Console();
+        var outputPath = ArgumentValue(args, "--render-flip")
+            ?? Path.Combine("docs", "overnight_cs", "ui-flip-window.png");
+        var at = ParseDouble(ArgumentValue(args, "--at"), 9.0);
+        try
+        {
+            Environment.Exit(FlipRenderCommand.Run(outputPath, at));
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine("RENDER-FLIP FAIL " + exception);
+            Environment.Exit(1);
+        }
     }
 
     /// <summary><c>--render docs\overnight_cs\ui-render2.png</c>：无头渲染一屏 UI 到 PNG。</summary>

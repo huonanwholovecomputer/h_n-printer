@@ -509,6 +509,13 @@ public partial class MainWindow : Window
         PushLog($"主题：{name}（token 切换，仅颜色/字体/间距）");
     }
 
+    private void OnFlipSimulatorClick(object sender, RoutedEventArgs e)
+    {
+        var simulator = new Interaction.FlipSimulatorWindow { Owner = this };
+        simulator.ShowDialog();
+        PushLog("翻纸窗预演：状态机演示结束（未送纸、未调打印机）。");
+    }
+
     private void OnBatchDuplexChanged(object sender, RoutedEventArgs e)
     {
         if (sender is CheckBox checkBox)

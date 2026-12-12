@@ -16,11 +16,13 @@ schema（root 冻结，字段名不要改）：
   公共外层 {"schema":"parity.v1","kind":"<文件名去.json>","source":[...],
             "caseCount":N,"cases":[...]}
 
-  四份夹具：
+  六份夹具：
     duplex_plans.json   manual_duplex.plan_passes（+ file_plans_for_pages 封面拆单入口）
     sheet_counts.json   manual_duplex.count_sheets + charge_units
     pricing.json        printer_config.calc_cost
     effective_pages.json printer_config._count_pages_in_range + selected_pages
+    job_chunks.json     pdf_printer.plan_job_chunks（硬规矩 19）
+    flip_gates.json     gui.ManualDuplexDialog 的放行闸门四个方法（硬规矩 12）
 
 封面拆单入口（input 用 `fromPages` 取代 `files`）的 case，`plan_passes` 一律用
 **模块默认参数**：copies=1、first="odd"、reverse_second=True、second_rotate_180=True
@@ -48,6 +50,12 @@ if str(PKG_DIR) not in sys.path:
 import manual_duplex  # noqa: E402
 import pdf_printer  # noqa: E402  （只取 plan_job_chunks 纯函数；模块导入不碰打印机）
 import printer_config  # noqa: E402
+
+# 仅 flip_gates 一份夹具要 import gui：放行闸门的唯一真相是
+# `ManualDuplexDialog.flip_gate_at / _pass2_gate_at / _pass2_gate_wait / _prev2_confirm_gate`。
+# 这些方法只读实例属性，所以用 `__new__` 造一个「无控件」的对话框实例来取真值，
+# 不创建 QApplication、不显示窗口；导入本身在无显示环境实测 0.4s（PySide6 已在依赖里）。
+import gui  # noqa: E402
 
 # printer_config 会为"非法页码片段已忽略"打 warning（本进程里是预期行为，不是故障），
 # 只压这一层日志，避免验收输出被刷屏；不改模块本身。
@@ -488,6 +496,103 @@ def build_effective_pages() -> dict:
     )
 
 
+# ─────────────────── (f) flip_gates.json（硬规矩 12 的算术）───────────────────
+
+def _flip_num(value) -> str:
+    """把数值压进 case id（确定性；None 写 null）。"""
+    if value is None:
+        return "null"
+    return f"{float(value):g}"
+
+
+def _bare_dialog():
+    """无 Qt 控件的对话框实例：这些方法只读属性，取真值不需要 QApplication。"""
+    return gui.ManualDuplexDialog.__new__(gui.ManualDuplexDialog)
+
+
+def _flip_case(case_id: str, estimate, ratio, extra, timeout, seen, deadline) -> dict:
+    gate = gui.ManualDuplexDialog.flip_gate_at(estimate, ratio, extra)
+
+    dlg = _bare_dialog()
+    dlg._flip_gate_at = gate
+    dlg._flip_timeout = int(timeout)
+    effective = dlg._pass2_gate_at()
+
+    dlg._mode = "pass1"
+    dlg._pass1_seen = lambda: float(seen)     # 替掉时钟读数，取真实 wait 公式
+    wait = dlg._pass2_gate_wait()
+
+    prev2 = None
+    if deadline is not None:
+        p = _bare_dialog()
+        p._pass1_est = float(estimate or 0.0)
+        p._gate_ratio = 0.5 if ratio is None else float(ratio)
+        p._prev_deadline = float(deadline)
+        prev2 = p._prev2_confirm_gate()
+
+    return {
+        "id": case_id,
+        "input": {
+            "estimate": float(estimate or 0.0),
+            "ratio": None if ratio is None else float(ratio),
+            "extra": float(extra or 0.0),
+            "flipTimeout": int(timeout),
+            "seenSeconds": float(seen),
+            "prevDeadline": None if deadline is None else float(deadline),
+        },
+        "expected": {
+            "gate": gate,
+            "effectiveGate": effective,
+            "wait": wait,
+            "prev2Gate": prev2,
+        },
+    }
+
+
+def build_flip_gates() -> dict:
+    """放行闸门真值（硬规矩 12）—— 吃 gui.ManualDuplexDialog 的四个真实方法。"""
+    cases: list[dict] = []
+    estimates = (0, 0.5, 1, 2, 5, 10, 12.6, 29, 30, 40, 51, 60, 100, 300, 600, 1000)
+    ratios = (None, 0.0, 0.25, 0.5, 0.6, 1.0, 1.5, -0.5)
+    extras = (0.0, 5.0, -3.0)
+
+    for est in estimates:
+        for ratio in ratios:
+            for extra in extras:
+                cid = (f"fg_e{_flip_num(est)}_r{_flip_num(ratio)}"
+                       f"_x{_flip_num(extra)}_t600_s0")
+                cases.append(_flip_case(cid, est, ratio, extra, 600, 0.0, None))
+
+    # 超时钳制 × 已用秒数（含「差 0.1 秒仍灰」「到点放开」两个界值）
+    for est, ratio, extra in ((40, 0.6, 5.0), (100, 0.5, 0.0), (12.6, 0.6, 0.0),
+                              (600, 0.5, 0.0), (1000, 1.0, 0.0), (0, 0.5, 0.0)):
+        gate = gui.ManualDuplexDialog.flip_gate_at(est, ratio, extra)
+        for timeout in (600, 60, 29, 0):
+            # 去重：gate = 0 时 gate/2、gate-0.1、gate、gate+1 会塌成同一组界值。
+            for seen in sorted({0.0, gate / 2.0, max(0.0, gate - 0.1), gate, gate + 1.0}):
+                cid = (f"fgt_e{_flip_num(est)}_r{_flip_num(ratio)}_x{_flip_num(extra)}"
+                       f"_t{timeout}_s{_flip_num(seen)}")
+                cases.append(_flip_case(cid, est, ratio, extra, timeout, seen, None))
+
+    # 上一批第 2 趟确认闸门：不加翻页准备、且钳在自动放行时刻之前 1 秒
+    for est in (12.6, 40, 51, 100, 600):
+        for ratio in (None, 0.6):
+            for deadline in (10.0, 70.0, 1000.0):
+                cid = (f"fgp_e{_flip_num(est)}_r{_flip_num(ratio)}_d{_flip_num(deadline)}")
+                cases.append(_flip_case(cid, est, ratio, 0.0, 60, 0.0, deadline))
+
+    return _finish(
+        "flip_gates",
+        [
+            "gui.ManualDuplexDialog.flip_gate_at",
+            "gui.ManualDuplexDialog._pass2_gate_at",
+            "gui.ManualDuplexDialog._pass2_gate_wait",
+            "gui.ManualDuplexDialog._prev2_confirm_gate",
+        ],
+        cases,
+    )
+
+
 def build_job_chunks() -> dict:
     """大作业分块（硬规矩 19）—— 直接吃 pdf_printer.plan_job_chunks 的真实返回值。"""
     combos: list[tuple[int, str, int, int, bool]] = []
@@ -559,6 +664,7 @@ def generate_all(out_dir: Path | str | None = None) -> dict[str, dict]:
         "pricing": build_pricing,
         "effective_pages": build_effective_pages,
         "job_chunks": build_job_chunks,
+        "flip_gates": build_flip_gates,
     }
     summary: dict[str, dict] = {}
     for kind, builder in builders.items():
