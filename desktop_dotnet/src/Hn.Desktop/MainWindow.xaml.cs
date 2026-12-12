@@ -509,6 +509,13 @@ public partial class MainWindow : Window
         PushLog($"主题：{name}（token 切换，仅颜色/字体/间距）");
     }
 
+    private void OnAgentWindowClick(object sender, RoutedEventArgs e)
+    {
+        var agentWindow = new Agent.AgentWindow(new Hn.Agent.Client.AgentClient()) { Owner = this };
+        agentWindow.ShowDialog();
+        PushLog("操作端：只读查看结束（未改主程序状态、未打印）。");
+    }
+
     private void OnFlipSimulatorClick(object sender, RoutedEventArgs e)
     {
         var simulator = new Interaction.FlipSimulatorWindow { Owner = this };

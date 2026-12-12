@@ -83,6 +83,8 @@
                        Margin="12,0,12,0"
                        TextTrimming="CharacterEllipsis" />
             <StackPanel Grid.Column="2" Orientation="Horizontal">
+                <Button Content="操作端（只读）…" Click="OnAgentWindowClick" Padding="12,4" Margin="0,0,8,0"
+                        ToolTip="连接本机正在运行的 HN打印工具：查看状态、标签页与文件。只读，不打印。" />
                 <Button Content="翻纸窗预演…" Click="OnFlipSimulatorClick" Padding="12,4" Margin="0,0,8,0"
                         ToolTip="只演示手动双面翻纸窗的状态机：放行比例上锁、点击即第 1 趟终点、跳过不判失败。不送纸。" />
                 <Button Content="攒批窗（只读）…" Click="OnStackWindowClick" Padding="12,4" Margin="0,0,8,0"

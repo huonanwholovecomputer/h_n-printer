@@ -1,5 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using Hn.Core.Duplex;
@@ -28,11 +32,12 @@ namespace Hn.Desktop.SelfTest;
 ///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败；
 ///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走；
 ///  15) 攒批只读窗：空账本走真引擎 stack.inspect；映射不打印、状态人话、取走标记可见；
-///  16) 攒批窗右栏：空配置走真引擎 queue.inspect；队列快照映射（批次/文件/页数/resume）。
+///  16) 攒批窗右栏：空配置走真引擎 queue.inspect；队列快照映射（批次/文件/页数/resume）；
+///  17) 操作端（只读）：假 agent API 的连接状态、标签页/文件映射、断线人话。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 16;
+    private const int Total = 17;
 
     public static async Task<int> RunAsync()
     {
@@ -700,6 +705,61 @@ internal static class SelfTestRunner
                 $"非 resume 批次文案不对：{stackWindow.QueueItems[1].StatusText}");
             Pass(queueName);
 
+            // ---------- 17. 操作端（只读）：假 agent API ----------
+            const string agentName = "操作端只读连接与标签页";
+            using (var agentClient = new Hn.Agent.Client.AgentClient(
+                       new Hn.Agent.Client.AgentClientOptions
+                       {
+                           BaseUrl = "http://127.0.0.1:10056",
+                           Token = new string('a', 64),
+                           RequestTimeout = TimeSpan.FromSeconds(5),
+                       },
+                       new AgentStubHandler()))
+            {
+                var agentWindow = new Hn.Desktop.Agent.AgentWindow(agentClient);
+                await agentWindow.RefreshAsync().ConfigureAwait(true);
+                Assert(agentWindow.Connected, agentName, $"假 agent API 没连上：{agentWindow.LastError}");
+                Assert(agentWindow.Tabs.Count == 1, agentName, $"标签页数={agentWindow.Tabs.Count}（期望 1）");
+                Assert(
+                    agentWindow.HeaderText.Contains("已连接", StringComparison.Ordinal)
+                    && agentWindow.HeaderText.Contains("空闲", StringComparison.Ordinal),
+                    agentName,
+                    $"连接头文案不对：{agentWindow.HeaderText}");
+
+                await agentWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(agentWindow.Jobs.Count == 2, agentName, $"文件数={agentWindow.Jobs.Count}（期望 2）");
+                Assert(agentWindow.Jobs[1].Name == "b.pdf", agentName, "第 2 个文件名不对");
+                Assert(
+                    agentWindow.SelectedTab is { Tab: "a" },
+                    agentName,
+                    $"选中页不对：{agentWindow.SelectedTab?.Tab}");
+            }
+
+            using (var deadClient = new Hn.Agent.Client.AgentClient(
+                       new Hn.Agent.Client.AgentClientOptions
+                       {
+                           BaseUrl = "http://127.0.0.1:10056",
+                           Token = new string('a', 64),
+                           RequestTimeout = TimeSpan.FromSeconds(2),
+                       },
+                       new AgentDeadHandler()))
+            {
+                var deadWindow = new Hn.Desktop.Agent.AgentWindow(deadClient);
+                await deadWindow.RefreshAsync().ConfigureAwait(true);
+                Assert(!deadWindow.Connected, agentName, "连接失败却显示已连接");
+                Assert(
+                    deadWindow.LastError is not null
+                    && deadWindow.LastError.Contains(Hn.Agent.Client.AgentErrorCodes.NotRunning, StringComparison.Ordinal),
+                    agentName,
+                    $"断线错误码不对：{deadWindow.LastError}");
+                Assert(
+                    deadWindow.HeaderText.Contains("主程序未运行", StringComparison.Ordinal),
+                    agentName,
+                    $"断线文案不对：{deadWindow.HeaderText}");
+            }
+
+            Pass(agentName);
+
             return 0;
         }
         catch (SelfTestFailure failure)
@@ -747,4 +807,66 @@ internal sealed class SelfTestFailure : Exception
     }
 
     public string Name { get; }
+}
+
+/// <summary>自检用假 agent API（不连真实主程序、不出纸）。</summary>
+internal sealed class AgentStubHandler : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var body = request.Content is null
+            ? string.Empty
+            : request.Content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+        using var document = JsonDocument.Parse(body);
+        var op = document.RootElement.GetProperty("op").GetString() ?? string.Empty;
+
+        var json = op switch
+        {
+            "status" => """
+                {"ok":true,"result":{"app":"h_n-printer","version":"4.9.0","pid":42,
+                 "tab_count":1,"current_tab":"a","printing_tab":"","busy":false,
+                 "stack_mode":false,"printer_name":"HP 1020","members":1,
+                 "cloud_enabled":false,"cloud_connected":false,"pending_calls":0,"notes":[]}}
+                """,
+            "tabs_list" => """
+                {"ok":true,"result":{"current_tab":"a","tabs":[
+                 {"tab":"a","files":2,"pages":7,"cost":1.1,"pages_unknown":false,
+                  "frozen":false,"printing":false,"owner_name":"张三",
+                  "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
+                  "urgency":"低","cover_page":false,"remark":""}]}}
+                """,
+            "tabs_get" => """
+                {"ok":true,"result":{"tab":"a","files":2,"pages":7,"cost":1.1,
+                 "pages_unknown":false,"frozen":false,"printing":false,"owner_name":"张三",
+                 "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
+                 "urgency":"低","cover_page":false,"remark":"",
+                 "jobs":[
+                  {"index":0,"name":"a.pdf","path":"C:\\a.pdf","copies":1,"duplex":"on",
+                   "page_range":"","page_count":5,"pages_selected":5,"simplex_enabled":false,
+                   "simplex_pages":"","remark":"","engine":"pdf","dpi":0,
+                   "image_orientation":"auto","cost":0.8,"order_id":null},
+                  {"index":1,"name":"b.pdf","path":"C:\\b.pdf","copies":1,"duplex":"off",
+                   "page_range":"","page_count":2,"pages_selected":2,"simplex_enabled":false,
+                   "simplex_pages":"","remark":"","engine":"pdf","dpi":0,
+                   "image_orientation":"auto","cost":0.3,"order_id":null}]}}
+                """,
+            _ => """{"ok":false,"error":{"code":"unknown_op","message":"未实现"}}""",
+        };
+
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        });
+    }
+}
+
+/// <summary>自检用：模拟主程序没开（连接被拒）。</summary>
+internal sealed class AgentDeadHandler : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken) =>
+        Task.FromException<HttpResponseMessage>(new HttpRequestException("connection refused"));
 }
