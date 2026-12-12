@@ -1,0 +1,1259 @@
+{
+  "schema": "parity.v1",
+  "kind": "job_chunks",
+  "source": [
+    "pdf_printer.plan_job_chunks",
+    "pdf_printer._clamp_int"
+  ],
+  "caseCount": 50,
+  "cases": [
+    {
+      "id": "jc_t000_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 0,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": []
+      }
+    },
+    {
+      "id": "jc_t000_off_split_c40_th60",
+      "input": {
+        "totalSides": 0,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": []
+      }
+    },
+    {
+      "id": "jc_t000_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 0,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": []
+      }
+    },
+    {
+      "id": "jc_t000_on_split_c40_th60",
+      "input": {
+        "totalSides": 0,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": []
+      }
+    },
+    {
+      "id": "jc_t001_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 1,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t001_off_split_c40_th60",
+      "input": {
+        "totalSides": 1,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t001_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 1,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t001_on_split_c40_th60",
+      "input": {
+        "totalSides": 1,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t039_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 39,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            39
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t039_off_split_c40_th60",
+      "input": {
+        "totalSides": 39,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            39
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t039_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 39,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            39
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t039_on_split_c40_th60",
+      "input": {
+        "totalSides": 39,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            39
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t040_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 40,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t040_off_split_c40_th60",
+      "input": {
+        "totalSides": 40,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t040_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 40,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t040_on_split_c40_th60",
+      "input": {
+        "totalSides": 40,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t041_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 41,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            41
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t041_off_split_c40_th60",
+      "input": {
+        "totalSides": 41,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            41
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t041_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 41,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            41
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t041_on_split_c40_th60",
+      "input": {
+        "totalSides": 41,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            41
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t041_on_split_c41_th60",
+      "input": {
+        "totalSides": 41,
+        "duplex": "on",
+        "chunkSides": 41,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            41
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t059_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 59,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            59
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t059_off_split_c40_th60",
+      "input": {
+        "totalSides": 59,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            59
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t059_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 59,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            59
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t059_on_split_c40_th60",
+      "input": {
+        "totalSides": 59,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            59
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t060_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 60,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            60
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t060_off_split_c40_th60",
+      "input": {
+        "totalSides": 60,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            60
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t060_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 60,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            60
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t060_on_split_c40_th60",
+      "input": {
+        "totalSides": 60,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            60
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_off_split_c40_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c-5_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": -5,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c0_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 0,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c40_th-1",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": -1,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c40_th1000000",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 1000000,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c40_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c41_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 41,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t061_on_split_c500_th60",
+      "input": {
+        "totalSides": 61,
+        "duplex": "on",
+        "chunkSides": 500,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            61
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t080_off_split_c3_th0",
+      "input": {
+        "totalSides": 80,
+        "duplex": "off",
+        "chunkSides": 3,
+        "threshold": 0,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            3
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            9,
+            12
+          ],
+          [
+            12,
+            15
+          ],
+          [
+            15,
+            18
+          ],
+          [
+            18,
+            21
+          ],
+          [
+            21,
+            24
+          ],
+          [
+            24,
+            27
+          ],
+          [
+            27,
+            30
+          ],
+          [
+            30,
+            33
+          ],
+          [
+            33,
+            36
+          ],
+          [
+            36,
+            39
+          ],
+          [
+            39,
+            42
+          ],
+          [
+            42,
+            45
+          ],
+          [
+            45,
+            48
+          ],
+          [
+            48,
+            51
+          ],
+          [
+            51,
+            54
+          ],
+          [
+            54,
+            57
+          ],
+          [
+            57,
+            60
+          ],
+          [
+            60,
+            63
+          ],
+          [
+            63,
+            66
+          ],
+          [
+            66,
+            69
+          ],
+          [
+            69,
+            72
+          ],
+          [
+            72,
+            75
+          ],
+          [
+            75,
+            78
+          ],
+          [
+            78,
+            80
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t080_on_split_c3_th0",
+      "input": {
+        "totalSides": 80,
+        "duplex": "on",
+        "chunkSides": 3,
+        "threshold": 0,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            2
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            8,
+            10
+          ],
+          [
+            10,
+            12
+          ],
+          [
+            12,
+            14
+          ],
+          [
+            14,
+            16
+          ],
+          [
+            16,
+            18
+          ],
+          [
+            18,
+            20
+          ],
+          [
+            20,
+            22
+          ],
+          [
+            22,
+            24
+          ],
+          [
+            24,
+            26
+          ],
+          [
+            26,
+            28
+          ],
+          [
+            28,
+            30
+          ],
+          [
+            30,
+            32
+          ],
+          [
+            32,
+            34
+          ],
+          [
+            34,
+            36
+          ],
+          [
+            36,
+            38
+          ],
+          [
+            38,
+            40
+          ],
+          [
+            40,
+            42
+          ],
+          [
+            42,
+            44
+          ],
+          [
+            44,
+            46
+          ],
+          [
+            46,
+            48
+          ],
+          [
+            48,
+            50
+          ],
+          [
+            50,
+            52
+          ],
+          [
+            52,
+            54
+          ],
+          [
+            54,
+            56
+          ],
+          [
+            56,
+            58
+          ],
+          [
+            58,
+            60
+          ],
+          [
+            60,
+            62
+          ],
+          [
+            62,
+            64
+          ],
+          [
+            64,
+            66
+          ],
+          [
+            66,
+            68
+          ],
+          [
+            68,
+            70
+          ],
+          [
+            70,
+            72
+          ],
+          [
+            72,
+            74
+          ],
+          [
+            74,
+            76
+          ],
+          [
+            76,
+            78
+          ],
+          [
+            78,
+            80
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t100_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 100,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            100
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t100_off_split_c40_th60",
+      "input": {
+        "totalSides": 100,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            80
+          ],
+          [
+            80,
+            100
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t100_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 100,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            100
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t100_on_split_c40_th60",
+      "input": {
+        "totalSides": 100,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            80
+          ],
+          [
+            80,
+            100
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t400_off_nosplit_c40_th60",
+      "input": {
+        "totalSides": 400,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            400
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t400_off_split_c40_th60",
+      "input": {
+        "totalSides": 400,
+        "duplex": "off",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            80
+          ],
+          [
+            80,
+            120
+          ],
+          [
+            120,
+            160
+          ],
+          [
+            160,
+            200
+          ],
+          [
+            200,
+            240
+          ],
+          [
+            240,
+            280
+          ],
+          [
+            280,
+            320
+          ],
+          [
+            320,
+            360
+          ],
+          [
+            360,
+            400
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t400_on_nosplit_c40_th60",
+      "input": {
+        "totalSides": 400,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": false
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            400
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t400_on_split_c40_th60",
+      "input": {
+        "totalSides": 400,
+        "duplex": "on",
+        "chunkSides": 40,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            40
+          ],
+          [
+            40,
+            80
+          ],
+          [
+            80,
+            120
+          ],
+          [
+            120,
+            160
+          ],
+          [
+            160,
+            200
+          ],
+          [
+            200,
+            240
+          ],
+          [
+            240,
+            280
+          ],
+          [
+            280,
+            320
+          ],
+          [
+            320,
+            360
+          ],
+          [
+            360,
+            400
+          ]
+        ]
+      }
+    },
+    {
+      "id": "jc_t500_on_split_c400_th60",
+      "input": {
+        "totalSides": 500,
+        "duplex": "on",
+        "chunkSides": 400,
+        "threshold": 60,
+        "splitAllowed": true
+      },
+      "expected": {
+        "spans": [
+          [
+            0,
+            400
+          ],
+          [
+            400,
+            500
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@
   · 把 `other/tools/gen_parity_fixtures.py` 跑到两个临时目录，验证"重复生成逐字节一致"；
   · 与已提交的 `other/tests/fixtures/parity/*.json` **逐字节比对**（夹具过期/被手改即红），
     不一致时打印第一处差异（文件 + 行号 + 期望/实际）；
-  · 结构检查：≥4 份 JSON、caseCount 合计 ≥200、schema 字段齐全、case id 唯一且有序。
+  · 结构检查：≥5 份 JSON、caseCount 合计 ≥200、schema 字段齐全、case id 唯一且有序。
 
 换行容错（本仓库 core.autocrlf=true）：
   · 生成器只写 LF；已提交夹具在 `git checkout` 后可能是 CRLF，逐字节比对会假红；
@@ -42,7 +42,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GEN_PATH = REPO_ROOT / "other" / "tools" / "gen_parity_fixtures.py"
 FIXTURE_DIR = REPO_ROOT / "other" / "tests" / "fixtures" / "parity"
-KINDS = ("duplex_plans", "sheet_counts", "pricing", "effective_pages")
+KINDS = ("duplex_plans", "sheet_counts", "pricing", "effective_pages", "job_chunks")
 
 _failures: list[str] = []
 
@@ -146,8 +146,8 @@ def _dump_like(path: Path, payload: dict) -> None:
 
 def structural_checks(parsed: dict[str, dict], present: set[str]) -> int:
     """结构检查（只吃已成功解析的 payload）；返回 caseCount 合计。"""
-    check("夹具份数 >= 4", len(parsed) >= 4, f"实际 {len(parsed)}")
-    check("四份夹具齐全", set(KINDS) <= set(parsed),
+    check("夹具份数 >= 5", len(parsed) >= 5, f"实际 {len(parsed)}")
+    check("五份夹具齐全", set(KINDS) <= set(parsed),
           f"缺 {sorted(set(KINDS) - set(parsed)) or '无'}")
     total_cases = 0
     for kind in KINDS:

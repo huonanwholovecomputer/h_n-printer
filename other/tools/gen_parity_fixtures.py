@@ -46,6 +46,7 @@ if str(PKG_DIR) not in sys.path:
     sys.path.insert(0, str(PKG_DIR))
 
 import manual_duplex  # noqa: E402
+import pdf_printer  # noqa: E402  （只取 plan_job_chunks 纯函数；模块导入不碰打印机）
 import printer_config  # noqa: E402
 
 # printer_config 会为"非法页码片段已忽略"打 warning（本进程里是预期行为，不是故障），
@@ -487,6 +488,66 @@ def build_effective_pages() -> dict:
     )
 
 
+def build_job_chunks() -> dict:
+    """大作业分块（硬规矩 19）—— 直接吃 pdf_printer.plan_job_chunks 的真实返回值。"""
+    combos: list[tuple[int, str, int, int, bool]] = []
+    for total in (0, 1, 39, 40, 41, 59, 60, 61, 100, 400):
+        for duplex in ("off", "on"):
+            for split_allowed in (True, False):
+                combos.append((total, duplex, pdf_printer.BIG_JOB_CHUNK_SIDES,
+                               pdf_printer.BIG_JOB_CHUNK_THRESHOLD, split_allowed))
+    combos += [
+        (61, "on", 41, 60, True),       # 奇数块在双面下取偶 ⇒ 40
+        (80, "on", 3, 0, True),         # 奇数 3 ⇒ 2
+        (80, "off", 3, 0, True),        # 单面不取偶
+        (61, "on", 0, 60, True),        # chunk=0 关闭分块
+        (61, "on", -5, 60, True),       # 夹到 0 ⇒ 关闭
+        (61, "on", 500, 60, True),      # 夹到 400 ⇒ 单块
+        (500, "on", 400, 60, True),
+        (61, "on", 40, -1, True),       # 阈值夹到 0
+        (61, "on", 40, 1000000, True),  # 阈值夹到上限 ⇒ 单块
+        (40, "on", 40, 60, True),       # chunk == total ⇒ 单块（先判后取偶）
+        (41, "on", 41, 60, True),       # chunk == total 且奇数 ⇒ 单块，不取偶
+        (60, "on", 40, 60, True),       # total == threshold ⇒ 单块
+        (61, "off", 40, 60, True),
+    ]
+
+    cases: list[dict] = []
+    seen: set[tuple] = set()
+    for total, duplex, chunk, threshold, split_allowed in combos:
+        key = (total, duplex, chunk, threshold, split_allowed)
+        if key in seen:
+            continue
+        seen.add(key)
+        spans = pdf_printer.plan_job_chunks(
+            total,
+            duplex=duplex,
+            chunk_sides=chunk,
+            threshold=threshold,
+            split_allowed=split_allowed,
+        )
+        case_id = (
+            f"jc_t{total:03d}_{duplex}_"
+            f"{'split' if split_allowed else 'nosplit'}_c{chunk}_th{threshold}"
+        )
+        cases.append({
+            "id": case_id,
+            "input": {
+                "totalSides": total,
+                "duplex": duplex,
+                "chunkSides": chunk,
+                "threshold": threshold,
+                "splitAllowed": split_allowed,
+            },
+            "expected": {"spans": [[int(start), int(end)] for start, end in spans]},
+        })
+    return _finish(
+        "job_chunks",
+        ["pdf_printer.plan_job_chunks", "pdf_printer._clamp_int"],
+        cases,
+    )
+
+
 # ───────────────────────────── 入口 ─────────────────────────────
 
 def generate_all(out_dir: Path | str | None = None) -> dict[str, dict]:
@@ -497,6 +558,7 @@ def generate_all(out_dir: Path | str | None = None) -> dict[str, dict]:
         "sheet_counts": build_sheet_counts,
         "pricing": build_pricing,
         "effective_pages": build_effective_pages,
+        "job_chunks": build_job_chunks,
     }
     summary: dict[str, dict] = {}
     for kind, builder in builders.items():
