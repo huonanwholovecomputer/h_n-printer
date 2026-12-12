@@ -1,6 +1,7 @@
 <Project>
 
-  <!-- 四个项目共用的编译口径。任何"只对一个项目成立"的设置写回各自 csproj。 -->
+  <!-- 六个项目（Core / Engine.Client / Desktop / Raster + 两个测试项目）共用的编译口径。
+       任何"只对一个项目成立"的设置写回各自 csproj。 -->
   <PropertyGroup>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

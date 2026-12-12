@@ -24,4 +24,5 @@ python native_deps.py <pdfium.dll>       # 读 PE 导入表：要不要 VC++ 运
 `compare.py` 会把全部实测数字以 JSON 打到 stdout。
 
 依赖：本机 `dotnet` 8.0.x；Python 3.12 + PyMuPDF 1.28.2 + numpy + Pillow。
-**唯一的 NuGet 包是 `Docnet.Core` 2.6.0（MIT），只出现在本目录的 csproj 里。**
+**`Docnet.Core` 2.6.0（MIT）在本目录与产品项目 `src/Hn.Raster` 各有一份 PackageReference**；
+spike 仍独立于 `Hn.Desktop.sln`，不参与产品构建。

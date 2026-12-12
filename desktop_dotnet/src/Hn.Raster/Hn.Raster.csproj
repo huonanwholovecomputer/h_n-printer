@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Hn.Raster —— PDF 页面光栅化（PDFium via Docnet.Core）。
+    D2-2b 起解冻包集：本仓库第二个（也是最后一个）NuGet 依赖，**只加在本项目**。
+    许可证：Docnet.Core 2.6.0 = MIT；包内原生 pdfium.dll = BSD-3-Clause（含 Apache-2.0 第三方区块），
+    无 AGPL/GPL、无商业授权要求（证据见 docs/overnight_cs/spike-findings.md §①）。
+    边界：只做「PDF 页 → PNG」，不含打印/转换/分块；打印物理路径仍只在 Python 引擎里。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Hn.Raster</RootNamespace>
+    <AssemblyName>Hn.Raster</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Docnet.Core" Version="2.6.0" />
+  </ItemGroup>
+
+</Project>
