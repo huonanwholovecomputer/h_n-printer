@@ -22,6 +22,7 @@ public partial class StackWindow : Window
         InitializeComponent();
         EntryList.ItemsSource = Entries;
         PlanList.ItemsSource = Plans;
+        QueueList.ItemsSource = QueueItems;
         Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
     }
 
@@ -29,7 +30,11 @@ public partial class StackWindow : Window
 
     public ObservableCollection<StackPlanRow> Plans { get; } = new();
 
+    public ObservableCollection<QueueRow> QueueItems { get; } = new();
+
     public StackInspectResult? Result { get; private set; }
+
+    public QueueInspectResult? QueueResult { get; private set; }
 
     public string? LastError { get; private set; }
 
@@ -37,12 +42,18 @@ public partial class StackWindow : Window
 
     public int EntryCount => Entries.Count;
 
+    public int QueueCount => QueueItems.Count;
+
     public string SummaryText => SummaryBlock.Text;
+
+    public string QueueSummary => QueueSummaryBlock.Text;
 
     public string StatusText => SummaryBlock.Text;
 
-    /// <summary>经引擎读一次账本；读失败只显示人话，不弹异常。</summary>
-    public async Task RefreshAsync(string? storeRoot = null)
+    /// <summary>
+    /// 经引擎读一次账本 + 打印队列；任何一边失败只在该栏显示人话，不弹异常。
+    /// </summary>
+    public async Task RefreshAsync(string? storeRoot = null, string? queueConfigPath = null)
     {
         try
         {
@@ -57,6 +68,18 @@ public partial class StackWindow : Window
             Entries.Clear();
             Plans.Clear();
             SummaryBlock.Text = "读取攒批账本失败：" + LastError;
+        }
+
+        try
+        {
+            var queue = await _gateway.InspectQueueAsync(queueConfigPath).ConfigureAwait(true);
+            ApplyQueueResult(queue);
+        }
+        catch (Exception exception)
+        {
+            QueueResult = null;
+            QueueItems.Clear();
+            QueueSummaryBlock.Text = "读取打印队列失败：" + UiErrorText.Describe(exception);
         }
     }
 
@@ -110,6 +133,47 @@ public partial class StackWindow : Window
         }
     }
 
+    /// <summary>把一条 queue.inspect 结果套到界面（自检也走这里）。</summary>
+    public void ApplyQueueResult(QueueInspectResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        QueueResult = result;
+        QueueItems.Clear();
+
+        if (!result.Exists)
+        {
+            QueueSummaryBlock.Text = $"没有找到配置文件：{result.ConfigPath}";
+            return;
+        }
+
+        if (!result.Readable)
+        {
+            QueueSummaryBlock.Text = "读取配置失败：" + (result.Error ?? "未知原因");
+            return;
+        }
+
+        if (!result.HasQueue)
+        {
+            QueueSummaryBlock.Text =
+                "打印队列为空（没有排队中的批次）" + $" · 攒批模式 {(result.StackMode ? "开" : "关")}";
+            return;
+        }
+
+        var files = result.Items.Sum(item => item.JobCount);
+        var pages = result.Items.Sum(item => item.PageCount);
+        QueueSummaryBlock.Text =
+            $"{result.Count} 个批次在排队 · {files} 个文件 · 共 {pages} 页"
+            + $" · 攒批模式 {(result.StackMode ? "开" : "关")}"
+            + (result.Truncated ? " · 已截断（超过 200 批）" : string.Empty);
+
+        var position = 0;
+        foreach (var item in result.Items)
+        {
+            position++;
+            QueueItems.Add(new QueueRow(position, item));
+        }
+    }
+
     /// <summary>自检用：按序号选中一单（会刷新右侧文件计划）。</summary>
     public void SelectEntry(int index)
     {
@@ -143,6 +207,45 @@ public partial class StackWindow : Window
             ShowPlans(row);
         }
     }
+}
+
+/// <summary>队列里一批的显示行。</summary>
+public sealed class QueueRow
+{
+    public QueueRow(int position, QueueItemInfo item)
+    {
+        Position = position;
+        Item = item;
+    }
+
+    public int Position { get; }
+
+    public QueueItemInfo Item { get; }
+
+    public string PositionText => Position.ToString();
+
+    public string SourceText => string.IsNullOrWhiteSpace(Item.Tab) ? "—" : Item.Tab;
+
+    public string JobsText
+    {
+        get
+        {
+            var labels = Item.Jobs
+                .Select(job => string.IsNullOrWhiteSpace(job.Label) ? "（未命名）" : job.Label)
+                .ToList();
+            if (labels.Count == 0)
+            {
+                return "—";
+            }
+
+            var head = string.Join("、", labels.Take(3));
+            return labels.Count > 3 ? $"{head}…（{labels.Count} 个）" : head;
+        }
+    }
+
+    public string PagesText => Item.PageCount.ToString();
+
+    public string StatusText => Item.Resume ? "待操作员点「继续队列」" : "排队中（前面打完自动接上）";
 }
 
 /// <summary>一单的显示行（把 Python 状态码翻成人话；不参与任何计算）。</summary>

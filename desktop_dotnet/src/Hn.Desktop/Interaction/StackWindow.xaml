@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="攒批窗（只读，不打印）"
-        Height="580" Width="960" MinHeight="460" MinWidth="760"
+        Height="700" Width="980" MinHeight="460" MinWidth="760"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}"
@@ -13,6 +13,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="220" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
@@ -87,7 +88,32 @@
             </Border>
         </Grid>
 
-        <TextBlock Grid.Row="3" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap"
-                   Text="只读：页面不打印、不改账本、不写配置。数据全部来自引擎 stack.inspect（Python 账本）；第 2 趟仍要人在机器前确认，程序不会自动补打。" />
+        <Border Grid.Row="3" Padding="10" Margin="0,0,0,8"
+                Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="本机打印队列（落盘快照；resume 的批次要人工点「继续队列」）"
+                           FontWeight="SemiBold" Margin="0,0,0,4" />
+                <TextBlock x:Name="QueueSummaryBlock" DockPanel.Dock="Top" TextWrapping="Wrap"
+                           Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,0,0,6"
+                           Text="尚未读取。" />
+                <ListView x:Name="QueueList" SelectionMode="Single"
+                          Background="{DynamicResource PanelBackgroundBrush}" BorderThickness="0">
+                    <ListView.View>
+                        <GridView>
+                            <GridViewColumn Header="位次" Width="46" DisplayMemberBinding="{Binding PositionText}" />
+                            <GridViewColumn Header="来源" Width="150" DisplayMemberBinding="{Binding SourceText}" />
+                            <GridViewColumn Header="文件" Width="220" DisplayMemberBinding="{Binding JobsText}" />
+                            <GridViewColumn Header="页数" Width="70" DisplayMemberBinding="{Binding PagesText}" />
+                            <GridViewColumn Header="状态" Width="150" DisplayMemberBinding="{Binding StatusText}" />
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </DockPanel>
+        </Border>
+
+        <TextBlock Grid.Row="4" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap"
+                   Text="只读：页面不打印、不改账本、不写配置。数据全部来自引擎 stack.inspect / queue.inspect（Python 侧真相）；第 2 趟仍要人在机器前确认，程序不会自动补打。" />
     </Grid>
 </Window>

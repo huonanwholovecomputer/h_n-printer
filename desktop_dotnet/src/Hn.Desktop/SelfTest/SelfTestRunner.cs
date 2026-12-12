@@ -27,11 +27,12 @@ namespace Hn.Desktop.SelfTest;
 ///  12) 引擎缺失（构造参数指向不存在路径）⇒ 中文错误、无计划结果、不挂死、日志有记录；
 ///  13) 翻纸窗状态机（硬规矩 12）：按比例上锁、到点只放开、点击即冻结、跳过不判失败；
 ///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走；
-///  15) 攒批只读窗：空账本走真引擎 stack.inspect；映射不打印、状态人话、取走标记可见。
+///  15) 攒批只读窗：空账本走真引擎 stack.inspect；映射不打印、状态人话、取走标记可见；
+///  16) 攒批窗右栏：空配置走真引擎 queue.inspect；队列快照映射（批次/文件/页数/resume）。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 15;
+    private const int Total = 16;
 
     public static async Task<int> RunAsync()
     {
@@ -721,6 +722,74 @@ internal static class SelfTestRunner
                 stackName,
                 $"取走标记没有显示：{(stackWindow.Plans.Count > 0 ? stackWindow.Plans[0].SecondText : "<无计划>")}");
             Pass(stackName);
+
+            // ---------- 16. 攒批窗右栏：打印队列（空配置走真引擎 + 映射） ----------
+            const string queueName = "攒批窗打印队列只读";
+            var missingConfig = Path.Combine(
+                Path.GetTempPath(), "hn-selftest-config-" + Guid.NewGuid().ToString("N") + ".json");
+            await stackWindow.RefreshAsync(emptyRoot, missingConfig).ConfigureAwait(true);
+            Assert(
+                stackWindow.QueueResult is { Exists: false },
+                queueName,
+                "不存在的配置文件却返回 exists=true");
+            Assert(
+                stackWindow.QueueSummary.Contains("没有找到配置文件", StringComparison.Ordinal),
+                queueName,
+                $"缺配置文件文案不对：{stackWindow.QueueSummary}");
+
+            var queueResult = new QueueInspectResult
+            {
+                ConfigPath = missingConfig,
+                Exists = true,
+                Readable = true,
+                HasQueue = true,
+                StackMode = true,
+                Count = 2,
+                Items =
+                {
+                    new QueueItemInfo
+                    {
+                        Id = 1,
+                        Tab = "tab-a",
+                        Resume = true,
+                        JobCount = 2,
+                        PageCount = 7,
+                        Jobs =
+                        {
+                            new QueueJobInfo { Label = "a.pdf", PageCount = 5, Copies = 1, Duplex = "on" },
+                            new QueueJobInfo { Label = "b.pdf", PageCount = 2, Copies = 1, Duplex = "on" },
+                        },
+                    },
+                    new QueueItemInfo
+                    {
+                        Id = 2,
+                        Tab = "tab-b",
+                        Resume = false,
+                        JobCount = 1,
+                        PageCount = 3,
+                        Jobs =
+                        {
+                            new QueueJobInfo { Label = "c.docx", PageCount = 3, Copies = 2, Duplex = "off" },
+                        },
+                    },
+                },
+            };
+            stackWindow.ApplyQueueResult(queueResult);
+            Assert(stackWindow.QueueCount == 2, queueName, $"队列行数={stackWindow.QueueCount}（期望 2）");
+            Assert(
+                stackWindow.QueueSummary.Contains("2 个批次", StringComparison.Ordinal)
+                && stackWindow.QueueSummary.Contains("3 个文件", StringComparison.Ordinal),
+                queueName,
+                $"队列汇总不对：{stackWindow.QueueSummary}");
+            Assert(
+                stackWindow.QueueItems[0].StatusText.Contains("继续队列", StringComparison.Ordinal),
+                queueName,
+                $"resume 批次没有提示人工继续：{stackWindow.QueueItems[0].StatusText}");
+            Assert(
+                stackWindow.QueueItems[1].StatusText.Contains("前面打完自动接上", StringComparison.Ordinal),
+                queueName,
+                $"非 resume 批次文案不对：{stackWindow.QueueItems[1].StatusText}");
+            Pass(queueName);
 
             return 0;
         }
