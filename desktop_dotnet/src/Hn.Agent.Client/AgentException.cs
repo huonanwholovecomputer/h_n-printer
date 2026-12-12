@@ -29,4 +29,7 @@ public static class AgentErrorCodes
 
     /// <summary>本地状态文件格式不对，无法得到端口/令牌。</summary>
     public const string BadState = "bad_state";
+
+    /// <summary>打印安全闸门没打开（默认；出纸必须人工显式开启）。</summary>
+    public const string PrintDisabled = "print_disabled";
 }

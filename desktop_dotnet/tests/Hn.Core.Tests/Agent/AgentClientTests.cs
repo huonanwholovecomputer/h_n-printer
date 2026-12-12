@@ -29,10 +29,14 @@ public sealed class AgentClientTests
 
         public string? LastToken { get; private set; }
 
+        /// <summary>真正发出去的请求数（断言「没确认/闸门关着 ⇒ 一个请求都不发」）。</summary>
+        public int Calls { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            Calls++;
             LastRequest = request;
             LastToken = request.Headers.TryGetValues("X-Agent-Token", out var values)
                 ? values.FirstOrDefault()
@@ -50,13 +54,14 @@ public sealed class AgentClientTests
             Content = new StringContent(json, Encoding.UTF8, "application/json"),
         };
 
-    private static AgentClient NewClient(StubHandler handler) =>
+    private static AgentClient NewClient(StubHandler handler, bool allowPrint = false) =>
         new(
             new AgentClientOptions
             {
                 BaseUrl = "http://127.0.0.1:10056",
                 Token = Token,
                 RequestTimeout = TimeSpan.FromSeconds(5),
+                AllowPrint = allowPrint,
             },
             handler);
 
@@ -121,15 +126,29 @@ public sealed class AgentClientTests
         var handler = new StubHandler(_ => Json("""
             {"ok":true,"result":{"started":true,"tab":"a","files":2}}
             """));
-        using var client = NewClient(handler);
+        using var client = NewClient(handler, allowPrint: true);
 
         var result = await client.PrintAsync("a");
 
         Assert.True(result.Started);
         Assert.Equal(2, result.Files);
+        Assert.Equal(1, handler.Calls);
         using var body = JsonDocument.Parse(handler.LastBody!);
         Assert.Equal("tabs.print", body.RootElement.GetProperty("op").GetString());
         Assert.True(body.RootElement.GetProperty("params").GetProperty("confirm").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Print_is_disabled_by_default_and_sends_no_request()
+    {
+        var handler = new StubHandler(_ => Json("""{"ok":true,"result":{"started":true}}"""));
+        using var client = NewClient(handler);
+
+        var exception = await Assert.ThrowsAsync<AgentException>(() => client.PrintAsync("a"));
+
+        Assert.Equal(AgentErrorCodes.PrintDisabled, exception.Code);
+        Assert.Contains("HN_AGENT_ALLOW_PRINT", exception.Message);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]
@@ -159,7 +178,7 @@ public sealed class AgentClientTests
         var handler = new StubHandler(_ => Json(
             """{"ok":false,"error":{"code":"frozen","message":"标签页 a 已冻结"}}""",
             HttpStatusCode.Conflict));
-        using var client = NewClient(handler);
+        using var client = NewClient(handler, allowPrint: true);
 
         var exception = await Assert.ThrowsAsync<AgentException>(() => client.PrintAsync("a"));
         Assert.Equal("frozen", exception.Code);
@@ -311,6 +330,21 @@ public sealed class AgentClientTests
             Assert.Equal("tabs.update", body.RootElement.GetProperty("op").GetString());
             Assert.Equal("加急", body.RootElement.GetProperty("params").GetProperty("remark").GetString());
         }
+    }
+
+    [Fact]
+    public async Task Malformed_result_maps_to_internal_agent_exception()
+    {
+        var handler = new StubHandler(_ => Json("""
+            {"ok":true,"result":{"index":0,"name":"a.pdf","copies":"不是数字"}}
+            """));
+        using var client = NewClient(handler);
+
+        var exception = await Assert.ThrowsAsync<AgentException>(
+            () => client.FilesUpdateAsync("a", 0, new Dictionary<string, object?> { ["copies"] = 1 }));
+
+        Assert.Equal("internal", exception.Code);
+        Assert.Contains("result 与契约不符", exception.Message);
     }
 
     [Fact]

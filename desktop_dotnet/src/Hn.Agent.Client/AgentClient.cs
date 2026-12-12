@@ -17,6 +17,17 @@ public sealed class AgentClientOptions
     /// <summary>主程序被模态框挡住/加文件时最慢可达 60s（协议默认值）。</summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// 打印安全闸门。**默认关闭**：D1/D2 的自动化与日常开发一律不许出纸；
+    /// 只有操作员显式设环境变量 <c>HN_AGENT_ALLOW_PRINT=1</c> 启动时才允许发
+    /// <c>tabs.print</c>（D3 人工确认场景）。
+    /// </summary>
+    public bool AllowPrint { get; set; } =
+        string.Equals(
+            Environment.GetEnvironmentVariable("HN_AGENT_ALLOW_PRINT"),
+            "1",
+            StringComparison.Ordinal);
+
     public static string DefaultStateFile => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "HN打印工具",
@@ -50,8 +61,19 @@ public sealed class AgentClient : IDisposable
     public AgentClient(AgentClientOptions? options = null, HttpMessageHandler? handler = null)
     {
         _options = options ?? new AgentClientOptions();
-        _ownsHttp = handler is null;
-        _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        if (handler is null)
+        {
+            // 回环 API 绝不能走系统/环境变量里的 HTTP(S)_PROXY：否则 127.0.0.1 会被
+            // 送进代理然后连不上（本机常年有 127.0.0.1:7890 的代理变量）。
+            _http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            _ownsHttp = true;
+        }
+        else
+        {
+            _http = new HttpClient(handler, disposeHandler: false);
+            _ownsHttp = false;
+        }
+
         _http.Timeout = _options.RequestTimeout;
     }
 
@@ -190,14 +212,24 @@ public sealed class AgentClient : IDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>开始打印：**必须显式 confirm**（会真的出纸）。</summary>
+    /// <summary>开始打印：**必须显式 confirm**（会真的出纸），且安全闸门要打开。</summary>
     public async Task<AgentPrintResult> PrintAsync(
         string tab,
-        CancellationToken cancellationToken = default) =>
-        await CallAsync<AgentPrintResult>(
+        CancellationToken cancellationToken = default)
+    {
+        if (!_options.AllowPrint)
+        {
+            // 本地拒绝：一个请求都不发。自动化/日常开发不得出纸（2026-12-12 冲刺红线）。
+            throw new AgentException(
+                AgentErrorCodes.PrintDisabled,
+                "打印安全闸门未打开：C# 操作端默认不允许出纸（设 HN_AGENT_ALLOW_PRINT=1 后重启才可用）");
+        }
+
+        return await CallAsync<AgentPrintResult>(
             AgentOpNames.TabsPrint,
             new Dictionary<string, object?> { ["tab"] = tab, ["confirm"] = true },
             cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>发一条 op 并反序列化 result；失败抛 <see cref="AgentException"/>。</summary>
     public async Task<T> CallAsync<T>(
@@ -279,7 +311,22 @@ public sealed class AgentClient : IDisposable
             throw new AgentException("internal", "agent API 的 ok:true 响应里没有 result", (int)response.StatusCode);
         }
 
-        var value = resultElement.Deserialize<T>(JsonOptions);
+        T? value;
+        try
+        {
+            value = resultElement.Deserialize<T>(JsonOptions);
+        }
+        catch (JsonException exception)
+        {
+            // 主程序返回了与契约不符的 result：也必须是带 code 的 AgentException，
+            // 不能让 JsonException 冒到 UI 线程把操作端打死。
+            throw new AgentException(
+                "internal",
+                $"{op}：result 与契约不符（{exception.Message}）：{Trim(resultElement.GetRawText())}",
+                (int)response.StatusCode,
+                exception);
+        }
+
         if (value is null)
         {
             throw new AgentException("internal", $"无法解析 {op} 的 result", (int)response.StatusCode);

@@ -33,11 +33,16 @@ namespace Hn.Desktop.SelfTest;
 ///  14) 翻纸窗控件语义：无默认按钮、订单号空行隐藏、关窗 = 跳过（等待态不算）、文案随状态走；
 ///  15) 攒批只读窗：空账本走真引擎 stack.inspect；映射不打印、状态人话、取走标记可见；
 ///  16) 攒批窗右栏：空配置走真引擎 queue.inspect；队列快照映射（批次/文件/页数/resume）；
-///  17) 操作端（只读）：假 agent API 的连接状态、标签页/文件映射、断线人话。
+///  17) 操作端（只读）：假 agent API 的连接状态、标签页/文件映射、断线人话；
+///  18) 操作端写入口：未确认 / 本地校验不通过 ⇒ 0 个 HTTP 请求；
+///  19) 操作端 files.update：op/params 正确、写后重新 tabs.get 读回并保持选中；
+///  20) 操作端写失败（409 frozen/busy）：人话带错误码、表格回到原值（不留下已改的假象）；
+///  21) 操作端 busy / 冻结：CanWrite=false、写按钮全部禁用并显示原因，空闲后恢复；
+///  22) 操作端 files.remove / files.reorder：op/params 正确、顺序与行数重新读回。
 /// </summary>
 internal static class SelfTestRunner
 {
-    private const int Total = 17;
+    private const int Total = 22;
 
     public static async Task<int> RunAsync()
     {
@@ -760,6 +765,267 @@ internal static class SelfTestRunner
 
             Pass(agentName);
 
+            // ---------- 18. 操作端写入口：未确认 / 本地校验不通过 ⇒ 0 请求 ----------
+            const string agentGuardName = "操作端写入口未确认不发请求";
+            var guardStub = new AgentStubHandler();
+            using (var guardClient = NewAgentClient(guardStub))
+            {
+                var guardWindow = new Hn.Desktop.Agent.AgentWindow(guardClient);
+                await guardWindow.RefreshAsync().ConfigureAwait(true);
+                await guardWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(
+                    guardWindow.CanWrite,
+                    agentGuardName,
+                    "空闲且未冻结却 CanWrite=false：" + guardWindow.WriteHintText);
+                guardStub.Requests.Clear();
+
+                var appliedUnconfirmed = await guardWindow
+                    .ApplyFileEditAsync(0, 3, "1-2", confirmed: false).ConfigureAwait(true);
+                var removedUnconfirmed = await guardWindow
+                    .RemoveFileAsync(0, confirmed: false).ConfigureAwait(true);
+                var movedUnconfirmed = await guardWindow
+                    .MoveFileAsync(0, 1, confirmed: false).ConfigureAwait(true);
+                Assert(
+                    !appliedUnconfirmed && !removedUnconfirmed && !movedUnconfirmed,
+                    agentGuardName,
+                    "confirmed=false 的写动作返回了 true");
+                Assert(
+                    guardStub.RequestCount == 0,
+                    agentGuardName,
+                    $"未确认仍给主程序发了 {guardStub.RequestCount} 个请求");
+
+                var badCopies = await guardWindow
+                    .ApplyFileEditAsync(0, 0, string.Empty, confirmed: true).ConfigureAwait(true);
+                var badRange = await guardWindow
+                    .ApplyFileEditAsync(0, 1, "1-3;5", confirmed: true).ConfigureAwait(true);
+                Assert(
+                    !badCopies && !badRange,
+                    agentGuardName,
+                    "份数/页码明显非法的输入却返回 true");
+                Assert(
+                    guardStub.RequestCount == 0,
+                    agentGuardName,
+                    $"本地校验不通过仍给主程序发了 {guardStub.RequestCount} 个请求");
+                Assert(
+                    guardWindow.LastWriteError is not null
+                    && guardWindow.LastWriteError.Contains("invalid", StringComparison.Ordinal)
+                    && guardWindow.LastWriteError.Any(IsChinese),
+                    agentGuardName,
+                    $"本地校验的错误文案不对：{guardWindow.LastWriteError}");
+                Assert(guardWindow.WriteErrorVisible, agentGuardName, "本地校验失败没有显示错误条");
+            }
+
+            Pass(agentGuardName);
+
+            // ---------- 19. 操作端 files.update：op/params、读回与保持选中 ----------
+            const string agentEditName = "操作端修改份数页码写回";
+            var editStub = new AgentStubHandler();
+            using (var editClient = NewAgentClient(editStub))
+            {
+                var editWindow = new Hn.Desktop.Agent.AgentWindow(editClient);
+                await editWindow.RefreshAsync().ConfigureAwait(true);
+                await editWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                editStub.Requests.Clear();
+
+                var applied = await editWindow
+                    .ApplyFileEditAsync(1, 3, "1-2", confirmed: true).ConfigureAwait(true);
+                Assert(applied, agentEditName, "合法的 files.update 没有成功：" + editWindow.LastWriteError);
+                Assert(
+                    editWindow.LastWriteError is null,
+                    agentEditName,
+                    "写成功后 LastWriteError 不是空：" + editWindow.LastWriteError);
+
+                var updateRequests = editStub.Requests
+                    .Where(request => request.Op == "files.update")
+                    .ToList();
+                Assert(
+                    updateRequests.Count == 1,
+                    agentEditName,
+                    $"files.update 请求数={updateRequests.Count}（期望 1）");
+                var updateParams = updateRequests[0].Params;
+                Assert(
+                    updateParams.GetProperty("tab").GetString() == "a"
+                    && updateParams.GetProperty("index").GetInt32() == 1
+                    && updateParams.GetProperty("copies").GetInt32() == 3
+                    && updateParams.GetProperty("page_range").GetString() == "1-2",
+                    agentEditName,
+                    "files.update 的 params 不对：" + updateParams.GetRawText());
+                Assert(
+                    editStub.Requests.Any(request => request.Op == "tabs.get"),
+                    agentEditName,
+                    "写成功后没有重新 tabs.get 读回");
+                Assert(
+                    editWindow.Jobs.Count == 2
+                    && editWindow.Jobs[1].Name == "b.pdf"
+                    && editWindow.Jobs[1].Copies == 3
+                    && editWindow.Jobs[1].PageRange == "1-2",
+                    agentEditName,
+                    "表格没有读回新值：" + DescribeAgentJobs(editWindow));
+                Assert(
+                    editWindow.SelectedJob?.Name == "b.pdf",
+                    agentEditName,
+                    "写成功后没有保持选中同一份文件");
+            }
+
+            Pass(agentEditName);
+
+            // ---------- 20. 写失败（409 frozen/busy）：人话带码 + 表格回滚 ----------
+            const string agentRollbackName = "操作端写失败409回滚显示";
+            var failStub = new AgentStubHandler();
+            using (var failClient = NewAgentClient(failStub))
+            {
+                var failWindow = new Hn.Desktop.Agent.AgentWindow(failClient);
+                await failWindow.RefreshAsync().ConfigureAwait(true);
+                await failWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+
+                failStub.WriteFailureCode = "frozen";
+                failStub.WriteFailureStatus = 409;
+                failStub.Requests.Clear();
+                var frozenApplied = await failWindow
+                    .ApplyFileEditAsync(0, 5, "1-3", confirmed: true).ConfigureAwait(true);
+                Assert(!frozenApplied, agentRollbackName, "主程序回 409 frozen 却返回 true");
+                Assert(
+                    failWindow.LastWriteError is not null
+                    && failWindow.LastWriteError.Contains("frozen", StringComparison.Ordinal)
+                    && failWindow.LastWriteError.Any(IsChinese),
+                    agentRollbackName,
+                    $"frozen 的错误不是带码人话：{failWindow.LastWriteError}");
+                Assert(failWindow.WriteErrorVisible, agentRollbackName, "写失败没有显示错误条");
+                Assert(
+                    failStub.Requests.Any(request => request.Op == "tabs.get"),
+                    agentRollbackName,
+                    "写失败后没有重新 tabs.get 读回");
+                Assert(
+                    failWindow.Jobs[0].Copies == 1 && failWindow.Jobs[0].PageRange.Length == 0,
+                    agentRollbackName,
+                    "失败后表格没有回到原值：" + DescribeAgentJobs(failWindow));
+
+                failStub.WriteFailureCode = "busy";
+                failStub.Requests.Clear();
+                var busyApplied = await failWindow
+                    .ApplyFileEditAsync(0, 5, string.Empty, confirmed: true).ConfigureAwait(true);
+                Assert(!busyApplied, agentRollbackName, "主程序回 409 busy 却返回 true");
+                Assert(
+                    failWindow.LastWriteError is not null
+                    && failWindow.LastWriteError.Contains("busy", StringComparison.Ordinal)
+                    && failWindow.LastWriteError.Any(IsChinese),
+                    agentRollbackName,
+                    $"busy 的错误不是带码人话：{failWindow.LastWriteError}");
+            }
+
+            Pass(agentRollbackName);
+
+            // ---------- 21. busy / 冻结：CanWrite=false、写按钮全禁用 ----------
+            const string agentBusyName = "操作端busy冻结禁用写按钮";
+            var busyStub = new AgentStubHandler { Busy = true };
+            using (var busyClient = NewAgentClient(busyStub))
+            {
+                var busyWindow = new Hn.Desktop.Agent.AgentWindow(busyClient);
+                await busyWindow.RefreshAsync().ConfigureAwait(true);
+                await busyWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+                Assert(!busyWindow.CanWrite, agentBusyName, "status.busy=true 时 CanWrite 仍为 true");
+                Assert(!busyWindow.WriteButtonsEnabled, agentBusyName, "busy 时写按钮没有全部禁用");
+                Assert(
+                    busyWindow.WriteHintText.Contains("忙", StringComparison.Ordinal),
+                    agentBusyName,
+                    $"busy 时没有显示原因：{busyWindow.WriteHintText}");
+
+                busyStub.Requests.Clear();
+                var refused = await busyWindow
+                    .ApplyFileEditAsync(0, 2, string.Empty, confirmed: true).ConfigureAwait(true);
+                Assert(!refused, agentBusyName, "busy 时写动作返回了 true");
+                Assert(
+                    busyStub.RequestCount == 0,
+                    agentBusyName,
+                    $"busy 时仍给主程序发了 {busyStub.RequestCount} 个请求");
+
+                busyStub.Busy = false;
+                await busyWindow.RefreshAsync().ConfigureAwait(true);
+                Assert(
+                    busyWindow.CanWrite,
+                    agentBusyName,
+                    "主程序空闲且未冻结，CanWrite 没有恢复：" + busyWindow.WriteHintText);
+                Assert(busyWindow.WriteButtonsEnabled, agentBusyName, "空闲后写按钮没有恢复");
+
+                busyStub.FrozenTab = true;
+                await busyWindow.RefreshAsync().ConfigureAwait(true);
+                Assert(!busyWindow.CanWrite, agentBusyName, "标签页冻结时 CanWrite 仍为 true");
+                Assert(!busyWindow.WriteButtonsEnabled, agentBusyName, "标签页冻结时写按钮没有全部禁用");
+                Assert(
+                    busyWindow.WriteHintText.Contains("冻结", StringComparison.Ordinal),
+                    agentBusyName,
+                    $"冻结时没有显示原因：{busyWindow.WriteHintText}");
+            }
+
+            Pass(agentBusyName);
+
+            // ---------- 22. files.remove / files.reorder 的 op/params 与刷新 ----------
+            const string agentOrderName = "操作端删除与排序参数";
+            var orderStub = new AgentStubHandler();
+            using (var orderClient = NewAgentClient(orderStub))
+            {
+                var orderWindow = new Hn.Desktop.Agent.AgentWindow(orderClient);
+                await orderWindow.RefreshAsync().ConfigureAwait(true);
+                await orderWindow.SelectTabAtAsync(0).ConfigureAwait(true);
+
+                orderStub.Requests.Clear();
+                var movedUp = await orderWindow
+                    .MoveFileAsync(1, -1, confirmed: true).ConfigureAwait(true);
+                Assert(movedUp, agentOrderName, "上移失败：" + orderWindow.LastWriteError);
+                var reorderRequests = orderStub.Requests
+                    .Where(request => request.Op == "files.reorder")
+                    .ToList();
+                Assert(
+                    reorderRequests.Count == 1,
+                    agentOrderName,
+                    $"files.reorder 请求数={reorderRequests.Count}（期望 1）");
+                var moveParams = reorderRequests[0].Params;
+                Assert(
+                    moveParams.GetProperty("tab").GetString() == "a"
+                    && moveParams.GetProperty("index").GetInt32() == 1
+                    && moveParams.GetProperty("delta").GetInt32() == -1
+                    && !moveParams.TryGetProperty("position", out _),
+                    agentOrderName,
+                    "上移的 params 不对：" + moveParams.GetRawText());
+                Assert(
+                    orderWindow.Jobs.Select(job => job.Name).SequenceEqual(new[] { "b.pdf", "a.pdf" }),
+                    agentOrderName,
+                    "上移后没有读回新顺序：" + DescribeAgentJobs(orderWindow));
+
+                orderStub.Requests.Clear();
+                var movedTop = await orderWindow
+                    .MoveFileAsync(1, Hn.Desktop.Agent.AgentWindow.MoveToTopDelta, confirmed: true)
+                    .ConfigureAwait(true);
+                Assert(movedTop, agentOrderName, "置顶失败：" + orderWindow.LastWriteError);
+                var topRequest = orderStub.Requests.Single(request => request.Op == "files.reorder");
+                Assert(
+                    topRequest.Params.GetProperty("position").GetString() == "top"
+                    && !topRequest.Params.TryGetProperty("delta", out _),
+                    agentOrderName,
+                    "置顶应该改发 position=top：" + topRequest.Params.GetRawText());
+                Assert(
+                    orderWindow.Jobs.Select(job => job.Name).SequenceEqual(new[] { "a.pdf", "b.pdf" }),
+                    agentOrderName,
+                    "置顶后没有读回新顺序：" + DescribeAgentJobs(orderWindow));
+
+                orderStub.Requests.Clear();
+                var removed = await orderWindow
+                    .RemoveFileAsync(1, confirmed: true).ConfigureAwait(true);
+                Assert(removed, agentOrderName, "删除失败：" + orderWindow.LastWriteError);
+                var removeRequest = orderStub.Requests.Single(request => request.Op == "files.remove");
+                Assert(
+                    removeRequest.Params.GetProperty("tab").GetString() == "a"
+                    && removeRequest.Params.GetProperty("index").GetInt32() == 1,
+                    agentOrderName,
+                    "删除的 params 不对：" + removeRequest.Params.GetRawText());
+                Assert(
+                    orderWindow.Jobs.Count == 1 && orderWindow.Jobs[0].Name == "a.pdf",
+                    agentOrderName,
+                    "删除后表格没有读回：" + DescribeAgentJobs(orderWindow));
+            }
+
+            Pass(agentOrderName);
+
             return 0;
         }
         catch (SelfTestFailure failure)
@@ -788,6 +1054,21 @@ internal static class SelfTestRunner
         }
     }
 
+    private static Hn.Agent.Client.AgentClient NewAgentClient(HttpMessageHandler handler) =>
+        new(
+            new Hn.Agent.Client.AgentClientOptions
+            {
+                BaseUrl = "http://127.0.0.1:10056",
+                Token = new string('a', 64),
+                RequestTimeout = TimeSpan.FromSeconds(5),
+            },
+            handler);
+
+    private static string DescribeAgentJobs(Hn.Desktop.Agent.AgentWindow window) =>
+        string.Join(
+            "; ",
+            window.Jobs.Select(job => $"{job.Index}:{job.Name}/x{job.Copies}/[{job.PageRange}]"));
+
     private static bool IsChinese(char value) => value is >= '\u4E00' and <= '\u9FFF';
 
     private static void Assert(bool condition, string name, string reason)
@@ -809,9 +1090,69 @@ internal sealed class SelfTestFailure : Exception
     public string Name { get; }
 }
 
-/// <summary>自检用假 agent API（不连真实主程序、不出纸）。</summary>
+/// <summary>假 agent API 记录的一次请求（op + params），供自检断言 op 名与参数。</summary>
+internal sealed record AgentStubRequest(string Op, JsonElement Params);
+
+/// <summary>
+/// 自检用假 agent API（不连真实主程序、不出纸）。
+///
+/// 除了只读的 status / tabs.list / tabs.get，这里维护一个很小的内存模型：
+/// files.update / files.remove / files.reorder **真改**假数据，随后的 tabs.get 读回改后的值
+/// （断言「写后重新读回」）；<see cref="WriteFailureCode"/> 让写动作回 409（frozen/busy），
+/// <see cref="Busy"/> / <see cref="FrozenTab"/> 控制 status / 标签页的禁用条件。
+/// </summary>
 internal sealed class AgentStubHandler : HttpMessageHandler
 {
+    private sealed class StubJob
+    {
+        public StubJob(int index, string name, string path, int pageCount, string duplex, double cost)
+        {
+            Index = index;
+            Name = name;
+            Path = path;
+            PageCount = pageCount;
+            Duplex = duplex;
+            Cost = cost;
+        }
+
+        public int Index { get; set; }
+
+        public string Name { get; }
+
+        public string Path { get; }
+
+        public int PageCount { get; }
+
+        public string Duplex { get; }
+
+        public double Cost { get; }
+
+        public int Copies { get; set; } = 1;
+
+        public string PageRange { get; set; } = string.Empty;
+    }
+
+    private readonly List<StubJob> _jobs = new()
+    {
+        new StubJob(0, "a.pdf", @"C:\a.pdf", 5, "on", 0.8),
+        new StubJob(1, "b.pdf", @"C:\b.pdf", 2, "off", 0.3),
+    };
+
+    public List<AgentStubRequest> Requests { get; } = new();
+
+    public int RequestCount => Requests.Count;
+
+    /// <summary>status.busy（写按钮应全部禁用）。</summary>
+    public bool Busy { get; set; }
+
+    /// <summary>tabs.get / tabs.list 的 frozen（写按钮应全部禁用）。</summary>
+    public bool FrozenTab { get; set; }
+
+    /// <summary>非空时 files.* 一律回 <see cref="WriteFailureStatus"/> + 该错误码。</summary>
+    public string? WriteFailureCode { get; set; }
+
+    public int WriteFailureStatus { get; set; } = 409;
+
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
@@ -820,45 +1161,206 @@ internal sealed class AgentStubHandler : HttpMessageHandler
             ? string.Empty
             : request.Content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
         using var document = JsonDocument.Parse(body);
-        var op = document.RootElement.GetProperty("op").GetString() ?? string.Empty;
+        var root = document.RootElement;
+        var op = root.GetProperty("op").GetString() ?? string.Empty;
+        var parameters = root.TryGetProperty("params", out var paramsElement)
+                         && paramsElement.ValueKind == JsonValueKind.Object
+            ? paramsElement.Clone()
+            : default;
+        Requests.Add(new AgentStubRequest(op, parameters));
+
+        if (WriteFailureCode is { } failureCode
+            && op is "files.update" or "files.remove" or "files.reorder")
+        {
+            var message = failureCode == "frozen"
+                ? "标签页 a 已冻结（打印过的订单快照，不能改）"
+                : "标签页 a 的文件正在打印，不能改";
+            return Task.FromResult(Json(
+                (HttpStatusCode)WriteFailureStatus,
+                Serialize(new Dictionary<string, object?>
+                {
+                    ["ok"] = false,
+                    ["error"] = new Dictionary<string, object?>
+                    {
+                        ["code"] = failureCode,
+                        ["message"] = message,
+                    },
+                })));
+        }
 
         var json = op switch
         {
-            "status" => """
-                {"ok":true,"result":{"app":"h_n-printer","version":"4.9.0","pid":42,
-                 "tab_count":1,"current_tab":"a","printing_tab":"","busy":false,
-                 "stack_mode":false,"printer_name":"HP 1020","members":1,
-                 "cloud_enabled":false,"cloud_connected":false,"pending_calls":0,"notes":[]}}
-                """,
-            "tabs.list" => """
-                {"ok":true,"result":{"current_tab":"a","tabs":[
-                 {"tab":"a","files":2,"pages":7,"cost":1.1,"pages_unknown":false,
-                  "frozen":false,"printing":false,"owner_name":"张三",
-                  "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
-                  "urgency":"低","cover_page":false,"remark":""}]}}
-                """,
-            "tabs.get" => """
-                {"ok":true,"result":{"tab":"a","files":2,"pages":7,"cost":1.1,
-                 "pages_unknown":false,"frozen":false,"printing":false,"owner_name":"张三",
-                 "is_admin_print":false,"delivery_enabled":false,"delivery_location":"",
-                 "urgency":"低","cover_page":false,"remark":"",
-                 "jobs":[
-                  {"index":0,"name":"a.pdf","path":"C:\\a.pdf","copies":1,"duplex":"on",
-                   "page_range":"","page_count":5,"pages_selected":5,"simplex_enabled":false,
-                   "simplex_pages":"","remark":"","engine":"pdf","dpi":0,
-                   "image_orientation":"auto","cost":0.8,"order_id":null},
-                  {"index":1,"name":"b.pdf","path":"C:\\b.pdf","copies":1,"duplex":"off",
-                   "page_range":"","page_count":2,"pages_selected":2,"simplex_enabled":false,
-                   "simplex_pages":"","remark":"","engine":"pdf","dpi":0,
-                   "image_orientation":"auto","cost":0.3,"order_id":null}]}}
-                """,
-            _ => """{"ok":false,"error":{"code":"unknown_op","message":"未实现"}}""",
+            "status" => SerializeStatus(),
+            "tabs.list" => SerializeTabList(),
+            "tabs.get" => SerializeTabDetail(),
+            "files.update" => HandleUpdate(parameters),
+            "files.remove" => HandleRemove(parameters),
+            "files.reorder" => HandleReorder(parameters),
+            _ => Serialize(new Dictionary<string, object?>
+            {
+                ["ok"] = false,
+                ["error"] = new Dictionary<string, object?> { ["code"] = "unknown_op", ["message"] = "未实现" },
+            }),
         };
 
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        return Task.FromResult(Json(HttpStatusCode.OK, json));
+    }
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string json) =>
+        new(status)
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+    private static string Serialize(object value) => JsonSerializer.Serialize(value);
+
+    private static string Envelope(object result) => Serialize(new Dictionary<string, object?>
+    {
+        ["ok"] = true,
+        ["result"] = result,
+    });
+
+    private Dictionary<string, object?> TabBrief() => new()
+    {
+        ["tab"] = "a",
+        ["files"] = _jobs.Count,
+        ["pages"] = _jobs.Sum(job => job.PageCount * job.Copies),
+        ["cost"] = Math.Round(_jobs.Sum(job => job.Cost * job.Copies), 2),
+        ["pages_unknown"] = false,
+        ["frozen"] = FrozenTab,
+        ["printing"] = false,
+        ["owner_name"] = "张三",
+        ["is_admin_print"] = false,
+        ["delivery_enabled"] = false,
+        ["delivery_location"] = string.Empty,
+        ["urgency"] = "低",
+        ["cover_page"] = false,
+        ["remark"] = string.Empty,
+    };
+
+    private static Dictionary<string, object?> JobBrief(StubJob job) => new()
+    {
+        ["index"] = job.Index,
+        ["name"] = job.Name,
+        ["path"] = job.Path,
+        ["copies"] = job.Copies,
+        ["duplex"] = job.Duplex,
+        ["page_range"] = job.PageRange,
+        ["page_count"] = job.PageCount,
+        ["pages_selected"] = job.PageCount,
+        ["simplex_enabled"] = false,
+        ["simplex_pages"] = string.Empty,
+        ["remark"] = string.Empty,
+        ["engine"] = "pdf",
+        ["dpi"] = 0,
+        ["image_orientation"] = "auto",
+        ["cost"] = Math.Round(job.Cost * job.Copies, 2),
+        ["order_id"] = null,
+    };
+
+    private string SerializeStatus() => Envelope(new Dictionary<string, object?>
+    {
+        ["app"] = "h_n-printer",
+        ["version"] = "4.9.0",
+        ["pid"] = 42,
+        ["tab_count"] = 1,
+        ["current_tab"] = "a",
+        ["printing_tab"] = string.Empty,
+        ["busy"] = Busy,
+        ["stack_mode"] = false,
+        ["printer_name"] = "HP 1020",
+        ["members"] = 1,
+        ["cloud_enabled"] = false,
+        ["cloud_connected"] = false,
+        ["pending_calls"] = 0,
+        ["notes"] = Array.Empty<string>(),
+    });
+
+    private string SerializeTabList() => Envelope(new Dictionary<string, object?>
+    {
+        ["current_tab"] = "a",
+        ["tabs"] = new List<object?> { TabBrief() },
+    });
+
+    private string SerializeTabDetail()
+    {
+        var detail = TabBrief();
+        detail["jobs"] = _jobs.Select(JobBrief).ToList();
+        return Envelope(detail);
+    }
+
+    private string HandleUpdate(JsonElement parameters)
+    {
+        var index = parameters.GetProperty("index").GetInt32();
+        var job = _jobs.Single(item => item.Index == index);
+        if (parameters.TryGetProperty("copies", out var copies))
+        {
+            job.Copies = copies.GetInt32();
+        }
+
+        if (parameters.TryGetProperty("page_range", out var pageRange))
+        {
+            job.PageRange = pageRange.GetString() ?? string.Empty;
+        }
+
+        return Envelope(JobBrief(job));
+    }
+
+    private string HandleRemove(JsonElement parameters)
+    {
+        var index = parameters.GetProperty("index").GetInt32();
+        var job = _jobs.Single(item => item.Index == index);
+        _jobs.Remove(job);
+        Reindex();
+        return Envelope(new Dictionary<string, object?>
+        {
+            ["tab"] = "a",
+            ["removed"] = job.Name,
+            ["files"] = _jobs.Count,
         });
+    }
+
+    private string HandleReorder(JsonElement parameters)
+    {
+        var index = parameters.GetProperty("index").GetInt32();
+        var job = _jobs.Single(item => item.Index == index);
+        int target;
+        if (parameters.TryGetProperty("position", out var position)
+            && position.ValueKind == JsonValueKind.String)
+        {
+            target = string.Equals(position.GetString(), "top", StringComparison.OrdinalIgnoreCase)
+                ? 0
+                : _jobs.Count - 1;
+        }
+        else
+        {
+            target = Math.Clamp(index + parameters.GetProperty("delta").GetInt32(), 0, _jobs.Count - 1);
+        }
+
+        _jobs.RemoveAt(index);
+        _jobs.Insert(target, job);
+        Reindex();
+        return Envelope(new Dictionary<string, object?>
+        {
+            ["tab"] = "a",
+            ["changed"] = index != target,
+            ["moved"] = 1,
+            ["start"] = target,
+            ["files"] = _jobs.Select(item => new Dictionary<string, object?>
+            {
+                ["index"] = item.Index,
+                ["name"] = item.Name,
+                ["bundle_id"] = string.Empty,
+            }).ToList(),
+        });
+    }
+
+    private void Reindex()
+    {
+        for (var i = 0; i < _jobs.Count; i++)
+        {
+            _jobs[i].Index = i;
+        }
     }
 }
 

@@ -1,19 +1,32 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Hn.Agent.Client;
 
 namespace Hn.Desktop.Agent;
 
 /// <summary>
-/// 操作端（只读第一期）：连本机 Python 主程序的 agent API，显示状态、标签页与文件。
+/// 操作端：连本机 Python 主程序的 agent API，显示状态、标签页与文件，并做**必须人工确认**的
+/// 文件级写动作（改份数/页码范围、删除文件、上移/下移/置顶）。
 ///
-/// 这一期**没有任何写动作**：不打印、不改文件、不改标签页；所有数据只来自
-/// <c>status</c> / <c>tabs_list</c> / <c>tabs_get</c>。连接失败只显示人话，不重试。
+/// 三条边界：
+///   · 写动作**只改主程序里的文件列表**，不打印、不碰打印管线；
+///   · 确认框只在 UI 事件处理器里弹，本类暴露的方法（<see cref="ApplyFileEditAsync"/> 等）
+///     一律不弹框，<c>confirmed=false</c> 时连一个 HTTP 请求都不发（自检用假 handler 计数）；
+///   · 写完（成功或失败）都重新 <c>tabs.get</c> 读回主程序里的真实值，表格绝不留在「以为改了」的状态。
+/// 读数据仍只来自 <c>status</c> / <c>tabs.list</c> / <c>tabs.get</c>；连接失败只显示人话，不重试。
 /// </summary>
 public partial class AgentWindow : Window
 {
+    /// <summary>
+    /// 「置顶」哨兵：真程序的 <c>files.reorder</c> 只认 <c>delta=-1/+1</c> 或 <c>position=top</c>，
+    /// 置顶没法用普通 delta 表达。传这个值 ⇒ 改发 <c>position="top"</c>；其它值必须是 -1 / +1。
+    /// </summary>
+    public const int MoveToTopDelta = int.MinValue;
+
     private readonly AgentClient _client;
+    private bool _suppressTabSelection;
 
     public AgentWindow(AgentClient client)
     {
@@ -21,6 +34,7 @@ public partial class AgentWindow : Window
         InitializeComponent();
         TabList.ItemsSource = Tabs;
         JobList.ItemsSource = Jobs;
+        UpdateWriteControls();
         Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
     }
 
@@ -34,19 +48,45 @@ public partial class AgentWindow : Window
 
     public string? LastError { get; private set; }
 
+    /// <summary>最近一次写失败的人话（带错误码）；成功或未写过时为 null。</summary>
+    public string? LastWriteError { get; private set; }
+
+    public AgentJob? SelectedJob => JobList.SelectedItem as AgentJob;
+
+    /// <summary>主程序空闲、且当前标签页既没冻结也没在打印时才允许写。</summary>
+    public bool CanWrite => WriteBlockedReason() is null;
+
+    /// <summary>写按钮的实际可用状态（自检用；busy/冻结时必须全部为 false）。</summary>
+    public bool WriteButtonsEnabled =>
+        ApplyEditButton.IsEnabled
+        && RemoveButton.IsEnabled
+        && MoveUpButton.IsEnabled
+        && MoveDownButton.IsEnabled
+        && MoveTopButton.IsEnabled;
+
+    /// <summary>写面板的提示/禁用原因文案。</summary>
+    public string WriteHintText => WriteHintBlock.Text;
+
+    /// <summary>错误条当前是否可见（失败必须可见）。</summary>
+    public bool WriteErrorVisible => WriteErrorBar.Visibility == Visibility.Visible;
+
     public bool Connected => Status is not null;
 
     public string HeaderText => HeaderBlock.Text;
 
-    /// <summary>读一次 status + tabs_list；连不上只改文案，不弹异常。</summary>
+    private string? SelectedTabKey =>
+        (TabList.SelectedItem as AgentTabRow)?.Tab ?? SelectedTab?.Tab;
+
+    /// <summary>读一次 status + tabs_list，再读当前标签页的文件；连不上只改文案，不弹异常。</summary>
     public async Task RefreshAsync()
     {
+        var keepTab = SelectedTabKey;
         try
         {
             Status = await _client.StatusAsync().ConfigureAwait(true);
             var tabs = await _client.TabsListAsync().ConfigureAwait(true);
             LastError = null;
-            Apply(Status, tabs);
+            ApplyStatusAndTabs(Status, tabs, keepTab);
         }
         catch (AgentException exception)
         {
@@ -57,31 +97,42 @@ public partial class AgentWindow : Window
             Jobs.Clear();
             JobsHeader.Text = "文件（未连接）";
             HeaderBlock.Text = "未连接：" + Friendly(exception);
+            UpdateWriteControls();
+            return;
         }
+
+        var key = SelectedTabKey;
+        if (key is null)
+        {
+            UpdateWriteControls();
+            return;
+        }
+
+        await SelectTabAsync(key).ConfigureAwait(true);
     }
 
-    /// <summary>读某个标签页的文件列表（只读）。</summary>
+    /// <summary>读某个标签页的文件列表。</summary>
     public async Task SelectTabAsync(string tab)
     {
         try
         {
-            SelectedTab = await _client.TabsGetAsync(tab).ConfigureAwait(true);
+            var detail = await _client.TabsGetAsync(tab).ConfigureAwait(true);
             LastError = null;
-            Jobs.Clear();
-            foreach (var job in SelectedTab.Jobs)
-            {
-                Jobs.Add(job);
-            }
-
-            JobsHeader.Text =
-                $"文件（标签页 {SelectedTab.Tab}：{SelectedTab.Files} 个 / {SelectedTab.Pages} 页 / ¥{SelectedTab.Cost:0.00}）";
+            SelectedTab = detail;
+            SyncTabSelection(tab);
+            LoadJobs(detail.Jobs, preferredIndex: -1, preferredName: null, selectRow: true);
+            UpdateJobsHeader();
         }
         catch (AgentException exception)
         {
             LastError = $"[{exception.Code}] {exception.Message}";
+            SelectedTab = null;
             Jobs.Clear();
+            JobList.SelectedIndex = -1;
             JobsHeader.Text = "文件（读取失败）";
         }
+
+        UpdateWriteControls();
     }
 
     /// <summary>自检用：按序号选中标签页并读文件。</summary>
@@ -92,11 +143,169 @@ public partial class AgentWindow : Window
             return;
         }
 
+        _suppressTabSelection = true;
         TabList.SelectedIndex = index;
+        _suppressTabSelection = false;
         await SelectTabAsync(Tabs[index].Tab).ConfigureAwait(true);
     }
 
-    private void Apply(AgentStatus status, AgentTabList list)
+    // ══════════════════════════════════════════════════════════════════
+    // 写动作（不弹框；确认在 UI 事件处理器里做）
+    // ══════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// 改份数 + 页码范围：<c>files.update</c>（params: tab, index, copies, page_range）。
+    /// <paramref name="confirmed"/> 为 false 时**不发任何请求**，直接返回 false。
+    /// </summary>
+    public async Task<bool> ApplyFileEditAsync(int index, int copies, string pageRange, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (!TryResolveWriteTarget(index, out var tab, out var job, out var targetError))
+        {
+            ShowWriteError(targetError!, reloaded: false);
+            return false;
+        }
+
+        if (!TryValidateEdit(copies, pageRange, out var range, out var validationError))
+        {
+            ShowWriteError(validationError!, reloaded: false);
+            return false;
+        }
+
+        if (!CanWrite)
+        {
+            ShowWriteError(BlockedWriteError(), reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        var name = job.Name;
+        var fields = new Dictionary<string, object?>
+        {
+            ["copies"] = copies,
+            ["page_range"] = range,
+        };
+
+        try
+        {
+            await _client.FilesUpdateAsync(tab, index, fields).ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            SetWriteHint(
+                $"已应用：{name} 份数 {copies}、页码范围 {DisplayRange(range)}（已重新读取核对）。",
+                success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    /// <summary>删除第 index 个文件：<c>files.remove</c>（params: tab, index）。未确认不发请求。</summary>
+    public async Task<bool> RemoveFileAsync(int index, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (!TryResolveWriteTarget(index, out var tab, out var job, out var targetError))
+        {
+            ShowWriteError(targetError!, reloaded: false);
+            return false;
+        }
+
+        if (!CanWrite)
+        {
+            ShowWriteError(BlockedWriteError(), reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        var name = job.Name;
+        try
+        {
+            await _client.FilesRemoveAsync(tab, index).ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            SetWriteHint($"已删除：{name}（标签页 {tab} 现在 {Jobs.Count} 个文件，已重新读取）。", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 挪动第 index 个文件：<c>files.reorder</c>（params: tab, index，外加 delta 或 position）。
+    /// <paramref name="delta"/> = -1 上移 / +1 下移；<see cref="MoveToTopDelta"/> = 置顶（发 position="top"）。
+    /// 未确认不发请求。
+    /// </summary>
+    public async Task<bool> MoveFileAsync(int index, int delta, bool confirmed)
+    {
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        if (delta != -1 && delta != 1 && delta != MoveToTopDelta)
+        {
+            ShowWriteError(
+                "[invalid] 挪动只支持上移（delta=-1）、下移（delta=1）或置顶（MoveToTopDelta）。",
+                reloaded: false);
+            return false;
+        }
+
+        if (!TryResolveWriteTarget(index, out var tab, out var job, out var targetError))
+        {
+            ShowWriteError(targetError!, reloaded: false);
+            return false;
+        }
+
+        if (!CanWrite)
+        {
+            ShowWriteError(BlockedWriteError(), reloaded: false);
+            return false;
+        }
+
+        ClearWriteError();
+        var position = delta == MoveToTopDelta ? "top" : null;
+        int? deltaParameter = position is null ? delta : null;
+        var name = job.Name;
+        var action = position is not null ? "置顶" : delta < 0 ? "上移一位" : "下移一位";
+
+        try
+        {
+            await _client.FilesReorderAsync(tab, index, delta: deltaParameter, position: position)
+                .ConfigureAwait(true);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            SetWriteHint($"已{action}：{name}（已重新读取顺序）。", success: true);
+            return true;
+        }
+        catch (AgentException exception)
+        {
+            var message = DescribeWriteError(exception);
+            await RefreshAfterWriteAsync(tab, index, name).ConfigureAwait(true);
+            ShowWriteError(message, reloaded: true);
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // 内部：刷新 / 映射
+    // ══════════════════════════════════════════════════════════════════
+
+    private void ApplyStatusAndTabs(AgentStatus status, AgentTabList list, string? selectTabKey)
     {
         Tabs.Clear();
         foreach (var tab in list.Tabs)
@@ -116,15 +325,398 @@ public partial class AgentWindow : Window
                 : string.Empty)
             + $" · 共 {list.Tabs.Count} 个标签页";
 
-        if (Tabs.Count > 0)
-        {
-            TabList.SelectedIndex = 0;
-        }
-        else
+        if (Tabs.Count == 0)
         {
             SelectedTab = null;
             Jobs.Clear();
             JobsHeader.Text = "文件（主程序里还没有标签页）";
+            _suppressTabSelection = true;
+            TabList.SelectedIndex = -1;
+            _suppressTabSelection = false;
+            UpdateWriteControls();
+            return;
+        }
+
+        var index = -1;
+        if (!string.IsNullOrEmpty(selectTabKey))
+        {
+            index = FindTabIndex(selectTabKey);
+        }
+
+        if (index < 0 && !string.IsNullOrEmpty(status.CurrentTab))
+        {
+            index = FindTabIndex(status.CurrentTab);
+        }
+
+        if (index < 0)
+        {
+            index = 0;
+        }
+
+        _suppressTabSelection = true;
+        TabList.SelectedIndex = index;
+        _suppressTabSelection = false;
+    }
+
+    /// <summary>
+    /// 写完（成功或失败）重新读回：status + tabs.list 刷连接条/左栏，再 tabs.get 刷当前表格。
+    /// 成功时按文件名保持选中同一份文件；删除时选到被删位置附近的下一行。
+    /// </summary>
+    private async Task RefreshAfterWriteAsync(string tab, int preferredIndex, string? preferredName)
+    {
+        try
+        {
+            Status = await _client.StatusAsync().ConfigureAwait(true);
+            var tabs = await _client.TabsListAsync().ConfigureAwait(true);
+            ApplyStatusAndTabs(Status, tabs, tab);
+        }
+        catch (AgentException exception)
+        {
+            LastError = $"[{exception.Code}] {exception.Message}";
+        }
+
+        var key = FindTabIndex(tab) >= 0 ? tab : SelectedTabKey;
+        if (key is null)
+        {
+            SelectedTab = null;
+            Jobs.Clear();
+            JobsHeader.Text = "文件（主程序里还没有标签页）";
+            UpdateWriteControls();
+            return;
+        }
+
+        try
+        {
+            var detail = await _client.TabsGetAsync(key).ConfigureAwait(true);
+            SelectedTab = detail;
+            SyncTabSelection(key);
+            LoadJobs(detail.Jobs, preferredIndex, preferredName, selectRow: true);
+            UpdateJobsHeader();
+        }
+        catch (AgentException exception)
+        {
+            LastError = $"[{exception.Code}] {exception.Message}";
+            Jobs.Clear();
+            JobList.SelectedIndex = -1;
+            JobsHeader.Text = "文件（读取失败）";
+        }
+
+        UpdateWriteControls();
+    }
+
+    private void LoadJobs(
+        IReadOnlyList<AgentJob> jobs,
+        int preferredIndex,
+        string? preferredName,
+        bool selectRow)
+    {
+        Jobs.Clear();
+        foreach (var job in jobs)
+        {
+            Jobs.Add(job);
+        }
+
+        if (!selectRow || Jobs.Count == 0)
+        {
+            JobList.SelectedIndex = -1;
+            return;
+        }
+
+        AgentJob? target = null;
+        if (!string.IsNullOrEmpty(preferredName))
+        {
+            target = Jobs.FirstOrDefault(job => string.Equals(job.Name, preferredName, StringComparison.Ordinal));
+        }
+
+        if (target is null && preferredIndex >= 0 && preferredIndex < Jobs.Count)
+        {
+            target = Jobs[preferredIndex];
+        }
+
+        JobList.SelectedItem = target ?? Jobs[0];
+    }
+
+    private void UpdateJobsHeader()
+    {
+        if (SelectedTab is null)
+        {
+            JobsHeader.Text = "文件（未选中标签页）";
+            return;
+        }
+
+        JobsHeader.Text =
+            $"文件（标签页 {SelectedTab.Tab}：{SelectedTab.Files} 个 / {SelectedTab.Pages} 页"
+            + $" / ¥{SelectedTab.Cost:0.00}）";
+    }
+
+    private void SyncTabSelection(string tab)
+    {
+        var index = FindTabIndex(tab);
+        if (index < 0 || TabList.SelectedIndex == index)
+        {
+            return;
+        }
+
+        _suppressTabSelection = true;
+        TabList.SelectedIndex = index;
+        _suppressTabSelection = false;
+    }
+
+    private int FindTabIndex(string tab)
+    {
+        for (var i = 0; i < Tabs.Count; i++)
+        {
+            if (string.Equals(Tabs[i].Tab, tab, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // 内部：校验 / 人话 / 控件状态
+    // ══════════════════════════════════════════════════════════════════
+
+    private bool TryResolveWriteTarget(int index, out string tab, out AgentJob job, out string? error)
+    {
+        tab = SelectedTab?.Tab ?? string.Empty;
+        job = null!;
+
+        if (SelectedTab is null || tab.Length == 0)
+        {
+            error = "[not_found] 还没有选中标签页（先点「刷新」再选一个标签页）。";
+            return false;
+        }
+
+        if (index < 0 || index >= Jobs.Count)
+        {
+            error = $"[not_found] 标签页 {tab} 没有第 {index} 个文件（当前表里 {Jobs.Count} 个，序号从 0 开始）。";
+            return false;
+        }
+
+        job = Jobs[index];
+        error = null;
+        return true;
+    }
+
+    /// <summary>本地先校验（份数 1~99、页码范围字符集）；不合法时不发请求。</summary>
+    private static bool TryValidateEdit(
+        int copies,
+        string pageRange,
+        out string normalizedRange,
+        out string? error)
+    {
+        normalizedRange = (pageRange ?? string.Empty).Trim();
+        error = null;
+
+        if (copies is < 1 or > 99)
+        {
+            error = $"[invalid] 份数只能是 1~99 的整数（收到 {copies}）。";
+            return false;
+        }
+
+        if (normalizedRange.Length == 0)
+        {
+            return true;
+        }
+
+        var hasDigit = false;
+        foreach (var value in normalizedRange)
+        {
+            if (value is >= '0' and <= '9')
+            {
+                hasDigit = true;
+                continue;
+            }
+
+            if (value is ',' or '-' or ' ')
+            {
+                continue;
+            }
+
+            error = "[invalid] 页码范围只能用数字、逗号和短横线，例如 1-3,5；留空表示全部页。";
+            return false;
+        }
+
+        if (!hasDigit)
+        {
+            error = "[invalid] 页码范围里没有数字，例如 1-3,5；留空表示全部页。";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static string DisplayRange(string range) =>
+        string.IsNullOrWhiteSpace(range) ? "全部页" : range;
+
+    private string? WriteBlockedReason()
+    {
+        if (Status is null)
+        {
+            return "还没有连接主程序（点「刷新」读取状态）。";
+        }
+
+        if (Status.Busy)
+        {
+            return "主程序正忙（打印或攒批中），写按钮先禁用；等它空闲后点「刷新」。";
+        }
+
+        if (SelectedTab is null)
+        {
+            return "先选中一个标签页。";
+        }
+
+        if (SelectedTab.Frozen)
+        {
+            return $"标签页 {SelectedTab.Tab} 已冻结（打印过的订单快照），不能改。";
+        }
+
+        if (SelectedTab.Printing)
+        {
+            return $"标签页 {SelectedTab.Tab} 正在打印，不能改。";
+        }
+
+        return null;
+    }
+
+    private string BlockedWriteError()
+    {
+        if (Status is null)
+        {
+            return "[not_running] 还没有连接主程序，先点「刷新」。";
+        }
+
+        if (Status.Busy)
+        {
+            return "[busy] 主程序正忙（打印或攒批中），等它空闲再改。";
+        }
+
+        if (SelectedTab is null)
+        {
+            return "[not_found] 还没有选中标签页。";
+        }
+
+        if (SelectedTab.Frozen)
+        {
+            return $"[frozen] 标签页 {SelectedTab.Tab} 已冻结（打印过的订单快照），不能改。";
+        }
+
+        if (SelectedTab.Printing)
+        {
+            return $"[busy] 标签页 {SelectedTab.Tab} 正在打印，不能改。";
+        }
+
+        return "[busy] 现在不能写。";
+    }
+
+    private static string DescribeWriteError(AgentException exception)
+    {
+        if (exception.Code == "unauthorized" || exception.HttpStatus == 401)
+        {
+            return $"[{exception.Code}] 令牌不对（agent_api.json 与主程序不一致；重开主程序会刷新）。";
+        }
+
+        var human = exception.Code switch
+        {
+            "frozen" => "标签页已冻结（打印过的订单快照），不能修改。",
+            "busy" => "标签页正在打印或主程序正忙，等这一批打完再改。",
+            "cloud_order" or "cloud_locked" => "这一单来自云端，内容/顺序在手机端定稿，本地不能改。",
+            "not_found" => "标签页或文件已经不存在了（列表已变，已重新读取）。",
+            "invalid" => "主程序认为参数不合法：" + exception.Message,
+            "confirm_required" => "主程序要求显式确认，操作端没有带确认位。",
+            "empty" => "标签页里没有文件。",
+            AgentErrorCodes.NotRunning => "主程序未运行或已退出（连不上回环控制接口）。",
+            AgentErrorCodes.Timeout => "主程序在超时时间内没有响应（可能被对话框挡住或正在打印）。",
+            _ => string.IsNullOrWhiteSpace(exception.Message) ? "主程序拒绝了这次修改。" : exception.Message,
+        };
+
+        return $"[{exception.Code}] {human}";
+    }
+
+    private void ClearWriteError()
+    {
+        LastWriteError = null;
+        WriteErrorBlock.Text = string.Empty;
+        WriteErrorBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowWriteError(string text, bool reloaded)
+    {
+        LastWriteError = text;
+        WriteErrorBlock.Text = text;
+        WriteErrorBar.Visibility = Visibility.Visible;
+        SetWriteHint(
+            reloaded
+                ? "写操作没有生效；表格已重新从主程序读回真实值。"
+                : "写操作没有发出请求（参数或当前状态不满足）。",
+            warning: true);
+        UpdateWriteButtonStates();
+    }
+
+    private void SetWriteHint(string text, bool warning = false, bool success = false)
+    {
+        WriteHintBlock.Text = text;
+        var key = warning ? "WarningBrush" : success ? "SuccessBrush" : "SubtleForegroundBrush";
+        if (TryFindResource(key) is Brush brush)
+        {
+            WriteHintBlock.Foreground = brush;
+        }
+    }
+
+    private void UpdateWriteControls()
+    {
+        UpdateWriteButtonStates();
+
+        var reason = WriteBlockedReason();
+        if (reason is not null)
+        {
+            SetWriteHint(reason, warning: true);
+        }
+        else if (JobList.SelectedItem is not AgentJob)
+        {
+            SetWriteHint("先在文件列表里选中一行，再改份数/页码、删除或排序。");
+        }
+        else if (LastWriteError is null)
+        {
+            SetWriteHint("改完点「应用修改」；每次写都会先弹确认框，只改列表，不打印。");
+        }
+    }
+
+    private void UpdateWriteButtonStates()
+    {
+        var enabled = CanWrite && JobList.SelectedItem is AgentJob;
+        ApplyEditButton.IsEnabled = enabled;
+        RemoveButton.IsEnabled = enabled;
+        MoveUpButton.IsEnabled = enabled;
+        MoveDownButton.IsEnabled = enabled;
+        MoveTopButton.IsEnabled = enabled;
+    }
+
+    /// <summary>写前确认：默认按钮必须是「取消」（回车/空格不能替人 confirm）。</summary>
+    private bool ConfirmWrite(string action, string detail)
+    {
+        var answer = MessageBox.Show(
+            this,
+            $"确认{action}？\n\n{detail}\n\n只改主程序里的文件列表，不会打印。",
+            "请确认写操作",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Warning,
+            MessageBoxResult.Cancel);
+        return answer == MessageBoxResult.OK;
+    }
+
+    private async Task RunWriteAsync(Func<Task<bool>> action)
+    {
+        try
+        {
+            await action().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            ShowWriteError("[internal] 操作端内部错误：" + exception.Message, reloaded: false);
         }
     }
 
@@ -140,6 +732,10 @@ public partial class AgentWindow : Window
         _ => exception.Message,
     };
 
+    // ══════════════════════════════════════════════════════════════════
+    // UI 事件（确认框只出现在这里）
+    // ══════════════════════════════════════════════════════════════════
+
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         await RefreshAsync().ConfigureAwait(true);
@@ -147,10 +743,133 @@ public partial class AgentWindow : Window
 
     private async void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_suppressTabSelection)
+        {
+            return;
+        }
+
         if (TabList.SelectedItem is AgentTabRow row)
         {
             await SelectTabAsync(row.Tab).ConfigureAwait(true);
         }
+    }
+
+    private void OnJobSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (JobList.SelectedItem is AgentJob job)
+        {
+            CopiesBox.Text = job.Copies.ToString();
+            PageRangeBox.Text = job.PageRange;
+            var tab = SelectedTab?.Tab ?? "—";
+            SelectedFileBlock.Text =
+                $"选中行：标签页 {tab} · 第 {job.Index + 1} 个文件 {job.Name}"
+                + $"（份数 {job.Copies}，页码范围 {DisplayRange(job.PageRange)}）";
+        }
+        else
+        {
+            SelectedFileBlock.Text = "选中行：未选中";
+        }
+
+        UpdateWriteControls();
+    }
+
+    private async void OnApplyEditClick(object sender, RoutedEventArgs e)
+    {
+        if (JobList.SelectedItem is not AgentJob job)
+        {
+            ShowWriteError("[not_found] 先在文件列表里选中一行。", reloaded: false);
+            return;
+        }
+
+        if (!int.TryParse(CopiesBox.Text.Trim(), out var copies))
+        {
+            ShowWriteError("[invalid] 份数必须是 1~99 的整数。", reloaded: false);
+            return;
+        }
+
+        var range = PageRangeBox.Text.Trim();
+        if (!TryValidateEdit(copies, range, out var normalizedRange, out var validationError))
+        {
+            ShowWriteError(validationError!, reloaded: false);
+            return;
+        }
+
+        var tab = SelectedTab?.Tab;
+        if (string.IsNullOrEmpty(tab))
+        {
+            ShowWriteError("[not_found] 还没有选中标签页。", reloaded: false);
+            return;
+        }
+
+        var detail =
+            $"标签页 {tab} / 文件 {job.Name}（第 {job.Index + 1} 个）\n"
+            + $"份数：{job.Copies} → {copies}\n"
+            + $"页码范围：{DisplayRange(job.PageRange)} → {DisplayRange(normalizedRange)}";
+        if (!ConfirmWrite("应用修改", detail))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => ApplyFileEditAsync(job.Index, copies, normalizedRange, confirmed: true))
+            .ConfigureAwait(true);
+    }
+
+    private async void OnRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (JobList.SelectedItem is not AgentJob job)
+        {
+            ShowWriteError("[not_found] 先在文件列表里选中一行。", reloaded: false);
+            return;
+        }
+
+        var tab = SelectedTab?.Tab;
+        if (string.IsNullOrEmpty(tab))
+        {
+            ShowWriteError("[not_found] 还没有选中标签页。", reloaded: false);
+            return;
+        }
+
+        var detail = $"标签页 {tab} / 文件 {job.Name}（第 {job.Index + 1} 个）\n将从列表里删除这一份文件。";
+        if (!ConfirmWrite("删除文件", detail))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => RemoveFileAsync(job.Index, confirmed: true)).ConfigureAwait(true);
+    }
+
+    private async void OnMoveUpClick(object sender, RoutedEventArgs e) =>
+        await MoveFromUiAsync(-1).ConfigureAwait(true);
+
+    private async void OnMoveDownClick(object sender, RoutedEventArgs e) =>
+        await MoveFromUiAsync(1).ConfigureAwait(true);
+
+    private async void OnMoveTopClick(object sender, RoutedEventArgs e) =>
+        await MoveFromUiAsync(MoveToTopDelta).ConfigureAwait(true);
+
+    private async Task MoveFromUiAsync(int delta)
+    {
+        if (JobList.SelectedItem is not AgentJob job)
+        {
+            ShowWriteError("[not_found] 先在文件列表里选中一行。", reloaded: false);
+            return;
+        }
+
+        var tab = SelectedTab?.Tab;
+        if (string.IsNullOrEmpty(tab))
+        {
+            ShowWriteError("[not_found] 还没有选中标签页。", reloaded: false);
+            return;
+        }
+
+        var action = delta == MoveToTopDelta ? "置顶" : delta < 0 ? "上移一位" : "下移一位";
+        var detail = $"标签页 {tab} / 文件 {job.Name}（当前第 {job.Index + 1} 个）\n把这一份{action}。";
+        if (!ConfirmWrite(action, detail))
+        {
+            return;
+        }
+
+        await RunWriteAsync(() => MoveFileAsync(job.Index, delta, confirmed: true)).ConfigureAwait(true);
     }
 }
 
