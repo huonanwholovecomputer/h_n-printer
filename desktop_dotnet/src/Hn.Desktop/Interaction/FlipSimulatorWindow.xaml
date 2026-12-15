@@ -8,7 +8,7 @@
         Foreground="{DynamicResource ForegroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontSize="13">
-    <Grid Margin="{DynamicResource WindowPadding}">
+    <Grid Margin="{DynamicResource WindowPadding}" Background="{DynamicResource WindowBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -42,10 +42,10 @@
 
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="ContinueButton" Content="▶ 继续打第 2 趟（纸出齐就点）"
-                            Click="OnContinueClick" Padding="16,6" Margin="0,0,10,0"
+                            Click="OnContinueClick" Margin="0,0,10,0"
+                            Style="{StaticResource PrimaryButtonStyle}"
                             IsDefault="False" IsCancel="False"
-                            Background="{DynamicResource AccentBrush}"
-                            Foreground="{DynamicResource AccentForegroundBrush}" />
+                            Padding="18,8" />
                     <Button x:Name="SkipButton" Content="⏭ 跳过本任务"
                             Click="OnSkipClick" Padding="14,6" Margin="0,0,10,0"
                             IsDefault="False" IsCancel="False" />

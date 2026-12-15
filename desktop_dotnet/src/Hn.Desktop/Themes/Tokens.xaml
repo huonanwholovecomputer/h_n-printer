@@ -2,36 +2,99 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!--
-        浅色主题 token（默认）。深色覆盖见 Themes/Tokens.Dark.xaml（同名 key，运行时切换）。
+        浅色主题 token（默认）— 对齐 Python 版 styles_light.qss（Catppuccin Latte）：
+          窗口 #eff1f5 / 井（表格、输入框、日志、菜单栏）#e6e9ef 或 #dce0e8
+          强调色 #1e66f5 / 主操作绿 #40a02b / 正文 #4c4f69 / 次要文字 #6c6f85
+        深色覆盖见 Themes/Tokens.Dark.xaml（同名 key，运行时切换）。
         规矩：控件一律用 {DynamicResource ...} 引用这里的 key，不在窗口/控件里写死颜色。
-        本轮只做 token，不做完整主题系统（AMENDMENT §B.5）。
+        控件外观（模板）在 Themes/Styles.xaml；这里只放颜色、字体、间距、圆角。
     -->
 
-    <!-- 颜色 -->
-    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F4F6F8" />
-    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="PanelAltBackgroundBrush" Color="#EEF2F6" />
-    <SolidColorBrush x:Key="ForegroundBrush" Color="#1B1F24" />
-    <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#5B6470" />
-    <SolidColorBrush x:Key="BorderBrush" Color="#D5DBE3" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#2F6FEB" />
+    <!-- 基础表面 -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="PanelAltBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="InputBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="LogBackgroundBrush" Color="#DCE0E8" />
+    <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="#BCC0CC" />
+    <SolidColorBrush x:Key="ControlHoverBorderBrush" Color="#BCC0CC" />
+    <SolidColorBrush x:Key="InputFocusBorderBrush" Color="#1E66F5" />
+
+    <!-- 文字 -->
+    <SolidColorBrush x:Key="ForegroundBrush" Color="#4C4F69" />
+    <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#6C6F85" />
+    <SolidColorBrush x:Key="DisabledForegroundBrush" Color="#9CA0B0" />
+
+    <!-- 强调色 -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#1E66F5" />
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="DangerBrush" Color="#C62828" />
-    <SolidColorBrush x:Key="WarningBrush" Color="#B26A00" />
-    <SolidColorBrush x:Key="SuccessBrush" Color="#2E7D32" />
-    <SolidColorBrush x:Key="LogBackgroundBrush" Color="#FAFBFD" />
-    <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#E8EDF4" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#7287FD" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#1557D6" />
+    <SolidColorBrush x:Key="AccentSubtleBrush" Color="#CFE3FF" />
+    <SolidColorBrush x:Key="RadioDotBrush" Color="#1E66F5" />
+
+    <!-- 主操作按钮（Python 版「开始打印」的绿） -->
+    <SolidColorBrush x:Key="PrimaryButtonBackgroundBrush" Color="#40A02B" />
+    <SolidColorBrush x:Key="PrimaryButtonForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="PrimaryButtonHoverBrush" Color="#179299" />
+    <SolidColorBrush x:Key="PrimaryButtonPressedBrush" Color="#137F86" />
+    <SolidColorBrush x:Key="PrimaryButtonBorderBrush" Color="#40A02B" />
+
+    <!-- 普通按钮 -->
+    <SolidColorBrush x:Key="ButtonBackgroundBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#BCC0CC" />
+    <SolidColorBrush x:Key="ButtonHoverBackgroundBrush" Color="#BCC0CC" />
+    <SolidColorBrush x:Key="ButtonPressedBackgroundBrush" Color="#ACB0BE" />
+    <SolidColorBrush x:Key="ButtonDisabledBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="ButtonDisabledBorderBrush" Color="#CCD0DA" />
+
+    <!-- 状态色 -->
+    <SolidColorBrush x:Key="DangerBrush" Color="#D20F39" />
+    <SolidColorBrush x:Key="DangerSurfaceBrush" Color="#FFE2E2" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#8A4A08" />
+    <SolidColorBrush x:Key="WarningSurfaceBrush" Color="#FFF4E0" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#40A02B" />
+    <SolidColorBrush x:Key="SuccessSurfaceBrush" Color="#E8F5E9" />
+
+    <!-- 表格（Python 版 QTableWidget：下沉的井 + 隔行底色 + 淡蓝选中） -->
+    <SolidColorBrush x:Key="TableBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="TableAlternateBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="TableHeaderBackgroundBrush" Color="#DCE0E8" />
+    <SolidColorBrush x:Key="TableHeaderForegroundBrush" Color="#6C6F85" />
+    <SolidColorBrush x:Key="TableHeaderBorderBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="RowHoverBrush" Color="#DCE0E8" />
+    <SolidColorBrush x:Key="RowSelectedBrush" Color="#CFE3FF" />
+    <SolidColorBrush x:Key="RowSelectedForegroundBrush" Color="#4C4F69" />
+
+    <!-- 菜单 / 提示 -->
+    <SolidColorBrush x:Key="MenuBarBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="MenuPopupBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="MenuHoverBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#CCD0DA" />
+
+    <!-- 滚动条 -->
+    <SolidColorBrush x:Key="ScrollBarTrackBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#9AA2B0" />
+    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#4A90D9" />
 
     <!-- 字体 -->
     <FontFamily x:Key="AppFontFamily">Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFontFamily">Consolas</FontFamily>
 
-    <!-- 间距 / 圆角（不要用字面量写颜色；间距可复用 token） -->
-    <Thickness x:Key="WindowPadding">16</Thickness>
+    <!-- 间距 / 圆角 -->
+    <Thickness x:Key="WindowPadding">12</Thickness>
     <Thickness x:Key="PanelPadding">12</Thickness>
-    <Thickness x:Key="PanelMargin">0,0,0,10</Thickness>
+    <Thickness x:Key="PanelMargin">0,0,0,8</Thickness>
     <Thickness x:Key="ItemSpacing">0,0,0,6</Thickness>
     <Thickness x:Key="InlineSpacing">8,0,8,0</Thickness>
-    <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="ControlCornerRadius">6</CornerRadius>
+    <CornerRadius x:Key="PanelCornerRadius">8</CornerRadius>
+    <CornerRadius x:Key="InputCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="SmallCornerRadius">4</CornerRadius>
 
 </ResourceDictionary>

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -22,6 +23,9 @@ public partial class MainWindow : Window
 {
     private const int MaxLogEntries = 50;
 
+    /// <summary>文件表格固定列宽合计（份数 / 页码范围 / 页数 / 首页单面，见 MainWindow.xaml）。</summary>
+    private const double FixedTableColumnsWidth = 64 + 132 + 72 + 88;
+
     /// <summary>单次 pdf.inspect 最多 200 条（契约 §4.5），超过分批。</summary>
     public const int InspectBatchSize = 200;
 
@@ -38,6 +42,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         FileList.ItemsSource = Files;
         LogList.ItemsSource = Logs;
+        Files.CollectionChanged += (_, _) => UpdateFileCount();
+        UpdateFileCount();
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
         PushLog("启动：预演模式（无打印能力；契约 v1 apiVersion 3：ping / plan.duplex / sheets.count / price.calc / pdf.inspect / stack.inspect）");
         PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
@@ -267,6 +273,7 @@ public partial class MainWindow : Window
             LastFromPagesResult = null;
             LastPreviewMode = "none";
             SummaryBlock.Text = "预演中…（等待引擎返回）";
+            ShowPreviewPanel();
 
             var rows = Files.ToList();
             PlanRequestBuilder.ValidateOptions(Options);
@@ -502,11 +509,114 @@ public partial class MainWindow : Window
         await RunPreviewAsync();
     }
 
-    private void OnThemeClick(object sender, RoutedEventArgs e)
+    private void OnThemeLightClick(object sender, RoutedEventArgs e) => ApplyTheme(dark: false);
+
+    private void OnThemeDarkClick(object sender, RoutedEventArgs e) => ApplyTheme(dark: true);
+
+    private void ApplyTheme(bool dark)
     {
-        var name = ThemeManager.Toggle(Application.Current);
-        ThemeButton.Content = ThemeManager.IsDark ? "切到浅色" : "切到深色";
-        PushLog($"主题：{name}（token 切换，仅颜色/字体/间距）");
+        if (ThemeManager.IsDark == dark)
+        {
+            // 菜单项再点一次当前主题：保持勾选，不重复写日志。
+            ThemeLightMenuItem.IsChecked = !dark;
+            ThemeDarkMenuItem.IsChecked = dark;
+            return;
+        }
+
+        ThemeManager.ApplyDark(Application.Current, dark);
+        ThemeLightMenuItem.IsChecked = !dark;
+        ThemeDarkMenuItem.IsChecked = dark;
+        PushLog($"主题：{(dark ? "深色" : "浅色")}（token 切换，仅颜色/字体/间距）");
+    }
+
+    private void OnClearListClick(object sender, RoutedEventArgs e)
+    {
+        if (Files.Count == 0)
+        {
+            PushLog("清空列表：列表已为空。");
+            return;
+        }
+
+        var count = Files.Count;
+        Files.Clear();
+        ClearPreview("列表已清空：请重新添加文件并预演。");
+        StatusBlock.Text = "已清空文件列表。";
+        PushLog($"清空列表：移除 {count} 个文件。");
+    }
+
+    private void OnExitClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnAboutClick(object sender, RoutedEventArgs e)
+    {
+        MessageBox.Show(
+            this,
+            "HN 打印工具 · C# 桌面壳（预演模式）\n\n"
+            + "目前只接入引擎的页序规划（plan.duplex）、页数读取（pdf.inspect）等只读能力：\n"
+            + "不打印、不渲染、不写配置。界面布局对齐 Python 版本地打印工具。",
+            "关于",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
+    }
+
+    private void OnPreviewToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (PreviewPanel.Visibility == Visibility.Visible)
+        {
+            PreviewPanel.Visibility = Visibility.Collapsed;
+            PreviewToggleButton.Content = "▸ 页序预演结果（引擎 plan.duplex 返回值）";
+        }
+        else
+        {
+            ShowPreviewPanel();
+        }
+    }
+
+    /// <summary>展开两趟页序预演结果（预演开始/成功/失败都调用，保证结果和错误可见）。</summary>
+    private void ShowPreviewPanel()
+    {
+        PreviewPanel.Visibility = Visibility.Visible;
+        PreviewToggleButton.Content = "▾ 页序预演结果（引擎 plan.duplex 返回值）";
+    }
+
+    private void OnCopiesMinusClick(object sender, RoutedEventArgs e) => AdjustSelectedCopies(-1);
+
+    private void OnCopiesPlusClick(object sender, RoutedEventArgs e) => AdjustSelectedCopies(1);
+
+    private void AdjustSelectedCopies(int delta)
+    {
+        if (FileList.SelectedItem is not FileRow row)
+        {
+            return;
+        }
+
+        var current = int.TryParse(row.CopiesText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : 1;
+        var next = Math.Clamp(current + delta, 1, 1000);
+        row.CopiesText = next.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void OnFileListSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (FileNameColumn is null)
+        {
+            return;
+        }
+
+        // 文件名列撑满剩余宽度（对齐 Python 版 QHeaderView.Stretch）。
+        var width = Math.Max(180, e.NewSize.Width - FixedTableColumnsWidth - 16);
+        if (Math.Abs(FileNameColumn.Width - width) > 0.5)
+        {
+            FileNameColumn.Width = width;
+        }
+    }
+
+    private void UpdateFileCount()
+    {
+        if (FileCountBlock is not null)
+        {
+            FileCountBlock.Text = $"共 {Files.Count} 个文件";
+        }
     }
 
     private void OnAgentWindowClick(object sender, RoutedEventArgs e)

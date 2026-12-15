@@ -7,6 +7,8 @@
             <ResourceDictionary.MergedDictionaries>
                 <!-- 浅色 token 默认；深色覆盖层由 Themes/ThemeManager 运行时追加/移除。 -->
                 <ResourceDictionary Source="Themes/Tokens.xaml" />
+                <!-- 共享控件模板/样式：对齐 Python 版 styles_*.qss 的观感。 -->
+                <ResourceDictionary Source="Themes/Styles.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

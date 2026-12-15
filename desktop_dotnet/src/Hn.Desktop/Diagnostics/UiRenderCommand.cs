@@ -4,16 +4,18 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Hn.Desktop.Engine;
 using Hn.Desktop.SelfTest;
+using Hn.Desktop.Themes;
 
 namespace Hn.Desktop.Diagnostics;
 
 /// <summary>
 /// <c>--render &lt;png 路径&gt;</c>：用真引擎、真 PDF 样本把整屏 UI 渲染成 PNG（无头，不 Show 窗口）。
+/// 可选 <c>--dark</c>（深色主题）与 <c>--no-preview</c>（不跑预演，渲染默认折叠状态）。
 /// 不打印、不写配置；只写用户指定的这张图。
 /// </summary>
 internal static class UiRenderCommand
 {
-    public static async Task<int> RunAsync(string outputPath)
+    public static async Task<int> RunAsync(string outputPath, bool dark = false, bool runPreview = true)
     {
         var repositoryRoot = EngineGateway.FindRepositoryRoot() ?? Directory.GetCurrentDirectory();
         var fullPath = Path.IsPathRooted(outputPath)
@@ -26,6 +28,11 @@ internal static class UiRenderCommand
         }
 
         using var fixtures = PdfFixtures.Create();
+        if (dark)
+        {
+            ThemeManager.ApplyDark(Application.Current, true);
+        }
+
         var window = new MainWindow();
         try
         {
@@ -36,10 +43,14 @@ internal static class UiRenderCommand
                 fixtures.SevenPagePath,
                 fixtures.ThirtyOnePagePath,
             }).ConfigureAwait(true);
-            await window.RunPreviewAsync().ConfigureAwait(true);
+            if (runPreview)
+            {
+                await window.RunPreviewAsync().ConfigureAwait(true);
+            }
 
+            // 与 MainWindow 默认窗口（1220×900，减去标题栏/边框）一致。
             const int width = 1220;
-            const int height = 788;
+            const int height = 868;
             if (window.Content is not FrameworkElement content)
             {
                 throw new InvalidOperationException("窗口没有可渲染的内容树");
@@ -49,7 +60,16 @@ internal static class UiRenderCommand
             content.Arrange(new Rect(0, 0, width, height));
             content.UpdateLayout();
 
+            // 先铺窗口底色再叠内容：只渲染 window.Content 时未绘制区域是透明的，
+            // 浅色主题下看图器会把透明显示成黑色（一部分黑一部分白）。
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            var background = new DrawingVisual();
+            using (var dc = background.RenderOpen())
+            {
+                dc.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
+            }
+
+            bitmap.Render(background);
             bitmap.Render(content);
 
             var encoder = new PngBitmapEncoder();

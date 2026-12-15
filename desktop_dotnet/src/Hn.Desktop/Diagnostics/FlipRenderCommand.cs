@@ -40,6 +40,13 @@ internal static class FlipRenderCommand
             content.UpdateLayout();
 
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            var background = new DrawingVisual();
+            using (var dc = background.RenderOpen())
+            {
+                dc.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
+            }
+
+            bitmap.Render(background);
             bitmap.Render(content);
 
             var encoder = new PngBitmapEncoder();

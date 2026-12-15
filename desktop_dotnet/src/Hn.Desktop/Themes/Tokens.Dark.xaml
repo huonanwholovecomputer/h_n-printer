@@ -2,24 +2,84 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!--
-        深色主题 token：与 Themes/Tokens.xaml 同名 key 的覆盖层。
+        深色主题 token — 对齐 Python 版 styles_dark.qss（VS Code Dark Modern）：
+          窗口 #1f1f1f / 井 #181818 / 表头 #202020 / 边框 #2b2b2b / 正文 #cccccc
+          强调色 #0078d4 / 主操作绿 #23d18b / 次要文字 #9d9d9d
         运行时由 ThemeManager.ApplyDark() 把本字典追加到 Application.Resources.MergedDictionaries 末尾，
         DynamicResource 会随即取到新值；切回浅色只是把本字典移除。
-        只做 token，不做完整主题系统。
+        控件模板在 Themes/Styles.xaml，全部引用 token，所以切换即时生效。
     -->
 
-    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#1E2228" />
-    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#262B33" />
-    <SolidColorBrush x:Key="PanelAltBackgroundBrush" Color="#2F353F" />
-    <SolidColorBrush x:Key="ForegroundBrush" Color="#E6E9EE" />
-    <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#A3ADBA" />
-    <SolidColorBrush x:Key="BorderBrush" Color="#3A424D" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#6EA8FF" />
-    <SolidColorBrush x:Key="AccentForegroundBrush" Color="#0B1017" />
-    <SolidColorBrush x:Key="DangerBrush" Color="#FF7B7B" />
-    <SolidColorBrush x:Key="WarningBrush" Color="#FFC46B" />
-    <SolidColorBrush x:Key="SuccessBrush" Color="#7BD88F" />
-    <SolidColorBrush x:Key="LogBackgroundBrush" Color="#1A1E24" />
-    <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#20252C" />
+    <!-- 基础表面 -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="PanelAltBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="InputBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="LogBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#2B2B2B" />
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="#454545" />
+    <SolidColorBrush x:Key="ControlHoverBorderBrush" Color="#3C3C3C" />
+    <SolidColorBrush x:Key="InputFocusBorderBrush" Color="#0078D4" />
+
+    <!-- 文字 -->
+    <SolidColorBrush x:Key="ForegroundBrush" Color="#CCCCCC" />
+    <SolidColorBrush x:Key="SubtleForegroundBrush" Color="#9D9D9D" />
+    <SolidColorBrush x:Key="DisabledForegroundBrush" Color="#6E6E6E" />
+
+    <!-- 强调色 -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#0078D4" />
+    <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1A88DF" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#026EC1" />
+    <SolidColorBrush x:Key="AccentSubtleBrush" Color="#264F78" />
+    <SolidColorBrush x:Key="RadioDotBrush" Color="#4CC2FF" />
+
+    <!-- 主操作按钮（Python 版「开始打印」的绿） -->
+    <SolidColorBrush x:Key="PrimaryButtonBackgroundBrush" Color="#23D18B" />
+    <SolidColorBrush x:Key="PrimaryButtonForegroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="PrimaryButtonHoverBrush" Color="#3FDDA0" />
+    <SolidColorBrush x:Key="PrimaryButtonPressedBrush" Color="#1DB877" />
+    <SolidColorBrush x:Key="PrimaryButtonBorderBrush" Color="#1DB877" />
+
+    <!-- 普通按钮 -->
+    <SolidColorBrush x:Key="ButtonBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#2B2B2B" />
+    <SolidColorBrush x:Key="ButtonHoverBackgroundBrush" Color="#262626" />
+    <SolidColorBrush x:Key="ButtonPressedBackgroundBrush" Color="#2E2E2E" />
+    <SolidColorBrush x:Key="ButtonDisabledBackgroundBrush" Color="#151515" />
+    <SolidColorBrush x:Key="ButtonDisabledBorderBrush" Color="#232323" />
+
+    <!-- 状态色 -->
+    <SolidColorBrush x:Key="DangerBrush" Color="#F14C4C" />
+    <SolidColorBrush x:Key="DangerSurfaceBrush" Color="#3A1D1D" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#E0A458" />
+    <SolidColorBrush x:Key="WarningSurfaceBrush" Color="#3A2E1C" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#23D18B" />
+    <SolidColorBrush x:Key="SuccessSurfaceBrush" Color="#1D3323" />
+
+    <!-- 表格 -->
+    <SolidColorBrush x:Key="TableBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="TableAlternateBackgroundBrush" Color="#1A1A1A" />
+    <SolidColorBrush x:Key="TableHeaderBackgroundBrush" Color="#202020" />
+    <SolidColorBrush x:Key="TableHeaderForegroundBrush" Color="#9D9D9D" />
+    <SolidColorBrush x:Key="TableHeaderBorderBrush" Color="#2E2E2E" />
+    <SolidColorBrush x:Key="RowHoverBrush" Color="#242424" />
+    <SolidColorBrush x:Key="RowSelectedBrush" Color="#264F78" />
+    <SolidColorBrush x:Key="RowSelectedForegroundBrush" Color="#FFFFFF" />
+
+    <!-- 菜单 / 提示 -->
+    <SolidColorBrush x:Key="MenuBarBackgroundBrush" Color="#181818" />
+    <SolidColorBrush x:Key="MenuPopupBackgroundBrush" Color="#1F1F1F" />
+    <SolidColorBrush x:Key="MenuHoverBrush" Color="#2B2B2B" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="#454545" />
+    <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#202020" />
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#454545" />
+
+    <!-- 滚动条 -->
+    <SolidColorBrush x:Key="ScrollBarTrackBrush" Color="#181818" />
+    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#4E4E4E" />
+    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#646464" />
 
 </ResourceDictionary>

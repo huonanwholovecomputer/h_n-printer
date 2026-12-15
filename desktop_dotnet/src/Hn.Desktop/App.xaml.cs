@@ -122,12 +122,17 @@ public partial class App : Application
         }
     }
 
-    /// <summary><c>--render docs\overnight_cs\ui-render2.png</c>：无头渲染一屏 UI 到 PNG。</summary>
+    /// <summary>
+    /// <c>--render docs\overnight_cs\ui-render2.png</c>：无头渲染一屏 UI 到 PNG。
+    /// 可选 <c>--dark</c>（深色主题）与 <c>--no-preview</c>（不跑预演，看默认折叠状态）。
+    /// </summary>
     private void RunRender(IReadOnlyList<string> args)
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         TryUseUtf8Console();
         var outputPath = ArgumentValue(args, "--render") ?? Path.Combine("docs", "overnight_cs", "ui-render2.png");
+        var dark = HasArgument(args, "--dark");
+        var runPreview = !HasArgument(args, "--no-preview");
 
         var frame = new DispatcherFrame();
         var exitCode = 1;
@@ -135,7 +140,7 @@ public partial class App : Application
         {
             try
             {
-                exitCode = await UiRenderCommand.RunAsync(outputPath).ConfigureAwait(true);
+                exitCode = await UiRenderCommand.RunAsync(outputPath, dark, runPreview).ConfigureAwait(true);
             }
             catch (Exception exception)
             {

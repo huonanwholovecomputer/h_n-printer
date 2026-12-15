@@ -8,7 +8,7 @@
         Foreground="{DynamicResource ForegroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontSize="13">
-    <Grid Margin="{DynamicResource WindowPadding}">
+    <Grid Margin="{DynamicResource WindowPadding}" Background="{DynamicResource WindowBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />

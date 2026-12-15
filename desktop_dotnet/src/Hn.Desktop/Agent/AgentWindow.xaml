@@ -8,7 +8,7 @@
         Foreground="{DynamicResource ForegroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"
         FontSize="13">
-    <Grid Margin="{DynamicResource WindowPadding}">
+    <Grid Margin="{DynamicResource WindowPadding}" Background="{DynamicResource WindowBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -120,7 +120,8 @@
                                Text="尚未连接。打印闸门默认关闭；按钮会保持禁用并说明原因。" />
                 </StackPanel>
                 <Button Grid.Column="1" x:Name="PrintButton" Content="开始打印" Click="OnPrintClick"
-                        Padding="14,6" Margin="12,0,0,0" VerticalAlignment="Center" IsEnabled="False" />
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        Margin="12,0,0,0" VerticalAlignment="Center" IsEnabled="False" />
             </Grid>
         </Border>
 
