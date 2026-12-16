@@ -359,9 +359,13 @@ check("★ 本地工具：放行位走纯函数、只读「上传者」一个位
 check("本地工具：云端任务预转换只按上传者给 allow_cloud_com", _p_gui_preconvert(gui_src))
 check("★ 本地工具：`.doc` 的「无引擎身份缓存」不再挡住 COM（2026-10-28 修的缺陷）",
       _p_doc_cache_guard(gui_src))
+# 2026-12：新增 Markdown 页数分析写入「按 md_engine 隔离」的打印缓存（与 Office 无关；
+# Office 分析产物仍然不写缓存，否则 .doc 的 LO 版本会被打印路径复用）。
+# 现在两处：.pdf 下载处 + md 引擎隔离缓存处。
 check("★ 页数分析路径不再把 Office 产物写进打印缓存（.doc 的 LO 版本会被打印路径复用）",
-      cc_src.count("self._save_pdf_to_cache(") == 1,
-      f"出现 {cc_src.count('self._save_pdf_to_cache(')} 次（只应剩 .pdf 下载那一处）")
+      cc_src.count("self._save_pdf_to_cache(") == 2
+      and "engine=_cache_engine" in cc_src,
+      f"出现 {cc_src.count('self._save_pdf_to_cache(')} 次（.pdf 下载 + md 引擎隔离缓存）")
 
 
 def _p_backend_analysis(src):

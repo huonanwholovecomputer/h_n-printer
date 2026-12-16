@@ -235,6 +235,11 @@ def make_pages(path: str, name: str = "", pdf_path: str = "",
             one = _from_image(path)
             return [(1, one[0], one[1])] if one else []
         if ext in TEXT_EXTS:
+            # Markdown（2026-12）：有「实际打印用的 PDF」就按 PDF 多页出图 ——
+            # 与最终纸面同一份排版（公式/表格/分页），而不是源码第一屏。
+            # 拿不到 PDF 才回落纯文本渲染（txt/csv 保持原行为）。
+            if ext == ".md" and pdf_path and os.path.isfile(pdf_path):
+                return _pages_from_pdf(pdf_path, max_pages, edge)
             one = _from_text(path, name)
             return [(1, one[0], one[1])] if one else []
         if ext == ".pdf":

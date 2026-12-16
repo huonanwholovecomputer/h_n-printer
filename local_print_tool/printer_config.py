@@ -306,6 +306,10 @@ class PrintJob:
     page_count: int = 0      # 总页数，0 表示未知（非 PDF 文件）
     orientation: str = ""    # "portrait" | "landscape" | "mixed" | ""
     engine: str = "word"     # "word" | "wps" | "libreoffice"
+    # Markdown 转换引擎（2026-12 Phase 1）："" = 跟随全局默认 task_options["md_engine"]；
+    # 非空值取 TASK_OPTION_MD_ENGINES（auto/wkhtmltopdf/browser/pandoc）。
+    # 云端任务按订单文件各自携带的引擎落地；本地任务默认 ""（行为与改动前一致）。
+    md_engine: str = ""
     duplex_mode: str = ""    # "long-edge" | "short-edge" | "" (空=按方向自动)
     cached_pdf: str = ""     # 引擎转换后的 PDF 缓存路径
     dpi: int = 0             # 渲染 DPI，0=跟随全局默认
@@ -436,6 +440,7 @@ class PrintJob:
             "orientation": self.orientation,
             "image_orientation": self.image_orientation,
             "engine": self.engine,
+            "md_engine": normalize_md_engine(self.md_engine, allow_empty=True),
             "dpi": self.dpi,
             "display_name": self.display_name,
             "task_id": self.task_id,
@@ -479,6 +484,7 @@ class PrintJob:
             orientation=data.get("orientation", ""),
             image_orientation=data.get("image_orientation", "auto"),
             engine=data.get("engine", "word"),
+            md_engine=normalize_md_engine(data.get("md_engine"), allow_empty=True),
             dpi=_num_or_default(data.get("dpi"), 0, int),
             display_name=data.get("display_name", ""),
             task_id=_num_or_default(data.get("task_id"), 0, int),
@@ -1057,6 +1063,33 @@ TASK_OPTION_RANGES = ("active", "workbook", "ignore_area", "selection")
 # 与 converter.MD_ENGINES 同一份清单（那边是权威；这里之所以抄一份，是为了让
 # printer_config 不反向依赖 converter —— 两边相等由 tests/verify_md_engine_options.py 钉住）
 TASK_OPTION_MD_ENGINES = ("auto", "wkhtmltopdf", "browser", "pandoc")
+
+
+def normalize_md_engine(value, allow_empty: bool = False) -> str:
+    """Markdown 引擎归一：白名单之外一律退回 auto；allow_empty=True 时空串保持空串。
+
+    `""`（未指定）与 `"auto"` 的语义不同：`PrintJob.md_engine == ""` 表示跟随全局默认
+    task_options["md_engine"]，而 `"auto"` 是显式选择自动引擎。云端任务里旧的空值
+    同样按「跟随本机默认」处理。
+    """
+    raw = str(value or "").strip().lower()
+    if allow_empty and raw == "":
+        return ""
+    return raw if raw in TASK_OPTION_MD_ENGINES else "auto"
+
+
+def effective_md_engine(job=None, task_options=None) -> str:
+    """任务实际生效的 Markdown 引擎：任务自己的非空选择优先，否则全局默认（缺省 auto）。
+
+    唯一口径 —— GUI 缓存读/写侧、ConvertWorker、PrintWorker 兜底转换都走这里，
+    避免「缓存按 auto 存、打印按 browser 取」之类的漂移。
+    """
+    own = normalize_md_engine(getattr(job, "md_engine", "") if job is not None else "",
+                              allow_empty=True)
+    if own:
+        return own
+    opts = task_options if isinstance(task_options, dict) else {}
+    return normalize_md_engine(opts.get("md_engine"), allow_empty=False)
 
 
 def _choice_or_default(value, choices, default: str) -> str:

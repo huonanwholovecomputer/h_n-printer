@@ -103,6 +103,7 @@ import order_schedule as _order_schedule
 from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZES, XLSX_OPTION_KEYS,
                             normalize_paper_size, normalize_task_options,
                             TASK_OPTION_MD_ENGINES,
+                            normalize_md_engine, effective_md_engine,
                             resolve_task_options, resolve_xlsx_print_options,
                             task_options_to_print_options,
                             PAGE_SETUP_EXTS, page_setup_applies, effective_paper)
@@ -6426,6 +6427,8 @@ class PrintWorker(QThread):
         self._cover_page_config = cover_page_config or {}
         self._converter: Optional[UniversalConverter] = None
         self._cancelled = False
+        # 2026-12：任务级 md_engine 为空时跟随的全局默认（MainWindow 注入）
+        self._md_engine_default: str = ""
         # 手动双面（无自动双面器的机型）：档案来自 print_config.json 的 printer_profiles，
         # 人工确认过 auto_duplex=False 且 manual_duplex=True 才启用；否则一切照旧（驱动双面）。
         self._manual_profile = manual_duplex_profile
@@ -6496,6 +6499,18 @@ class PrintWorker(QThread):
         # 本批落进补救台账的记录（dict）—— `_print_manual_batch` 在"跳过/超时/第 2 趟失败"
         # 时写入，run() 据此发 `job_stalled` 而不是 `job_finished(False)`。每批开始清空。
         self._stalled_record = None
+
+    def set_md_engine_default(self, md_engine):
+        """注入全局默认 Markdown 引擎（任务未自带 md_engine 时使用）。"""
+        _e = str(md_engine or "").strip().lower()
+        self._md_engine_default = _e if _e in TASK_OPTION_MD_ENGINES else "auto"
+
+    def _effective_md_engine(self, job) -> str:
+        """本任务实际生效的 Markdown 引擎：任务自带 > 全局默认 > auto。"""
+        own = normalize_md_engine(getattr(job, "md_engine", ""), allow_empty=True)
+        if own:
+            return own
+        return self._md_engine_default or "auto"
 
     def _paper_for(self, jobs) -> str:
         """这批 job 出纸时该用的纸张；只要有一个成员不吃页面设置就返回 ""（驱动默认纸）。
@@ -8881,7 +8896,8 @@ class PrintWorker(QThread):
                     _allow_cloud_com = _from_cloud and self._cloud_com_allowed(job)
                     temp_pdf = self._converter.convert(
                         job.file_path, image_orientation=getattr(job, 'image_orientation', 'auto'),
-                        from_cloud=_from_cloud, allow_cloud_com=_allow_cloud_com)
+                        from_cloud=_from_cloud, allow_cloud_com=_allow_cloud_com,
+                        md_engine=self._effective_md_engine(job))
                     print_path = temp_pdf
                     self.log_message.emit(f"  → 转换完成: {os.path.basename(temp_pdf)}")
 
@@ -15536,7 +15552,11 @@ class MainWindow(QMainWindow):
                 name = os.path.basename(path)
             if not name or not (pdf or path) or not (num or fid):
                 return
-            item = (num, name, path, pdf, fid)
+            # Markdown：回传缩略图时带上本任务实际生效的引擎，服务端按引擎隔离预览缓存
+            _md_engine = ""
+            if os.path.splitext(path)[1].lower() in (".md", ".markdown", ".mdown", ".mkd"):
+                _md_engine = self._effective_md_engine(job)
+            item = (num, name, path, pdf, fid, _md_engine)
             pending = getattr(self, "_thumb_pending", None)
             if pending is None:
                 pending = set()
@@ -15566,14 +15586,15 @@ class MainWindow(QMainWindow):
             item = q.get()
             if item is None:
                 return
-            num, name, path, pdf, fid = item
+            num, name, path, pdf, fid, md_engine = item
             note = ""
             try:
                 if fid:
                     import cloud_thumb
                     pages = cloud_thumb.make_pages(path, name, pdf_path=pdf)
                     client = getattr(self, "_cloud_client", None)
-                    done = (client.upload_thumb_pages(fid, pages, label=f"{num}/{name}")
+                    done = (client.upload_thumb_pages(fid, pages, label=f"{num}/{name}",
+                                                      engine=md_engine)
                             if (client and pages) else 0)
                     if done:
                         note = f"🖼 缩略图已回传云端：{num} / {name}（{done} 页）"
@@ -18137,17 +18158,19 @@ class MainWindow(QMainWindow):
         """选区里的表格任务（按行号升序）。"""
         return [j for j in self._selection_jobs(jobs, rows) if self._job_is_spreadsheet(j)]
 
-    def _effective_md_engine(self) -> str:
-        """Markdown 引擎生效值（Phase 0.3）：跟随「默认任务参数」页的下拉，非法值按 auto。
+    def _effective_md_engine(self, job=None) -> str:
+        """Markdown 引擎生效值：任务自带 md_engine 优先，否则跟随「默认任务参数」下拉。
 
-        与表格版式不同，Markdown 没有逐文件面板（见开发计划 0.3），所以只有全局一个来源；
-        仍然走 `PrinterConfig.task_options()`（= 默认值 + 内置默认合并后的完整一份）。
+        2026-12 起每个任务可带 `md_engine`（云端订单按文件指定引擎；空串 = 跟随全局）。
+        缓存读/写/打印/转换必须走这同一份口径，否则会跨引擎误命中。
         """
         try:
-            eng = str((self._config.task_options() or {}).get("md_engine") or "").strip().lower()
+            opts = self._config.task_options() or {}
         except Exception:  # noqa: BLE001
-            eng = ""
-        return eng if eng in TASK_OPTION_MD_ENGINES else "auto"
+            opts = {}
+        if job is not None:
+            return effective_md_engine(job, opts)
+        return normalize_md_engine(opts.get("md_engine"), allow_empty=False)
 
     def _effective_xlsx_options(self, job) -> dict:
         """该任务实际生效的表格版式（任务自己的 > 全局默认），归一后的完整 dict。"""
@@ -19004,7 +19027,7 @@ class MainWindow(QMainWindow):
                     _md5,
                     getattr(job, "image_orientation", "auto") or "",
                     cache_engine_for(getattr(job, "file_path", "") or "", new_engine,
-                                     self._effective_md_engine())) + ".pdf"
+                                     self._effective_md_engine(job))) + ".pdf"
                 _same_key = (os.path.normcase(os.path.basename(cached))
                              == os.path.normcase(_expected))
             except Exception:
@@ -20208,7 +20231,7 @@ class MainWindow(QMainWindow):
                                             cache_dir=_paths.pdf_cache_dir(),
                                             print_options=_print_options) or "")
             _cache_engine = cache_engine_for(src, self._resolve_engine(job),
-                                             self._effective_md_engine())
+                                             self._effective_md_engine(job))
             path = os.path.join(_paths.pdf_cache_dir(),
                                 pdf_cache_key(source_md5, image_orientation,
                                               _cache_engine) + ".pdf")
@@ -20378,6 +20401,7 @@ class MainWindow(QMainWindow):
                 simplex_pages=getattr(job, 'simplex_pages', '') or "",
                 orientation=job.orientation,
                 engine=job.engine,
+                md_engine=normalize_md_engine(getattr(job, "md_engine", ""), allow_empty=True),
                 cached_pdf=cached if (cached and os.path.isfile(cached)) else "",
                 dpi=getattr(job, 'dpi', 0),
                 image_orientation=getattr(job, 'image_orientation', 'auto'),
@@ -22060,7 +22084,8 @@ class MainWindow(QMainWindow):
                 _print_options = None
         if source_md5:
             # 引擎后缀判定统一走 cache_engine_for（写/读/打印三侧同一口径）
-            _cache_engine = cache_engine_for(file_path, engine, self._effective_md_engine())
+            _cache_engine = cache_engine_for(
+                file_path, engine, self._effective_md_engine(_job_ref))
             if _ext_of_file in (".xls", ".xlsx", ".et"):
                 # 表格：缓存 key 带表格引擎身份（Excel / WPS / LibreOffice 版式不同），
                 # 由 xlsx_printer 按「当前可用引擎」优先级探测；只认当前仍可用引擎的产物。
@@ -22149,7 +22174,7 @@ class MainWindow(QMainWindow):
         # Markdown 引擎（Phase 0.3）：同样用 setter（构造签名不动）。非 md 文件不注入，
         # worker 侧默认空串 = auto（与改动前逐字节一致）。
         if os.path.splitext(file_path)[1].lower() in (".md", ".markdown", ".mdown", ".mkd"):
-            _md_eng = self._effective_md_engine()
+            _md_eng = self._effective_md_engine(_job_ref)
             worker.set_md_engine(_md_eng)
             logger.debug(f"Markdown 引擎: {_md_eng} ({os.path.basename(file_path)})")
         # 表格首选引擎（2026-12-01）：按"谁做的这份表"选，见 ConvertWorker.set_prefer_xlsx_engine。
@@ -28780,6 +28805,8 @@ class MainWindow(QMainWindow):
             # 大作业保护（2026-12-08）：超过阈值的大单分块提交 + 提交前查打印机状态
             big_job_guard=self._config.big_job_guard(),
         )
+        # 现场兜底转换（PrintWorker.run 未命中缓存时）也要按任务 md_engine 转换
+        worker.set_md_engine_default(self._effective_md_engine())
         worker.progress.connect(self._on_progress)
         worker.log_message.connect(self._log)
         worker.job_finished.connect(self._on_job_finished)
@@ -32149,7 +32176,7 @@ class MainWindow(QMainWindow):
                     # 写侧判定必须与读侧同一口径（原先只看 engine：图片/PDF/TXT 的 job.engine
                     # 默认就是 "word" ⇒ 写成 _eword 后缀，而读侧只按 .docx 加后缀 ⇒ 永不命中）
                     _cache_engine = cache_engine_for(job.file_path, getattr(job, 'engine', ''),
-                                                     self._effective_md_engine())
+                                                     self._effective_md_engine(job))
                     try:
                         self._cloud_client._save_pdf_to_cache(
                             job.source_md5, cached_pdf,
@@ -32357,6 +32384,9 @@ class MainWindow(QMainWindow):
         #    WPS 编辑的文档必须用 WPS 引擎渲染，避免 WPS 特殊布局被 Word 渲染出错）
         engine = "word"
         cache_engine = ""
+        # Markdown：任务自带 md_engine（云端订单按文件选择）优先，空串跟随本机全局默认
+        _task_md_engine = (normalize_md_engine(getattr(task, "md_engine", ""), allow_empty=True)
+                           or self._effective_md_engine())
         if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path:
             from converter import _read_office_last_editor, get_available_engines
             available = get_available_engines()
@@ -32365,9 +32395,9 @@ class MainWindow(QMainWindow):
             preferred = "wps" if editor == "wps" else "word"
             for eng in ([preferred] + [e for e in ["word","wps","libreoffice"] if e != preferred]):
                 if available.get(eng, False): engine = eng; break
-            # 引擎后缀判定统一走 cache_engine_for（.doc / .docx + word/wps 才加后缀）
-            cache_engine = cache_engine_for(task.file_name, engine,
-                                            self._effective_md_engine())
+        # 引擎后缀判定统一走 cache_engine_for（.doc/.docx + word/wps、.md + md_engine 才有后缀）
+        if ext in (".doc", ".docx", ".wps", ".rtf") or ext in (".md", ".markdown", ".mdown", ".mkd"):
+            cache_engine = cache_engine_for(task.file_name, engine, _task_md_engine)
 
         # 1. 检查 PDF 缓存（MD5 索引；图片按方向、Word 文档按转换引擎分开缓存）
         #
@@ -32446,6 +32476,7 @@ class MainWindow(QMainWindow):
             orientation=orientation,
             image_orientation=getattr(task, 'image_orientation', 'auto'),
             engine=engine,
+            md_engine=normalize_md_engine(getattr(task, "md_engine", ""), allow_empty=True),
             task_id=task.task_id,
             order_id=task.order_id or 0,
             from_cloud=True,
@@ -32487,6 +32518,13 @@ class MainWindow(QMainWindow):
         # from_cloud=True（S1-04）：云端任务的文件默认强制 LibreOffice，不碰 COM。
         # allow_cloud_com（2026-10-28 口径）：只看**上传者是不是管理员**。
         if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path and not cached_pdf:
+            row = len(self._config.tabs[new_key].jobs) - 1
+            self._start_convert_worker(
+                row, task.local_path, engine, tab_key=new_key, from_cloud=True,
+                allow_cloud_com=cloud_word_com_allowed(
+                    getattr(task, 'uploader_is_admin', False)))
+        # Markdown：缓存未命中（分析还没渲染过）→ 同样起转换补页数（引擎按任务 md_engine）
+        if ext in (".md", ".markdown", ".mdown", ".mkd") and task.local_path and not cached_pdf:
             row = len(self._config.tabs[new_key].jobs) - 1
             self._start_convert_worker(
                 row, task.local_path, engine, tab_key=new_key, from_cloud=True,

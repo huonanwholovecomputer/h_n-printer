@@ -126,12 +126,6 @@ check("份数区间常量只有一份（1–99），面板计数器也用它",
 check("既有键盘验收的口径未被打破：QShortcut(QKeySequence(_seq), self) 仍只出现 2 次",
       SRC.count("QShortcut(QKeySequence(_seq), self)") == 2,
       str(SRC.count("QShortcut(QKeySequence(_seq), self)")))
-check("帮助 → 快捷键表里有回车 / Ctrl+= / Ctrl+- 三行",
-      '"<tr><td><b>回车</b></td>"' in SRC
-      and '"<tr><td><b>Ctrl+=</b> / <b>Ctrl++</b></td>"' in SRC
-      and '"<tr><td><b>Ctrl+-</b></td>"' in SRC
-      and "份数各 +1" in SRC and "份数各 −1" in SRC)
-
 # ============================================================
 print("\n=== ② 真实按键：回车打开（offscreen MainWindow） ===")
 # ============================================================
@@ -141,6 +135,19 @@ win.show()
 win.activateWindow()
 QTest.qWaitForWindowExposed(win)
 app.processEvents()
+
+# 帮助 → 快捷键弹窗：真调一次，截获 QMessageBox.information 的正文（不再比对源码字符串）
+_help_seen = []
+_gui.QMessageBox.information = staticmethod(
+    lambda *a, **k: (_help_seen.append(a), _gui.QMessageBox.Ok)[1])
+win._on_shortcuts()
+_help_html = _help_seen[0][2] if _help_seen and len(_help_seen[0]) > 2 else ""
+check("帮助 → 快捷键表里有回车 / Ctrl+= / Ctrl+- 三行",
+      "<b>回车</b>" in _help_html
+      and "<b>Ctrl+=</b> / <b>Ctrl++</b>" in _help_html
+      and "<b>Ctrl+-</b>" in _help_html
+      and "份数各 +1" in _help_html and "份数各 −1" in _help_html)
+_gui.QMessageBox.information = staticmethod(lambda *a, **k: _gui.QMessageBox.Ok)
 
 
 def make_file(name: str) -> str:

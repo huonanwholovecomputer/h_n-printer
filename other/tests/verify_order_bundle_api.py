@@ -117,7 +117,7 @@ check("A1 order_files 三列迁移存在（sort_index / bundle_id / bundle_label
 check("A2 迁移前用 PRAGMA 判存在（幂等，不是裸 ALTER 碰运气）",
       bool(re.search(r'PRAGMA table_info\(order_files\)[\s\S]{0,400}?sort_index', APP_SRC)))
 check("A3 submit_order 的 INSERT 带三列",
-      "page_count_verified,\n                                            sort_index, bundle_id, bundle_label)" in APP_SRC)
+      "page_count_verified,\n                                            sort_index, bundle_id, bundle_label, md_engine)" in APP_SRC)
 check("A4 /api/local_orders 的 INSERT 带三列",
       "page_range,\n                                            sort_index, bundle_id, bundle_label)" in APP_SRC)
 check("A5 读侧按 sort_index 排序（不是 id）",

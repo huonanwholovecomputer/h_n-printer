@@ -2227,7 +2227,8 @@ def save_devices(data: dict) -> None:
 
 
 def register_device(client_id: str, device_name: str = "", printer: dict | None = None,
-                    log_proto: int = 0, sched_proto: int = 0) -> None:
+                    log_proto: int = 0, sched_proto: int = 0,
+                    md_engines=None) -> None:
     """登记设备上线（连接/心跳/领取时调用）：记录计算机名与在线时间。
 
     printer：可选的能力上报（见 _printer_probe_from_request / _merge_printer_probe），
@@ -2255,6 +2256,10 @@ def register_device(client_id: str, device_name: str = "", printer: dict | None 
             _v = 0
         if _v > int(entry.get("sched_proto", 0) or 0):
             entry["sched_proto"] = _v
+    if md_engines is not None:
+        _md = _parse_md_engines_report(md_engines)
+        if _md is not None:
+            entry["md_engines"] = _md
     devices[client_id] = entry
     save_devices(devices)
 
@@ -2846,6 +2851,8 @@ def _printer_state_payload(client_id: str) -> dict:
         "stack_desired": _stack_desired_of(client_id),
         # 2026-12：本机暂停接单 / 仅转换模式镜像
         **_mode_public_fields(client_id),
+        # 2026-12：本机可用 Markdown 引擎（本地工具按设备上报）
+        "md_engines": _md_engines_of(client_id),
     }
 
 
@@ -3460,6 +3467,54 @@ def download_file(file_id):
 # ==================== 文件页数分析（统计基础）====================
 
 
+# 2026-12：Markdown 转换引擎（order_files.md_engine / 预览按 engine 隔离）。
+# 取值与本地 converter.MD_ENGINES 一致；"" = 未指定（旧数据/旧客户端，按 auto）。
+MD_ENGINE_CHOICES = ("", "auto", "wkhtmltopdf", "browser", "pandoc")
+MD_PREVIEW_ENGINES = ("wkhtmltopdf", "browser", "pandoc")
+_MD_EXT_SET = (".md", ".markdown", ".mdown", ".mkd")
+_MD_ENGINE_ORDER = ("auto", "wkhtmltopdf", "browser", "pandoc")
+
+
+def normalize_md_engine(raw) -> str:
+    """Markdown 引擎白名单归一：非法值一律 ""（按 auto / 跟随本机默认）。"""
+    e = str(raw or "").strip().lower()
+    return e if e in MD_ENGINE_CHOICES else ""
+
+
+def _is_md_ext(ext_or_name) -> bool:
+    s = str(ext_or_name or "").lower()
+    ext = s if s.startswith(".") else os.path.splitext(s)[1]
+    return ext in _MD_EXT_SET
+
+
+def _preview_engine(param) -> str:
+    """预览缓存的 engine 隔离键：只有 wkhtmltopdf/browser/pandoc 才隔离，auto/空走旧路径。"""
+    e = str(param or "").strip().lower()
+    return e if e in MD_PREVIEW_ENGINES else ""
+
+
+def _parse_md_engines_report(raw):
+    """解析设备上报的可用 Markdown 引擎（查询串逗号分隔 / 列表）；未上报返回 None。"""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        items = {x.strip().lower() for x in raw.split(",") if x.strip()}
+    elif isinstance(raw, (list, tuple, set)):
+        items = {str(x).strip().lower() for x in raw if str(x).strip()}
+    else:
+        return None
+    out = [v for v in _MD_ENGINE_ORDER if v in items]
+    return out or ["auto"]
+
+
+def _md_engines_of(client_id: str) -> list[str]:
+    """某设备上报的可用 Markdown 引擎；未上报的老客户端默认 ["auto"]。"""
+    entry = get_device_entry(client_id) or {}
+    raw = entry.get("md_engines")
+    parsed = _parse_md_engines_report(raw if raw is not None else "auto")
+    return parsed or ["auto"]
+
+
 def get_file_page_count(file_path, file_type=None):
     """
     根据文件路径计算页数：
@@ -3493,6 +3548,10 @@ def get_file_page_count(file_path, file_type=None):
     # 回报的页数会与实际出纸张数不符，那是计费输入）。
     # 表格自 2026-11-15（移动端支持 Excel）并入本口径：此前落到下面的"默认 1 页"，
     # 多页表格会被按 1 页少收费，页码区间校验也永远按 1 页判。
+    if file_type == "md":
+        name = os.path.basename(file_path) if file_path else "未知文件"
+        print(f"  [PAGE] MD {name}: 等待本地打印工具分析页数")
+        return 0  # 服务端没有 Markdown 渲染器，只能等设备端转换回报
     if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):
         name = os.path.basename(file_path) if file_path else "未知文件"
         print(f"  [PAGE] {file_type.upper()} {name}: 等待本地打印工具分析页数")
@@ -4366,6 +4425,20 @@ def init_db():
                 print("  已添加 order_files.%s 列（封面单独打印 / 排除末尾空白页）" % _col)
     except sqlite3.OperationalError:
         pass  # 列已存在
+
+    # v7.30（2026-12）：Markdown 转换引擎（每文件可选 auto/wkhtmltopdf/browser/pandoc）。
+    # 旧库补列 + 清洗非法值（白名单之外一律 "" = 跟随本机默认 / auto）。
+    try:
+        _of_cols = [r[1] for r in conn.execute("PRAGMA table_info(order_files)").fetchall()]
+        if "md_engine" not in _of_cols:
+            conn.execute("ALTER TABLE order_files ADD COLUMN md_engine TEXT DEFAULT ''")
+            print("  已添加 order_files.md_engine 列（Markdown 转换引擎）")
+        conn.execute(
+            "UPDATE order_files SET md_engine = '' WHERE md_engine IS NULL"
+            " OR md_engine NOT IN ('', 'auto', 'wkhtmltopdf', 'browser', 'pandoc')")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     # 确保历史打印机在设备注册表中（owner=成员B），供「接单设备」列展示
     try:
@@ -5546,7 +5619,7 @@ def process_pending_orders():
         """
         SELECT of.id AS of_id, of.order_id, of.file_id, of.file_name,
                of.copies, of.page_range, of.duplex, of.image_orientation,
-               of.simplex_pages, of.blank_tail_exclude,
+               of.simplex_pages, of.blank_tail_exclude, of.md_engine,
                o.auto_print, o.target_client, o.order_number
         FROM order_files of
         JOIN orders o ON of.order_id = o.id
@@ -5667,7 +5740,8 @@ def process_pending_orders():
                                            auto_print=bool(row["auto_print"]),
                                            image_orientation=row["image_orientation"] or "auto",
                                            simplex_pages=_row_simplex_pages(row),
-                                           blank_tail_exclude=_row_blank_tail_exclude(row))
+                                           blank_tail_exclude=_row_blank_tail_exclude(row),
+                                           md_engine=row["md_engine"] or "")
         if pushed:
             continue
 
@@ -5862,7 +5936,7 @@ def process_scheduled_orders():
         SELECT of.id AS of_id, of.order_id, of.file_id, of.file_name,
                of.copies, of.page_range, of.duplex, of.status AS of_status,
                of.operator_client, of.image_orientation,
-               of.simplex_pages, of.blank_tail_exclude,
+               of.simplex_pages, of.blank_tail_exclude, of.md_engine,
                o.auto_print, o.schedule_mode, o.scheduled_at, o.schedule_frozen,
                o.target_client
         FROM order_files of
@@ -5955,7 +6029,8 @@ def process_scheduled_orders():
                                       schedule_frozen=row["schedule_frozen"],
                                       image_orientation=row["image_orientation"] or "auto",
                                       simplex_pages=_row_simplex_pages(row),
-                                      blank_tail_exclude=_row_blank_tail_exclude(row))
+                                      blank_tail_exclude=_row_blank_tail_exclude(row),
+                                      md_engine=row["md_engine"] or "")
 
         elif row["of_status"] == "waiting":
             # 阶段②兜底：到点且未冻结 → 发 start_print（本地通常已自触发，幂等）
@@ -6017,7 +6092,8 @@ def process_scheduled_orders():
 def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, page_range, client_id,
                               auto_print=False, scheduled_download=False,
                               schedule_mode="now", scheduled_at="", schedule_frozen=0,
-                              image_orientation="auto", simplex_pages="", blank_tail_exclude=0):
+                              image_orientation="auto", simplex_pages="", blank_tail_exclude=0,
+                              md_engine=""):
     """通过 SocketIO 推送子任务 (order_files) 到指定打印机客户端。
     sub_task_id = order_files.id。
 
@@ -6147,6 +6223,8 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
             # 分两趟摊纸（单面页各占一张）并在真排除掉空白页后回报 page_range_truncated。
             "simplex_pages": simplex_pages or "",
             "blank_tail_exclude": int(blank_tail_exclude or 0),
+            # 2026-12：Markdown 转换引擎（空串 = 跟随本机默认 / auto）
+            "md_engine": normalize_md_engine(md_engine),
         },
     }
 
@@ -6579,9 +6657,10 @@ def on_connect(auth=None):
     # 定时打印协议版本（2026-12-07）：新客户端在连接串带 sched_proto=1。
     # 本次连接的值写进 printer_clients（决定推送闸门），历史最大值写进 devices.json。
     _sched_proto = _parse_proto_int(request.args.get("sched_proto", ""))
+    _md_engines_reported = _parse_md_engines_report(request.args.get("md_engines"))
     register_device(client_id, device_name, printer=_printer_probe_from_request(),
                     log_proto=_log_proto if 0 <= _log_proto <= 99 else 0,
-                    sched_proto=_sched_proto)
+                    sched_proto=_sched_proto, md_engines=_md_engines_reported)
     with printer_clients_lock:
         old = printer_clients.get(client_id)
         if old and old["sid"] != request.sid:
@@ -6625,7 +6704,7 @@ def on_connect(auth=None):
         for row in pending:
             fname = row["original_name"] or ""
             ext = os.path.splitext(fname)[1].lower()
-            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
+            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et") or _is_md_ext(ext):
                 # 刚上线的这台优先分析自己的待分析文件（它才是这些订单的接管设备）
                 if request_page_analysis(row["id"], fname, prefer_client=client_id):
                     pushed += 1
@@ -6762,7 +6841,7 @@ def on_disconnect(reason=None):
 
 
 @sio_event("ping")
-def on_ping():
+def on_ping(data=None):
     """心跳 -- 更新最后心跳时间。
 
     S1-07：改成 O(1)（原实现每次 ping 都遍历全部 printer_clients；设备数一多、
@@ -6774,6 +6853,16 @@ def on_ping():
             info = printer_clients.get(cid)
             if info and info.get("sid") == request.sid:
                 info["heartbeat"] = datetime.now()
+        # 2026-12：心跳顺带刷新设备可用 Markdown 引擎（只有变化才写盘）
+        if isinstance(data, dict) and data.get("md_engines") is not None:
+            _parsed = _parse_md_engines_report(data.get("md_engines"))
+            if _parsed is not None:
+                devices = load_devices()
+                entry = devices.get(cid)
+                if isinstance(entry, dict) and entry.get("md_engines") != _parsed:
+                    entry["md_engines"] = _parsed
+                    devices[cid] = entry
+                    save_devices(devices)
     emit("pong")
 
 
@@ -7477,7 +7566,7 @@ def on_print_keepalive(data):
 @sio_event("page_count_result")
 def on_page_count_result(data):
     """本地打印工具回报文件页数分析结果。
-    data: {file_id, page_count, orientation, success}"""
+    data: {file_id, page_count, orientation, success, md_engine?}"""
     file_id = data.get("file_id", "")
     try:
         page_count = int(data.get("page_count", 0) or 0)
@@ -7485,6 +7574,7 @@ def on_page_count_result(data):
         page_count = 0
     orientation = data.get("orientation", "")
     success = data.get("success", True)
+    md_engine = normalize_md_engine(data.get("md_engine"))
 
     # 来源校验（P1-2 + 🔴-D3）：只有**被请求做这次分析的那台设备**可以回报。
     # 判据取 client_id 而不是 sid：sid 会随重连变化，设备分析到一半断线重连后
@@ -7495,7 +7585,11 @@ def on_page_count_result(data):
         return
 
     with _last_page_analysis_push_lock:
-        _asked = _analysis_push_sid.get(file_id) or {}
+        _asked = {}
+        if md_engine in MD_PREVIEW_ENGINES:
+            _asked = _analysis_push_sid.get(f"{file_id}|md:{md_engine}") or {}
+        if not isinstance(_asked, dict) or not _asked.get("client_id"):
+            _asked = _analysis_push_sid.get(file_id) or {}
     _asked_cid = _asked.get("client_id") if isinstance(_asked, dict) else ""
     if not _asked_cid or _asked_cid != client_id:
         print(f"  [WARN] page_count_result 文件 {file_id[:8]}... 的分析请求发给"
@@ -7525,9 +7619,24 @@ def on_page_count_result(data):
             (file_id,),
         )
     # 同步更新 MD5 索引：下次同 MD5 文件上传直接复用页数，无需再次分析
-    row = conn.execute("SELECT path, openid FROM files WHERE id = ?", (file_id,)).fetchone()
+    row = conn.execute("SELECT path, openid, original_name FROM files WHERE id = ?",
+                       (file_id,)).fetchone()
     conn.commit()
     conn.close()
+    # 2026-12：Markdown 按引擎记分析结果（页数可能随引擎不同；预览 meta 同源落盘）
+    try:
+        _fname = (row["original_name"] if row is not None else "") or ""
+        if _is_md_ext(_fname) and row is not None:
+            _src = _resolve_files_path(row["path"])
+            if _src and os.path.isfile(_src):
+                _mt = str(int(os.path.getmtime(_src)))
+                _meng = md_engine if md_engine in MD_PREVIEW_ENGINES else ""
+                _old = _read_preview_meta(file_id, _mt, _meng)
+                _write_preview_meta(
+                    file_id, _mt, page_count, int(_old.get("rendered") or 0), _meng,
+                    page_count=page_count, orientation=orientation)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [PAGE] 写 Markdown 引擎 meta 失败 {file_id[:8]}...: {e}")
     if row and row["path"] and os.path.exists(row["path"]):
         try:
             file_md5 = get_file_md5(row["path"])
@@ -8267,13 +8376,18 @@ def _pending_page_analysis_rows(conn, limit: int = 20):
     # 不能再在设备上线时补推给本地工具。
     admin_ids = sorted({x for x in ADMIN_OPENIDS if x}
                        | ({SUPER_ADMIN_OPENID} if SUPER_ADMIN_OPENID else set()))
+    # 2026-12：Markdown 服务端没有渲染器 ⇒ 不分上传者，一律由本地打印工具分析/预览
+    _md_like = (" OR lower(f.original_name) LIKE '%.md'"
+                " OR lower(f.original_name) LIKE '%.markdown'"
+                " OR lower(f.original_name) LIKE '%.mdown'"
+                " OR lower(f.original_name) LIKE '%.mkd'")
     params: list = []
     if admin_ids:
         owner_clause = (" AND (f.publisher_client != '' OR f.openid IN ("
-                        + ",".join("?" for _ in admin_ids) + "))")
+                        + ",".join("?" for _ in admin_ids) + ")" + _md_like + ")")
         params.extend(admin_ids)
     else:
-        owner_clause = " AND f.publisher_client != ''"
+        owner_clause = " AND (f.publisher_client != ''" + _md_like + ")"
     params.append(int(limit))
     return conn.execute(
         "SELECT DISTINCT f.id, f.original_name FROM files f"
@@ -8285,7 +8399,11 @@ def _pending_page_analysis_rows(conn, limit: int = 20):
         "      OR lower(f.original_name) LIKE '%.rtf'"
         "      OR lower(f.original_name) LIKE '%.xls'"
         "      OR lower(f.original_name) LIKE '%.xlsx'"
-        "      OR lower(f.original_name) LIKE '%.et')"
+        "      OR lower(f.original_name) LIKE '%.et'"
+        "      OR lower(f.original_name) LIKE '%.md'"
+        "      OR lower(f.original_name) LIKE '%.markdown'"
+        "      OR lower(f.original_name) LIKE '%.mdown'"
+        "      OR lower(f.original_name) LIKE '%.mkd')"
         + owner_clause +
         " AND (of.id IS NULL OR of.status IN ('queued', 'printing', 'accepted'))"
         " LIMIT ?",
@@ -8293,14 +8411,19 @@ def _pending_page_analysis_rows(conn, limit: int = 20):
     ).fetchall()
 
 
-def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "") -> bool:
+def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "",
+                          md_engine: str = "") -> bool:
     """请求本地打印工具下载文件并分析页数。成功推送返回 True。
 
     prefer_client：优先由哪台设备分析（前端当前选中的接单设备 / 刚上线的设备）；
     为空时按 _resolve_analysis_client 的优先级（订单目标设备 → 任一在线接单设备）选。"""
     # 2026-12 用户决议：本地设备只承接管理员/本机发布端上传的 Office 分析；
     # 普通用户文件一律服务端 LibreOffice（不再把顾客未下单文档下载到店主电脑）。
-    if not _file_uploader_is_admin(file_id):
+    # ⚠ Markdown 例外：服务端没有 md 渲染器，不管谁上传都只能由本地打印工具数页/出预览。
+    _ext = os.path.splitext(file_name or "")[1].lower()
+    _md_ext_now = _is_md_ext(_ext)
+    _md_engine = normalize_md_engine(md_engine)
+    if not _md_ext_now and not _file_uploader_is_admin(file_id):
         print(f"  [PAGE] 普通用户文件不走本地 COM 分析，跳过推送: {file_name} (file_id={file_id[:8]}...)")
         return False
     client_id, why = _resolve_analysis_client(prefer_client or "", file_id)
@@ -8320,11 +8443,21 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
         if not prow or not prow["path"] or not os.path.isfile(prow["path"]):
             print(f"  [PAGE] 文件已清理，跳过页数分析: {file_name} (file_id={file_id[:8]}...)")
             return False
-        # 防御性自检：DB 已存验证页数 → 不再发起分析（各调用路径可能遗漏此判断，
-        # 例如 MD5 索引丢失但 files 表仍有验证值）
-        if prow["page_count_verified"] and (prow["page_count"] or 0) > 0:
-            print(f"  [PAGE] 页数已验证 ({prow['page_count']} 页)，跳过分析: {file_name}")
-            return False
+        if _md_ext_now:
+            # Markdown 按引擎记分析结果（meta.page_count）；该引擎分析过就不再推
+            _src = _resolve_files_path(prow["path"])
+            if _src and os.path.isfile(_src):
+                _mt = str(int(os.path.getmtime(_src)))
+                _eng = _md_engine if _md_engine in MD_PREVIEW_ENGINES else ""
+                if _md_engine_analyzed(file_id, _mt, _eng):
+                    print(f"  [PAGE] Markdown 该引擎已有分析结果，跳过: {file_name}")
+                    return False
+        else:
+            # 防御性自检：DB 已存验证页数 → 不再发起分析（各调用路径可能遗漏此判断，
+            # 例如 MD5 索引丢失但 files 表仍有验证值）
+            if prow["page_count_verified"] and (prow["page_count"] or 0) > 0:
+                print(f"  [PAGE] 页数已验证 ({prow['page_count']} 页)，跳过分析: {file_name}")
+                return False
         file_md5 = prow["md5"] or ""
     except Exception:
         return False
@@ -8334,13 +8467,16 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
     # 统一去重（30s）：on_connect 补推 / 前端 file_page 轮询触发 / 上传共用此字典，
     # 避免同一文件在短时间内被多个路径重复推送（"补推 + 轮询"双保险不能变成双推）。
     # 幽灵校验在前（幽灵不占防抖槽）；有效推送记录时间戳。
+    # 2026-12：Markdown 按引擎分槽（同一文件切换引擎要重新分析，不能互相吃掉防抖）
+    _push_key = (f"{file_id}|md:{_md_engine}"
+                 if _md_ext_now and _md_engine in MD_PREVIEW_ENGINES else file_id)
     with _last_page_analysis_push_lock:
-        last = _last_page_analysis_push.get(file_id, 0)
+        last = _last_page_analysis_push.get(_push_key, 0)
         now = time.time()
         if now - last < 30:
             print(f"  [PAGE] 30s 内已推送过 {file_name}，跳过重复分析请求")
             return False
-        _last_page_analysis_push[file_id] = now
+        _last_page_analysis_push[_push_key] = now
         if len(_last_page_analysis_push) > 5000:
             _last_page_analysis_push.clear()   # 超限清空，防止字典无限增长
 
@@ -8357,6 +8493,8 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
     # （同一 file_id 重新推送会覆盖为最新目标）
     with _last_page_analysis_push_lock:
         _analysis_push_sid[file_id] = {"sid": sid, "client_id": client_id}
+        if _push_key != file_id:
+            _analysis_push_sid[_push_key] = {"sid": sid, "client_id": client_id}
 
     try:
         socketio.emit("analyze_page_count", {
@@ -8369,6 +8507,8 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
             # 因此这里给出的是与打印任务 `uploader_is_admin` 完全同源的证据。
             # 缺该字段的旧客户端照旧强制 LibreOffice（S1-04 默认口径不破）。
             "uploader_is_admin": _file_uploader_is_admin(file_id),
+            # 2026-12：Markdown 引擎（空串 = auto）
+            "md_engine": _md_engine if _md_ext_now else "",
         }, to=sid)
         print(f"  [PAGE] 已推送页数分析请求: {file_name} (file_id={file_id[:8]}...) → {client_id}")
         return True
@@ -8624,10 +8764,32 @@ def get_file_page(file_id):
     ext = os.path.splitext(fname)[1].lower()
     is_admin_file = _file_uploader_is_admin(file_id)
     _office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")
+    is_md = _is_md_ext(ext)
+    md_engine = normalize_md_engine(request.args.get("md_engine"))
+    md_meta_eng = md_engine if md_engine in MD_PREVIEW_ENGINES else ""
+    _src = _resolve_files_path(row["path"]) if row["path"] else ""
+    try:
+        mtime_token = str(int(os.path.getmtime(_src))) if _src and os.path.isfile(_src) else "0"
+    except OSError:
+        mtime_token = "0"
+    md_page_count = 0
+    if is_md:
+        md_meta = _md_engine_meta(file_id, mtime_token, md_meta_eng)
+        try:
+            md_page_count = int(md_meta.get("page_count") or 0)
+        except (TypeError, ValueError):
+            md_page_count = 0
+        # Markdown：该引擎还没有分析结果 → 让本地打印工具转换（按引擎分槽防抖）
+        if convert_online and not _md_engine_analyzed(file_id, mtime_token, md_meta_eng):
+            prefer_client = (request.args.get("target_client_id", "") or "").strip()[:64]
+            request_page_analysis(file_id, fname, prefer_client=prefer_client,
+                                  md_engine=md_engine)
     # 2026-10-17：判据与 on_connect 的补推同源（_pending_page_analysis_rows）——
     # doc/docx 只要 page_count_verified=0 就补推，哪怕 files.page_count 被历史兜底值写成 1
     # （否则「页数未知时提交」的 Word 会被永久冻结在 1 页）。
-    if (not row["page_count_verified"]
+    if is_md:
+        pass  # Markdown 的触发/判据在上面单独处理（服务端不渲染 md）
+    elif (not row["page_count_verified"]
             and ((row["page_count"] or 0) <= 0 or ext in _office_exts)):
         if is_admin_file:
             if convert_online:
@@ -8646,7 +8808,16 @@ def get_file_page(file_id):
     # v13 迁移前历史 files 行 page_count=0 时本接口连环 500。统一改用局部变量。
     page_count = row["page_count"] or 0
     verified = bool(row["page_count_verified"])
-    if page_count <= 0 and not verified:
+    if is_md:
+        if md_meta_eng:
+            # 显式引擎：该引擎的页数才算数（不同引擎分页不同，不能拿别的引擎页数充数）
+            page_count = md_page_count
+            verified = md_page_count > 0
+        elif md_page_count > 0:
+            # auto / 未指定：优先 meta（本机分析结果），否则沿用 files 旧值（兼容旧客户端）
+            page_count = md_page_count
+            verified = True
+    if not is_md and page_count <= 0 and not verified:
         ext = os.path.splitext(row["original_name"] or "")[1].lower()
         if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
             fpath = _resolve_files_path(row["path"])
@@ -8662,12 +8833,21 @@ def get_file_page(file_id):
                     conn.close()
                     page_count = new_count
                     verified = True
+    preview_ready = False
+    preview_pages = 0
+    if is_md:
+        preview_ready = _md_engine_preview_ready(file_id, mtime_token, md_meta_eng)
+        preview_pages = _md_engine_preview_pages(file_id, mtime_token, md_meta_eng)
     return jsonify({
         "success": True,
         "page_count": page_count,
         "verified": verified,
         "printer_online": printer_online,
         "convert_online": convert_online,
+        # 2026-12：Markdown 按引擎的预览就绪状态（其它类型恒 False/0）
+        "preview_ready": preview_ready,
+        "preview_pages": preview_pages,
+        "md_engine": md_engine if is_md else "",
     })
 
 
@@ -8701,11 +8881,20 @@ def cancel_page_analysis():
     targets = []
     with _last_page_analysis_push_lock:
         for fid in clean_ids:
-            _last_page_analysis_push.pop(fid, None)      # 清防抖槽，允许立即重新发起
-            _entry = _analysis_push_sid.pop(fid, None)
-            # 兼容两种形态：🔴-D3 起存的是 {"sid","client_id"}，旧形态是纯 sid 字符串
-            sid = _entry.get("sid") if isinstance(_entry, dict) else _entry
-            targets.append((fid, sid))
+            # 2026-12：Markdown 按引擎分槽（file_id|md:<engine>）——取消时一并清掉
+            _keys = [k for k in list(_last_page_analysis_push)
+                     if k == fid or str(k).startswith(fid + "|md:")]
+            for _k in _keys:
+                _last_page_analysis_push.pop(_k, None)
+            _sid_keys = [k for k in list(_analysis_push_sid)
+                         if k == fid or str(k).startswith(fid + "|md:")]
+            for _k in _sid_keys:
+                _entry = _analysis_push_sid.pop(_k, None)
+                # 兼容两种形态：🔴-D3 起存的是 {"sid","client_id"}，旧形态是纯 sid 字符串
+                sid = _entry.get("sid") if isinstance(_entry, dict) else _entry
+                targets.append((fid, sid))
+            if not _keys and not _sid_keys:
+                targets.append((fid, None))
     for fid, sid in targets:
         try:
             if sid:
@@ -8843,9 +9032,26 @@ def _my_file_item(row, display_name: str, order_item: dict, busy: bool,
     else:
         retention_label = "不自动删除"
     name_or_path = row["original_name"] or row["path"] or ""
+    _is_md = _is_md_ext(name_or_path)
+    _mtime = "0"
+    try:
+        _p = _resolve_files_path(row["path"]) if row["path"] else ""
+        if _p and os.path.isfile(_p):
+            _mtime = str(int(os.path.getmtime(_p)))
+    except Exception:  # noqa: BLE001
+        _mtime = "0"
+    _md_engine = _latest_md_engine(row["id"], _mtime) if _is_md else ""
     # 2026-11-19 阶段二：txt/csv/md 这类服务端不会渲的类型，只要本地打印工具回传过
     # 首页缩略图也照样算「有预览」—— 判定要和 GET 的 415 闸门保持同一份语义。
     has_preview = _has_preview_for(name_or_path) or _preview_tier_exists(row["id"])
+    if _is_md and not has_preview:
+        has_preview = bool(_md_engine_preview_ready(row["id"], _mtime, _md_engine))
+    _preview_pages = _preview_pages_hint(row["id"], name_or_path,
+                                         int(row["page_count"] or 0))
+    if _is_md:
+        _md_pages = _md_engine_preview_pages(row["id"], _mtime, _md_engine)
+        if _md_pages > 0:
+            _preview_pages = _md_pages
     return {
         "file_id": row["id"],
         # 展示名：老客户端上传留下的微信临时名（tmp_<hex>.pdf）用
@@ -8866,8 +9072,9 @@ def _my_file_item(row, display_name: str, order_item: dict, busy: bool,
         "order_number": (order_item or {}).get("order_number", "") or "",
         "has_preview": has_preview,
         # 2026-11-13：多页预览的页数（0=前端要再问 /api/file_preview/<id>/info）
-        "preview_pages": _preview_pages_hint(row["id"], name_or_path,
-                                             int(row["page_count"] or 0)),
+        "preview_pages": _preview_pages,
+        # 2026-12：Markdown 最近一次分析/渲染用的引擎（前端拼预览 URL 时带 &engine=）
+        "md_engine": _md_engine,
         # 前端（小程序 <image>/APP <img>）不能带 Authorization 头 ⇒ 预览鉴权支持 ?token=，
         # 拼接方式是 `<base>/api/file_preview/<id>?token=<登录token>`，前端自己拼。
         "preview_url": (f"/api/file_preview/{row['id']}" if has_preview else ""),
@@ -9235,7 +9442,7 @@ def _preview_scale_file(src_path: str, dst_path: str, max_px: int, fmt: str) -> 
 
 
 def _preview_reuse_page(file_id: str, mtime_token: str, page_no: int,
-                        size_tok: str, fmt_tok: str) -> str:
+                        size_tok: str, fmt_tok: str, engine: str = "") -> str:
     """缓存未命中时，复用同页任何一份现成的图（客户端从「实际打印用的 PDF」渲的、或历史渲的）。
 
     这是 2026-11-21 的关键口径：客户端上传的是 1024（z）档，而小额预览要 320/640；
@@ -9243,7 +9450,8 @@ def _preview_reuse_page(file_id: str, mtime_token: str, page_no: int,
     字体/分页跟本地 Word 打出来的不一样）。现在先找现成图，需要时**只做本地缩图/转码**，
     服务端渲染只在「这一页真的谁都没渲过」时才发生。
     """
-    dst = _preview_cache_path(file_id, mtime_token, page_no, size_tok, fmt_tok)
+    eng = engine if engine in MD_PREVIEW_ENGINES else ""
+    dst = _preview_cache_path(file_id, mtime_token, page_no, size_tok, fmt_tok, eng)
     seen = set()
     fallback = ""
     for sz in (size_tok, "z", "p", "t"):
@@ -9251,7 +9459,7 @@ def _preview_reuse_page(file_id: str, mtime_token: str, page_no: int,
             if (sz, fm) in seen:
                 continue
             seen.add((sz, fm))
-            src = _preview_cache_path(file_id, mtime_token, page_no, sz, fm)
+            src = _preview_cache_path(file_id, mtime_token, page_no, sz, fm, eng)
             if not os.path.isfile(src):
                 continue
             if os.path.normcase(src) == os.path.normcase(dst):
@@ -9267,11 +9475,12 @@ def _preview_reuse_page(file_id: str, mtime_token: str, page_no: int,
     return fallback
 
 
-def _preview_any_cached(file_id: str, mtime_token: str, page_no: int = 1) -> str:
+def _preview_any_cached(file_id: str, mtime_token: str, page_no: int = 1,
+                        engine: str = "") -> str:
     """该页有没有任何档位的现成图（给 415 闸门用：有图就该放行，不管是不是服务端渲的）。"""
     for sz in ("z", "p", "t"):
         for fm in (_PREVIEW_FMT_JPEG, _PREVIEW_FMT_WEBP):
-            p = _preview_cache_path(file_id, mtime_token, page_no, sz, fm)
+            p = _preview_cache_path(file_id, mtime_token, page_no, sz, fm, engine)
             if os.path.isfile(p):
                 return p
     return ""
@@ -9316,13 +9525,15 @@ def _sniff_image_fmt(data) -> str:
 
 def _preview_cache_path(file_id: str, mtime_token: str, page: int = 1,
                         size: str = _PREVIEW_DEFAULT_SIZE,
-                        fmt: str = _PREVIEW_FMT_JPEG) -> str:
+                        fmt: str = _PREVIEW_FMT_JPEG, engine: str = "") -> str:
     """缓存文件名：默认档（1024/JPEG）沿用旧名字（历史缓存继续命中），其它档加后缀。
 
     `<stem>.jpg` / `<stem>_p2.jpg` = z+jpeg（2026-11-13 之前的唯一产物）
     `<stem>_p<size>.<ext>` / `<stem>_p<N>_<size>.<ext>` = 新档位
     """
     stem = _preview_stem(file_id, mtime_token)
+    if engine in ("wkhtmltopdf", "browser", "pandoc"):
+        stem += "_md" + engine
     page = max(1, int(page or 1))
     size = size if size in _PREVIEW_SIZES else _PREVIEW_DEFAULT_SIZE
     fmt = _PREVIEW_FMT_WEBP if fmt == _PREVIEW_FMT_WEBP else _PREVIEW_FMT_JPEG
@@ -9341,27 +9552,46 @@ def _preview_pdf_path(file_id: str, mtime_token: str) -> str:
     return os.path.join(PREVIEW_DIR, f"{_preview_stem(file_id, mtime_token)}.pdf")
 
 
-def _preview_meta_path(file_id: str, mtime_token: str) -> str:
+def _preview_meta_path(file_id: str, mtime_token: str, engine: str = "") -> str:
     """页数元信息（{pages, rendered}）——让「我的文件」列表能直接给出总页数，不触发生成。"""
-    return os.path.join(PREVIEW_DIR, f"{_preview_stem(file_id, mtime_token)}.json")
+    stem = _preview_stem(file_id, mtime_token)
+    if engine in ("wkhtmltopdf", "browser", "pandoc"):
+        stem += "_md" + engine
+    return os.path.join(PREVIEW_DIR, f"{stem}.json")
 
 
-def _read_preview_meta(file_id: str, mtime_token: str) -> dict:
+def _read_preview_meta(file_id: str, mtime_token: str, engine: str = "") -> dict:
     try:
-        with open(_preview_meta_path(file_id, mtime_token), "r", encoding="utf-8") as fh:
+        with open(_preview_meta_path(file_id, mtime_token, engine), "r", encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _write_preview_meta(file_id: str, mtime_token: str, pages: int, rendered: int) -> None:
-    path = _preview_meta_path(file_id, mtime_token)
+def _write_preview_meta(file_id: str, mtime_token: str, pages: int, rendered: int,
+                        engine: str = "", **extra) -> None:
+    path = _preview_meta_path(file_id, mtime_token, engine)
     try:
         os.makedirs(PREVIEW_DIR, exist_ok=True)
+        data = {}
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                old = json.load(fh)
+            if isinstance(old, dict):
+                data.update(old)
+        except (OSError, ValueError):
+            pass
+        data["pages"] = int(pages)
+        data["rendered"] = int(rendered)
+        if engine in ("wkhtmltopdf", "browser", "pandoc"):
+            data["engine"] = engine
+        for _k, _v in extra.items():
+            if _v is not None:
+                data[_k] = _v
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"pages": int(pages), "rendered": int(rendered)}, fh)
+            json.dump(data, fh)
         os.replace(tmp, path)
     except OSError as e:
         print(f"  [PREVIEW] 写元信息失败 {file_id}: {e}")
@@ -9401,6 +9631,9 @@ def _preview_meta_index() -> dict:
     for name in names:
         if not name.endswith(".json"):
             continue
+        # 2026-12：Markdown 按引擎隔离的 meta（<stem>_md<engine>.json）不进通用页数索引
+        if re.search(r"_md(?:wkhtmltopdf|browser|pandoc)\.json$", name):
+            continue
         # 文件名是 <safe_id>_<mtime>.json；safe_id 本身可能带下划线，从右边切
         safe_id = name.rsplit("_", 1)[0]
         if not safe_id:
@@ -9437,6 +9670,56 @@ def _preview_pages_hint(file_id: str, name_or_path: str, page_count_hint: int = 
         pass
     hint = int(page_count_hint or 0)
     return hint if hint > 0 else 0
+
+
+def _md_engine_meta(file_id: str, mtime_token: str, engine: str = "") -> dict:
+    """Markdown 引擎维度 meta（engine 仅认 wkhtmltopdf/browser/pandoc，其余走基础 meta）。"""
+    eng = engine if engine in MD_PREVIEW_ENGINES else ""
+    return _read_preview_meta(file_id, mtime_token, eng)
+
+
+def _md_engine_analyzed(file_id: str, mtime_token: str, engine: str = "") -> bool:
+    """该引擎是否已有页数分析结果（meta 里写了 page_count）。"""
+    meta = _md_engine_meta(file_id, mtime_token, engine)
+    try:
+        return int(meta.get("page_count") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _md_engine_preview_ready(file_id: str, mtime_token: str, engine: str = "") -> bool:
+    """该引擎至少有一张可看的渲染图（第 1 页任一档位/格式）。"""
+    eng = engine if engine in MD_PREVIEW_ENGINES else ""
+    return bool(_preview_any_cached(file_id, mtime_token, 1, eng))
+
+
+def _md_engine_preview_pages(file_id: str, mtime_token: str, engine: str = "") -> int:
+    meta = _md_engine_meta(file_id, mtime_token, engine)
+    try:
+        return int(meta.get("page_count") or meta.get("pages") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _latest_md_engine(file_id: str, mtime_token: str) -> str:
+    """该文件最近一次分析/渲染用的 Markdown 引擎（无则 ""）——「我的文件」拼预览用。"""
+    stem = _preview_stem(file_id, mtime_token)
+    pat = re.compile(r"^" + re.escape(stem) + r"_md(wkhtmltopdf|browser|pandoc)\.json$")
+    best = ("", -1.0)
+    try:
+        for name in os.listdir(PREVIEW_DIR):
+            m = pat.match(name)
+            if not m:
+                continue
+            try:
+                ts = os.path.getmtime(os.path.join(PREVIEW_DIR, name))
+            except OSError:
+                continue
+            if ts > best[1]:
+                best = (m.group(1), ts)
+    except OSError:
+        return ""
+    return best[0]
 
 
 def _flatten_to_rgb(im):
@@ -10009,7 +10292,7 @@ def _drop_previews(file_id: str) -> None:
         print(f"  [PREVIEW] 清理预览缓存失败 {file_id}: {e}")
 
 
-def _preview_request_context(file_id, openid, allow_any=False, actor="user"):
+def _preview_request_context(file_id, openid, allow_any=False, actor="user", engine=""):
     """预览类端点的公共前置：鉴权后的属主判定、物理文件、类型。
 
     返回 dict（`row/src_path/display/mtime_token`）；不满足时返回 Flask 响应元组
@@ -10053,13 +10336,21 @@ def _preview_request_context(file_id, openid, allow_any=False, actor="user"):
     # 就照样算「有预览」—— 否则 415 闸门会挡在缓存检查之前，上传的图永远打不开。
     # 2026-11-21：客户端现在传 z 档（1024）且可能是 z+jpeg（沿用旧文件名，不在 tier 索引里），
     # 所以再兜一层「这一页到底有没有现成文件」，避免有图却被 415 挡掉。
-    if (not _has_preview_for(display) and not _preview_tier_exists(file_id)
-            and not _preview_any_cached(file_id, mtime_token, 1)):
+    eng = _preview_engine(engine) if _is_md_ext(display) else ""
+    if _is_md_ext(display):
+        # Markdown 服务端不渲染：只有本地工具按引擎回传过预览图才算有预览
+        _ready = bool(_preview_any_cached(file_id, mtime_token, 1, eng))
+    else:
+        _ready = (_has_preview_for(display) or _preview_tier_exists(file_id)
+                  or bool(_preview_any_cached(file_id, mtime_token, 1)))
+    if not _ready:
         _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor=actor,
                            ext=os.path.splitext(display)[1].lower().lstrip("."))
         return jsonify({"success": False, "message": "该类型没有预览图"}), 415
-    return {"row": row, "src_path": src_path, "display": display,
-            "mtime_token": mtime_token}
+    ctx = {"row": row, "src_path": src_path, "display": display,
+           "mtime_token": mtime_token}
+    ctx["engine"] = eng
+    return ctx
 
 
 def _send_preview_file(path: str, page_no: int, pages: int):
@@ -10072,7 +10363,7 @@ def _send_preview_file(path: str, page_no: int, pages: int):
     return resp
 
 
-def _preview_page_response(file_id, ctx, openid="", actor="user"):
+def _preview_page_response(file_id, ctx, openid="", actor="user", engine=""):
     """预览主逻辑：命中缓存直接回图；否则渲染一页、写缓存（渲染失败一律 415）。
 
     两个入口共用这同一份：`/api/file_preview/<id>`（用户端）与
@@ -10091,8 +10382,9 @@ def _preview_page_response(file_id, ctx, openid="", actor="user"):
     size_tok = _preview_size_token(request.args.get("size"))
     fmt_tok = _preview_fmt_token(request.args.get("fmt"))
     max_px = _PREVIEW_SIZES[size_tok]
-    meta = _read_preview_meta(file_id, mtime_token)
-    cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, fmt_tok)
+    eng = _preview_engine(engine) if _is_md_ext(display) else ""
+    meta = _read_preview_meta(file_id, mtime_token, eng)
+    cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, fmt_tok, eng)
     if os.path.isfile(cache_path):
         _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor=actor)
         return _send_preview_file(cache_path, page_no, int(meta.get("pages") or page_no))
@@ -10100,11 +10392,16 @@ def _preview_page_response(file_id, ctx, openid="", actor="user"):
     # 缓存未命中：同页只要有任何一份现成的图（客户端从「实际打印 PDF」渲的，或历史服务端
     # 渲的），就复用/下采样 —— 绝不为了换档位重渲 Office：LibreOffice 的字体/分页跟本地
     # Word 打出来的不一致，放大看时差异最刺眼（2026-11-21 用户现场反馈）。
-    reused = _preview_reuse_page(file_id, mtime_token, page_no, size_tok, fmt_tok)
+    reused = _preview_reuse_page(file_id, mtime_token, page_no, size_tok, fmt_tok, eng)
     if reused:
         _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor=actor,
                            ext=os.path.splitext(reused)[1].lower().lstrip("."))
         return _send_preview_file(reused, page_no, int(meta.get("pages") or page_no))
+    if _is_md_ext(display):
+        # Markdown 只能由本地打印工具出图；服务端没有可渲染它的引擎，绝不去调 soffice
+        _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor=actor,
+                           ext=ext.lstrip("."))
+        return jsonify({"success": False, "message": "Markdown 预览图尚未生成"}), 415
     fail_key = (str(file_id), mtime_token, int(page_no))
     if _preview_fail_hit(fail_key):
         # 刚失败过（典型：损坏的 docx / 服务器内存吃紧）：这次不再重试，直接回落图标。
@@ -10137,7 +10434,7 @@ def _preview_page_response(file_id, ctx, openid="", actor="user"):
     # 真实格式可能与请求的不同（WebP 回落），缓存扩展名与 mimetype 都要跟着它走
     actual_fmt = _sniff_image_fmt(data) or fmt_tok
     if actual_fmt != fmt_tok:
-        cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, actual_fmt)
+        cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, actual_fmt, eng)
     try:
         os.makedirs(PREVIEW_DIR, exist_ok=True)
         with open(cache_path, "wb") as fh:
@@ -10151,7 +10448,7 @@ def _preview_page_response(file_id, ctx, openid="", actor="user"):
             pages = _preview_total_pages(src_path, display, file_id, mtime_token)
         except Exception:  # noqa: BLE001
             pages = page_no
-        _write_preview_meta(file_id, mtime_token, pages, 1)
+        _write_preview_meta(file_id, mtime_token, pages, 1, eng)
     _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor=actor)
     resp = send_file(io.BytesIO(data),
                      mimetype=_PREVIEW_MIME.get(actual_fmt, _PREVIEW_MIME["jpeg"]),
@@ -10178,10 +10475,11 @@ def file_preview(file_id):
     openid = _openid_for_media()
     if not openid:
         return jsonify({"success": False, "message": "未登录，请先授权"}), 401
-    ctx = _preview_request_context(file_id, openid)
+    ctx = _preview_request_context(file_id, openid, engine=request.args.get("engine"))
     if isinstance(ctx, tuple):
         return ctx
-    return _preview_page_response(file_id, ctx, openid=openid, actor="user")
+    return _preview_page_response(file_id, ctx, openid=openid, actor="user",
+                                  engine=ctx.get("engine", ""))
 
 
 # ── 管理端预览（收支清算「订单明细」点文件名看首页缩略图）────────────────────────
@@ -10201,10 +10499,12 @@ def file_preview(file_id):
 @require_printer_scope("admin")
 def admin_file_preview(file_id):
     """管理端文件预览图（同 /api/file_preview/<id>，鉴权换成 printer token admin scope）。"""
-    ctx = _preview_request_context(file_id, "", allow_any=True, actor="printer")
+    ctx = _preview_request_context(file_id, "", allow_any=True, actor="printer",
+                                   engine=request.args.get("engine"))
     if isinstance(ctx, tuple):
         return ctx
-    return _preview_page_response(file_id, ctx, openid="", actor="printer")
+    return _preview_page_response(file_id, ctx, openid="", actor="printer",
+                                  engine=ctx.get("engine", ""))
 
 
 @app.route("/api/local/file_thumb", methods=["POST"])
@@ -10264,7 +10564,9 @@ def local_file_thumb():
     except OSError:
         mtime_token = "0"
 
-    cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, actual_fmt)
+    # 2026-12：Markdown 预览按所选引擎隔离（auto/空保持旧路径，兼容老数据）
+    eng = _preview_engine(payload.get("engine")) if _is_md_ext(src_path) else ""
+    cache_path = _preview_cache_path(file_id, mtime_token, page_no, size_tok, actual_fmt, eng)
     try:
         os.makedirs(PREVIEW_DIR, exist_ok=True)
         tmp = cache_path + ".part"
@@ -10283,21 +10585,21 @@ def local_file_thumb():
     # 多页回传要把「总页数」记进 meta：GET 的 X-Preview-Pages 与 /info 都读它。
     # 不写的话，客户端明明传了 5 页，结算页查看器仍以为只有 1 页（底部缩略图条不会出现）。
     try:
-        prev = _read_preview_meta(file_id, mtime_token)
+        prev = _read_preview_meta(file_id, mtime_token, eng)
         pages_prev = int(prev.get("pages") or 0)
         rendered_prev = int(prev.get("rendered") or 0)
-        # 只有 PDF / Office 才可能有多页；图片、txt/csv/md 永远 1 页（客户端也只传 1 张）。
+        # 只有 PDF / Office / Markdown 才可能有多页；图片、txt/csv 永远 1 页。
         _ext = os.path.splitext(src_path)[1].lower()
-        _multi = _ext == ".pdf" or _ext in _PREVIEW_OFFICE_EXTS
+        _multi = _ext == ".pdf" or _ext in _PREVIEW_OFFICE_EXTS or _is_md_ext(_ext)
         _pages = max(pages_prev, page_no) if _multi else max(pages_prev, 1)
-        _write_preview_meta(file_id, mtime_token, _pages, max(rendered_prev, 1))
+        _write_preview_meta(file_id, mtime_token, _pages, max(rendered_prev, 1), eng)
     except Exception as e:  # noqa: BLE001  元信息写不进去不影响回图
         print(f"  [PREVIEW] 更新页数元信息失败 {file_id}: {e}")
     _audit_file_access("preview", "upload", file_id=file_id, openid="", actor="printer")
     print(f"  [PREVIEW] 已接收客户端缩略图 file_id={file_id[:8]}… "
           f"p{page_no} {size_tok}/{actual_fmt} {len(data)} B")
     return jsonify({"success": True, "page": int(page_no), "size": size_tok,
-                    "fmt": actual_fmt, "bytes": len(data)})
+                    "fmt": actual_fmt, "bytes": len(data), "engine": eng})
 
 
 # ── 本地单（openid='local'）的文件缩略图（2026-11-23 用户需求）─────────────────────
@@ -10574,7 +10876,7 @@ def file_preview_info(file_id):
     openid = _openid_for_media()
     if not openid:
         return jsonify({"success": False, "message": "未登录，请先授权"}), 401
-    ctx = _preview_request_context(file_id, openid)
+    ctx = _preview_request_context(file_id, openid, engine=request.args.get("engine"))
     if isinstance(ctx, tuple):
         return ctx
     mtime_token = ctx["mtime_token"]
@@ -10582,19 +10884,23 @@ def file_preview_info(file_id):
         _prewarm_previews(file_id)
     except Exception as e:  # noqa: BLE001  预热失败不 500：前端回落类型图标
         print(f"  [PREVIEW] 预热失败 file_id={file_id}: {e}")
-    meta = _read_preview_meta(file_id, mtime_token)
+    eng = ctx.get("engine", "")
+    meta = _read_preview_meta(file_id, mtime_token, eng)
     pages = int(meta.get("pages") or 0)
-    if pages <= 0 and _preview_tier_exists(file_id):
+    if pages <= 0 and (_preview_any_cached(file_id, mtime_token, 1, eng)
+                       or (not eng and _preview_tier_exists(file_id))):
         # 2026-11-19 阶段二：服务端不会渲、但有本地工具回传的首页图（txt/csv/md）
         # ⇒ 告诉前端「就 1 页」，否则它拿到 415 只会显示类型图标，点了没反应。
         _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor="user")
-        return jsonify({"success": True, "pages": 1, "rendered": 1})
+        return jsonify({"success": True, "pages": 1, "rendered": 1,
+                        "engine": eng, "page_count": int(meta.get("page_count") or 0)})
     if pages <= 0:
         _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor="user")
         return jsonify({"success": False, "message": "该文件暂时没有预览图"}), 415
     _audit_file_access("preview", "ok", file_id=file_id, openid=openid, actor="user")
     return jsonify({"success": True, "pages": pages,
-                    "rendered": int(meta.get("rendered") or 0)})
+                    "rendered": int(meta.get("rendered") or 0),
+                    "engine": eng, "page_count": int(meta.get("page_count") or 0)})
 
 
 @app.route("/api/admin/file_audit", methods=["GET"])
@@ -11592,6 +11898,12 @@ def _upload_file_core(uploader_openid, publisher_client=""):
     # 对需要本地工具分析的文档格式，请求直连的打印客户端下载并分析页数
     # 但若同 MD5 已有验证页数，跳过分析
     # prefer：前端当前选中的接单设备（用户选了哪台就哪台分析；离线则退回订单目标/任一在线接单设备）
+    if page_count == 0 and ext_lower == "md" and not cached_page_verified:
+        # Markdown：没有服务端渲染器，任何上传者都由本地打印工具分析（可带初始引擎）
+        prefer_client = (request.form.get("target_client_id", "") or "").strip()[:64]
+        request_page_analysis(
+            file_id, display_name, prefer_client=prefer_client,
+            md_engine=normalize_md_engine(request.form.get("md_engine")))
     if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et") and not cached_page_verified:
         if _file_uploader_is_admin(file_id):
             # 管理员/本机发布端上传：继续由本地 COM 分析（与打印引擎同源）
@@ -11670,6 +11982,8 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
         except (ValueError, TypeError):
             raise OrderRejected("份数必须是 1-999 的整数")
         f_page_range = (f.get("page_range", "") or "").strip()
+        # 2026-12：每文件 Markdown 转换引擎（非法/缺省 ⇒ "" = 按 auto）
+        f_md_engine = normalize_md_engine(f.get("md_engine"))
 
         # 计算页数与价格（优先从 files 表缓存读取）
         page_count = 1
@@ -11697,8 +12011,23 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
                     if (frow["openid"] or "") not in ("", "local"):
                         raise OrderRejected("文件归属校验失败，无权使用该文件",
                                             code="FILE_NOT_OWNED", http_status=403)
+                # Markdown：按本单选定的引擎取该引擎的页数（同文件换引擎页数可能不同）
+                _md_engine_count = 0
+                if f_md_engine and _is_md_ext(frow["original_name"] or f_name):
+                    try:
+                        _mp = _resolve_files_path(frow["path"])
+                        if _mp and os.path.isfile(_mp):
+                            _mtok = str(int(os.path.getmtime(_mp)))
+                            _meng = f_md_engine if f_md_engine in MD_PREVIEW_ENGINES else ""
+                            _mmeta = _md_engine_meta(f_id, _mtok, _meng)
+                            _md_engine_count = int(_mmeta.get("page_count") or 0)
+                    except Exception:  # noqa: BLE001
+                        _md_engine_count = 0
                 cached = frow["page_count"] or 0
-                if cached > 0:
+                if _md_engine_count > 0:
+                    page_count = _md_engine_count
+                    page_count_verified = True
+                elif cached > 0:
                     page_count = cached
                     page_count_verified = bool(frow["page_count_verified"])
                 elif frow["path"] and os.path.exists(frow["path"]):
@@ -11803,6 +12132,7 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
             "simplex_pages": f_simplex_pages,
             "blank_tail_exclude": f_blank_tail_exclude,
             "reject_reason": reject_reason,
+            "md_engine": f_md_engine,
         })
     return plan
 
@@ -11986,6 +12316,9 @@ def _create_order_core(data, ident):
             return jsonify({"success": False, "message": "page_range 必须是字符串"}), 400
         if isinstance(_pr, str) and len(_pr) > MAX_PAGE_RANGE_LEN:
             return jsonify({"success": False, "message": "页码范围过长"}), 400
+        _md_e = _item.get("md_engine", "")
+        if _md_e not in (None, "") and not isinstance(_md_e, str):
+            return jsonify({"success": False, "message": "md_engine 必须是字符串"}), 400
         _fid = _item.get("file_id", "")
         if _fid not in (None, "") and not isinstance(_fid, str):
             return jsonify({"success": False, "message": "file_id 不合法"}), 400
@@ -12183,14 +12516,14 @@ def _create_order_core(data, ident):
                 """INSERT INTO order_files (order_id, file_id, file_name, copies, page_count,
                                             page_range, price_per_page, total_price, is_free, status, created_at, duplex, reject_reason, image_orientation,
                                             simplex_pages, blank_tail_exclude, page_count_verified,
-                                            sort_index, bundle_id, bundle_label)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                            sort_index, bundle_id, bundle_label, md_engine)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, item["file_id"], item["file_name"], item["copies"], item["page_count"],
                  item["page_range"], 0, item["total_price"], 0, item["status"], created_at,
                  item["duplex"], item["reject_reason"], item["image_orientation"],
                  item.get("simplex_pages", ""), item.get("blank_tail_exclude", 0),
                  1 if item.get("page_count_verified") else 0,
-                 _sort_index, _bundle_id, _bundle_label),
+                 _sort_index, _bundle_id, _bundle_label, item.get("md_engine", "")),
             )
             sub_task_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
             sub_tasks.append({
@@ -12208,6 +12541,7 @@ def _create_order_core(data, ident):
                 "sort_index": _sort_index,
                 "bundle_id": _bundle_id,
                 "bundle_label": _bundle_label,
+                "md_engine": item.get("md_engine", ""),
             })
 
         # S2-08（D-6）：本单文件的保留期以提交时的选择定稿（文件是先上传、后选保留期的）。
@@ -12314,10 +12648,11 @@ def _create_order_core(data, ident):
                                                   auto_print=True,
                                                   scheduled_download=True,
                                                   schedule_mode=schedule_mode,
-                                                  scheduled_at=scheduled_at,
-                                                  image_orientation=st.get("image_orientation", "auto"),
-                                                  simplex_pages=st.get("simplex_pages", ""),
-                                                  blank_tail_exclude=st.get("blank_tail_exclude", 0)):
+                                                   scheduled_at=scheduled_at,
+                                                   image_orientation=st.get("image_orientation", "auto"),
+                                                   simplex_pages=st.get("simplex_pages", ""),
+                                                   blank_tail_exclude=st.get("blank_tail_exclude", 0),
+                                                   md_engine=st.get("md_engine", "")):
                         pushed_count += 1
                     continue
                 if push_print_task_to_client(st["id"], st["file_id"], st["file_name"],
@@ -12326,7 +12661,8 @@ def _create_order_core(data, ident):
                                               auto_print=bool(auto_print),
                                               image_orientation=st.get("image_orientation", "auto"),
                                               simplex_pages=st.get("simplex_pages", ""),
-                                              blank_tail_exclude=st.get("blank_tail_exclude", 0)):
+                                              blank_tail_exclude=st.get("blank_tail_exclude", 0),
+                                              md_engine=st.get("md_engine", "")):
                     pushed_count += 1
                 # 🔴-11：此处原有 `UPDATE order_files SET status='queued' WHERE id=?` 的失败
                 # 回滚，已删除 —— push_print_task_to_client 对每种失败路径都自带**带状态守卫**
@@ -12598,7 +12934,8 @@ def pull_queued_orders():
     _default_name = "常驻打印站" if _registered_caps else client_id
     register_device(client_id, request.args.get("device_name", "") or _default_name,
                     printer=_printer_probe_from_request(),
-                    sched_proto=_parse_proto_int(request.args.get("sched_proto", "")))
+                    sched_proto=_parse_proto_int(request.args.get("sched_proto", "")),
+                    md_engines=_parse_md_engines_report(request.args.get("md_engines")))
     # HTTP 通道心跳：socket 掉线但仍能 HTTP 拉单时保持「在线」（否则下面 get_active_printer_client
     # 判本机离线 → 永远返回空，双通道实为单通道）。必须在 get_active_printer_client() 之前刷新。
     touch_printer_heartbeat(client_id)
@@ -12663,7 +13000,10 @@ def pull_queued_orders():
             "duplex": duplex,
             "page_range": task.get("page_range", "") or "",
             "image_orientation": image_orientation,
+            # 2026-12：Markdown 转换引擎（老后端没有该键 ⇒ 本地按 auto）
+            "md_engine": normalize_md_engine(task.get("md_engine", "")),
         },
+        "md_engine": normalize_md_engine(task.get("md_engine", "")),
         "delivery_enabled": bool(task.get("delivery_enabled", False)),
         "delivery_location": task.get("delivery_location", "") or "",
         "urgency": task.get("urgency", "低") or "低",
@@ -12892,6 +13232,8 @@ def printer_devices():
             **_device_capability_fields(cid),
             # 2026-12：暂停接单 / 仅转换模式
             **_mode_public_fields(cid),
+            # 2026-12：该设备可用 Markdown 引擎
+            "md_engines": _md_engines_of(cid),
         })
     # 在线设备排前，其余按计算机名排序
     result.sort(key=lambda d: (not d["online"], d["device_name"].lower()))
@@ -13171,6 +13513,8 @@ def claiming_devices():
             "stack_desired": _stack_desired_of(cid),
             # 2026-12：暂停接单 / 仅转换模式（老前端忽略新增字段）
             **_mode_public_fields(cid),
+            # 2026-12：该设备可用 Markdown 引擎（老客户端未上报 ⇒ ["auto"]）
+            "md_engines": _md_engines_of(cid),
             # 置顶（2026-10）：pin_index 是「在生效顺序里的 0 基序位」，未置顶为 null（不是 -1：
             # 前端一律用 pin_index === 0 判默认选中，null/缺字段都能被它排除掉）。
             "pin": cid in pin_index_of,
@@ -13687,7 +14031,7 @@ def get_orders():
                       simplex_pages, blank_tail_exclude, page_count_verified,
                       reject_reason,
                       total_price, is_free, status, created_at, duplex,
-                      sort_index, bundle_id, bundle_label
+                      sort_index, bundle_id, bundle_label, md_engine
                FROM order_files WHERE order_id = ?
                ORDER BY sort_index ASC, id ASC""",
             (oid,),
@@ -13838,7 +14182,7 @@ def get_order_detail(order_id):
                   of.page_range, of.page_range_original, of.page_range_truncated,
                   of.total_price, of.is_free, of.status, of.duplex, of.image_orientation,
                   of.simplex_pages, of.blank_tail_exclude, of.reject_reason,
-                  of.page_count_verified
+                  of.page_count_verified, of.md_engine
            FROM order_files of WHERE of.order_id = ? ORDER BY of.id ASC""",
         (order_id,),
     ).fetchall()
@@ -14018,7 +14362,7 @@ def get_order_price(order_id):
     of_rows = conn.execute(
         """SELECT of.id, of.file_name, of.copies, of.page_count, of.duplex, of.page_range,
                   of.total_price, of.is_free, of.status,
-                  of.simplex_pages, of.blank_tail_exclude
+                  of.simplex_pages, of.blank_tail_exclude, of.md_engine
            FROM order_files of WHERE of.order_id = ? ORDER BY of.id ASC""",
         (order_id,),
     ).fetchall()

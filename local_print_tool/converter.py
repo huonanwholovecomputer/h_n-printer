@@ -2302,6 +2302,30 @@ MD_ENGINE_LABELS = {
     "pandoc": "Pandoc",
 }
 
+
+def available_md_engines() -> list[str]:
+    """本机实际可用的 Markdown 引擎清单（总是含 auto；供设备能力上报与移动端置灰）。
+
+    探测异常一律按缺失处理（与 GUI `_md_engine_entries` 同口径）。
+    """
+    out = ["auto"]
+    try:
+        if _find_wkhtmltopdf():
+            out.append("wkhtmltopdf")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if _find_headless_browser():
+            out.append("browser")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if _find_pandoc():
+            out.append("pandoc")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
 # Markdown 页面的**唯一**样式来源（wkhtmltopdf 与无头浏览器共用同一份）。
 # 现场问题与口径（2026-12-01）：
 #   · 代码块里的长行原先靠 `overflow-x: auto` —— 那是"屏幕上的横向滚动条"，纸面上
@@ -2404,9 +2428,11 @@ def _convert_html_via_browser(html: str, output_pdf: str, *, math: bool = False)
         html: 完整 HTML 文档（样式已内联；调用方负责先做危险语法扫描与本地图片内联）
         output_pdf: 输出 PDF 路径
         math: True ⇒ 额外注入本地 KaTeX 与其自动渲染脚本（**唯一**允许执行的脚本）；
-            False ⇒ 关掉脚本引擎（`--blink-settings=scriptEnabled=false`）——
-            Chromium 没有 wkhtmltopdf 那个 `--disable-javascript` 开关，这是等价口径：
-            顾客 md 里的 <script> 一律不执行。
+            False ⇒ 注入严格 CSP（`script-src 'none'; default-src 'none'`）——
+            顾客 md 里的 <script> 一律不执行，外网资源也一律不加载。
+            ⚠ 不用关闭脚本引擎的 blink 设置：实测本机 Edge（--headless=new
+            --print-to-pdf）会以 rc=0 静默退出且**不产出 PDF**（2026-12 现场），
+            被迫回落 wkhtmltopdf。CSP 在阻止脚本的同时让 Chromium 正常出图。
 
     为什么单独开这一条（2026-11-13 起）：wkhtmltopdf 固定 `--disable-javascript`，
     KaTeX 是前端库，没有 JS 引擎就没有公式；而浏览器在 Win10/11 上是系统自带组件。
@@ -2431,7 +2457,16 @@ def _convert_html_via_browser(html: str, output_pdf: str, *, math: bool = False)
             f"<script>{katex_js}</script><script>{katex_auto}</script>"
             f"<script>{_MATH_RENDER_JS}</script></body>", 1)
     else:
-        js_flags = ["--blink-settings=scriptEnabled=false"]
+        # 严格 CSP：禁止一切脚本与外网资源（样式内联 / 本地图片已转 data: URI）。
+        # 注意它必须进 <head> 且排在顾客可控内容之前；Math 分支已经过
+        # `_scan_unsafe_html` + `_strip_remote_refs`，并且要执行本地 KaTeX，故不注入。
+        _csp = ("<meta http-equiv=\"Content-Security-Policy\" content=\""
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                "font-src data:; script-src 'none'\">")
+        if "</head>" in html:
+            html = html.replace("</head>", _csp + "</head>", 1)
+        else:
+            html = _csp + html
     out_abs = os.path.abspath(output_pdf)
     with tempfile.TemporaryDirectory(prefix="_mdbr_") as td:
         page_path = os.path.join(td, "page.html")

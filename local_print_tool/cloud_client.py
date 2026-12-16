@@ -220,6 +220,38 @@ def md_cache_tag(md_engine: str) -> str:
     return ("md" + e) if e in _CACHE_MD_ENGINES else ""
 
 
+def available_md_engines_csv() -> str:
+    """本机可用 Markdown 引擎（逗号分隔，随连接/拉取/心跳上报后端按设备能力展示）。"""
+    try:
+        from converter import available_md_engines  # noqa: PLC0415
+        return ",".join(available_md_engines())
+    except Exception:  # noqa: BLE001
+        return "auto"
+
+
+def local_default_md_engine() -> str:
+    """本机「默认任务参数」里的 Markdown 引擎（后端未指定 md_engine 时跟随它）。
+
+    读的是用户真实配置（paths.config_path() → PrinterConfig.load）；读失败/异常一律
+    回落 auto（宁可退回老行为，也不要让后台分析线程因配置问题静默死掉）。
+    """
+    try:
+        import paths as _paths  # noqa: PLC0415
+        from printer_config import PrinterConfig, effective_md_engine  # noqa: PLC0415
+        cfg = PrinterConfig.load(_paths.config_path())
+        return effective_md_engine(None, cfg.task_options())
+    except Exception:  # noqa: BLE001
+        return "auto"
+
+
+def resolve_task_md_engine(md_engine) -> str:
+    """云端任务/分析请求的 md_engine 生效值：显式值原样（auto 也是显式），空 ⇒ 本机默认。"""
+    e = str(md_engine or "").strip().lower()
+    if e in ("auto", "wkhtmltopdf", "browser", "pandoc"):
+        return e
+    return local_default_md_engine() or "auto"
+
+
 def cache_engine_for(source_ext_or_path: str, engine: str, md_engine: str = "") -> str:
     """缓存 key 的引擎后缀判定 —— 写侧 / 读侧 / 打印侧的**唯一**口径。
 
@@ -440,6 +472,8 @@ class CloudTask:
         # 2026-11-02 用户需求：每文件的「封面单独打印」（所列页单面）与「排除末尾空白页」。
         # 后端 order_files.simplex_pages / blank_tail_exclude → task_msg["options"] 下发。
         "simplex_pages", "blank_tail_exclude",
+        # 2026-12：每文件的 Markdown 转换引擎（order_files.md_engine，经 options 下发）。
+        "md_engine",
     )
 
     def __init__(self, data: dict):
@@ -501,6 +535,11 @@ class CloudTask:
         self.simplex_pages: str = (options.get("simplex_pages", data.get("simplex_pages", "")) or "").strip()
         self.blank_tail_exclude: bool = bool(options.get(
             "blank_tail_exclude", data.get("blank_tail_exclude", False)))
+        # Markdown 引擎（2026-12）："" = 未指定（跟随本机默认）；合法值原样保留。
+        # 非法/未知一律按 ""（不回退 auto 字符串 —— 空串才表示"跟随本机全局默认"）。
+        _md_eng_raw = options.get("md_engine", data.get("md_engine", ""))
+        _md_eng = str(_md_eng_raw or "").strip().lower()
+        self.md_engine: str = _md_eng if _md_eng in ("auto", "wkhtmltopdf", "browser", "pandoc") else ""
 
     def to_dict(self) -> dict:
         return {
@@ -526,6 +565,7 @@ class CloudTask:
             "retention_hours": self.retention_hours,
             "simplex_pages": self.simplex_pages,
             "blank_tail_exclude": bool(self.blank_tail_exclude),
+            "md_engine": self.md_engine,
             "server_ts": int(getattr(self, "server_ts", 0) or 0),
         }
 
@@ -1607,7 +1647,8 @@ class CloudClient(QObject):
             resp = http_requests.get(
                 f"{self.api_url}/api/pull_queued_orders",
                 headers=self._auth_headers(),
-                params={"client_id": self.client_id, "sched_proto": 1},
+                params={"client_id": self.client_id, "sched_proto": 1,
+                        "md_engines": available_md_engines_csv()},
                 timeout=10,
             )
             if resp.ok:
@@ -2056,10 +2097,14 @@ class CloudClient(QObject):
             # 分析用的转换引擎要与打印侧一致，否则回报的页数可能与实际打出来不符。
             # 缺字段（旧后端）一律 False ⇒ 仍强制 LibreOffice（S1-04 默认口径不破）。
             allow_com = bool(data.get("uploader_is_admin"))
+            # 2026-12：Markdown 按每文件指定的引擎分析（旧后端不带 ⇒ auto）
+            md_engine = str(data.get("md_engine") or "").strip().lower()
+            if md_engine not in ("auto", "wkhtmltopdf", "browser", "pandoc"):
+                md_engine = ""
             if file_id and download_url:
                 self.status_message.emit(f"☁ 收到页数分析请求: {file_name}")
                 self._spawn_analysis_thread(file_id, download_url, file_name, source_md5,
-                                            allow_cloud_com=allow_com)
+                                            allow_cloud_com=allow_com, md_engine=md_engine)
 
         @sio.on("cancel_page_analysis")
         def _on_cancel_page_analysis(data):
@@ -2333,6 +2378,7 @@ class CloudClient(QObject):
                        f"&device_name={quote(self.device_name)}"
                        f"&log_proto={LOG_PROTO}"
                        f"&sched_proto=1"
+                       f"&md_engines={quote(available_md_engines_csv())}"
                        f"&accept_orders={1 if _mode['accept_orders'] else 0}"
                        f"&convert_worker={1 if _mode['convert_worker'] else 0}"
                        f"&pause_source={quote(_mode['pause_source'])}"
@@ -2385,7 +2431,8 @@ class CloudClient(QObject):
     def _send_heartbeat(self):
         if self._sio and self._connected:
             try:
-                self._sio.emit("ping")
+                # 2026-12：心跳顺带刷新设备可用 Markdown 引擎（引擎是运行时探测的）
+                self._sio.emit("ping", {"md_engines": available_md_engines_csv()})
             except Exception:
                 pass
         self._schedule_heartbeat()
@@ -2468,7 +2515,12 @@ class CloudClient(QObject):
         if task.source_md5:
             _dl_ext = os.path.splitext(task.file_name)[1].lower()
             if _dl_ext not in _CACHE_ENGINE_ISOLATED_EXTS:
-                cached_pdf, cached_meta = self._get_cached_pdf(task.source_md5, task.image_orientation)
+                # 2026-12：`.md` 的产物随 md_engine 变化 —— 查缓存必须带引擎标签，
+                # 否则 md_engine=browser 的任务会命中 auto 引擎留下的旧 PDF。
+                _dl_cache_engine = cache_engine_for(
+                    task.file_name, "", resolve_task_md_engine(getattr(task, "md_engine", "")))
+                cached_pdf, cached_meta = self._get_cached_pdf(
+                    task.source_md5, task.image_orientation, _dl_cache_engine)
                 if cached_pdf:
                     # D5 第 9 条：共享缓存会被保留期清理/放弃订单删掉 ⇒ 先复制成任务自持的
                     # 暂存副本再挂上去（复制失败才回退共享缓存本体，功能不退化）。
@@ -2985,13 +3037,15 @@ class CloudClient(QObject):
     # ── 页数分析 ──
 
     def _spawn_analysis_thread(self, file_id: str, download_url: str, file_name: str,
-                               source_md5: str = "", allow_cloud_com: bool = False):
+                               source_md5: str = "", allow_cloud_com: bool = False,
+                               md_engine: str = ""):
         """以受限并发启动一个页数分析线程（防滥用：防分析线程无界堆积拖垮本机）。
         用独立信号量排队，等待者不占线程栈；超出的请求排队而非直接丢弃。"""
         def _worker():
             self._analyze_semaphore.acquire()
             try:
                 self._analyze_and_report_page_count(file_id, download_url, file_name, source_md5,
+                                                   md_engine=md_engine,
                                                    allow_cloud_com=allow_cloud_com)
             finally:
                 self._analyze_semaphore.release()
@@ -3001,7 +3055,8 @@ class CloudClient(QObject):
         self._download_threads.append(t)  # 纳入 stop() 的 join 管理
 
     def _analyze_and_report_page_count(self, file_id: str, download_url: str, file_name: str,
-                                       source_md5: str = "", allow_cloud_com: bool = False):
+                                       source_md5: str = "", allow_cloud_com: bool = False,
+                                       md_engine: str = ""):
         """后台：查缓存（后端 MD5 → 免下载） → 下载 → MD5 查缓存 → 转换 PDF → 统计页数 → 回报后端。
 
         支持取消：cancel_page_analysis 事件置位 _analysis_abort[file_id]，下载/转换各阶段检查后中止且不回报。
@@ -3011,6 +3066,9 @@ class CloudClient(QObject):
         文件打印时走 Word/WPS，分析若仍用 LibreOffice，回报的页数就可能与实际排出来的不符（页数是
         文件级事实，计费与页数展示直接采用）。缺字段（旧后端）一律 False ⇒ 仍强制 LO。"""
         ext = os.path.splitext(file_name)[1].lower()
+        _md_ext = ext in _CACHE_MD_EXTS
+        # 2026-12：空 ⇒ 跟随本机默认 task_options["md_engine"]；显式 auto 就是 auto
+        _md_engine = resolve_task_md_engine(md_engine) if _md_ext else ""
         # `.doc` / `.docx` 的缓存 key 带引擎身份（`cache_engine_for`）。分析侧要**先下载**才能
         # 按内容推断引擎（`_infer_cache_engine`），所以：
         #   ① 下载前的"按云端 MD5 免下载"捷径对这两类一律不走（`.docx` 里写的内容决定引擎，
@@ -3031,7 +3089,8 @@ class CloudClient(QObject):
             #    `.doc` / `.docx` 除外：转换引擎取决于文档内容（作者程序），未下载无法确定 ⇒
             #    一律下载后判断（与 _download_file_inner 同一设计，避免命中错引擎的缓存）。
             if source_md5 and ext not in _CACHE_ENGINE_ISOLATED_EXTS:
-                cached_pdf, cached_meta = self._get_cached_pdf(source_md5)
+                _pre_engine = cache_engine_for(ext, "", _md_engine) if _md_ext else ""
+                cached_pdf, cached_meta = self._get_cached_pdf(source_md5, "", _pre_engine)
                 if cached_pdf and cached_meta:
                     from pdf_printer import get_pdf_info
                     info = get_pdf_info(cached_pdf)
@@ -3039,7 +3098,11 @@ class CloudClient(QObject):
                     if page_count > 0 and not _canceled():
                         self.status_message.emit(
                             f"📦 缓存命中(云端MD5): {file_name} → {page_count} 页，跳过下载")
-                        self._report_page_count(file_id, file_name, page_count, info.get("orientation", ""))
+                        if _md_ext:
+                            self._upload_md_previews(file_id, file_name, cached_pdf, _md_engine)
+                        self._report_page_count(file_id, file_name, page_count,
+                                                info.get("orientation", ""),
+                                                md_engine=_md_engine)
                         return
 
             # 1. 下载文件到临时路径（每块检查取消标记）
@@ -3061,7 +3124,11 @@ class CloudClient(QObject):
             # 此处从文件内容推断引擎（作者程序 → word/wps），与打印侧算出的键对齐。
             # 推断不出（`_eng` 为空）而分析侧被放行 COM 时：跳过既有缓存重转，避免拿到
             # 身份不明的产物（例如 WPS 生成的 .doc 命中 Word 转出来的、页码丢字的 PDF）。
-            _cache_engine = self._infer_cache_engine(temp_dl, ext)
+            if _md_ext:
+                # Markdown 的缓存 key 只取决于请求里的 md_engine（不需要推断内容）
+                _cache_engine = cache_engine_for(temp_dl, "", _md_engine)
+            else:
+                _cache_engine = self._infer_cache_engine(temp_dl, ext)
             if bool(allow_cloud_com) and ext in _CACHE_ENGINE_ISOLATED_EXTS and not _cache_engine:
                 self.status_message.emit(
                     f"  → 上传者=管理员：推断不出缓存引擎身份，跳过既有缓存，重新转换 {file_name}")
@@ -3077,7 +3144,10 @@ class CloudClient(QObject):
                 page_count = info.get("page_count", 0)
                 orientation = info.get("orientation", "")
                 if page_count > 0 and not _canceled():
-                    self._report_page_count(file_id, file_name, page_count, orientation)
+                    if _md_ext:
+                        self._upload_md_previews(file_id, file_name, cached_pdf, _md_engine)
+                    self._report_page_count(file_id, file_name, page_count, orientation,
+                                            md_engine=_md_engine)
                     return
 
             # 3. 确定是否需要转换（**云端来源 ⇒ Office 默认强制 LibreOffice，S1-04**；
@@ -3113,6 +3183,44 @@ class CloudClient(QObject):
                     #   被静默调包。
                     if page_count > 0 and not _canceled():
                         self._report_page_count(file_id, file_name, page_count, info.get("orientation", ""))
+                    elif _canceled():
+                        self.status_message.emit(f"⛔ 页数分析已取消: {file_name}")
+                    else:
+                        self.status_message.emit(f"☁ 页数分析失败: 转换后无法读取 {file_name} 页数")
+                else:
+                    self.status_message.emit(f"☁ 页数分析失败: 无法转换 {file_name}")
+            elif _md_ext:
+                # Markdown（2026-12）：按该文件选定的引擎真实转换 → 页数 + 首屏预览一起回传。
+                if _canceled():
+                    return
+                self.status_message.emit(
+                    f"☁ 页数分析: 转换 {file_name}（引擎 {_md_engine or 'auto'}）→ PDF ...")
+                try:
+                    from converter import get_converter
+                    temp_pdf = get_converter().convert(
+                        temp_dl, from_cloud=True, allow_cloud_com=bool(allow_cloud_com),
+                        md_engine=_md_engine or "auto")
+                except Exception as e:  # noqa: BLE001
+                    self.status_message.emit(f"☁ 页数分析失败: 无法转换 {file_name} ({e})")
+                    temp_pdf = None
+                if temp_pdf and os.path.isfile(temp_pdf):
+                    from pdf_printer import get_pdf_info
+                    info = get_pdf_info(temp_pdf)
+                    page_count = info.get("page_count", 0)
+                    if page_count > 0 and not _canceled():
+                        # 写入引擎隔离的本地 pdf_cache：随后打印直接命中，不重复转换
+                        if source_md5:
+                            try:
+                                self._save_pdf_to_cache(
+                                    source_md5, temp_pdf, file_name, ext,
+                                    page_count=page_count, engine=_cache_engine)
+                            except Exception as e:  # noqa: BLE001
+                                logger.info(f"Markdown 缓存写入失败 {file_name}: {e}")
+                        # 顺手回传前 12 页 p 档渲染图（带 engine，下单前即可看排版效果）
+                        self._upload_md_previews(file_id, file_name, temp_pdf, _md_engine)
+                        self._report_page_count(
+                            file_id, file_name, page_count, info.get("orientation", ""),
+                            md_engine=_md_engine)
                     elif _canceled():
                         self.status_message.emit(f"⛔ 页数分析已取消: {file_name}")
                     else:
@@ -3243,11 +3351,16 @@ class CloudClient(QObject):
             return
         ext = os.path.splitext(original_name or local_path)[1].lower()
         pdf_path = ""
-        if ext in OFFICE_EXTS and getattr(task, "source_md5", ""):
+        _md_eff = resolve_task_md_engine(getattr(task, "md_engine", ""))
+        _md_eng = _md_eff if _md_eff in ("wkhtmltopdf", "browser", "pandoc") else ""
+        if (ext in OFFICE_EXTS or ext in _CACHE_MD_EXTS) and getattr(task, "source_md5", ""):
             # 借打印/页数分析留下的转换缓存（zip 里只有 PDF 才能光栅化）；
             # 缓存里没有就交给服务端自己渲 —— 绝不在这里起 Word/WPS/LibreOffice 抢实例池。
             try:
-                pdf_path, _meta = self._get_cached_pdf(task.source_md5, task.image_orientation)
+                _thumb_cache_engine = (
+                    cache_engine_for(ext, "", _md_eff) if ext in _CACHE_MD_EXTS else "")
+                pdf_path, _meta = self._get_cached_pdf(
+                    task.source_md5, task.image_orientation, _thumb_cache_engine)
             except Exception:  # noqa: BLE001
                 pdf_path = ""
         # 下载时只传 p 档（640）首页：这时手里只有源文件/转换缓存，还不是「打印稿」；
@@ -3264,13 +3377,16 @@ class CloudClient(QObject):
         try:
             headers = dict(self._auth_headers())
             headers["Content-Type"] = "application/json"
-            resp = http_requests.post(url, headers=headers, timeout=20, json={
+            _body = {
                 "file_id": task.file_id,
                 "page": 1,
                 "size": "p",
                 "fmt": fmt,
                 "data": base64.b64encode(data).decode("ascii"),
-            })
+            }
+            if _md_eng:
+                _body["engine"] = _md_eng
+            resp = http_requests.post(url, headers=headers, timeout=20, json=_body)
             ok = False
             try:
                 ok = resp.status_code == 200 and bool((resp.json() or {}).get("success"))
@@ -3283,12 +3399,16 @@ class CloudClient(QObject):
         except Exception as e:  # noqa: BLE001  网络问题不影响主流程
             logger.info(f"缩略图回传失败 #{task.task_id}: {e}")
 
-    def upload_thumb_pages(self, file_id: str, pages, label: str = "") -> int:
-        """把「实际打印用的 PDF」渲出来的多页缩略图上传到服务端（z 档 = 1024）。
+    def upload_thumb_pages(self, file_id: str, pages, label: str = "",
+                           size: str = "z", engine: str = "") -> int:
+        """把「实际打印用的 PDF」渲出来的多页缩略图上传到服务端（默认 z 档 = 1024）。
 
         为什么不在下载时传：那时还没有本地转好的 PDF，Office 只能让服务端 LibreOffice
         重渲，字体会跟真正打出来的一致不了（2026-11-21 用户现场反馈）。打印收尾时
         `cached_pdf` 就在手边，从它出图才是纸面的样子。返回成功页数。
+
+        2026-12：Markdown 传 `engine=<md_engine>`，服务端据此写入按引擎隔离的预览缓存；
+        页数分析阶段传 `size="p"` 预渲染前 12 页，下单前就能看到排版效果。
         """
         import base64
 
@@ -3298,18 +3418,27 @@ class CloudClient(QObject):
         if not file_id or not pages:
             return 0
         url = (self.api_url or "").rstrip("/") + "/api/local/file_thumb"
+        _size = str(size or "z").strip().lower()
+        if _size not in ("t", "p", "z"):
+            _size = "z"
+        _engine = str(engine or "").strip().lower()
+        if _engine not in ("wkhtmltopdf", "browser", "pandoc"):
+            _engine = ""
         ok = 0
         for page_no, data, fmt in pages:
             try:
                 headers = dict(self._auth_headers())
                 headers["Content-Type"] = "application/json"
-                resp = http_requests.post(url, headers=headers, timeout=30, json={
+                _body = {
                     "file_id": file_id,
                     "page": int(page_no),
-                    "size": "z",
+                    "size": _size,
                     "fmt": fmt,
                     "data": base64.b64encode(data).decode("ascii"),
-                })
+                }
+                if _engine:
+                    _body["engine"] = _engine
+                resp = http_requests.post(url, headers=headers, timeout=30, json=_body)
                 good = False
                 try:
                     good = resp.status_code == 200 and bool((resp.json() or {}).get("success"))
@@ -3324,6 +3453,21 @@ class CloudClient(QObject):
         if ok:
             logger.info(f"缩略图已回传 {label}: {ok}/{len(pages)} 页")
         return ok
+
+    def _upload_md_previews(self, file_id: str, file_name: str, pdf_path: str,
+                            md_engine: str = "") -> int:
+        """Markdown 预览预渲染：从真实转换的 PDF 出前 12 页 p 档图回传（带 engine）。"""
+        try:
+            from cloud_thumb import make_pages
+            pages = make_pages(pdf_path, file_name, pdf_path=pdf_path,
+                               max_pages=12, edge=640)
+            if not pages:
+                return 0
+            return self.upload_thumb_pages(file_id, pages, label=file_name,
+                                           size="p", engine=md_engine)
+        except Exception as e:  # noqa: BLE001  预览只是锦上添花
+            logger.info(f"Markdown 预览回传失败 {file_name}: {e}")
+            return 0
 
     def upload_order_thumb_pages(self, order_number: str, name: str, pages,
                                  label: str = "") -> int:
@@ -3369,14 +3513,18 @@ class CloudClient(QObject):
             logger.info(f"本地单缩略图已回传 {label}: {ok}/{len(pages)} 页")
         return ok
 
-    def _report_page_count(self, file_id: str, file_name: str, page_count: int, orientation: str):
-        """回报页数分析结果到后端。"""
+    def _report_page_count(self, file_id: str, file_name: str, page_count: int, orientation: str,
+                           md_engine: str = ""):
+        """回报页数分析结果到后端（Markdown 附带 md_engine，供按引擎记录页数）。"""
         self.status_message.emit(f"☁ ✓ 页数分析完成: {file_name} → {page_count} 页 ({orientation})")
         if self._sio and self._connected:
-            self._sio.emit("page_count_result", {
+            payload = {
                 "file_id": file_id,
                 "page_count": page_count,
                 "orientation": orientation,
                 "success": True,
-            })
+            }
+            if md_engine:
+                payload["md_engine"] = md_engine
+            self._sio.emit("page_count_result", payload)
             self.status_message.emit(f"☁ 已回报页数: {file_name} = {page_count} 页")

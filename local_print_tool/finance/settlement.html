@@ -7271,6 +7271,14 @@ function _fpMotionOff() {
    取图仍走小窗那套接口（云端 /api/local/file_preview/<id>、本地 /api/local/order_thumb/<订单号>），
    z 档（1024，WebP 优先）一页只取一次：大图与缩略图条共用同一个 blob: URL。 */
 var _fpvState = null;
+/* 2026-12：Markdown 预览按引擎隔离（仅显式引擎带 engine；auto/空走旧缓存路径） */
+function _fpMdEngineQuery(f) {
+  var e = (f && f.md_engine) ? String(f.md_engine).toLowerCase() : '';
+  if (e === 'wkhtmltopdf' || e === 'browser' || e === 'pandoc') {
+    return '&engine=' + encodeURIComponent(e);
+  }
+  return '';
+}
 function _fpvLockBody(on) {
   if (on) {
     if (document.body.dataset.fpvOverflow == null) {
@@ -7328,7 +7336,8 @@ function _fpvFetchPage(st, page, small) {
   var cloud = st.m._fpCloud !== false;
   var url = cloud
     ? ('/api/local/file_preview/' + encodeURIComponent(f.file_id || '') +
-       '?page=' + page + '&size=' + (small ? 't' : 'z') + '&fmt=webp')
+       '?page=' + page + '&size=' + (small ? 't' : 'z') + '&fmt=webp' +
+       _fpMdEngineQuery(f))
     : ('/api/local/order_thumb/' + encodeURIComponent((st.m._fpOrder && st.m._fpOrder.order_number) || '') +
        '?name=' + encodeURIComponent(f.file_name || '') + '&page=' + page);
   var p = fetch(url, { headers: { 'X-Launch-Token': LAUNCH_TOKEN } })
@@ -7757,7 +7766,7 @@ function _fpLoad(page) {
   // v7.30：本机缩略图按页存（打印收尾时从实际打印 PDF 逐页渲），所以要带 &page=N。
   var url = cloud
     ? ('/api/local/file_preview/' + encodeURIComponent(f.file_id) +
-       '?page=' + page + '&size=p&fmt=webp')
+       '?page=' + page + '&size=p&fmt=webp' + _fpMdEngineQuery(f))
     : ('/api/local/order_thumb/' + encodeURIComponent((m._fpOrder && m._fpOrder.order_number) || '') +
        '?name=' + encodeURIComponent(f.file_name || '') + '&page=' + page);
   fetch(url, { headers: { 'X-Launch-Token': LAUNCH_TOKEN } })
