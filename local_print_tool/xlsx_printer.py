@@ -78,6 +78,7 @@ key 形态 `{md5}[_方向]_x{engine}[_o{选项签名}]`（`_xexcel` / `_xwps` / 
 from __future__ import annotations
 
 import ctypes
+import contextvars
 import hashlib
 import json
 import logging
@@ -92,10 +93,30 @@ import zipfile
 from dataclasses import dataclass, field
 from xml.etree import ElementTree
 
+# 2026-12：云端来源经 contextvar 传给 _export_with_com，保持两参数/options-only 的调用形状
+# （旧测试桩只接受 (engine, src, out)）。
+_XLSX_FROM_CLOUD = contextvars.ContextVar("hn_xlsx_from_cloud", default=False)
+
+
+class xlsx_source_scope:
+    def __init__(self, from_cloud: bool):
+        self._from_cloud = bool(from_cloud)
+        self._token = None
+
+    def __enter__(self):
+        self._token = _XLSX_FROM_CLOUD.set(self._from_cloud)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._token is not None:
+            _XLSX_FROM_CLOUD.reset(self._token)
+        return False
+
 logger = logging.getLogger(__name__)
 
-# 本模块负责的扩展名（.xls = BIFF 老格式，同样只能交给 Excel/WPS/LO）
-XLSX_EXTS = (".xls", ".xlsx")
+# 本模块负责的扩展名（.xls = BIFF 老格式；.et = WPS 表格老格式 OLE，两者都只能交给
+# Excel/WPS/LO，其中 .et 只有 WPS 表格能正确打开，导出时跳过 Excel）
+XLSX_EXTS = (".xls", ".xlsx", ".et")
 
 # 引擎顺序 = 与 Excel 自己打印的一致性排序。LibreOffice 只是兜底。
 ENGINE_ORDER = ("excel", "wps", "libreoffice")
@@ -1474,12 +1495,14 @@ def _apply_print_options(wb, options: dict, label: str = "", target=None) -> dic
 
 
 def _export_with_com(engine: str, abs_src: str, abs_out: str,
-                     print_options=None) -> ExportResult:
+                     print_options=None, from_cloud: bool | None = None) -> ExportResult:
     """用 Excel / WPS 的 COM 导出工作表（或整本）。失败抛异常（由调用方决定是否降级）。
 
     `print_options` 为 None 时**完全不碰 PageSetup**（与旧版逐字节一致的路径）；非 None 时
     只写进此时 COM 打开的临时副本（`export_to_pdf` 复制出来的那份），源文件不动。
     """
+    if from_cloud is None:
+        from_cloud = bool(_XLSX_FROM_CLOUD.get())
     import pythoncom  # noqa: PLC0415
 
     options = normalize_print_options(print_options)
@@ -1495,6 +1518,11 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
         app, owned = _dispatch_app(engine)
         pid = _pid_of_app(app)
         applied = _harden_excel(app, label)
+        # 2026-12 审计 M-3：云端内容遇到缺 AutomationSecurity=3 的老 WPS/Excel 必须 fail-closed
+        # （由调用方降级到 LibreOffice），不能退化成只靠本机信任中心。
+        if from_cloud and not applied.get("AutomationSecurity=3"):
+            raise XlsxExportError(
+                f"{label} 不支持 AutomationSecurity=3，拒绝打开云端表格（fail-closed）")
 
         if os.path.exists(abs_out):
             try:
@@ -1682,7 +1710,7 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
     """表格文件 → PDF（默认 Excel 自己排版；显式 print_options 才按面板版式）。
 
     Args:
-        file_path: 源文件（.xls/.xlsx）。**只读**打开，绝不修改它。
+        file_path: 源文件（.xls/.xlsx/.et）。**只读**打开，绝不修改它。
         output_pdf: 输出路径；None ⇒ 临时文件（调用方负责删除）。
         from_cloud: 文件来自云端（顾客上传）。True 且未放行 ⇒ **只用 LibreOffice**
             （不给 COM 任何宏/外链执行机会，与 Word/PDF 同一条 S1-04 口径）。
@@ -1721,6 +1749,7 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
     # 工作副本：COM 打开期间不加锁用户文件；同时剥掉 MOTW（受保护视图）。
     # print_options 的 PageSetup 也只写在这份副本上 ⇒ 源文件字节不变。
     temp_input = ""
+    prepared_clean = ""
     try:
         ext = os.path.splitext(file_path)[1]
         fd, temp_input = tempfile.mkstemp(suffix=ext, prefix="_xlsx_src_")
@@ -1728,11 +1757,30 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
         shutil.copy2(file_path, temp_input)
         _strip_motw(temp_input)
         src = temp_input
+        # 2026-12 审计 M-2：表格同样剥离外部引用（.xlsx 是 zip；.xls/.et 是 OLE 无法改）
+        if ext_of(file_path) == ".xlsx":
+            try:
+                import converter  # noqa: PLC0415
+                _clean, _n = converter._strip_zip_external_refs(src, ".xlsx")
+                if _clean != src:
+                    prepared_clean = _clean
+                    src = _clean
+                    logger.info(
+                        f"已剥离 {_n} 处表格外部引用（转换过程不访问外网）"
+                        f" ({os.path.basename(file_path)})")
+            except Exception as _e:  # noqa: BLE001 —— 加固失败不阻断转换
+                logger.warning(f"剥离表格外部引用失败，按原文件转换: {_e}")
 
         cloud_locked = bool(from_cloud) and not allow_cloud_com
+        src_format = ext_of(file_path)
         if cloud_locked:
             order = ["libreoffice"]
             logger.info("引擎选择: LibreOffice（云端来源强制，跳过 Excel/WPS COM 以杜绝宏执行）"
+                        f" ({os.path.basename(file_path)})")
+        elif src_format == ".et":
+            # .et 是 WPS 表格自己的老格式：Excel 打不开，跳过它直接 WPS 表格 → LibreOffice
+            order = ["wps", "libreoffice"]
+            logger.info("表格引擎链: WPS 表格 → LibreOffice（.et 为 WPS 表格原生格式，跳过 Excel）"
                         f" ({os.path.basename(file_path)})")
         else:
             order = _engine_chain(prefer)
@@ -1754,10 +1802,11 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
                     return _export_with_libreoffice(src, out, print_options=options)
                 logger.info(f"引擎选择: {engine_label(eng)}（原生导出版式，与 Excel 打印一致）"
                             f" ({os.path.basename(file_path)})")
-                if options is None:
-                    res = _export_with_com(eng, src, out)
-                else:
-                    res = _export_with_com(eng, src, out, print_options=options)
+                with xlsx_source_scope(from_cloud):
+                    if options is None:
+                        res = _export_with_com(eng, src, out)
+                    else:
+                        res = _export_with_com(eng, src, out, print_options=options)
                 _verify_product(out)
                 return res
             except Exception as e:  # noqa: BLE001 —— 逐级降级，最后一档才报错
@@ -1780,6 +1829,11 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
         if temp_input and os.path.isfile(temp_input):
             try:
                 os.remove(temp_input)
+            except OSError:
+                pass
+        if prepared_clean and os.path.isfile(prepared_clean):
+            try:
+                os.remove(prepared_clean)
             except OSError:
                 pass
         if created_temp and out and os.path.isfile(out):

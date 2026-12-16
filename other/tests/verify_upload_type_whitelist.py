@@ -59,6 +59,7 @@ families = block("_UPLOAD_EXT_FAMILIES =")
 # ============================================================
 print("=== A. 静态接线 ===")
 for ext in ("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md",
+            "wps", "et", "rtf",
             "jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif"):
     H.chk("白名单含 .%s" % ext, '"%s"' % ext in whitelist, whitelist[:120])
 H.chk("白名单**不含** html/htm/svg/js（D-2 永久拒绝）",

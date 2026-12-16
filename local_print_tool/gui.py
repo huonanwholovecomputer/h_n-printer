@@ -6,6 +6,7 @@ HN 本地打印工具 — 支持浅色/深色双主题
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import math
 import os
@@ -95,7 +96,8 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
 )
 
-from printer_config import PrinterConfig, PrintJob, TabSettings, calc_cost, _count_pages_in_range, DEFAULT_OWNER_NAME, PLACEHOLDER_OWNER_NAMES, FALLBACK_OWNER_NAME, PrinterProfile, format_duration, fit_print_speed, cloud_word_com_allowed, split_tail_blank, simplex_page_set, selected_pages, job_simplex_pages, check_simplex_pages
+from printer_config import PrinterConfig, PrintJob, TabSettings, calc_cost, _count_pages_in_range, DEFAULT_OWNER_NAME, PLACEHOLDER_OWNER_NAMES, FALLBACK_OWNER_NAME, PrinterProfile, format_duration, fit_print_speed, cloud_word_com_allowed, job_is_from_cloud, split_tail_blank, simplex_page_set, selected_pages, job_simplex_pages, check_simplex_pages
+import order_schedule as _order_schedule
 # 默认任务参数（2026-11 用户需求 #11b/#10）：纸张/页边距/缩放/打印范围的跨引擎默认值。
 # 归一与折叠逻辑全在 printer_config 里（纯函数、可单测），gui 只负责界面与透传。
 from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZES, XLSX_OPTION_KEYS,
@@ -453,6 +455,22 @@ from theme_widgets import ThemedCheckBox  # noqa: E402  (放在 Qt/主题 import
 # 前 3 项是真实引擎（index ↔ 引擎名一一对应）；第 4 项只在「选区里的 Word 文件引擎不一致」时
 # 出现，选中它 = **不写回**（各自保留原设置）。只读标签（「直接打印/图片渲染/…」）是另一回事，
 # 它只有一个 item，且下拉整体禁用。
+def _is_orders_paused(win) -> bool:
+    """当前窗口是否处于「暂停接单」时段（兼容只带少量方法的测试桩窗口）。"""
+    fn = getattr(win, "_pause_state_now", None)
+    if callable(fn):
+        try:
+            return bool(fn().paused)
+        except Exception:
+            return False
+    cfg = getattr(win, "_config", None)
+    try:
+        return bool(_order_schedule.evaluate_pause_state(
+            getattr(cfg, "cloud_order_schedule", {}) if cfg is not None else {}).paused)
+    except Exception:
+        return False
+
+
 ENGINE_BY_INDEX = {0: "word", 1: "wps", 2: "libreoffice"}   # 索引 → 引擎名
 ENGINE_INDEX_OF = {v: k for k, v in ENGINE_BY_INDEX.items()}  # 引擎名 → 索引（别把两者搞反）
 ENGINE_CHOICE_LABELS = ["Word", "WPS", "LibreOffice"]
@@ -463,11 +481,21 @@ ENGINE_MIXED_TIP = "选中的 Word 文档引擎不一致，当前各自保留原
 # 且本机转换器禁止本地文件访问、禁用 JS）。拒绝文案只维护这一份，拖入/粘贴/对话框共用。
 HTML_UNSUPPORTED_MSG = "本工具已不支持 HTML 文件，请另存为 PDF/DOCX 后打印"
 
+# 份数区间（1–99）：右侧「份数」计数器 CounterWidget、Ctrl+= / Ctrl+- 快捷键、写回
+# `job.copies` 的钳制都用这一组常量 —— 三处各写一个数字迟早对不上（现场表现就是
+# 快捷键能加到 100，而面板收不回来）。
+COPIES_MIN = 1
+COPIES_MAX = 99
+
 
 def _format_engine_label(ext: str) -> str:
     """返回某文件格式实际使用的 PDF 转换引擎名（参数面板灰色显示用）。"""
-    if ext in (".doc", ".docx"):
+    if ext in (".doc", ".docx", ".rtf"):
         return "Word"
+    if ext == ".wps":
+        return "WPS"
+    if ext == ".et":
+        return "WPS 表格"
     if ext == ".md":
         return "markdown 库"
     if ext in (".txt", ".csv"):
@@ -5024,6 +5052,32 @@ class CloudSettingsPage(SettingsPage):
         self.take_orders_switch.setChecked(bool(cfg.cloud_take_orders))
         box.addWidget(self.take_orders_switch)
 
+        # 2026-12：接单与转换服务解耦 —— 暂停接单/未启用接单时仍可在后台做云端转换。
+        self.convert_worker_switch = ThemedCheckBox(
+            "允许本机在后台提供云端转换服务（COM / 页数分析）", theme_manager=self._tm)
+        self.convert_worker_switch.setToolTip(
+            "勾选后，即使本机暂停接单或未启用接单，仍会接收管理员上传文档的页数分析与 COM 转换请求；\n"
+            "普通用户文档的页数分析已迁回服务端 LibreOffice，不会下载到本机。")
+        self.convert_worker_switch.setChecked(bool(getattr(cfg, "cloud_convert_worker", True)))
+        box.addWidget(self.convert_worker_switch)
+
+        self.order_schedule = copy.deepcopy(
+            _order_schedule.normalize_schedule(getattr(cfg, "cloud_order_schedule", {})))
+        schedule_row = QHBoxLayout()
+        self.order_schedule_btn = QPushButton("⏰ 暂停接单时间段设置…")
+        self.order_schedule_btn.setToolTip(
+            "设置夜间/午休等暂停接单时段、手动暂停与本时段临时恢复。\n"
+            "暂停接单期间不接收打印任务，订单留在云端排队，仍可提供转换服务。")
+        self.order_schedule_btn.clicked.connect(self._on_open_order_schedule)
+        schedule_row.addWidget(self.order_schedule_btn)
+        schedule_row.addStretch(1)
+        box.addLayout(schedule_row)
+        self.pause_hint = QLabel("")
+        self.pause_hint.setWordWrap(True)
+        self.pause_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
+        box.addWidget(self.pause_hint)
+        self._refresh_pause_hint()
+
         self.claim_hint = QLabel("")
         self.claim_hint.setWordWrap(True)
         self.claim_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
@@ -5119,10 +5173,33 @@ class CloudSettingsPage(SettingsPage):
             "enabled": bool(self.cloud_switch.isChecked()),
             "take_orders": bool(self.take_orders_switch.isChecked()
                                 and self.cloud_switch.isChecked()),
+            "convert_worker": bool(self.convert_worker_switch.isChecked()),
+            "order_schedule": copy.deepcopy(self.order_schedule),
             # 自动上传已随 P1 生效：勾选状态就是配置值
             "font_auto_upload": bool(self.font_auto_upload.isChecked()),
             "font_auto_install": bool(self.font_auto_install.isChecked()),
         }
+
+    def _on_open_order_schedule(self) -> None:
+        from pause_schedule_dialog import PauseScheduleDialog
+        dlg = PauseScheduleDialog(
+            self._win, self.order_schedule,
+            take_orders=bool(self.take_orders_switch.isChecked()))
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.order_schedule = dlg.result_config()
+            self._refresh_pause_hint()
+
+    def _refresh_pause_hint(self) -> None:
+        try:
+            state = _order_schedule.evaluate_pause_state(self.order_schedule)
+            txt = "当前：" + _order_schedule.describe_state(self.order_schedule)
+            if state.paused and not self.take_orders_switch.isChecked():
+                txt += "（未启用接单）"
+            elif self.take_orders_switch.isChecked() is False:
+                txt += "（未启用接单）"
+            self.pause_hint.setText(txt)
+        except Exception as e:  # noqa: BLE001
+            self.pause_hint.setText(f"当前暂停状态计算失败: {e}")
 
     def _refresh_api_warn(self) -> None:
         """API 地址体检提示：空/占位值/协议不对时在输入框下面说清楚。"""
@@ -5148,6 +5225,10 @@ class CloudSettingsPage(SettingsPage):
         self.token_input.setText(cfg.cloud_token or "")
         self.cloud_switch.setChecked(bool(cfg.cloud_enabled))
         self.take_orders_switch.setChecked(bool(cfg.cloud_take_orders))
+        self.convert_worker_switch.setChecked(bool(getattr(cfg, "cloud_convert_worker", True)))
+        self.order_schedule = copy.deepcopy(
+            _order_schedule.normalize_schedule(getattr(cfg, "cloud_order_schedule", {})))
+        self._refresh_pause_hint()
         self.font_auto_upload.setChecked(bool(getattr(cfg, "cloud_font_auto_upload", False)))
         self.font_auto_install.setChecked(bool(getattr(cfg, "cloud_font_auto_install", False)))
 
@@ -8796,7 +8877,7 @@ class PrintWorker(QThread):
                     # 绝不在打印路径上给 Word/WPS 执行宏的机会；本地任务保持原三引擎降级链。
                     # 2026-10-26 隐式规则：仅当该任务确为「管理员自打 + 管理员上传」时，
                     # 才允许走 COM（仍带宏/弹窗/外链硬化）。
-                    _from_cloud = int(getattr(job, "task_id", 0) or 0) > 0
+                    _from_cloud = job_is_from_cloud(job)
                     _allow_cloud_com = _from_cloud and self._cloud_com_allowed(job)
                     temp_pdf = self._converter.convert(
                         job.file_path, image_orientation=getattr(job, 'image_orientation', 'auto'),
@@ -9676,7 +9757,7 @@ class ConvertWorker(QThread):
 
     def _run_convert(self):
         from converter import (_convert_via_word_com, _convert_via_wps_com, get_converter,
-                               _pdf_product_ok)
+                               _pdf_product_ok, _prepare_office_src, office_source_scope)
         from pdf_printer import get_pdf_info
         import paths as _paths
 
@@ -9689,7 +9770,7 @@ class ConvertWorker(QThread):
             if self._cancelled:
                 self.finished.emit(self._row, self._file_path, "", CONVERT_CANCELLED, "")
                 return
-            if ext in (".xls", ".xlsx"):
+            if ext in (".xls", ".xlsx", ".et"):
                 # 2026-11-02：表格交给 Excel/WPS 自己排版（Worksheet.ExportAsFixedFormat），
                 # 与用户在 Excel 里按「打印」得到的结果一致；代码**不得**改写页边距/缩放/
                 # 打印区域（见 xlsx_printer.py 模块说明）。
@@ -9731,7 +9812,7 @@ class ConvertWorker(QThread):
                     temp_pdf = _target
                 else:
                     temp_pdf = _res.pdf_path
-            elif (ext in (".doc", ".docx") and self._engine != "libreoffice"
+            elif (ext in (".doc", ".docx", ".wps", ".rtf") and self._engine != "libreoffice"
                     and (not self._from_cloud or self._allow_cloud_com)):
                 # ⚠ 云端来源默认在上一行就被挡住（S1-04）：走 else 分支交给
                 #   converter.convert(from_cloud=True) ⇒ LibreOffice，绝不给 Word/WPS 机会。
@@ -9752,10 +9833,22 @@ class ConvertWorker(QThread):
                 if self._cancelled:
                     self.finished.emit(self._row, self._file_path, "", 0, "")
                     return
-                if self._engine == "wps":
-                    _convert_via_wps_com(self._file_path, temp_pdf)
-                else:
-                    _convert_via_word_com(self._file_path, temp_pdf)
+                # 2026-12 审计 M-1：直调 COM 以前绕过了 `_sanitize_office_refs`。这里先做
+                # 同一套外部引用剥离（临时副本，源文件不动），再交给 COM；云端来源标记
+                # 原样传入，供 WPS/Word 在缺 AutomationSecurity 时 fail-closed。
+                _clean_src, _clean_tmp = _prepare_office_src(self._file_path)
+                try:
+                    with office_source_scope(self._from_cloud):
+                        if self._engine == "wps":
+                            _convert_via_wps_com(_clean_src, temp_pdf)
+                        else:
+                            _convert_via_word_com(_clean_src, temp_pdf)
+                finally:
+                    if _clean_tmp and os.path.isfile(_clean_tmp):
+                        try:
+                            os.remove(_clean_tmp)
+                        except OSError:
+                            pass
                 # 2026-11-10（体检 🔴16）：COM 会「静默成功」——不抛异常，但写出来的是
                 # 0 字节 / 半截 / 根本不是 PDF。上面这条直转分支以前写完就当真，只读页数；
                 # 读失败也只 warning + emit(0)、**不删文件** ⇒ 坏 PDF 永久占据这个缓存 key，
@@ -9782,7 +9875,7 @@ class ConvertWorker(QThread):
             # 现场出了问题连日志都查不到。现在两级失败都留痕。
             logger.warning("PDF 转换失败，降级 LibreOffice：%s",
                            os.path.basename(self._file_path), exc_info=True)
-            if (ext in (".doc", ".docx") and self._engine != "libreoffice"
+            if (ext in (".doc", ".docx", ".wps", ".rtf") and self._engine != "libreoffice"
                     and (not self._from_cloud or self._allow_cloud_com)):
                 try:
                     if temp_pdf and os.path.isfile(temp_pdf):
@@ -9950,7 +10043,7 @@ class StageFilesWorker(QThread):
                     rec["page_count"] = int(info.get("page_count") or 0)
                     rec["orientation"] = str(info.get("orientation") or "")
                 # ③ Office 转换引擎（只探测 exe 是否存在，绝不 Dispatch COM ⇒ 可离线跑）
-                if ext in (".doc", ".docx") and get_available_engines is not None:
+                if ext in (".doc", ".docx", ".wps", ".rtf") and get_available_engines is not None:
                     if not engines_probed:
                         available = get_available_engines() or {}
                         engines_probed = True
@@ -9985,6 +10078,10 @@ class DropTableWidget(QTableWidget):
     # `插入下标` 已按「落点行的上半 = 插到它之前 / 下半 = 插到它之后」换算好
     # （见 `drop_target_index`）—— 画插入线用的是同一个数，线与落点不会各算一套。
     internalMove = Signal(int, int)
+    # 回车 = 用系统默认程序打开选中的文件（2026-12-11 用户需求）。表格是只读的、回车本来
+    # 没有任何含义，所以就地接住再发信号；**不做成全局 QShortcut** —— 全局回车会把
+    # 「页码范围 / 份数 / 备注」这些输入框里的回车也一起吃掉。
+    openRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -10000,6 +10097,25 @@ class DropTableWidget(QTableWidget):
         self._move_index = -1           # 当前插入下标（-1 = 不画线）
         self._move_pos = None           # 移动模式下的鼠标视口坐标（跟随鼠标的拖拽牌用）
         self._drag_names = []           # 本次拖动的文件显示名（进入移动模式那刻定格）
+
+    def keyPressEvent(self, event):
+        """回车 = 打开选中的文件（与鼠标双击同一落点，多选时逐个打开）。
+
+        为什么不交给 QAbstractItemView 的 `activated` 信号：双击行同样会发 `activated`，
+        而双击已经有 `cellDoubleClicked` 在开文件了 —— 挂在 `activated` 上会出现
+        「双击一下弹两个窗口」。这里只认回车本身，双击路径原样不动。
+
+        Ctrl / Alt / Meta 一律放行给上层：Ctrl+Enter 是「开始打印」（ApplicationShortcut，
+        通常轮不到 keyPressEvent，这里再让一道保险），Alt+Enter 留给以后。
+        """
+        if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                and not (event.modifiers()
+                         & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                and self.selectedIndexes()):
+            self.openRequested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -11610,6 +11726,16 @@ class MainWindow(QMainWindow):
         # 成员名单刷新防抖：下拉反复 Show（用户快速点开/关闭）不并发叠加请求
         self._owner_refresh_last_ts: float = 0.0
         self._owner_refresh_inflight: bool = False
+        # 2026-12：暂停接单时间段（仅 COM 转换）—— 每 5 秒评估一次，状态变化才上报/记日志。
+        # 在途打印批次不打断；新任务由服务端拦截 + 本地二次闸门兜底。
+        self._pause_state = _order_schedule.evaluate_pause_state(
+            getattr(self._config, "cloud_order_schedule", {}))
+        self._last_pause_sig = None
+        self._last_pause_logged_sig = None
+        self._pause_tick_timer = QTimer(self)
+        self._pause_tick_timer.setInterval(5000)
+        self._pause_tick_timer.timeout.connect(self._tick_order_pause)
+        self._pause_tick_timer.start()
         self._scheduled_check_timer = QTimer(self)
         self._scheduled_check_timer.setInterval(1000)
         self._scheduled_check_timer.timeout.connect(self._check_scheduled_timeouts)
@@ -12486,6 +12612,12 @@ class MainWindow(QMainWindow):
         self._cloud_client.token_invalid.connect(self._on_cloud_token_invalid)
         # 接单配置：本机是否启用接单（仅接管者可接收订单；连上后自动向后端续接单）
         self._cloud_client.take_orders = bool(self._config.cloud_take_orders)
+        # 2026-12：先把暂停/转换模式写入客户端（connect query 直接带 accept_orders/convert_worker，
+        # 消灭「刚连上还没上报暂停，积压单被瞬间推下来」的启动竞态）。
+        try:
+            self._sync_cloud_mode(report=False, log_transition=False)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"初始化云端模式失败（使用默认值）: {e}")
 
         # 连线后后台同步的信号 → 回主线程（日志写入 / 归属下拉刷新 / 标签页显示刷新）
         self._cloudConnSyncLog.connect(self._log)
@@ -12693,6 +12825,13 @@ class MainWindow(QMainWindow):
             self._config.cloud_font_auto_install = bool(
                 getattr(page, "font_auto_install", None) is not None
                 and page.font_auto_install.isChecked())
+            _cw = getattr(page, "convert_worker_switch", None)
+            self._config.cloud_convert_worker = (
+                bool(_cw.isChecked()) if _cw is not None
+                else bool(getattr(self._config, "cloud_convert_worker", True)))
+            if getattr(page, "order_schedule", None) is not None:
+                self._config.cloud_order_schedule = _order_schedule.normalize_schedule_for_save(
+                    page.order_schedule)
 
             # 立刻写入磁盘，防止程序崩溃丢失
             try:
@@ -12766,6 +12905,12 @@ class MainWindow(QMainWindow):
                     self._save_config(sync_ui=False)
                 except Exception as e:
                     logger.warning(f"保存接单配置失败: {e}")
+            # 2026-12：把暂停状态 / 转换开关同步进客户端并上报（勾选/取消启用接单、暂停时段、
+            # 「允许后台转换」都可能改变本机对外模式）。
+            try:
+                self._sync_cloud_mode(report=True, log_transition=True)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"保存云端配置后同步模式失败: {e}")
             # 同步 stats_server（收支清算页代理）：若已启动，配置可能仍旧占位地址，
             # 不同步会导致代理请求打到不存在的占位域名 → SSLError（重启后才恢复）。
             if self._stats_server:
@@ -13073,12 +13218,33 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_cloud_status_indicator") and self._cloud_status_indicator:
             # 云端功能启用状态下才存在指示器/按钮（本地模式不创建）
             if connected:
+                state = self._pause_state_now()
                 if self._cloud_client and self._cloud_client.take_orders:
-                    # 接单中（2026-12）：本机已启用接单，可接收云端订单
-                    self._cloud_status_indicator.setText("☁ 接单中")
+                    if state.paused:
+                        # 2026-12：暂停接单（仅作转换）—— 琥珀色提示 + 预计恢复时间
+                        when = state.until_text or "手动恢复"
+                        self._cloud_status_indicator.setText(
+                            f"🌙 仅转换（暂停接单 · {when} 恢复）")
+                        self._cloud_status_indicator.setToolTip(
+                            _order_schedule.describe_state(
+                                getattr(self._config, "cloud_order_schedule", {}))
+                            + "\n订单可提交并在云端排队；需要恢复请右键托盘图标。")
+                        self._cloud_status_indicator.setObjectName("cloudStatusPaused")
+                    else:
+                        # 接单中（2026-12）：本机已启用接单，可接收云端订单
+                        self._cloud_status_indicator.setText("☁ 接单中")
+                        self._cloud_status_indicator.setToolTip("本机正在接收云端打印任务")
+                        self._cloud_status_indicator.setObjectName("cloudStatusOn")
                 else:
-                    self._cloud_status_indicator.setText("☁ 已连接")
-                self._cloud_status_indicator.setObjectName("cloudStatusOn")
+                    if not getattr(self._config, "cloud_convert_worker", True):
+                        self._cloud_status_indicator.setText("☁ 已连接（未接单、未开转换）")
+                        self._cloud_status_indicator.setObjectName("cloudStatusOff")
+                    elif state.paused:
+                        self._cloud_status_indicator.setText("🌙 仅转换（未接单 · 已暂停）")
+                        self._cloud_status_indicator.setObjectName("cloudStatusPaused")
+                    else:
+                        self._cloud_status_indicator.setText("☁ 已连接（仅转换）")
+                        self._cloud_status_indicator.setObjectName("cloudStatusConvert")
                 self._cloud_status_btn.setText("断开云端")
             else:
                 self._cloud_status_indicator.setText("☁ 未连接")
@@ -13413,6 +13579,21 @@ class MainWindow(QMainWindow):
             _sc.setContext(Qt.ApplicationShortcut)
             _sc.activated.connect(lambda d=_d: self._on_shortcut_move_row(d))
             self._shortcuts_move_row.append(_sc)
+        # Ctrl+= / Ctrl+- = 选中文件的份数 +1 / −1（2026-12-11 用户需求）。
+        # 为什么一个方向要登记好几条序列：**Qt 6 的快捷键匹配对修饰键是严格的**，而主键盘上
+        # 「+」必须先按 Shift+= 才打得出来（Qt 报 Key_Plus+Shift），小键盘「+」不带 Shift
+        # （Key_Plus + Keypad），等号键本身又是一条（Key_Equal）—— 只登记 "Ctrl+=" 的话，
+        # 操作员按「Ctrl 和加号」大概率没反应（实测：Key_Plus+Ctrl+Shift 匹配不到 "Ctrl++"）。
+        # 减号同理（"-" 与 Shift+"-" 打出的 "_"）。几条最终落到同一个处理函数，无歧义。
+        self._shortcuts_copies = []
+        for _cp_seq, _cp_delta in (("Ctrl+=", 1), ("Ctrl++", 1),
+                                   ("Ctrl+Shift+=", 1), ("Ctrl+Shift++", 1),
+                                   ("Ctrl+-", -1), ("Ctrl+Shift+-", -1),
+                                   ("Ctrl+_", -1), ("Ctrl+Shift+_", -1)):
+            _sc = QShortcut(QKeySequence(_cp_seq), self)
+            _sc.setContext(Qt.ApplicationShortcut)
+            _sc.activated.connect(lambda d=_cp_delta: self._on_shortcut_copies(d))
+            self._shortcuts_copies.append(_sc)
 
         # 菜单建完了：按本地库里当前真实的未同步条数定一次「离线未同步订单」显隐
         # （此刻状态栏还没建，_refresh_offline_badge 只动菜单项；角标随后由
@@ -14483,6 +14664,8 @@ class MainWindow(QMainWindow):
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.cellDoubleClicked.connect(self._on_table_double_click)
+        # 回车打开（2026-12-11）：表格自己认键、发 openRequested（见 DropTableWidget.keyPressEvent）
+        self._table.openRequested.connect(self._on_table_open_selected)
         self._table.verticalHeader().setVisible(False)
 
         hh = self._table.horizontalHeader()
@@ -17076,13 +17259,13 @@ class MainWindow(QMainWindow):
         self._table.setItem(row, self.COL_ORIENT, ori_item)
 
         # 打印引擎（仅 Word 文件显示；非 Word 文件显示 "—"）
-        is_word_file = ext in (".doc", ".docx")
+        is_word_file = ext in (".doc", ".docx", ".wps", ".rtf")
         eng_labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice"}
         eng_text = eng_labels.get(job.engine, "Word") if is_word_file else "—"
         eng_item = QTableWidgetItem(eng_text)
         eng_item.setTextAlignment(Qt.AlignCenter)
         if not is_word_file:
-            eng_item.setToolTip("仅 Word 文档(.doc/.docx)支持选择转换引擎")
+            eng_item.setToolTip("仅 Word 文档(.doc/.docx/.wps/.rtf)支持选择转换引擎")
         else:
             eng_item.setToolTip("Word: Microsoft Word | WPS: WPS Office | LibreOffice: 兜底")
         self._table.setItem(row, self.COL_ENGINE, eng_item)
@@ -17469,13 +17652,49 @@ class MainWindow(QMainWindow):
             pass
         return default
 
+    def _open_jobs_default(self, rows) -> tuple[int, list[str]]:
+        """用系统默认程序打开这些行对应的文件（优先原件），返回 (成功数, 打不开的名字)。
+
+        双击某一行、回车打开整片选区都走这里 —— 两处必须是**同一口径**（同一份原件路径、
+        同样的失败兜底），否则会出现「双击能开、回车打不开」这种说不清的怪现象。
+        只读操作：不看标签页是否已锁定，也不碰任何打印状态（双击本来就能开）。
+        """
+        jobs = self._get_current_jobs()
+        opened, failed = 0, []
+        for row in rows:
+            if not (0 <= row < len(jobs)):
+                continue
+            name_item = self._table.item(row, self.COL_FILE)
+            fallback = (name_item.data(Qt.UserRole) if name_item is not None else "") or ""
+            path = self._job_user_path(row, fallback)
+            label = os.path.basename(str(path or "")) or f"第 {row + 1} 行"
+            if not path or not os.path.isfile(path):
+                failed.append(label)
+                continue
+            try:
+                os.startfile(path)
+            except Exception as e:      # 没有关联程序 / 权限 / 文件被占用
+                logger.warning(f"用默认程序打开文件失败（{path}）: {e}")
+                failed.append(label)
+                continue
+            opened += 1
+        return opened, failed
+
+    def _on_table_open_selected(self):
+        """回车：用默认程序打开**选中的全部文件**（多选逐个打开），与双击同一口径。"""
+        rows = self._selected_rows()
+        if not rows:
+            return
+        opened, failed = self._open_jobs_default(rows)
+        if opened > 1:
+            self._log(f"📂 已用默认程序打开 {opened} 个文件")
+        if failed:
+            self._log("⚠ 有文件没能打开（找不到原文件，或系统没有关联的打开方式）："
+                      + "、".join(failed[:5]) + ("…" if len(failed) > 5 else ""))
+
     def _on_table_double_click(self, row: int, col: int):
         """双击表格行 → 用默认程序打开文件（优先原件，而非暂存副本）。"""
-        name_item = self._table.item(row, self.COL_FILE)
-        if name_item:
-            file_path = self._job_user_path(row, name_item.data(Qt.UserRole) or "")
-            if file_path and os.path.isfile(file_path):
-                os.startfile(file_path)
+        self._open_jobs_default([row])
 
     def _job_is_image(self, job) -> bool:
         """该任务是不是图片（图片单页、没有页码与双面的概念）。"""
@@ -17483,9 +17702,9 @@ class MainWindow(QMainWindow):
         return ext in self.IMAGE_EXTS
 
     def _job_is_word(self, job) -> bool:
-        """该任务是不是 Word 文档（.doc/.docx —— 只有它们能选 PDF 转换引擎）。"""
+        """该任务是不是 Word 文档（.doc/.docx/.wps/.rtf —— 只有它们能选 PDF 转换引擎）。"""
         ext = os.path.splitext(getattr(job, 'file_path', '') or '')[1].lower()
-        return ext in (".doc", ".docx")
+        return ext in (".doc", ".docx", ".wps", ".rtf")
 
     def _selection_jobs(self, jobs, rows) -> list:
         """选区内的任务对象（按行号升序，越界忽略）。"""
@@ -17600,7 +17819,7 @@ class MainWindow(QMainWindow):
         # 文件类型/页数判定（供下方同步与禁用逻辑共用）
         ext = os.path.splitext(job.file_path)[1].lower() if job.file_path else ""
         is_img = ext in self.IMAGE_EXTS
-        is_word = ext in (".doc", ".docx")
+        is_word = ext in (".doc", ".docx", ".wps", ".rtf")
         # 单页判定：整份 1 页 或 页码范围有效页数恰好 1 页 → 双面打印物理上即单面输出
         single_page = _count_pages_in_range(job.page_range or "", job.page_count or 0) == 1
         # 整片选区的共用可用性（多选/含图片/含单页 → 见 _selection_traits 说明）
@@ -17834,7 +18053,7 @@ class MainWindow(QMainWindow):
     # 是像素级的；图片按原幅面走，表格由 Excel 的 Zoom/FitToPages 自己缩放 —— 这一项对它们
     # 没有可调的东西。用户口径（2026-11-18）：「没选中文件时灰色不可用；选中 PDF、Word
     # 类型才可用，其余灰色不可用」。
-    _SCALE_EXTS = (".pdf", ".doc", ".docx", ".docm", ".rtf", ".odt")
+    _SCALE_EXTS = (".pdf", ".doc", ".docx", ".docm", ".wps", ".rtf", ".odt")
 
     def _job_scale_applies(self, job) -> bool:
         """该文件是否吃「打印缩放」这一项（PDF / Word 系）。"""
@@ -17910,9 +18129,9 @@ class MainWindow(QMainWindow):
     # 面板**只收集参数**：真正改 PageSetup 的是表格引擎（转换时写临时副本），本工具从不动
     # 用户那份 xlsx。参数存 `PrintJob.xlsx_options`（空 = 跟随「选项 → 默认任务参数」）。
     def _job_is_spreadsheet(self, job) -> bool:
-        """该任务是不是表格文件（.xls/.xlsx）。"""
+        """该任务是不是表格文件（.xls/.xlsx/.et）。"""
         fp = getattr(job, "file_path", "") or ""
-        return os.path.splitext(fp)[1].lower() in (".xls", ".xlsx")
+        return os.path.splitext(fp)[1].lower() in (".xls", ".xlsx", ".et")
 
     def _spreadsheet_jobs(self, jobs, rows) -> list:
         """选区里的表格任务（按行号升序）。"""
@@ -18473,7 +18692,7 @@ class MainWindow(QMainWindow):
                     render_changed.append(row)
 
             # 引擎（仅 Word 文件有意义；其余格式引擎显示为转换方式，不写回 job.engine）
-            is_word = os.path.splitext(job.file_path)[1].lower() in (".doc", ".docx") if job.file_path else False
+            is_word = os.path.splitext(job.file_path)[1].lower() in (".doc", ".docx", ".wps", ".rtf") if job.file_path else False
             if is_word and engine_editable:
                 if (job.engine or "") != engine:
                     # 引擎换了 ⇒ 已转好的 PDF 是旧引擎的产物，必须作废重转（见下方方法）
@@ -18591,7 +18810,7 @@ class MainWindow(QMainWindow):
                         self._fill_table_row(row, job)
                     except Exception:
                         logger.debug("重画待重转行失败", exc_info=True)
-                _from_cloud = int(getattr(job, "task_id", 0) or 0) > 0
+                _from_cloud = job_is_from_cloud(job)
                 try:
                     self._start_convert_worker(
                         row, path, self._resolve_engine(job),
@@ -18740,7 +18959,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 logger.debug("引擎切换后重画行失败", exc_info=True)
             # ③ 按新引擎重转（云端任务能不能用 Office COM 仍由 ConvertWorker 内的 S1-04 闸门判定）
-            _from_cloud = int(getattr(job, "task_id", 0) or 0) > 0
+            _from_cloud = job_is_from_cloud(job)
             try:
                 self._start_convert_worker(
                     row, path, new_engine, tab_key=self._current_tab,
@@ -19980,7 +20199,7 @@ class MainWindow(QMainWindow):
         try:
             import paths as _paths
             image_orientation = getattr(job, "image_orientation", "auto") or "auto"
-            if ext in (".xls", ".xlsx"):
+            if ext in (".xls", ".xlsx", ".et"):
                 import xlsx_printer as _xp
                 _print_options = resolve_xlsx_print_options(
                     self._config.default_task_options,
@@ -20071,7 +20290,7 @@ class MainWindow(QMainWindow):
         pending[key] = name
         try:
             before = len(self._convert_workers)
-            _from_cloud = int(getattr(job, "task_id", 0) or 0) > 0
+            _from_cloud = job_is_from_cloud(job)
             self._start_convert_worker(
                 row, src, self._resolve_engine(job), tab_key=self._current_tab,
                 from_cloud=_from_cloud,
@@ -20188,6 +20407,9 @@ class MainWindow(QMainWindow):
                 order_number="",
                 remark="",
                 sent=False,
+                # 内容来源**不清零**：订单号可以清零，云端来源不能洗白。
+                from_cloud=job_is_from_cloud(job),
+                uploader_is_admin=bool(getattr(job, "uploader_is_admin", False)),
             ))
         if not new_jobs:
             self._log(f"⚠ 选中的 {len(rows)} 个文件都已丢失（暂存副本与原件都不在），未创建新标签页")
@@ -20273,7 +20495,11 @@ class MainWindow(QMainWindow):
         for i, job in enumerate(new_jobs):
             ext = os.path.splitext(job.file_path)[1].lower()
             if ext != ".pdf" and not job.cached_pdf:
-                self._start_convert_worker(i, job.file_path, job.engine, tab_key=new_key)
+                _j_cloud = job_is_from_cloud(job)
+                self._start_convert_worker(
+                    i, job.file_path, job.engine, tab_key=new_key,
+                    from_cloud=_j_cloud,
+                    allow_cloud_com=bool(_j_cloud and self._cloud_com_allowed(job)))
 
         msg = (f"➕ 已把 {len(new_jobs)} 个文件复制到新标签页 {new_key}"
                f"（原标签页 {src_key} 不变，新标签页打印时重新计费）")
@@ -20312,7 +20538,7 @@ class MainWindow(QMainWindow):
         # 份数
         label_copies = QLabel("份数：")
         gl.addWidget(label_copies)
-        self._edit_copies = CounterWidget(1, 99)
+        self._edit_copies = CounterWidget(COPIES_MIN, COPIES_MAX)
         self._edit_copies.valueChanged.connect(self._auto_apply_edit)
         gl.addWidget(self._edit_copies)
 
@@ -21749,6 +21975,23 @@ class MainWindow(QMainWindow):
         # 原来那一行的页数永远停在 "?"。转换属于"发起它的那个标签页"，取页时机不能延后。
         # （other/tests/verify_convert_robustness.py 数字：改动前 13 个文件全丢、缓存全删。）
         tab_key = tab_key or self._current_tab
+        # ── 来源兜底（2026-12 安全修复）：调用方漏传/传错来源也不能洗白云端文件 ──
+        # 按目标标签页里的**真实任务**重新判定：云端内容一律 from_cloud=True，
+        # COM 放行位只由 `uploader_is_admin` 决定；本地任务一律恢复本地语义。
+        # 这样自动重试、右键重转、复制到新标签页、换引擎等入口即使漏传参数，
+        # 也不可能把顾客文档送进 Word/WPS/Excel COM。
+        _job_ref = None
+        for _j in self._tab_jobs(tab_key):
+            if getattr(_j, "file_path", "") == file_path:
+                _job_ref = _j
+                break
+        if _job_ref is not None:
+            if job_is_from_cloud(_job_ref):
+                from_cloud = True
+                allow_cloud_com = self._cloud_com_allowed(_job_ref)
+            else:
+                from_cloud = False
+                allow_cloud_com = False
         # ── 单飞（2026-12-01 用户需求）────────────────────────────────────────
         # 同一个文件的同一个标签页同时只跑一个转换线程。以前每点一下就起一个：拖动
         # 表格版式的数字框、连点「应用并重新转换」时两个 COM 实例抢同一份源文件、
@@ -21796,7 +22039,7 @@ class MainWindow(QMainWindow):
         # PageSetup（与改动前逐像素一致）。**读缓存也带上它**：版式不同 ⇒ 缓存 key 不同，
         # 否则改完页边距打印会命中按旧版式导出的那份 PDF（版式静默不生效）。
         _print_options = None
-        if _ext_of_file in (".xls", ".xlsx"):
+        if _ext_of_file in (".xls", ".xlsx", ".et"):
             try:
                 _job_for_opts = jobs[row] if (row < len(jobs)
                                               and jobs[row].file_path == file_path) else None
@@ -21818,7 +22061,7 @@ class MainWindow(QMainWindow):
         if source_md5:
             # 引擎后缀判定统一走 cache_engine_for（写/读/打印三侧同一口径）
             _cache_engine = cache_engine_for(file_path, engine, self._effective_md_engine())
-            if _ext_of_file in (".xls", ".xlsx"):
+            if _ext_of_file in (".xls", ".xlsx", ".et"):
                 # 表格：缓存 key 带表格引擎身份（Excel / WPS / LibreOffice 版式不同），
                 # 由 xlsx_printer 按「当前可用引擎」优先级探测；只认当前仍可用引擎的产物。
                 import paths as _paths_x
@@ -21912,7 +22155,7 @@ class MainWindow(QMainWindow):
         # 表格首选引擎（2026-12-01）：按"谁做的这份表"选，见 ConvertWorker.set_prefer_xlsx_engine。
         # 真正的判定与日志在 converter（`_convert_office_to_pdf` 的 xlsx 分支）——
         # 这里只是把同一个 hint 提前交给 worker，让 GUI 侧的调用路径与 agent 侧一致。
-        if os.path.splitext(file_path)[1].lower() in (".xls", ".xlsx"):
+        if os.path.splitext(file_path)[1].lower() in (".xls", ".xlsx", ".et"):
             try:
                 from converter import _read_office_last_editor  # noqa: PLC0415
                 _prefer = _read_office_last_editor(file_path) or ""
@@ -22023,7 +22266,12 @@ class MainWindow(QMainWindow):
                 if int(j.page_count or 0) > 0:
                     return          # 已经被别的路径补上了
                 self._log(f"🔁 重试转换：{os.path.basename(j.file_path)}")
-                self._start_convert_worker(i, j.file_path, j.engine, tab_key=_tk)
+                # 云端来源必须原样带上：重试漏传 = 顾客文档自动进 COM（H-1 绕过）。
+                _j_cloud = job_is_from_cloud(j)
+                self._start_convert_worker(
+                    i, j.file_path, j.engine, tab_key=_tk,
+                    from_cloud=_j_cloud,
+                    allow_cloud_com=bool(_j_cloud and self._cloud_com_allowed(j)))
                 return
 
         QTimer.singleShot(delay_ms, _do)
@@ -22095,8 +22343,12 @@ class MainWindow(QMainWindow):
             if not path:
                 continue
             try:
+                _j_cloud = job_is_from_cloud(job)
                 self._start_convert_worker(row, path, self._resolve_engine(job),
-                                           tab_key=self._current_tab)
+                                           tab_key=self._current_tab,
+                                           from_cloud=_j_cloud,
+                                           allow_cloud_com=bool(
+                                               _j_cloud and self._cloud_com_allowed(job)))
             except Exception:
                 logger.debug("重新转换启动失败: %s", path, exc_info=True)
                 self._log(f"⚠ 重新转换失败: {os.path.basename(path)}")
@@ -22166,7 +22418,7 @@ class MainWindow(QMainWindow):
         Word 文件使用 job.engine（已在拖入时自动检测好，或用户手动选择）。
         """
         ext = os.path.splitext(job.file_path)[1].lower()
-        if ext not in (".doc", ".docx"):
+        if ext not in (".doc", ".docx", ".wps", ".rtf"):
             return "libreoffice"
         return job.engine
 
@@ -22833,7 +23085,8 @@ class MainWindow(QMainWindow):
 
     def _can_paste_files(self) -> bool:
         """检查剪贴板是否包含可粘贴的文件。"""
-        allowed = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".md",
+        allowed = {".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                   ".csv", ".txt", ".md",
                    ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
         # 1. 来自文件管理器的 URL 列表
         # mimeData() 可能是 None（剪贴板无属主/远程会话/offscreen 平台）——不能直接解引用，
@@ -22891,7 +23144,8 @@ class MainWindow(QMainWindow):
 
     def _on_paste_files(self):
         """从剪贴板粘贴文件，支持文件管理器复制和纯文本路径。"""
-        allowed = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".md",
+        allowed = {".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                   ".csv", ".txt", ".md",
                    ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
         files: list[str] = []
         # S0-09：HTML 已永久不支持 —— 单独收集，给明确提示而不是默默忽略
@@ -22928,18 +23182,19 @@ class MainWindow(QMainWindow):
         elif not files:
             QMessageBox.information(self, "粘贴", "剪贴板中没有可识别的文件。\n\n"
                                     "请先在文件管理器中复制文件(Ctrl+C)，再来粘贴。\n"
-                                    "支持格式: PDF, Word(.doc/.docx), 表格(.xls/.xlsx), "
-                                    "文本(.txt/.md), 图片(.jpg/.png/.bmp等)")
+                                    "支持格式: PDF, Word(.doc/.docx/.wps/.rtf), "
+                                    "表格(.xls/.xlsx/.et), 文本(.txt/.md/.csv), "
+                                    "图片(.jpg/.png/.bmp等)")
 
     def _on_add_files(self):
         """通过文件对话框添加文件。"""
         file_filter = (
-            "所有支持格式 (*.pdf *.doc *.docx *.xls *.xlsx *.txt *.md"
+            "所有支持格式 (*.pdf *.doc *.docx *.wps *.rtf *.xls *.xlsx *.et *.csv *.txt *.md"
             " *.jpg *.jpeg *.png *.bmp *.gif *.webp);;"
             "PDF (*.pdf);;"
-            "Word 文档 (*.doc *.docx);;"
-            "表格 (*.xls *.xlsx);;"
-            "文本 (*.txt *.md);;"
+            "Word 文档 (*.doc *.docx *.wps *.rtf);;"
+            "表格 (*.xls *.xlsx *.et);;"
+            "文本 (*.txt *.md *.csv);;"
             "图片 (*.jpg *.jpeg *.png *.bmp *.gif *.webp);;"
             "所有文件 (*.*)"
         )
@@ -22977,8 +23232,9 @@ class MainWindow(QMainWindow):
         # HTML/HTM 已移除；表格 (.xls/.xlsx) 自 2026-11-02 起支持本地打印
         # （Excel/WPS 自己的排版，见 xlsx_printer.py）。
         allowed_types = {
-            ".pdf", ".doc", ".docx",
-            ".xls", ".xlsx",
+            ".pdf", ".doc", ".docx", ".wps", ".rtf",
+            ".xls", ".xlsx", ".et",
+            ".csv",
             ".txt", ".md",
             ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
         }
@@ -23345,6 +23601,68 @@ class MainWindow(QMainWindow):
         if self._focus_takes_ctrl_arrows():
             return          # 让输入框/数字框/下拉框自己处理 Ctrl+↑↓
         self._move_selected_block(int(delta))
+
+    def _on_shortcut_copies(self, delta: int):
+        """Ctrl+= / Ctrl+-：把**选中文件**的份数各自 +1 / −1（2026-12-11 用户需求）。
+
+        口径：
+        · 只作用于表格选区（用户原话「当选中某个或多个文件的时候」）—— 没选中就只记一句
+          日志，不去偷偷改别的行；
+        · **逐行各自 ±1**，不是把右侧面板那个数字套给整片选区：选区的份数本来就可能各不
+          相同，套面板值等于把别人的 5 份静默改成 2 份（面板只显示第一行的值）；
+        · 夹在 `COPIES_MIN`–`COPIES_MAX`（1–99，与右侧「份数」计数器同区间），到边界只提示；
+        · 已锁定的标签页（🔒 打印完成）拒绝修改 —— 与面板上「份数」被灰掉是同一道闸门；
+        · 焦点在**别的顶层窗口**（翻纸窗 / 攒批窗 / 设置窗…）时不抢键：那里按 Ctrl+= 不该
+          改动背后主窗口的份数。
+        """
+        focused = QApplication.focusWidget()
+        if focused is not None and focused.window() is not self:
+            return
+        rows = self._selected_rows()
+        if not rows:
+            self._log("⚠ 没选中文件：Ctrl+= / Ctrl+- 改的是选中文件的份数")
+            return
+        if self._is_current_tab_frozen():
+            self._log("🔒 当前标签页已锁定，份数不能改（要改请右键「➕ 添加到新标签页」）")
+            return
+        step = 1 if int(delta) >= 0 else -1
+        limit = COPIES_MAX if step > 0 else COPIES_MIN
+        jobs = self._get_current_jobs()
+        changed, at_limit = [], 0
+        for row in rows:
+            if not (0 <= row < len(jobs)):
+                continue
+            job = jobs[row]
+            old = max(COPIES_MIN, min(COPIES_MAX, int(getattr(job, "copies", 1) or 1)))
+            new = max(COPIES_MIN, min(COPIES_MAX, old + step))
+            if new == old:
+                at_limit += 1
+                continue
+            job.copies = new
+            changed.append(row)
+        if not changed:
+            if at_limit:      # 全部卡在边界（无有效行时什么都不说，别报个假数）
+                self._log(f"{'➕' if step > 0 else '➖'} 选中的 {at_limit} 个文件都已经"
+                          f"是 {limit} 份了，不能再{'加' if step > 0 else '减'}")
+            return
+        # 整行重画（份数/费用一起刷新），再重算合计；不整表重建 —— 那会清掉多选选区，
+        # 连按几下快捷键就会断在第二次（与 _auto_apply_edit 同一条理由）。
+        for row in changed:
+            self._fill_table_row(row, jobs[row])
+        self._update_total_cost()
+        self._set_current_jobs(jobs)      # 落盘（与面板改份数同一条保存路径）
+        # 右侧面板「份数」跟到选区第一行；blockSignals：这只是**显示**同步，不能反过来触发
+        # _auto_apply_edit 把整片选区按面板值重写一遍。
+        panel_row = rows[0]
+        if hasattr(self, "_edit_copies") and 0 <= panel_row < len(jobs):
+            self._edit_copies.blockSignals(True)
+            self._edit_copies.setValue(
+                max(COPIES_MIN, min(COPIES_MAX,
+                                    int(getattr(jobs[panel_row], "copies", 1) or 1))))
+            self._edit_copies.blockSignals(False)
+        self._log(f"{'➕' if step > 0 else '➖'} 份数{'加' if step > 0 else '减'} 1："
+                  f"{len(changed)} 个文件"
+                  + (f"（另 {at_limit} 个已在 {limit} 份边界）" if at_limit else ""))
 
     def _on_shortcut_switch_tab(self, delta: int):
         """←/→ 快捷键：切换标签页。到两端即停，**最右侧不新建**（与「＋」按钮相反）。"""
@@ -29416,6 +29734,12 @@ class MainWindow(QMainWindow):
             "<tr><td><b>Ctrl+Shift+T</b></td><td>标签页管理窗口（等同点标签页那个数字）</td></tr>"
             "<tr><td><b>←</b> / <b>→</b></td>"
             "<td>切换标签页（到两端即停，最右侧不新建；输入框里有焦点时是编辑光标）</td></tr>"
+            "<tr><td><b>回车</b></td>"
+            "<td>用默认程序打开选中的文件（等同双击那一行；多选时逐个打开）</td></tr>"
+            "<tr><td><b>Ctrl+=</b> / <b>Ctrl++</b></td>"
+            "<td>选中文件的份数各 +1（连按可连加；到 99 份停住）</td></tr>"
+            "<tr><td><b>Ctrl+-</b></td>"
+            "<td>选中文件的份数各 −1（到 1 份停住）</td></tr>"
             "</table>"
         )
 
@@ -29511,6 +29835,13 @@ class MainWindow(QMainWindow):
         """收到新的云端打印任务 → 加入云端任务列表窗口（无障碍打印任务自动跳过窗口）。"""
         if task.task_id in self._processed_cloud_tasks:
             return  # 已处理过，跳过（防 SocketIO + HTTP 双通道重复）
+        if _is_orders_paused(self):
+            # 本地二次闸门（服务端已拦，这里兜「刚切暂停」的几十毫秒竞态）
+            if self._cloud_client:
+                self._cloud_client.defer_task_ids([task.task_id])
+                self._cloud_client.drop_pending_task(task.task_id)
+            self._log(f"⏸ 暂停接单中，已把云端任务 #{task.task_id} 退回队列: {task.file_name}")
+            return
         if task.order_id and task.order_id in self._cloud_canceled_orders:
             self._log(f"☁ 忽略已取消订单 #{task.order_id} 的迟到任务 #{task.task_id}（{task.file_name}）")
             return  # 订单已被用户取消（push 与 cancel 并发/乱序），不再注册/打印
@@ -29531,6 +29862,12 @@ class MainWindow(QMainWindow):
         """云端任务状态更新 → 就绪时加入窗口（或自动处理无障碍打印），出错时通知服务器标记失败。"""
         if task.status == "ready" and task.task_id in self._processed_cloud_tasks:
             return  # 已处理过
+        if _is_orders_paused(self):
+            if task.status == "ready" and self._cloud_client:
+                self._cloud_client.defer_task_ids([task.task_id])
+                self._cloud_client.drop_pending_task(task.task_id)
+                self._log(f"⏸ 暂停接单中，已把云端任务 #{task.task_id} 退回队列: {task.file_name}")
+            return
         if task.order_id and task.order_id in self._cloud_canceled_orders:
             self._cloud_tasks.pop(task.task_id, None)
             return  # 订单已被取消：迟到的下载完成/出错不再入列或上报
@@ -29586,6 +29923,13 @@ class MainWindow(QMainWindow):
         if not task.order_id:
             self._log(f"⚠ 无障碍任务 #{task.task_id} 缺少 order_id，跳过")
             return
+        if _is_orders_paused(self):
+            if self._cloud_client:
+                self._cloud_client.defer_task_ids([task.task_id])
+                self._cloud_client.drop_pending_task(task.task_id)
+            self._cloud_tasks.pop(task.task_id, None)
+            self._log(f"⏸ 暂停接单中，无障碍任务 #{task.task_id} 已退回云端排队: {task.file_name}")
+            return
         # 🔴-B4-1 幂等守卫（必须在**重置防抖之前**）：重复的 ready 事件不得再入队，
         # 更不得反复重置防抖。`_processed_cloud_tasks` 覆盖"已处理完"，
         # `_enqueued_cloud_tasks` 覆盖"已入队但还没处理"这段窗口（数秒）。
@@ -29623,6 +29967,26 @@ class MainWindow(QMainWindow):
                 timer.timeout.connect(lambda o=order_id: self._process_auto_print_order(o))
                 self._auto_print_timers[order_id] = timer
             timer.start(AUTO_PRINT_DEBOUNCE_MS)
+            return
+        if _is_orders_paused(self):
+            _tasks = self._auto_print_queue.pop(order_id, [])
+            _tm = self._auto_print_timers.pop(order_id, None)
+            if _tm is not None:
+                try:
+                    _tm.stop()
+                except Exception:
+                    pass
+            _ids = []
+            for t in _tasks:
+                self._enqueued_cloud_tasks.discard(t.task_id)
+                if t.task_id not in self._processed_cloud_tasks:
+                    _ids.append(t.task_id)
+                self._cloud_tasks.pop(t.task_id, None)
+            if self._cloud_client and _ids:
+                self._cloud_client.defer_task_ids(_ids)
+                for tid in _ids:
+                    self._cloud_client.drop_pending_task(tid)
+            self._log(f"⏸ 暂停接单中，订单 #{order_id} 的 {len(_ids)} 个自动打印任务已退回云端排队")
             return
 
         tasks = self._auto_print_queue.pop(order_id, [])
@@ -29997,6 +30361,23 @@ class MainWindow(QMainWindow):
         if not ready_tasks:
             self._cleanup_scheduled_order(order_id, reason="无就绪文件")
             return
+        if _is_orders_paused(self):
+            if not st.get("pause_deferred"):
+                st["pause_deferred"] = True
+                self._log(f"⏸ 暂停接单中，预约单 #{order_id} 延后到恢复接单后再评估打印")
+            old = st.get("print_timer")
+            if old is not None:
+                try:
+                    old.stop()
+                except Exception:
+                    pass
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(lambda o=order_id: self._fire_scheduled_print(o))
+            t.start(30000)
+            st["print_timer"] = t
+            return
+        st["pause_deferred"] = False
 
         # 🔴-B3：本地自恢复触发（后端始终未发 start_print 解冻）→ 自行解冻并打印。
         # 走到这里 pending 必为空（上面已判），文件齐全，打印是完整的。
@@ -30283,6 +30664,9 @@ class MainWindow(QMainWindow):
                               server_ts: int = 0):
         """后端 start_print：到点兜底 / 冻结解除后重设目标。本地已自触发则幂等跳过。"""
         if not order_id:
+            return
+        if _is_orders_paused(self):
+            logger.info("暂停接单中，忽略预约单 #%s 的开始打印指令", order_id)
             return
         st = self._scheduled_orders.get(order_id)
         if not st:
@@ -30591,11 +30975,204 @@ class MainWindow(QMainWindow):
         for task in tasks:
             self._cloud_tasks.pop(task.task_id, None)
 
+    # ──────── 暂停接单时间段（仅 COM 转换）────────
+
+    def _pause_state_now(self, now=None):
+        """当前暂停状态（纯函数评估；定时规则/手动覆盖过期均自动处理）。"""
+        return _order_schedule.evaluate_pause_state(
+            getattr(self._config, "cloud_order_schedule", {}) or {},
+            now or datetime.now())
+
+    def _effective_accept_orders(self) -> bool:
+        """此刻是否真的接收云端打印任务（启用接单 × 未处于暂停时段）。"""
+        return bool(getattr(self._config, "cloud_take_orders", False)
+                    and not self._pause_state_now().paused)
+
+    def _sync_cloud_mode(self, report: bool = True, log_transition: bool = True) -> None:
+        """评估暂停状态 → 写入 CloudClient →（状态变化时）上报后端 / 记日志 / 更新状态栏。
+
+        暂停期间只影响**新任务**：正在出纸的批次、手动双面第 2 趟、已开始的攒批都不打断。
+        """
+        sched = _order_schedule.normalize_schedule_for_save(
+            getattr(self._config, "cloud_order_schedule", {}) or {})
+        changed_cfg = (sched != getattr(self._config, "cloud_order_schedule", None))
+        if changed_cfg:
+            self._config.cloud_order_schedule = sched
+            try:
+                self._save_config(sync_ui=False)
+            except Exception:
+                logger.debug("保存过期手动覆盖清理结果失败", exc_info=True)
+        state = _order_schedule.evaluate_pause_state(sched)
+        self._pause_state = state
+        accept = bool(getattr(self._config, "cloud_take_orders", False) and not state.paused)
+        convert = bool(getattr(self._config, "cloud_convert_worker", True))
+        pause_source = state.source if state.paused else ""
+        pause_reason = state.reason if state.paused else ""
+        pause_until = state.until_iso if state.paused else ""
+        sig = (accept, convert, pause_source, pause_reason, pause_until,
+               state.paused, state.source, state.rule_name, state.until_iso)
+        prev_sig = self._last_pause_sig
+        changed = (sig != prev_sig)
+        self._last_pause_sig = sig
+        client = getattr(self, "_cloud_client", None)
+        if client is not None:
+            client.set_mode_state(
+                accept_orders=accept, convert_worker=convert,
+                pause_source=pause_source, pause_reason=pause_reason,
+                pause_until=pause_until, report=False)
+            if report and changed:
+                try:
+                    client.report_mode_state()
+                except Exception:
+                    logger.debug("上报设备模式失败", exc_info=True)
+        prev_accept = getattr(self, "_last_accept_state_for_log", None)
+        self._last_accept_state_for_log = accept
+        if log_transition and changed:
+            if not accept and (prev_accept is not False or prev_sig is None):
+                if state.paused:
+                    when = state.until_text or "手动恢复"
+                    self._log(
+                        f"🌙 已进入暂停接单（仅作转换）：{state.reason or '定时规则'}"
+                        f"；预计 {when} 恢复。当前不接新打印单，订单留在云端排队；"
+                        "后台转换服务仍在运行")
+                elif not getattr(self._config, "cloud_take_orders", False):
+                    self._log("⏸ 已关闭接单：本机不再接收打印任务"
+                              + ("（后台云端转换服务仍开启）"
+                                 if convert else "（后台云端转换服务也关闭）"))
+                # 刚进入暂停：把本地已下载、尚在防抖/排队的自动打印任务退回云端排队
+                try:
+                    self._defer_local_auto_prints_for_pause()
+                except Exception:
+                    logger.debug("暂停时退回本地自动打印队列失败", exc_info=True)
+            elif accept and prev_accept is False:
+                self._log("☀ 已恢复接单：正在处理暂停期间排队的订单")
+        try:
+            self._update_cloud_status()
+        except Exception:
+            pass
+
+    def _tick_order_pause(self) -> None:
+        """定时器（5s）：跨午夜/休眠唤醒/手动覆盖到期都靠这里重新评估。"""
+        try:
+            self._sync_cloud_mode(report=True, log_transition=True)
+            tray = getattr(self, "_tray", None)
+            if tray is not None:
+                sync_tip = getattr(tray, "sync_mode_state", None)
+                if callable(sync_tip):
+                    sync_tip()
+        except Exception:
+            logger.debug("暂停接单评估定时器异常", exc_info=True)
+
+    def _defer_local_auto_prints_for_pause(self) -> None:
+        """刚进入暂停时：本地已收进自动打印队列（尚未开打）的任务退回云端 queued。"""
+        tasks = []
+        for oid, lst in list(getattr(self, "_auto_print_queue", {}).items()):
+            for t in lst or []:
+                tasks.append(t)
+            self._auto_print_queue.pop(oid, None)
+            tm = self._auto_print_timers.pop(oid, None)
+            if tm is not None:
+                try:
+                    tm.stop()
+                except Exception:
+                    pass
+        if not tasks:
+            return
+        ids = []
+        for t in tasks:
+            try:
+                self._enqueued_cloud_tasks.discard(t.task_id)
+                if t.task_id not in self._processed_cloud_tasks:
+                    ids.append(t.task_id)
+                self._cloud_tasks.pop(t.task_id, None)
+            except Exception:
+                continue
+        client = getattr(self, "_cloud_client", None)
+        if client is not None and ids:
+            try:
+                client.defer_task_ids(ids)
+                drop = getattr(client, "drop_pending_task", None)
+                if callable(drop):
+                    for tid in ids:
+                        drop(tid)
+            except Exception:
+                logger.debug("退回暂停期间自动打印任务失败", exc_info=True)
+        self._log(f"⏸ 暂停接单：已把 {len(ids)} 个尚未开打的自动打印任务退回云端排队")
+
+    def _pause_orders_for(self, minutes: int | None = None) -> None:
+        """托盘/快捷入口：立即手动暂停接单（minutes=None = 暂停至手动恢复）。"""
+        cfg = copy.deepcopy(getattr(self._config, "cloud_order_schedule", {}) or {})
+        self._config.cloud_order_schedule = _order_schedule.set_manual_pause(
+            cfg, minutes=minutes, reason="手动暂停接单")
+        try:
+            self._save_config(sync_ui=False)
+        except Exception:
+            logger.debug("保存手动暂停失败", exc_info=True)
+        self._sync_cloud_mode(report=True, log_transition=True)
+        if minutes:
+            self._log(f"⏸ 已手动暂停接单 {int(minutes)} 分钟（仅作云端转换）")
+        else:
+            self._log("⏸ 已手动暂停接单（暂停至手动恢复；仅作云端转换）")
+
+    def _resume_orders(self) -> None:
+        """立即恢复接单：定时暂停 → 本时段临时恢复；手动暂停 → 清除覆盖。"""
+        before = self._pause_state_now()
+        cfg = copy.deepcopy(getattr(self._config, "cloud_order_schedule", {}) or {})
+        self._config.cloud_order_schedule = _order_schedule.set_manual_resume(cfg)
+        try:
+            self._save_config(sync_ui=False)
+        except Exception:
+            logger.debug("保存恢复接单失败", exc_info=True)
+        self._sync_cloud_mode(report=True, log_transition=True)
+        if before.paused and before.source == "schedule":
+            self._log(f"☀ 本时段临时恢复接单（{before.until_text or '时段结束'} 后按规则重新暂停）")
+        else:
+            self._log("☀ 已恢复接单")
+
+    def _open_pause_schedule_dialog(self) -> None:
+        """打开「暂停接单时间段设置」对话框（托盘/入口共用）。"""
+        from pause_schedule_dialog import PauseScheduleDialog
+        dlg = PauseScheduleDialog(
+            self, copy.deepcopy(getattr(self._config, "cloud_order_schedule", {}) or {}),
+            take_orders=bool(getattr(self._config, "cloud_take_orders", False)))
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._config.cloud_order_schedule = _order_schedule.normalize_schedule_for_save(
+                dlg.result_config())
+            try:
+                self._save_config(sync_ui=False)
+            except Exception:
+                logger.debug("保存暂停时段失败", exc_info=True)
+            self._sync_cloud_mode(report=True, log_transition=True)
+            self._log("⏰ 暂停接单时间段设置已保存")
+
+    def _cloud_mode_tooltip(self) -> str:
+        """托盘悬停提示里的云端模式说明。"""
+        if not getattr(self._config, "cloud_enabled", False):
+            return "云端：未启用"
+        client = getattr(self, "_cloud_client", None)
+        if not (client and client.is_connected()):
+            return "云端：未连接"
+        state = self._pause_state_now()
+        take = bool(getattr(self._config, "cloud_take_orders", False))
+        convert = bool(getattr(self._config, "cloud_convert_worker", True))
+        if take and not state.paused:
+            return "云端：接单中" + ("（后台转换开）" if convert else "（后台转换关）")
+        if take and state.paused:
+            when = state.until_text or "手动恢复"
+            return f"云端：暂停接单（仅转换，预计 {when} 恢复）"
+        return "云端：仅转换（未接单）" if convert else "云端：已连接（未接单、未开转换）"
+
     def _on_cloud_connection_changed(self, connected: bool):
         """云端连接状态改变。连线后的网络同步放到后台线程执行，避免阻塞 UI（主线程）。"""
         self._cloud_connected = connected
         self._update_cloud_status()
         if connected:
+            # 2026-12：重连后立刻把当前暂停/转换模式再同步一次（connect query 已带，
+            # 这里兜底服务端重启丢失内存镜像/老后端忽略 query 的情况）。
+            try:
+                self._sync_cloud_mode(report=True, log_transition=False)
+            except Exception:
+                logger.debug("重连后同步云端模式失败", exc_info=True)
             # 攒批模式状态（2026-10）：一连上就先报一次，移动端立刻能看到「攒批中/未开」
             self._report_stack_state()
             # 双面能力（2026-12）：连上就把本机在役打印队列的能力/人工盖章报给云端，
@@ -31548,7 +32125,7 @@ class MainWindow(QMainWindow):
             # 存入 MD5 缓存索引（docx 按转换引擎分开缓存，避免 WPS 文档被 Word 渲染的错误 PDF 被复用）
             if job.source_md5:
                 _job_ext = os.path.splitext(job.file_path)[1].lower()
-                if _job_ext in (".xls", ".xlsx"):
+                if _job_ext in (".xls", ".xlsx", ".et"):
                     # 表格：产物已经由 ConvertWorker 直接落在「引擎身份」命名的缓存路径上
                     # （…_x{excel|wps|lo}.pdf），这里**只补索引条目**，不再搬家改名。
                     # 必须写索引：retention.sweep_pdf_cache 会把「磁盘上有、索引里没有」的
@@ -31780,7 +32357,7 @@ class MainWindow(QMainWindow):
         #    WPS 编辑的文档必须用 WPS 引擎渲染，避免 WPS 特殊布局被 Word 渲染出错）
         engine = "word"
         cache_engine = ""
-        if ext in (".doc", ".docx") and task.local_path:
+        if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path:
             from converter import _read_office_last_editor, get_available_engines
             available = get_available_engines()
             # .doc 也按作者程序选引擎（WPS 生成的页脚文本框页码，Word 会丢数字）
@@ -31871,6 +32448,7 @@ class MainWindow(QMainWindow):
             engine=engine,
             task_id=task.task_id,
             order_id=task.order_id or 0,
+            from_cloud=True,
             # 云端文件 ID：收尾时把「实际打印的 PDF」渲出的缩略图回传到这个文件上
             file_id=str(getattr(task, "file_id", "") or ""),
             source_md5=source_md5,
@@ -31908,7 +32486,7 @@ class MainWindow(QMainWindow):
         # 回调改为按 file_path 匹配，行号仅作快速路径提示；tab_key 定位目标标签页）
         # from_cloud=True（S1-04）：云端任务的文件默认强制 LibreOffice，不碰 COM。
         # allow_cloud_com（2026-10-28 口径）：只看**上传者是不是管理员**。
-        if ext in (".doc", ".docx") and task.local_path and not cached_pdf:
+        if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path and not cached_pdf:
             row = len(self._config.tabs[new_key].jobs) - 1
             self._start_convert_worker(
                 row, task.local_path, engine, tab_key=new_key, from_cloud=True,

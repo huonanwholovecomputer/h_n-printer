@@ -47,11 +47,14 @@ js = "\n;\n".join(scripts)
 # ══════════════════════════════════════════════════════════════
 print("── A. 静态接线 ──")
 
-check("版本号已前进到 v7.39 且版本说明补了区间/月结",
-      "var APP_VER = 'v7.39'" in src
-      # 只钉「关于页多了一条 v7.38 条目」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
+check("版本号已前进到 v7.42 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率",
+      "var APP_VER = 'v7.42'" in src
+      # 只钉「关于页多了这些条目」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
       and "v7.38：" in src
-      and "v7.39：" in src,
+      and "v7.39：" in src
+      and "v7.40：" in src
+      and "v7.41：" in src
+      and "v7.42：" in src,
       "APP_VER 或 about 条目缺失")
 
 check("区间工具齐备：_periodsRaw / periodEntryOf / periodEntries / periodOf / addDaysStr / "

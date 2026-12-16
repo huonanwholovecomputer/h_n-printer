@@ -66,8 +66,9 @@ class TrayController(QObject):
         self._started = False
 
         self._tray = QSystemTrayIcon(icon if icon is not None else QIcon(), window)
-        self._tray.setToolTip(TRAY_TOOLTIP.format(version=version) if version
+        self._base_tooltip = (TRAY_TOOLTIP.format(version=version) if version
                               else "HN 本地打印工具")
+        self._tray.setToolTip(self._base_tooltip)
         self._menu = self._build_menu()
         self._tray.setContextMenu(self._menu)
         self._tray.activated.connect(self._on_activated)
@@ -76,6 +77,7 @@ class TrayController(QObject):
         self._sync_timer = QTimer(self)
         self._sync_timer.setInterval(SYNC_INTERVAL_MS)
         self._sync_timer.timeout.connect(self.sync_watch_state)
+        self._sync_timer.timeout.connect(self.sync_mode_state)
 
     # ──────────────────────────── 菜单 ────────────────────────────
 
@@ -94,6 +96,30 @@ class TrayController(QObject):
         self._act_cloud.triggered.connect(self._on_cloud_settings)
         menu.addAction(self._act_cloud)
 
+        # ②b 暂停接单（仅作转换）—— 不退出后台，只停止接收打印任务；托盘可一键切换
+        self._pause_menu = QMenu("暂停接单（仅作转换）", menu)
+        self._act_pause_manual = QAction("暂停至手动恢复", self._pause_menu)
+        self._act_pause_manual.triggered.connect(
+            lambda: self._call_window("_pause_orders_for", None))
+        self._pause_menu.addAction(self._act_pause_manual)
+        self._act_pause_30 = QAction("暂停 30 分钟", self._pause_menu)
+        self._act_pause_30.triggered.connect(
+            lambda: self._call_window("_pause_orders_for", 30))
+        self._pause_menu.addAction(self._act_pause_30)
+        self._act_pause_60 = QAction("暂停 1 小时", self._pause_menu)
+        self._act_pause_60.triggered.connect(
+            lambda: self._call_window("_pause_orders_for", 60))
+        self._pause_menu.addAction(self._act_pause_60)
+        self._act_resume = QAction("恢复接单", self._pause_menu)
+        self._act_resume.triggered.connect(lambda: self._call_window("_resume_orders"))
+        self._pause_menu.addAction(self._act_resume)
+        self._pause_menu.addSeparator()
+        self._act_pause_schedule = QAction("定时时间段设置…", self._pause_menu)
+        self._act_pause_schedule.triggered.connect(
+            lambda: self._call_window("_open_pause_schedule_dialog"))
+        self._pause_menu.addAction(self._act_pause_schedule)
+        menu.addMenu(self._pause_menu)
+
         # ③ 本地监视 —— 与「文件 → 外部打印监视」共用一个 QAction（同一个真相）
         self._act_watch = QAction("本地监视", menu)
         self._act_watch.setCheckable(True)
@@ -103,6 +129,7 @@ class TrayController(QObject):
         menu.addAction(self._act_watch)
         # 初值按文件菜单的现状来（启动恢复监视线程在 1200ms 后，之后由定时器跟）
         self.sync_watch_state()
+        self.sync_mode_state()
 
         # ④ 收支清算
         self._act_finance = QAction("收支清算", menu)
@@ -135,6 +162,7 @@ class TrayController(QObject):
             logger.info("系统托盘不可用：关闭窗口仍按旧行为退出")
             return False
         self._tray.show()
+        self.sync_mode_state()
         self._sync_timer.start()
         self._started = True
         return True
@@ -180,6 +208,14 @@ class TrayController(QObject):
         if callable(open_settings):
             open_settings()
 
+    def _call_window(self, method_name: str, *args) -> None:
+        fn = getattr(self._window, method_name, None)
+        if callable(fn):
+            try:
+                fn(*args)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"托盘调用 {method_name} 失败: {e}")
+
     def _on_watch_toggled(self, checked: bool) -> None:
         """托盘勾选 → 写回文件菜单那一条 QAction（唯一真相），由它起停监视线程。"""
         action = getattr(self._window, "_ext_print_action", None)
@@ -215,6 +251,24 @@ class TrayController(QObject):
             self._act_watch.setChecked(want)
         finally:
             self._act_watch.blockSignals(False)
+
+    def sync_mode_state(self) -> None:
+        """把云端模式写进托盘悬停提示，并按当前暂停态启用/禁用快捷项。"""
+        try:
+            tip_fn = getattr(self._window, "_cloud_mode_tooltip", None)
+            if callable(tip_fn):
+                self._tray.setToolTip(self._base_tooltip + "\n" + str(tip_fn() or ""))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"同步托盘模式提示失败: {e}")
+        try:
+            st_fn = getattr(self._window, "_pause_state_now", None)
+            paused = bool(st_fn().paused) if callable(st_fn) else False
+            self._act_resume.setEnabled(paused)
+            self._act_pause_30.setEnabled(not paused)
+            self._act_pause_60.setEnabled(not paused)
+            self._act_pause_manual.setEnabled(not paused)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"同步托盘暂停菜单失败: {e}")
 
     def notify_hidden(self) -> None:
         """关窗口收到托盘时的第一次提示（每会话一次）。

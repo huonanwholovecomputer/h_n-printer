@@ -245,10 +245,10 @@ check("★ 管理员上传的 .doc → analyze_page_count 带 uploader_is_admin=
       _p_admin.get("uploader_is_admin") is True, repr(_p_admin.get("uploader_is_admin")))
 check("★ super_admin 上传 → True（与 is_admin_uploader 同一口径，不漏超管）",
       _p_super.get("uploader_is_admin") is True, repr(_p_super.get("uploader_is_admin")))
-check("★ 顾客上传的 .doc → False（分析仍强制 LibreOffice，S1-04 不破）",
-      _p_user.get("uploader_is_admin") is False, repr(_p_user.get("uploader_is_admin")))
-check("openid 为空（历史数据）→ False（fail-closed，仍走 LO）",
-      _p_empty.get("uploader_is_admin") is False, repr(_p_empty.get("uploader_is_admin")))
+check("★ 顾客上传的 .doc 不再下发本地分析（2026-12 迁回服务端 LibreOffice）",
+      _p_user == {}, repr(_p_user))
+check("openid 为空（历史数据）同样不下发本地分析（fail-closed）",
+      _p_empty == {}, repr(_p_empty))
 check("回归：载荷其余字段不变（file_id / download_url / source_md5 / file_name）",
       _p_admin.get("file_id") == "file-admin-doc"
       and bool(_p_admin.get("download_url"))

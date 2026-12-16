@@ -1962,7 +1962,36 @@ function normalizeDeviceStack(d) {
   return Object.assign({}, d, {
     stack_view: view,
     stack_pending: d.stack_pending === true,
+    // 2026-12：暂停接单 / 仅转换模式
+    order_paused: d.order_paused === true,
+    pause_reason: d.pause_reason || '',
+    pause_until: d.pause_until || '',
   });
+}
+
+// 暂停接单提示文案（设备条内是短徽标，完整文案显示在列表下方与成功弹窗里）
+function pauseTextOf(d) {
+  if (!d || d.order_paused !== true) return '';
+  const why = d.pause_reason || '暂停接单';
+  let until = '';
+  const raw = String(d.pause_until || '').trim();
+  const m = raw.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
+  if (m) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+    const tm = new Date(now.getTime() + 86400000);
+    const tomorrow = tm.getFullYear() + '-' + pad(tm.getMonth() + 1) + '-' + pad(tm.getDate());
+    const dstr = m[1] + '-' + m[2] + '-' + m[3];
+    until = dstr === today ? m[4]
+      : (dstr === tomorrow ? ('明日 ' + m[4]) : (m[2] + '-' + m[3] + ' ' + m[4]));
+  }
+  return why + (until ? (' · 预计 ' + until + ' 恢复') : ' · 手动恢复后继续') + '；订单将排队等待';
+}
+
+function getSelectedDevice() {
+  const id = (typeof selectedDeviceId !== 'undefined') ? selectedDeviceId : '';
+  return (claimingDevices || []).filter(d => d && d.client_id === id)[0] || null;
 }
 
 // 攒批开关的目标态：已开 → 点它就是关；未开/从未上报 → 点它是开。
@@ -1996,9 +2025,17 @@ function renderDeviceList() {
       ${d.pin ? '<text class="device-pin-badge">📌 置顶</text>' : ''}
       ${stackBadgeHtml(d)}
       ${stackToggleBtnHtml(d)}
+      ${d.order_paused ? '<text class="device-paused-badge">⏸ 暂停接单</text>' : ''}
       <text class="device-state ${d.online ? 'device-state-on' : 'device-state-off'}">${d.online ? '在线' : '离线'}</text>
     </view>`
   ).join('');
+  const hint = document.getElementById('devicePauseHint');
+  if (hint) {
+    const sel = getSelectedDevice();
+    const paused = !!(sel && sel.order_paused === true);
+    hint.textContent = paused ? ('⏸ ' + pauseTextOf(sel)) : '';
+    hint.style.display = paused ? '' : 'none';
+  }
 }
 
 // 攒批模式状态徽标（三态，2026-11 需求 2 改读**期望值** stack_view）：

@@ -75,9 +75,9 @@ logger = logging.getLogger(__name__)
 # 与 `MainWindow._add_files_to_table` 里的 allowed_types 必须一致
 # （tests/verify_agent_api.py 会解析 gui.py 源码比对，防两处漂移）。
 ALLOWED_EXTS = {
-    ".pdf", ".doc", ".docx",
-    ".xls", ".xlsx",
-    ".txt", ".md",
+    ".pdf", ".doc", ".docx", ".wps", ".rtf",
+    ".xls", ".xlsx", ".et",
+    ".csv", ".txt", ".md",
     ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
 }
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
@@ -96,7 +96,7 @@ JOB_FIELDS = ("copies", "duplex", "duplex_mode", "page_range", "simplex_enabled"
               # 也避免与 page_range（页码范围）在名字上被模型混淆。
               "xlsx_options")
 # 只有表格文件吃 xlsx_options；其它格式给了就报错，不做静默忽略（模型会以为自己设成了）
-XLSX_EXTS = (".xls", ".xlsx")
+XLSX_EXTS = (".xls", ".xlsx", ".et")
 
 
 def _as_int(value, name: str) -> int:
@@ -1299,7 +1299,7 @@ class AgentOps:
                 job.page_range = raw           # 页数还没数出来：先存，打印前会再校验
         if "engine" in options:
             engine = str(options["engine"])
-            if _norm_ext(job.file_path or "") in (".doc", ".docx") and engine != job.engine:
+            if _norm_ext(job.file_path or "") in (".doc", ".docx", ".wps", ".rtf") and engine != job.engine:
                 job.engine = engine
                 rebuild_pdf = True
         if "dpi" in options:

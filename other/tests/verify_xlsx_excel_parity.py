@@ -253,11 +253,11 @@ chk("converter 定义了 _convert_xlsx_to_pdf（表格走 Excel/WPS 自己的排
 chk("converter._convert_xlsx_to_pdf 调 xlsx_printer.export_to_pdf",
     re.search(r"def _convert_xlsx_to_pdf\(.*?\n(?:.*\n){0,40}?.*xlsx_printer\.export_to_pdf",
               conv_src) is not None)
-chk("_convert_office_to_pdf 把 .xls/.xlsx 分流（本地才走 COM）",
-    re.search(r'if ext in \("\.xls", "\.xlsx"\) and not \(from_cloud and not allow_cloud_com\)',
+chk("_convert_office_to_pdf 把 .xls/.xlsx/.et 分流（本地才走 COM）",
+    re.search(r'if ext in \("\.xls", "\.xlsx", "\.et"\) and not \(from_cloud and not allow_cloud_com\)',
               conv_src) is not None)
 chk("云端来源的表格不被 COM 分流（仍落到 LibreOffice，S1-04 口径）",
-    re.search(r'if ext in \("\.xls", "\.xlsx"\) and not \(from_cloud and not allow_cloud_com\)',
+    re.search(r'if ext in \("\.xls", "\.xlsx", "\.et"\) and not \(from_cloud and not allow_cloud_com\)',
               conv_src) is not None)
 
 # —— 改写打印设置的唯一入口：_apply_print_options*，且只在显式传 print_options 时调用 ——

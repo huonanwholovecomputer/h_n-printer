@@ -644,6 +644,7 @@ _RECENT_ORDERS_LIMIT = load_recent_orders_config()
 # 已知扩展名 → 子目录映射
 EXT_DIR_MAP = {
     "pdf": "pdf", "doc": "doc", "docx": "docx", "xls": "xls", "xlsx": "xlsx",
+    "wps": "wps", "et": "et", "rtf": "rtf",
     "ppt": "ppt", "pptx": "pptx", "txt": "txt", "csv": "csv",
     "png": "png", "jpg": "jpg", "jpeg": "jpg", "gif": "gif", "bmp": "bmp",
     "webp": "webp", "tiff": "tiff", "tif": "tiff", "svg": "svg",
@@ -733,6 +734,7 @@ DANGEROUS_UPLOAD_EXTS = frozenset({"html", "htm", "shtml", "xhtml", "svg", "js",
 # 的办公格式（xls/xlsx/ppt/pptx，保留兼容，服务端不主动扩大拒绝面）。压缩包与未知类型不再收。
 UPLOAD_EXT_WHITELIST = frozenset({
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md",
+    "wps", "et", "rtf",
     "jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif",
 })
 
@@ -743,6 +745,7 @@ UPLOAD_EXT_WHITELIST = frozenset({
 _UPLOAD_EXT_FAMILIES = {
     "pdf": ("pdf",),
     "doc": ("ole", "rtf"), "xls": ("ole",), "ppt": ("ole",),
+    "wps": ("ole",), "et": ("ole",), "rtf": ("rtf", "text"),
     "docx": ("zip",), "xlsx": ("zip",), "pptx": ("zip",),
     "jpg": ("jpeg",), "jpeg": ("jpeg",), "png": ("png",), "gif": ("gif",),
     "bmp": ("bmp",), "webp": ("webp",), "tiff": ("tiff",), "tif": ("tiff",),
@@ -766,6 +769,7 @@ _MIME_FAMILIES = {
     "image/jpeg": "jpeg", "image/png": "png", "image/gif": "gif", "image/bmp": "bmp",
     "image/webp": "webp", "image/tiff": "tiff",
     "text/plain": "text", "text/csv": "text", "text/markdown": "text",
+    "application/rtf": "rtf", "text/rtf": "rtf",
 }
 
 # Markdown 在 wkhtmltopdf 里被渲染成 HTML：扫描危险语法（与客户端 converter 同一份口径）
@@ -1656,6 +1660,131 @@ printer_stack_state_lock = threading.Lock()
 printer_stack_waiters = {}
 printer_stack_results = {}
 STACK_TOGGLE_WAIT_SEC = 3.0      # 移动端下发指令后等设备端回报的上限（秒）
+
+# -------- 设备运行模式（2026-12：接单 / 仅转换 解耦）--------
+# { client_id: {"accept_orders": bool, "convert_worker": bool, "pause_source": str,
+#               "pause_reason": str, "pause_until": str, "updated_at": datetime} }
+# accept_orders=False = 暂停接单（订单仍可提交、在后端排队；不派发/不拉取打印任务），
+# convert_worker=True = 仍承接管理员文档的云端页数分析/COM 转换。
+# 默认（旧客户端/未上报）accept_orders=True、convert_worker=True，保持旧行为不变。
+printer_modes = {}
+printer_modes_lock = threading.Lock()
+
+
+def _parse_mode_flag(value, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if value is None:
+        return default
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _default_printer_mode() -> dict:
+    return {
+        "accept_orders": True,
+        "convert_worker": True,
+        "pause_source": "",
+        "pause_reason": "",
+        "pause_until": "",
+    }
+
+
+def get_printer_mode(client_id: str) -> dict:
+    """某设备当前模式快照（缺字段按旧行为默认：可接单 + 可转换）。"""
+    m = _default_printer_mode()
+    with printer_modes_lock:
+        cur = printer_modes.get(client_id)
+        if isinstance(cur, dict):
+            m.update(cur)
+    return m
+
+
+def _extract_mode_fields(data) -> dict:
+    """从 query / SocketIO payload / JSON body 中提取模式字段（只认出现的键）。"""
+    # request.args 是 werkzeug ImmutableMultiDict（不是 dict 子类）——这里只要求
+    # 具备 in / get 的映射语义，否则连接 query 里的模式会被静默丢掉。
+    if data is None or not hasattr(data, "get") or not hasattr(data, "__contains__"):
+        return {}
+    out = {}
+    if "accept_orders" in data:
+        out["accept_orders"] = _parse_mode_flag(data.get("accept_orders"), True)
+    if "convert_worker" in data:
+        out["convert_worker"] = _parse_mode_flag(data.get("convert_worker"), True)
+    for key, limit in (("pause_source", 32), ("pause_reason", 160), ("pause_until", 32)):
+        if key in data:
+            out[key] = str(data.get(key) or "").strip()[:limit]
+    return out
+
+
+def _kick_dispatch_after_mode_change():
+    """设备恢复接单后立刻跑一次派单/预约扫描（状态通道不必等 30s 调度周期）。"""
+    def _run():
+        try:
+            process_pending_orders()
+        except Exception as e:  # noqa: BLE001
+            print(f"  [MODE] 恢复接单后派单扫描失败: {e}")
+        try:
+            process_scheduled_orders()
+        except Exception as e:  # noqa: BLE001
+            print(f"  [MODE] 恢复接单后预约扫描失败: {e}")
+    try:
+        threading.Thread(target=_run, name="mode-dispatch", daemon=True).start()
+    except Exception as e:  # noqa: BLE001
+        print(f"  [MODE] 无法启动恢复派单线程: {e}")
+
+
+def _update_printer_mode(client_id: str, data, *, allow_kick: bool = True) -> dict:
+    """合并更新设备模式；False→True 的接单恢复立即触发一次派单。"""
+    if not client_id:
+        return _default_printer_mode()
+    fields = _extract_mode_fields(data)
+    if not fields:
+        return get_printer_mode(client_id)
+    with printer_modes_lock:
+        cur = _default_printer_mode()
+        old = printer_modes.get(client_id)
+        if isinstance(old, dict):
+            cur.update(old)
+        prev_accept = bool(cur.get("accept_orders", True))
+        cur.update(fields)
+        cur["updated_at"] = datetime.now()
+        printer_modes[client_id] = cur
+        new_accept = bool(cur.get("accept_orders", True))
+    if allow_kick and (not prev_accept) and new_accept:
+        _kick_dispatch_after_mode_change()
+    return cur
+
+
+def _mode_public_fields(client_id: str) -> dict:
+    """移动端 /printer_state / 授权页共用的模式展示字段。"""
+    m = get_printer_mode(client_id)
+    paused = not bool(m.get("accept_orders", True))
+    convert_worker = bool(m.get("convert_worker", True))
+    return {
+        "accept_orders": not paused,
+        "order_paused": paused,
+        "pause_source": m.get("pause_source", "") or "",
+        "pause_reason": m.get("pause_reason", "") or "",
+        "pause_until": m.get("pause_until", "") or "",
+        "convert_worker": convert_worker,
+        "convert_only": bool(paused and convert_worker),
+    }
+
+
+def _device_accepting_orders(client_id: str) -> bool:
+    """该设备此刻是否接收打印订单（接单集合 ∩ 站点可用 ∩ 未暂停）。"""
+    if not client_id or client_id not in get_claiming_device_ids():
+        return False
+    if not _station_accepting(client_id):
+        return False
+    return bool(get_printer_mode(client_id).get("accept_orders", True))
 
 
 # -------- 云端 Word 转换引擎（2026-10-26 晚定稿：隐式规则，没有开关/镜像）--------
@@ -2715,6 +2844,8 @@ def _printer_state_payload(client_id: str) -> dict:
         "stack_pending": _stack_intent_pending(client_id),
         # 2026-11：期望值本身（true/false/null）—— 设备端据此显示"期望开启，等待应用"
         "stack_desired": _stack_desired_of(client_id),
+        # 2026-12：本机暂停接单 / 仅转换模式镜像
+        **_mode_public_fields(client_id),
     }
 
 
@@ -3362,7 +3493,7 @@ def get_file_page_count(file_path, file_type=None):
     # 回报的页数会与实际出纸张数不符，那是计费输入）。
     # 表格自 2026-11-15（移动端支持 Excel）并入本口径：此前落到下面的"默认 1 页"，
     # 多页表格会被按 1 页少收费，页码区间校验也永远按 1 页判。
-    if file_type in ("doc", "docx", "xls", "xlsx"):
+    if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):
         name = os.path.basename(file_path) if file_path else "未知文件"
         print(f"  [PAGE] {file_type.upper()} {name}: 等待本地打印工具分析页数")
         return 0  # 0 表示"待验证"，由本地打印工具转换后回报
@@ -4866,7 +4997,7 @@ CANCELED_BY_USER_REASON = "用户取消了该订单"
 # 所以在 page_count_verified=0 期间金额一定是临时价。
 # 反过来，图片（恒 1 页）与 PDF（服务端 pypdf 直接数）的页数**上传时就定了**，
 # verified=0 只表示"没经过设备回报"，不是"页数是猜的"。
-PRICE_PENDING_LOCAL_EXTS = ("doc", "docx", "md", "txt", "csv", "xls", "xlsx")
+PRICE_PENDING_LOCAL_EXTS = ("doc", "docx", "md", "txt", "csv", "xls", "xlsx", "wps", "et", "rtf")
 
 
 def _order_price_pending(files):
@@ -5172,6 +5303,8 @@ def _pick_dest_client(duplex, claiming_ids, online, caps=None):
     for client_id in claiming_ids:
         if client_id not in online:
             continue
+        if not get_printer_mode(client_id).get("accept_orders", True):
+            continue
         if not _station_allows_task(client_id, duplex, caps):
             continue
         return client_id
@@ -5185,6 +5318,8 @@ def _pick_sched_dest_client(duplex, claiming_ids, online, caps=None):
     caps = caps if caps is not None else _station_capability_map()
     for client_id in claiming_ids:
         if client_id not in online:
+            continue
+        if not get_printer_mode(client_id).get("accept_orders", True):
             continue
         if _client_sched_proto(client_id) < 1:
             continue
@@ -5202,6 +5337,8 @@ def fetch_and_lock_task(client_id):
     D1：站点声明 capabilities.duplex=none 时，双面单在这里就不许被它领走。"""
     # 能力/接单判定先做完再进事务：_station_capability_map 会另开一条读连接，
     # 不能放在 BEGIN IMMEDIATE 持锁期间（生产库上等于自己跟自己抢锁）。
+    if not get_printer_mode(client_id).get("accept_orders", True):
+        return None
     claiming = 1 if is_claiming(client_id) else 0
     caps = _station_capability_map()
     if not _station_accepting(client_id, caps):
@@ -5272,7 +5409,8 @@ def fetch_and_lock_scheduled_task(client_id):
     本机 sched_proto≥1 + 站点能力允许。状态置 downloading 并记录 operator_client/locked_at。
     返回与 fetch_and_lock_task 同形的 dict（额外带 schedule_mode/scheduled_at/schedule_frozen）。
     """
-    if not client_id or not is_claiming(client_id):
+    if (not client_id or not is_claiming(client_id)
+            or not get_printer_mode(client_id).get("accept_orders", True)):
         return None
     if _client_sched_proto(client_id) < 1:
         return None
@@ -5457,6 +5595,18 @@ def process_pending_orders():
                 _line = _wait_throttle.note(
                     of_id, target_client,
                     f"目标设备 {target_client} 未在线/未接单",
+                    extra=(f"（订单 {_order_no}）" if _order_no else ""))
+                if _line:
+                    print(_line)
+                continue
+            if not get_printer_mode(target_client).get("accept_orders", True):
+                _mode = get_printer_mode(target_client)
+                _when = _mode.get("pause_until") or ""
+                _why = _mode.get("pause_reason") or "暂停接单"
+                _line = _wait_throttle.note(
+                    of_id, target_client,
+                    f"目标设备 {target_client} 处于暂停接单（{_why}"
+                    f"{'，预计 ' + _when + ' 恢复' if _when else ''}）",
                     extra=(f"（订单 {_order_no}）" if _order_no else ""))
                 if _line:
                     print(_line)
@@ -5745,6 +5895,16 @@ def process_scheduled_orders():
         if dest_client:
             if dest_client not in online:
                 continue
+            if not get_printer_mode(dest_client).get("accept_orders", True):
+                _mode = get_printer_mode(dest_client)
+                _line = _wait_throttle.note(
+                    row["of_id"], dest_client,
+                    f"目标设备 {dest_client} 处于暂停接单"
+                    f"（{_mode.get('pause_reason') or '暂停中'}"
+                    f"{'，预计 ' + _mode.get('pause_until') + ' 恢复' if _mode.get('pause_until') else ''}）")
+                if _line:
+                    print(_line)
+                continue
             # 定时能力闸门（2026-12-07）：旧客户端不认识 schedule_mode，但会认
             # auto_print=1 ⇒ 立刻打印。当前连接 sched_proto<1 一律不推/不发 start_print，
             # 保持 scheduled/downloading，等它升级或换设备（目标设备是硬选择，不改派）。
@@ -5814,6 +5974,16 @@ def process_scheduled_orders():
             client_id = row["operator_client"] or active_printer
             if not client_id:
                 continue
+            if not get_printer_mode(client_id).get("accept_orders", True):
+                _mode = get_printer_mode(client_id)
+                _line = _wait_throttle.note(
+                    row["of_id"], client_id,
+                    f"预约单到点但目标设备 {client_id} 暂停接单"
+                    f"（{_mode.get('pause_reason') or '暂停中'}"
+                    f"{'，预计 ' + _mode.get('pause_until') + ' 恢复' if _mode.get('pause_until') else ''}），保持 waiting")
+                if _line:
+                    print(_line)
+                continue
             with printer_clients_lock:
                 info = printer_clients.get(client_id)
                 sid = info["sid"] if info else None
@@ -5860,6 +6030,13 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
     这样即使 emit 之后客户端来不及回报，数据库状态也是一致的；若数据库写失败（锁等），
     任务保持原状态不会被推送，避免"客户端已处理但数据库仍旧状态"的幽灵任务。"""
     if not file_id:
+        return False
+    # 2026-12：暂停接单/仅转换模式的设备收不到任何打印任务推送（订单留在后端 queued）。
+    if not get_printer_mode(client_id).get("accept_orders", True):
+        _m = get_printer_mode(client_id)
+        if _m.get("pause_until") or _m.get("pause_reason"):
+            print(f"  [WAIT] 子任务 #{sub_task_id}: 目标设备 {client_id} 暂停接单"
+                  f"（{_m.get('pause_reason') or '暂停中'}），保持排队")
         return False
     # D1 双保险的最后一道：即使调用方漏了目标过滤，也不把站点打不了的单推给它。
     # 只读能力表、不改任务状态（任务保持 queued，等下一台有能力的设备）。
@@ -6405,7 +6582,6 @@ def on_connect(auth=None):
     register_device(client_id, device_name, printer=_printer_probe_from_request(),
                     log_proto=_log_proto if 0 <= _log_proto <= 99 else 0,
                     sched_proto=_sched_proto)
-
     with printer_clients_lock:
         old = printer_clients.get(client_id)
         if old and old["sid"] != request.sid:
@@ -6419,6 +6595,12 @@ def on_connect(auth=None):
         }
     join_room(client_id)
     _sid_to_client[request.sid] = client_id   # S1-07：on_ping 的 O(1) 映射
+    # 2026-12：启动/重连时在**建连那一刻**原子写入暂停接单/仅转换模式（query 参数），
+    # 避免「刚连上还没上报暂停，积压的无障碍单被瞬间推下来」的启动竞态。
+    # 放在 printer_clients 登记之后：恢复接单触发的即时派单能看到本连接。
+    _mode_q = _extract_mode_fields(request.args)
+    if _mode_q:
+        _update_printer_mode(client_id, _mode_q)
     # 攒批「离线期望」：新会话允许自动重试一次（上一次会话里设备忙拒绝过的那条）
     with _stack_intent_lock:
         _stack_intent_dispatched.pop(client_id, None)
@@ -6443,7 +6625,7 @@ def on_connect(auth=None):
         for row in pending:
             fname = row["original_name"] or ""
             ext = os.path.splitext(fname)[1].lower()
-            if ext in (".doc", ".docx"):
+            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
                 # 刚上线的这台优先分析自己的待分析文件（它才是这些订单的接管设备）
                 if request_page_analysis(row["id"], fname, prefer_client=client_id):
                     pushed += 1
@@ -7365,6 +7547,88 @@ def on_page_count_result(data):
     _recalc_prices_for_file(file_id, page_count)
 
 
+@sio_event("device_mode_state")
+def on_device_mode_state(data):
+    """设备上报「暂停接单 / 仅转换」模式（设备端状态变化时发送；建连 query 已先落一次）。"""
+    client_id = _get_event_client_id()
+    if not client_id:
+        print(f"  [WARN] device_mode_state 来自未注册连接（sid={request.sid}），已忽略")
+        return
+    if not isinstance(data, dict):
+        return
+    if not _extract_mode_fields(data):
+        return
+    _update_printer_mode(client_id, data)
+
+
+@sio_event("pause_deferred")
+def on_pause_deferred(data):
+    """设备暂停接单时把已推给它的在途任务退回排队（本地二次闸门兜竞态）。"""
+    client_id = _get_event_client_id()
+    if not client_id or not isinstance(data, dict):
+        return
+    _requeue_paused_tasks(client_id, data.get("task_ids"))
+
+
+def _requeue_paused_tasks(client_id: str, task_ids) -> int:
+    """把推给 client_id、仍停在 printing/downloading 的子任务退回 queued/scheduled。"""
+    if not client_id:
+        return 0
+    ids = []
+    for raw in (task_ids if isinstance(task_ids, (list, tuple)) else []):
+        try:
+            v = int(raw)
+            if v > 0 and v not in ids:
+                ids.append(v)
+        except (TypeError, ValueError):
+            continue
+    ids = ids[:200]
+    if not ids:
+        return 0
+    requeued = 0
+    order_ids = set()
+    with db_lock:
+        conn = get_db_conn()
+        try:
+            for tid in ids:
+                row = conn.execute(
+                    "SELECT of.order_id, of.status, o.schedule_mode"
+                    " FROM order_files of LEFT JOIN orders o ON of.order_id = o.id"
+                    " WHERE of.id = ? AND of.operator_client = ?",
+                    (tid, client_id),
+                ).fetchone()
+                if not row or row["status"] not in ("printing", "downloading"):
+                    continue
+                new_status = ("scheduled" if (row["status"] == "downloading"
+                                              and (row["schedule_mode"] or "now") != "now")
+                              else "queued")
+                cur = conn.execute(
+                    "UPDATE order_files SET status = ?, operator_client = '', locked_at = ''"
+                    " WHERE id = ? AND operator_client = ?"
+                    " AND status IN ('printing', 'downloading')",
+                    (new_status, tid, client_id),
+                )
+                if cur.rowcount:
+                    requeued += 1
+                    order_ids.add(row["order_id"])
+            for oid in order_ids:
+                refresh_order_status(conn, oid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    if requeued:
+        with pushed_tasks_lock:
+            for tid in ids:
+                st = pushed_tasks.get(tid)
+                if isinstance(st, dict) and st.get("client_id") == client_id:
+                    pushed_tasks.pop(tid, None)
+        print(f"  [PAUSE] 设备 {client_id} 暂停接单：已把 {requeued} 个在途任务退回排队")
+    return requeued
+
+
 def _recalc_prices_for_file(file_id, page_count):
     """页数回报后回溯修正子任务价格与父订单总额（P2-1）：
     对引用该文件、状态未终结（非 sent/failed/canceled/rejected/abandoned）的子任务，
@@ -7931,13 +8195,18 @@ def _resolve_analysis_client(prefer_client: str, file_id: str) -> tuple:
     它的本地缓存），所以"发给谁"是有成本的，不能随便挑第一台在线设备。优先级：
       ① 调用方指定（前端当前选中的接单设备 / 刚刚上线的设备）；
       ② 该文件**活跃订单**的目标设备（orders.target_client）——谁接这单谁分析；
-      ③ 兜底：任一在线接单设备（文件与订单无关时，早点拿到页数对用户更有价值）。
-    仅考虑「在线 + 启用接单」的设备；目标设备离线 → 返回空，等它上线由 on_connect 补推。"""
+      ③ 优先在线的「仅转换」设备（暂停接单但 convert_worker=True，不打扰打印主机）；
+      ④ 任一在线接单且有 convert_worker 的设备；
+      ⑤ 任一在线且开启 convert_worker 的设备（即便未启用接单）；
+    2026-12：与 `claiming` 解耦 —— 只要求在线 + `convert_worker=True`。
+    目标设备离线 → 返回空，等它上线由 on_connect 补推。"""
     online = set(get_active_clients())
     claiming = get_claiming_device_ids()
 
     def _usable(cid):
-        return bool(cid) and cid in claiming and cid in online
+        if not cid or cid not in online:
+            return False
+        return bool(get_printer_mode(cid).get("convert_worker", True))
 
     if _usable(prefer_client):
         return prefer_client, "调用方指定"
@@ -7956,9 +8225,27 @@ def _resolve_analysis_client(prefer_client: str, file_id: str) -> tuple:
     except Exception:
         pass
     for cid in claiming:
-        if cid in online:
+        if _usable(cid) and not get_printer_mode(cid).get("accept_orders", True):
+            return cid, "在线仅转换设备"
+    for cid in claiming:
+        if _usable(cid):
             return cid, "任一在线接单设备"
-    return "", "无在线接单设备"
+    for cid in sorted(online):
+        if _usable(cid):
+            return cid, "任一在线转换设备"
+    return "", "无在线转换设备"
+
+
+def _has_online_convert_worker() -> bool:
+    """是否有在线设备愿意承接云端转换（convert_worker=True，不要求启用接单）。"""
+    try:
+        online = set(get_active_clients())
+    except Exception:
+        return False
+    for cid in online:
+        if get_printer_mode(cid).get("convert_worker", True):
+            return True
+    return False
 
 
 def _pending_page_analysis_rows(conn, limit: int = 20):
@@ -7975,17 +8262,34 @@ def _pending_page_analysis_rows(conn, limit: int = 20):
     PDF / 图片 / 文本类在上传时服务端直接数页，verified = 0 只表示「没经过本地工具」，
     不需要也不该再推一次分析（否则每次上线都白下载转换一遍）。
     """
+    # 2026-12：只有管理员 / 本机发布端上传的文件才由本地 COM 分析；
+    # 普通用户文件改由服务端 LibreOffice 数页（_spawn_server_page_count），
+    # 不能再在设备上线时补推给本地工具。
+    admin_ids = sorted({x for x in ADMIN_OPENIDS if x}
+                       | ({SUPER_ADMIN_OPENID} if SUPER_ADMIN_OPENID else set()))
+    params: list = []
+    if admin_ids:
+        owner_clause = (" AND (f.publisher_client != '' OR f.openid IN ("
+                        + ",".join("?" for _ in admin_ids) + "))")
+        params.extend(admin_ids)
+    else:
+        owner_clause = " AND f.publisher_client != ''"
+    params.append(int(limit))
     return conn.execute(
         "SELECT DISTINCT f.id, f.original_name FROM files f"
         " LEFT JOIN order_files of ON f.id = of.file_id"
         " WHERE f.page_count_verified = 0 AND f.path != ''"
         " AND (f.page_count = 0 OR lower(f.original_name) LIKE '%.doc'"
         "      OR lower(f.original_name) LIKE '%.docx'"
+        "      OR lower(f.original_name) LIKE '%.wps'"
+        "      OR lower(f.original_name) LIKE '%.rtf'"
         "      OR lower(f.original_name) LIKE '%.xls'"
-        "      OR lower(f.original_name) LIKE '%.xlsx')"
+        "      OR lower(f.original_name) LIKE '%.xlsx'"
+        "      OR lower(f.original_name) LIKE '%.et')"
+        + owner_clause +
         " AND (of.id IS NULL OR of.status IN ('queued', 'printing', 'accepted'))"
         " LIMIT ?",
-        (int(limit),),
+        tuple(params),
     ).fetchall()
 
 
@@ -7994,6 +8298,11 @@ def request_page_analysis(file_id: str, file_name: str, prefer_client: str = "")
 
     prefer_client：优先由哪台设备分析（前端当前选中的接单设备 / 刚上线的设备）；
     为空时按 _resolve_analysis_client 的优先级（订单目标设备 → 任一在线接单设备）选。"""
+    # 2026-12 用户决议：本地设备只承接管理员/本机发布端上传的 Office 分析；
+    # 普通用户文件一律服务端 LibreOffice（不再把顾客未下单文档下载到店主电脑）。
+    if not _file_uploader_is_admin(file_id):
+        print(f"  [PAGE] 普通用户文件不走本地 COM 分析，跳过推送: {file_name} (file_id={file_id[:8]}...)")
+        return False
     client_id, why = _resolve_analysis_client(prefer_client or "", file_id)
     if not client_id:
         print(f"  [PAGE] {why}，跳过页数分析请求: {file_name} (file_id={file_id[:8]}...)")
@@ -8310,19 +8619,27 @@ def get_file_page(file_id):
     if not row:
         return jsonify({"success": False, "message": "文件不存在"}), 404
     printer_online = is_printer_available()  # 2026-11：接单设备在线才算打印机可用
+    convert_online = _has_online_convert_worker()
     fname = row["original_name"] or ""
     ext = os.path.splitext(fname)[1].lower()
+    is_admin_file = _file_uploader_is_admin(file_id)
+    _office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")
     # 2026-10-17：判据与 on_connect 的补推同源（_pending_page_analysis_rows）——
     # doc/docx 只要 page_count_verified=0 就补推，哪怕 files.page_count 被历史兜底值写成 1
     # （否则「页数未知时提交」的 Word 会被永久冻结在 1 页）。
-    if (printer_online and not row["page_count_verified"]
-            and ((row["page_count"] or 0) <= 0
-                 or ext in (".doc", ".docx", ".xls", ".xlsx"))):
-        # 前端把当前选中的接单设备带上来 → 优先由它分析（用户选了哪台就哪台下载/转换）；
-        # 目标设备离线时 _resolve_analysis_client 会退回订单目标/任一在线接单设备
-        prefer_client = (request.args.get("target_client_id", "") or "").strip()[:64]
-        # 统一防抖在 request_page_analysis 内部：30s 内已被补推/轮询推过则跳过
-        request_page_analysis(file_id, fname, prefer_client=prefer_client)
+    if (not row["page_count_verified"]
+            and ((row["page_count"] or 0) <= 0 or ext in _office_exts)):
+        if is_admin_file:
+            if convert_online:
+                # 前端把当前选中的接单设备带上来 → 优先由它分析（用户选了哪台就哪台下载/转换）；
+                # 目标设备离线时 _resolve_analysis_client 会退回订单目标/任一在线接单设备
+                prefer_client = (request.args.get("target_client_id", "") or "").strip()[:64]
+                # 统一防抖在 request_page_analysis 内部：30s 内已被补推/轮询推过则跳过
+                request_page_analysis(file_id, fname, prefer_client=prefer_client)
+        elif ext in _office_exts:
+            # 2026-12 用户决议：普通用户 Office 页数由服务端 LibreOffice 数
+            # （后台线程 + 内部 60s 重试节流；成功后 page_count_verified=1，之后不再触发）
+            _spawn_server_page_count(file_id)
     # v4.4：PDF 等后端可直接数页的类型，若历史/异常导致页数缺失，轮询时服务端补数——
     # 不依赖本地打印工具（本地工具离线也不影响这类文件确认页数）
     # P1: sqlite3.Row 既没有 .get()（AttributeError），也不支持字段赋值（TypeError）——
@@ -8331,7 +8648,7 @@ def get_file_page(file_id):
     verified = bool(row["page_count_verified"])
     if page_count <= 0 and not verified:
         ext = os.path.splitext(row["original_name"] or "")[1].lower()
-        if ext and ext not in (".doc", ".docx", ".xls", ".xlsx"):
+        if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
             fpath = _resolve_files_path(row["path"])
             if fpath and os.path.exists(fpath):
                 new_count = get_file_page_count(fpath, ext.lstrip("."))
@@ -8350,6 +8667,7 @@ def get_file_page(file_id):
         "page_count": page_count,
         "verified": verified,
         "printer_online": printer_online,
+        "convert_online": convert_online,
     })
 
 
@@ -8750,7 +9068,7 @@ _PREVIEW_WARM_SIZES = ("p",)
 _PREVIEW_WARM_FMTS = (_PREVIEW_FMT_JPEG, _PREVIEW_FMT_WEBP)
 _PREVIEW_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 # Office 家族：必须同时落在 UPLOAD_EXT_WHITELIST 里（见本文件"上传校验"一节）
-_PREVIEW_OFFICE_EXTS = (".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx")
+_PREVIEW_OFFICE_EXTS = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx")
 _PREVIEW_OFFICE_TIMEOUT = 120              # 秒；soffice 卡死时不能把 gunicorn 线程一起拖住
 _PREVIEW_FAIL_TTL = 600                    # 秒；同一 (file_id, mtime) 渲染失败后 10 分钟内不重试
 _PREVIEW_RENDER_LOCK = threading.Lock()    # 全局串行：2GB 内存同时起两个 soffice 会打到 swap
@@ -9325,7 +9643,7 @@ def _ensure_office_pdf(src_path: str, cache_path: str) -> str:
     ext = os.path.splitext(src_path)[1].lower()
     # 表格先试"整表一页"，老 LibreOffice 不认这个过滤器选项 ⇒ 再退回普通导出
     filters = ["pdf"]
-    if ext in (".xls", ".xlsx"):
+    if ext in (".xls", ".xlsx", ".et"):
         filters = [_CALC_ONE_PAGE_FILTER, "pdf"]
     tmpdir = tempfile.mkdtemp(prefix="hn_office_")
     try:
@@ -9486,6 +9804,193 @@ def _spawn_preview_prewarm(file_id: str, display_name: str) -> None:
         threading.Thread(target=_run, name="preview-prewarm", daemon=True).start()
     except Exception as e:              # noqa: BLE001
         print(f"  [PREVIEW] 无法启动预热线程 file_id={file_id}: {e}")
+
+
+_SERVER_COUNT_INFLIGHT: set[str] = set()
+_SERVER_COUNT_LOCK = threading.Lock()
+_SERVER_COUNT_LAST_ATTEMPT: dict[str, float] = {}
+_SERVER_PAGE_OFFICE_EXTS = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")
+
+
+def _apply_server_page_count(file_id: str, page_count: int) -> bool:
+    """把服务端 LibreOffice 数出的页数写回（与本地回报同一口径/同一组连带更新）。"""
+    try:
+        pc = int(page_count)
+    except (TypeError, ValueError):
+        return False
+    if not file_id or pc <= 0 or pc > MAX_REPORTED_PAGES:
+        return False
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT page_count, page_count_verified, md5, openid, path FROM files WHERE id = ?",
+            (file_id,),
+        ).fetchone()
+        if not row:
+            return False
+        if row["page_count_verified"] and int(row["page_count"] or 0) > 0:
+            return int(row["page_count"] or 0) == pc
+        conn.execute(
+            "UPDATE files SET page_count = ?, page_count_verified = 1 WHERE id = ?",
+            (pc, file_id),
+        )
+        if pc == 1:
+            conn.execute(
+                "UPDATE order_files SET duplex = 'off' WHERE file_id = ?"
+                " AND status IN ('queued', 'printing', 'accepted', 'waiting', 'downloading')",
+                (file_id,),
+            )
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        print(f"  [PAGE] 服务端页数写库失败 file_id={file_id[:8]}...: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False
+    finally:
+        conn.close()
+    # MD5 索引：下次同 MD5 上传直接复用
+    try:
+        if row["md5"]:
+            md5_index = load_md5_index()
+            _md5_entry_set(md5_index, row["md5"], page_count=pc,
+                           page_count_verified=True, openid=row["openid"])
+            save_md5_index(md5_index)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [WARN] 服务端页数更新 MD5 缓存失败: {e}")
+    try:
+        _validate_page_ranges_for_file(file_id, pc)
+    except Exception:
+        pass
+    try:
+        _recalc_prices_for_file(file_id, pc)
+    except Exception:
+        pass
+    print(f"  [PAGE] ✓ 服务端 LibreOffice 数页: {file_id[:8]}... → {pc} 页")
+    return True
+
+
+def _server_office_page_count(file_id: str, src_path: str, ext: str,
+                              mtime_token: str) -> int:
+    """服务端 LibreOffice 数 Office 页数（普通用户文档不再下发到本地 Windows 机）。
+
+    `.docx/.doc/.wps/.rtf` 复用预览中间 PDF（同一套普通 PDF 导出，页数一致）；
+    `.xls/.xlsx/.et` 预览用的是「整表压一页」缩略图过滤器，**不能**拿来数页，
+    必须另跑一次普通 `--convert-to pdf`。
+    """
+    exe = _soffice_bin()
+    if not exe or not src_path or not os.path.isfile(src_path):
+        return 0
+    try:
+        if ext in (".doc", ".docx", ".wps", ".rtf"):
+            cache = _preview_pdf_path(file_id, mtime_token)
+            if os.path.isfile(cache) and os.path.getsize(cache) > 0:
+                n = int(_pdf_page_total(cache) or 0)
+                if n > 0:
+                    return n
+            pdf = _ensure_office_pdf(src_path, cache)
+            return int(_pdf_page_total(pdf) or 0)
+        tmpdir = tempfile.mkdtemp(prefix="hn_pgcount_")
+        try:
+            outdir = os.path.join(tmpdir, "out")
+            os.makedirs(outdir, exist_ok=True)
+            pdf = _soffice_to_pdf(exe, src_path, outdir, "pdf")
+            if not pdf:
+                return 0
+            return int(_pdf_page_total(pdf) or 0)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [PAGE] 服务端数页失败 file_id={file_id[:8]}...: {e}")
+        return 0
+
+
+def _spawn_server_page_count(file_id: str) -> bool:
+    """后台用服务端 LibreOffice 给**普通用户**的 Office 文件数页并写回。
+
+    管理员/本机发布端上传的文件仍走本地 COM 分析（`request_page_analysis`）。
+    同一 file_id 同时只跑一个；拿到文件的预览锁后再复查一次 DB，避免与预览预热重复转换。
+    """
+    if not file_id:
+        return False
+    with _SERVER_COUNT_LOCK:
+        if file_id in _SERVER_COUNT_INFLIGHT:
+            return False
+        now = time.time()
+        if now - float(_SERVER_COUNT_LAST_ATTEMPT.get(file_id, 0)) < 60:
+            return False
+        if len(_SERVER_COUNT_LAST_ATTEMPT) > 5000:
+            _SERVER_COUNT_LAST_ATTEMPT.clear()
+        _SERVER_COUNT_LAST_ATTEMPT[file_id] = now
+        _SERVER_COUNT_INFLIGHT.add(file_id)
+
+    def _run():
+        lock = None
+        try:
+            conn = get_db()
+            try:
+                row = conn.execute(
+                    "SELECT id, original_name, path, page_count, page_count_verified"
+                    " FROM files WHERE id = ?", (file_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row or not row["path"]:
+                return
+            if row["page_count_verified"] and int(row["page_count"] or 0) > 0:
+                return
+            if _file_uploader_is_admin(file_id):
+                return
+            ext = os.path.splitext(row["original_name"] or "")[1].lower()
+            if ext not in _SERVER_PAGE_OFFICE_EXTS:
+                return
+            src = _resolve_files_path(row["path"])
+            if not src or not os.path.isfile(src):
+                return
+            lock = _preview_lock_for(file_id)
+            if not lock.acquire(timeout=120):
+                return
+            # 等锁期间可能已被预览线程/另一轮写回
+            conn = get_db()
+            try:
+                chk = conn.execute(
+                    "SELECT page_count, page_count_verified FROM files WHERE id = ?",
+                    (file_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if chk and chk["page_count_verified"] and int(chk["page_count"] or 0) > 0:
+                return
+            try:
+                mtime_token = str(int(os.path.getmtime(src)))
+            except OSError:
+                mtime_token = "0"
+            n = _server_office_page_count(file_id, src, ext, mtime_token)
+            if n > 0:
+                _apply_server_page_count(file_id, n)
+            else:
+                print(f"  [PAGE] 服务端数页无结果 file_id={file_id[:8]}... "
+                      f"({os.path.basename(row['original_name'] or src)})")
+        except Exception as e:  # noqa: BLE001
+            print(f"  [PAGE] 服务端数页线程异常 file_id={file_id[:8]}...: {e}")
+        finally:
+            if lock is not None:
+                try:
+                    lock.release()
+                except Exception:
+                    pass
+            with _SERVER_COUNT_LOCK:
+                _SERVER_COUNT_INFLIGHT.discard(file_id)
+
+    try:
+        threading.Thread(target=_run, name="server-page-count", daemon=True).start()
+        return True
+    except Exception as e:  # noqa: BLE001
+        with _SERVER_COUNT_LOCK:
+            _SERVER_COUNT_INFLIGHT.discard(file_id)
+        print(f"  [PAGE] 无法启动服务端数页线程 file_id={file_id}: {e}")
+        return False
 
 
 def _drop_previews(file_id: str) -> None:
@@ -10692,6 +11197,10 @@ def _check_upload_type(ext_lower, head, client_mime):
     ext_families = _UPLOAD_EXT_FAMILIES.get(ext_lower)
     if client_mime:
         mime_family = _MIME_FAMILIES.get(client_mime)
+        # 系统 mimetypes 把 .rtf 报到 application/msword（Word 家族）；扩展名本身已声明
+        # 是 rtf，不算"类型与扩展名冲突"，交给下面的魔数硬判（必须真是 {\rtf 头）。
+        if ext_lower == "rtf" and client_mime == "application/msword":
+            mime_family = "rtf"
         if mime_family and ext_families and mime_family not in ext_families:
             return False, "文件类型与扩展名不一致，已拒绝——请用原始文件或另存为 PDF 后重试"
     if ext_families is None:
@@ -10712,6 +11221,147 @@ def _check_upload_type(ext_lower, head, client_mime):
 def _looks_like_binary(head: bytes) -> bool:
     """文本类上传的粗判：前 8 KB 出现 NUL 即视为二进制（改名冒充 .txt/.csv/.md）。"""
     return b"\x00" in head
+
+
+_MACRO_STREAM_NAMES = frozenset({
+    "vba", "macros", "_vba_project", "_vba_project_cur", "vbaproject.bin",
+    "vbadata.xml", "vba project",
+})
+
+
+def _ole_has_macro_streams(raw: bytes) -> bool:
+    """OLE2 复合文档（.doc/.xls/.ppt/.wps/.et）是否含 VBA 宏存储。
+
+    最小 CFB 目录解析：读 header → FAT → 目录扇区链 → 目录项名字。
+    解析失败时退化为对 UTF-16LE 已知流名的字节扫描（宁可误拒，不放行宏文档）。
+    """
+    import struct
+
+    def _scan_markers(buf: bytes) -> bool:
+        low = buf.lower()
+        for nm in ("_vba_project_cur", "vbaproject.bin", "vbadata.xml", "macros"):
+            try:
+                if nm.encode("utf-16le") in low or nm.encode("utf-16be") in low \
+                        or nm.encode("ascii") in low:
+                    # `macros` 普通文本里可能出现，只认 UTF-16LE 目录项形态
+                    if nm == "macros":
+                        if nm.encode("utf-16le") in low:
+                            return True
+                    else:
+                        return True
+            except Exception:
+                pass
+        return False
+
+    try:
+        if len(raw) < 512 or raw[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+            return _scan_markers(raw)
+        sector_shift = struct.unpack_from("<H", raw, 30)[0]
+        if sector_shift < 7 or sector_shift > 16:
+            return _scan_markers(raw)
+        sector_size = 1 << sector_shift
+        num_fat = struct.unpack_from("<I", raw, 44)[0]
+        first_dir = struct.unpack_from("<I", raw, 48)[0]
+        difat = list(struct.unpack_from("<109I", raw, 76))
+        if num_fat > 109:
+            # DIFAT 链（>109 个 FAT 扇区）走字节扫描兜底即可（macro 工程通常没这么大）
+            return _scan_markers(raw)
+        fat: list[int] = []
+        for sid in difat[:num_fat]:
+            if sid >= 0xFFFFFFFE:
+                continue
+            off = (sid + 1) * sector_size
+            if off + sector_size > len(raw):
+                continue
+            fat.extend(struct.unpack_from(
+                "<%dI" % (sector_size // 4), raw, off))
+        if not fat:
+            return _scan_markers(raw)
+        # 跟目录扇区链
+        seen = set()
+        dir_bytes = bytearray()
+        sid = first_dir
+        while sid < 0xFFFFFFFE and sid < len(fat) and sid not in seen:
+            seen.add(sid)
+            off = (sid + 1) * sector_size
+            if off + sector_size > len(raw):
+                break
+            dir_bytes.extend(raw[off:off + sector_size])
+            sid = fat[sid]
+            if len(seen) > 4096:
+                break
+        if not dir_bytes:
+            return _scan_markers(raw)
+        entry_size = 128
+        found = False
+        for pos in range(0, len(dir_bytes), entry_size):
+            ent = dir_bytes[pos:pos + entry_size]
+            if len(ent) < 66:
+                break
+            nm_len = struct.unpack_from("<H", ent, 64)[0]
+            obj_type = ent[66]
+            if obj_type not in (1, 2, 5) or nm_len < 2 or nm_len > 64:
+                continue
+            try:
+                name = ent[:nm_len - 2].decode("utf-16le", "ignore").strip("\x00").lower()
+            except Exception:
+                continue
+            if name in _MACRO_STREAM_NAMES:
+                found = True
+                break
+        return found or _scan_markers(raw)
+    except Exception:
+        return _scan_markers(raw)
+
+
+def _upload_macro_block_reason(file_path: str, ext_lower: str) -> str:
+    """上传落盘后检测含宏 Office 文件；返回拒绝原因（空串 = 放行）。
+
+    2026-12 审计 M-2：`.docm/.xlsm` 本来不在白名单，但把含 vbaProject.bin 的宏文档
+    改名成 `.docx/.xlsx` 就能通过魔数检查；`.doc/.xls` 原生支持 OLE 宏且魔数合法。
+    服务端必须在落盘后、入库前拦截（提示用户另存为无宏格式/PDF）。
+    """
+    if ext_lower in ("docx", "xlsx", "pptx"):
+        import zipfile
+        try:
+            with zipfile.ZipFile(file_path) as zf:
+                names = [n.replace("\\", "/").lower() for n in zf.namelist()]
+                for n in names:
+                    base = n.rsplit("/", 1)[-1]
+                    if base in ("vbaproject.bin", "vbadata.xml") or \
+                            "/vba/" in n or n.startswith("vba/"):
+                        return "文档包含 VBA 宏，已拒绝——请另存为无宏格式或导出 PDF 后重试"
+                try:
+                    ct = zf.read("[Content_Types].xml").lower()[:65536]
+                    if b"macroenabled" in ct or b"ms-office.vba" in ct:
+                        return "文档包含 VBA 宏，已拒绝——请另存为无宏格式或导出 PDF 后重试"
+                except Exception:
+                    pass
+                # 嵌入的 OLE 工作对象（word/embeddings/*.bin 等）也可能带宏
+                for info in zf.infolist():
+                    nm = info.filename.replace("\\", "/").lower()
+                    if "/embeddings/" in nm and info.file_size <= 20 * 1024 * 1024:
+                        try:
+                            blob = zf.read(info.filename)
+                        except Exception:
+                            continue
+                        if _ole_has_macro_streams(blob):
+                            return ("文档内嵌对象包含宏，已拒绝——请另存为无宏格式或导出 PDF 后重试")
+        except zipfile.BadZipFile:
+            # 不是合法 zip：无法含 vbaProject.bin，交给后续转换/预览报错即可（不扩大拦截面）
+            return ""
+        except OSError:
+            return ""
+        return ""
+    if ext_lower in ("doc", "xls", "ppt", "wps", "et"):
+        try:
+            with open(file_path, "rb") as fh:
+                raw = fh.read(50 * 1024 * 1024)
+        except OSError:
+            return ""
+        if _ole_has_macro_streams(raw):
+            return "文档包含 VBA 宏，已拒绝——请另存为无宏格式或导出 PDF 后重试"
+    return ""
 
 
 def _upload_file_core(uploader_openid, publisher_client=""):
@@ -10806,6 +11456,17 @@ def _upload_file_core(uploader_openid, publisher_client=""):
         print(f"  [UPLOAD] 拒绝类型不一致上传: {_redact_filename(f.filename)!r} ext={ext_lower} "
               f"mime={_client_mime!r} 原因={_sig_msg}")
         return jsonify({"success": False, "message": _sig_msg}), 400
+
+    # 2026-12 审计 M-2：含 VBA 宏的 Office 文件（含改名成 .docx/.xlsx 的宏文档）
+    # 一律拒绝 —— 本地转换链路（尤其管理员上传放行的 COM）绝不能打开宏工程。
+    _macro_reason = _upload_macro_block_reason(temp_path, ext_lower)
+    if _macro_reason:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        print(f"  [UPLOAD] 拒绝含宏文档: {_redact_filename(f.filename)!r} ext={ext_lower}")
+        return jsonify({"success": False, "message": _macro_reason}), 400
 
     # S0-05：Markdown 会被渲染成 HTML 交给 wkhtmltopdf —— 扫危险语法（≤1 MB）。
     # 客户端 converter 有同一份扫描（S0-09），这里是**服务端持久防线**：旧客户端仍在跑时
@@ -10931,9 +11592,15 @@ def _upload_file_core(uploader_openid, publisher_client=""):
     # 对需要本地工具分析的文档格式，请求直连的打印客户端下载并分析页数
     # 但若同 MD5 已有验证页数，跳过分析
     # prefer：前端当前选中的接单设备（用户选了哪台就哪台分析；离线则退回订单目标/任一在线接单设备）
-    if page_count == 0 and ext_lower in ("doc", "docx", "xls", "xlsx") and not cached_page_verified:
-        prefer_client = (request.form.get("target_client_id", "") or "").strip()[:64]
-        request_page_analysis(file_id, display_name, prefer_client=prefer_client)
+    if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et") and not cached_page_verified:
+        if _file_uploader_is_admin(file_id):
+            # 管理员/本机发布端上传：继续由本地 COM 分析（与打印引擎同源）
+            prefer_client = (request.form.get("target_client_id", "") or "").strip()[:64]
+            request_page_analysis(file_id, display_name, prefer_client=prefer_client)
+        else:
+            # 2026-12 用户决议：普通用户 Office 页数分析迁回服务端 Linux LibreOffice，
+            # 普通用户未下单文档不再下载到店主 Windows 主机。
+            _spawn_server_page_count(file_id)
 
     print(f"文件上传: {_redact_filename(display_name)} -> {_rel_display(file_path)} "
           f"(id={file_id}, pages={page_count}, md5={file_md5[:8]}...)")
@@ -11040,7 +11707,7 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
                     _computed = get_file_page_count(frow["path"], ext) or 0
                     if _computed > 0:
                         page_count = _computed
-                        page_count_verified = ext not in ("doc", "docx", "xls", "xlsx")
+                        page_count_verified = ext not in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")
                         persist_pages = (page_count, page_count_verified)
                     else:
                         # 2026-10-17：页数未知时**只对本单按 1 页兜底计价**，绝不把兜底值
@@ -11956,6 +12623,13 @@ def pull_queued_orders():
                         "take_orders": False, "paused": True,
                         "active_client_id": get_active_printer_client() or ""})
 
+    # 2026-12：暂停接单（仅转换）设备不拉打印任务；订单留在后端排队。
+    if not get_printer_mode(client_id).get("accept_orders", True):
+        return jsonify({"success": True, "orders": [], "count": 0,
+                        "take_orders": False, "order_paused": True,
+                        "active_client_id": get_active_printer_client() or "",
+                        **_mode_public_fields(client_id)})
+
     task = fetch_and_lock_task(client_id)
     if not task:
         # 2026-12-07：queued 没有任务时补拉「预约阶段①」的 scheduled 子任务
@@ -12071,6 +12745,46 @@ def printer_claim():
                     "claiming_count": len(devices)})
 
 
+@app.route("/api/printer/mode", methods=["POST"])
+def printer_mode():
+    """设备上报运行模式（暂停接单 / 仅转换）。SocketIO 断线时的 HTTP 兜底同步通道。
+
+    body: {"client_id": "...", "accept_orders": bool, "convert_worker": bool,
+           "pause_source": "manual|schedule|", "pause_reason": "...", "pause_until": "..."}
+    （client_id 也可走 X-Client-Id 头）。返回 {success, 以及 _mode_public_fields}。
+    """
+    token = _get_printer_token()
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "请求体必须是 JSON 对象"}), 400
+    client_id = (data.get("client_id") or request.headers.get("X-Client-Id") or "").strip()
+    if not client_id or len(client_id) > 64:
+        return jsonify({"success": False, "message": "client_id 无效"}), 400
+    if not _extract_mode_fields(data):
+        return jsonify({"success": False, "message": "缺少模式字段"}), 400
+    _update_printer_mode(client_id, data)
+    return jsonify({"success": True, "client_id": client_id,
+                    **_mode_public_fields(client_id)})
+
+
+@app.route("/api/printer/pause_deferred", methods=["POST"])
+def printer_pause_deferred():
+    """暂停接单时设备退回在途任务的 HTTP 兜底通道（body: client_id + task_ids）。"""
+    token = _get_printer_token()
+    if not _authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "请求体必须是 JSON 对象"}), 400
+    client_id = (data.get("client_id") or request.headers.get("X-Client-Id") or "").strip()
+    if not client_id or len(client_id) > 64:
+        return jsonify({"success": False, "message": "client_id 无效"}), 400
+    n = _requeue_paused_tasks(client_id, data.get("task_ids"))
+    return jsonify({"success": True, "requeued": n})
+
+
 @app.route("/api/printer/release", methods=["POST"])
 def printer_release():
     """关闭接单（从可接单设备集合移除本机）。"""
@@ -12176,6 +12890,8 @@ def printer_devices():
             "stack_desired": _stack_desired_of(cid),
             # 自动双面能力（三态；授权页据此标注"需人工翻纸"）
             **_device_capability_fields(cid),
+            # 2026-12：暂停接单 / 仅转换模式
+            **_mode_public_fields(cid),
         })
     # 在线设备排前，其余按计算机名排序
     result.sort(key=lambda d: (not d["online"], d["device_name"].lower()))
@@ -12453,6 +13169,8 @@ def claiming_devices():
             # 期望值本身（true/false/null）：与 stack_pending 配对，前端据此区分
             # 「期望开启但未落地」与「期望关闭但未落地」（2026-11）
             "stack_desired": _stack_desired_of(cid),
+            # 2026-12：暂停接单 / 仅转换模式（老前端忽略新增字段）
+            **_mode_public_fields(cid),
             # 置顶（2026-10）：pin_index 是「在生效顺序里的 0 基序位」，未置顶为 null（不是 -1：
             # 前端一律用 pin_index === 0 判默认选中，null/缺字段都能被它排除掉）。
             "pin": cid in pin_index_of,

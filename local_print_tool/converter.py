@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import contextvars
 import logging
 import os
 import platform
@@ -27,6 +28,28 @@ from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 com_err_logger = logging.getLogger("com.error")
+
+# 2026-12：把「是否云端来源」经 contextvar 传给 COM 引擎函数，**不改变**
+# `_convert_via_word_com(file, out)` / `_convert_via_wps_com(file, out)` 的调用签名
+# （老测试桩/外部调用 monkeypatch 都是两参数；加关键字参数会把它们全部打挂）。
+_OFFICE_FROM_CLOUD = contextvars.ContextVar("hn_office_from_cloud", default=False)
+
+
+class office_source_scope:
+    """`with office_source_scope(from_cloud): _convert_via_word_com(src, out)`。"""
+
+    def __init__(self, from_cloud: bool):
+        self._from_cloud = bool(from_cloud)
+        self._token = None
+
+    def __enter__(self):
+        self._token = _OFFICE_FROM_CLOUD.set(self._from_cloud)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._token is not None:
+            _OFFICE_FROM_CLOUD.reset(self._token)
+        return False
 
 # Office COM/RPC 失联的 HRESULT（2026-11-24 日志体检：7 天 389 条，业务日志只认 2 条）。
 #   -2147023174 / 0x800706BA  RPC_S_SERVER_UNAVAILABLE —— 服务端（WINWORD/WPS）没了
@@ -151,9 +174,14 @@ _warm_word_running = False
 # MsoAutomationSecurity 枚举：3 = msoAutomationSecurityForceDisable（禁用所有宏，不提示）
 MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3
 
-# 只有这两种扩展名会走 **Word/WPS 文档** COM（表格 .xls/.xlsx 走 Excel/WPS 表格 COM，
+# 只有这些扩展名会走 **Word/WPS 文档** COM（表格 .xls/.xlsx 走 Excel/WPS 表格 COM，
 # 见 `xlsx_printer.py`；.ppt/.pptx 仍只走 LibreOffice）。云端来源的表格同样强制 LibreOffice。
-COM_OFFICE_EXTS = (".doc", ".docx")
+# `.wps` 是 WPS Office 自己的老格式（OLE 复合文档，实测 WPS COM Documents.Open 可直接打开并
+# 导出 PDF；Word 打不开它，LibreOffice 也能读但版式可能走样）。默认固定 WPS 优先，见
+# `_convert_office_to_pdf`。
+# `.rtf` 是通用富文本（Word/WPS/LibreOffice 都能直接打开）；本地按作者程序优先 Word/WPS，
+# 云端来源照旧强制 LibreOffice。
+COM_OFFICE_EXTS = (".doc", ".docx", ".wps", ".rtf")
 
 # ── S2-03：Office 转换沙箱（默认关闭；默认值必须是 False）──
 # 开启后，**本地** .doc/.docx 的 Word/WPS COM 转换改到 Job Object 隔离 worker 里跑
@@ -711,7 +739,8 @@ def _detect_wps() -> bool:
 # Office COM 转换器 (Word / WPS)
 # ============================================================
 
-def _convert_via_word_com(file_path: str, output_pdf: str) -> None:
+def _convert_via_word_com(file_path: str, output_pdf: str,
+                          from_cloud: bool | None = None) -> None:
     """
     使用 Microsoft Word COM 将 .doc/.docx 文档转为 PDF。
     布局保真度最高 — 使用 Word 自身渲染引擎。
@@ -720,8 +749,10 @@ def _convert_via_word_com(file_path: str, output_pdf: str) -> None:
     默认交给「转换实例池」（见上方 _ComPool 说明）：复用常驻私有实例，省掉每份文件
     一次 Office 冷启动。`HN_CONVERT_POOL=0` 时走下面的老路径（每文件新实例）。
     """
+    if from_cloud is None:
+        from_cloud = bool(_OFFICE_FROM_CLOUD.get())
     if _convert_pool_enabled():
-        _pool_convert("word", file_path, output_pdf)
+        _pool_convert("word", file_path, output_pdf, from_cloud=from_cloud)
         return
 
     import pythoncom
@@ -740,7 +771,12 @@ def _convert_via_word_com(file_path: str, output_pdf: str) -> None:
     try:
         word = _safe_word_dispatch()
         # S1-04：必须在 Documents.Open 之前收紧（宏在 Open 期间就会跑）
-        _harden_office_com_app(word, "Word")
+        _applied = _harden_office_com_app(word, "Word")
+        # 云端内容（含管理员上传）遇到缺 AutomationSecurity 的老 Word 必须 fail-closed：
+        # 不能让"属性取不到"退化成只靠本机信任中心。
+        if from_cloud and not _applied.get("AutomationSecurity=3"):
+            raise RuntimeError(
+                "当前 Word COM 不支持 AutomationSecurity=3，拒绝打开云端文档（fail-closed）")
 
         # wdOpenFormat = 自动检测, ReadOnly=True 避免修改原文件
         doc = word.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)
@@ -782,7 +818,8 @@ def _convert_via_word_com(file_path: str, output_pdf: str) -> None:
                 pass
 
 
-def _convert_via_wps_com(file_path: str, output_pdf: str) -> None:
+def _convert_via_wps_com(file_path: str, output_pdf: str,
+                         from_cloud: bool | None = None) -> None:
     """
     使用 WPS Office COM 将 .doc/.docx 文档转为 PDF。
     对中文文档排版兼容性好。
@@ -790,8 +827,10 @@ def _convert_via_wps_com(file_path: str, output_pdf: str) -> None:
     与 Word 同上：默认走转换实例池（常驻 WPS 实例循环复用）；`HN_CONVERT_POOL=0`
     时走下面的老路径（每文件新实例）。
     """
+    if from_cloud is None:
+        from_cloud = bool(_OFFICE_FROM_CLOUD.get())
     if _convert_pool_enabled():
-        _pool_convert("wps", file_path, output_pdf)
+        _pool_convert("wps", file_path, output_pdf, from_cloud=from_cloud)
         return
 
     global _wps_progid
@@ -815,7 +854,12 @@ def _convert_via_wps_com(file_path: str, output_pdf: str) -> None:
     try:
         wps = _safe_wps_dispatch()
         # S1-04：WPS 打开前同样收紧（宏/弹窗/外链）；属性缺失时日志记录实际生效项
-        _harden_office_com_app(wps, "WPS")
+        _applied = _harden_office_com_app(wps, "WPS")
+        # 2026-12 审计 M-3：老 WPS 没有 AutomationSecurity=3 ⇒ 宏安全退化为信任中心配置。
+        # 云端内容必须 fail-closed；本地文件保持旧降级行为。
+        if from_cloud and not _applied.get("AutomationSecurity=3"):
+            raise RuntimeError(
+                "当前 WPS 版本不支持 AutomationSecurity=3，拒绝打开云端文档（fail-closed）")
 
         doc = wps.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)
 
@@ -920,11 +964,12 @@ class _PoolJob:
     坏文档不重投（重投一次也还是坏，白等一轮）。
     """
 
-    __slots__ = ("src", "dst", "done", "error", "retries")
+    __slots__ = ("src", "dst", "done", "error", "retries", "from_cloud")
 
-    def __init__(self, src: str, dst: str):
+    def __init__(self, src: str, dst: str, from_cloud: bool = False):
         self.src = src
         self.dst = dst
+        self.from_cloud = bool(from_cloud)
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.retries = 0
@@ -1009,7 +1054,10 @@ class _ComPoolWorker(threading.Thread):
         app = self._app
         temp_input = _copy_to_temp(job.src)
         try:
-            _harden_office_com_app(app, self.label, quiet=True)
+            _applied = _harden_office_com_app(app, self.label, quiet=True)
+            if job.from_cloud and not _applied.get("AutomationSecurity=3"):
+                raise RuntimeError(
+                    f"{self.label} 不支持 AutomationSecurity=3，拒绝打开云端文档（fail-closed）")
             doc = app.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)
             try:
                 # ExportFormat=17 = wdExportFormatPDF
@@ -1120,9 +1168,9 @@ class _ComPool:
             worker.submit(job)
             return worker
 
-    def submit_and_wait(self, src: str, dst: str) -> None:
+    def submit_and_wait(self, src: str, dst: str, from_cloud: bool = False) -> None:
         """把一份文件交给池里的实例并等它转完（异常原样抛出）。"""
-        job = _PoolJob(src, dst)
+        job = _PoolJob(src, dst, from_cloud=from_cloud)
         worker = self._dispatch(job)
         deadline = time.monotonic() + _POOL_JOB_TIMEOUT
         while not job.done.wait(0.2):
@@ -1164,9 +1212,10 @@ def _get_pool(engine: str) -> _ComPool:
         return pool
 
 
-def _pool_convert(engine: str, file_path: str, output_pdf: str) -> None:
+def _pool_convert(engine: str, file_path: str, output_pdf: str,
+                  from_cloud: bool = False) -> None:
     """把一份文件的转换交给常驻实例池，并同步等结果（异常原样抛出）。"""
-    _get_pool(engine).submit_and_wait(file_path, output_pdf)
+    _get_pool(engine).submit_and_wait(file_path, output_pdf, from_cloud=from_cloud)
 
 
 def warm_office_pool(engine: str) -> None:
@@ -1421,10 +1470,13 @@ def _read_doc_last_editor(file_path: str) -> str | None:
 
 
 def _read_office_last_editor(file_path: str) -> str | None:
-    """.doc / .docx / .xlsx 统一入口：按作者程序判首选引擎（"wps" / "word" / "excel" / None）。
+    """.doc / .docx / .wps / .et / .xlsx 统一入口：按作者程序判首选引擎（"wps" / "word" / "excel" / None）。
 
     .docx 仍走 `_read_docx_last_editor`（多处验收脚本 stub 的就是它，名字与语义不能动）；
     .doc 走新加的 `_read_doc_last_editor`（字节扫描，见上）；
+    .wps 是 WPS 私有格式（OLE 复合文档，没有可解析的 XML 元数据）⇒ 恒为 "wps"：
+    它本来就只有 WPS 能正确渲染（Word 不支持 .wps；LibreOffice 只作兜底）。
+    .et（WPS 表格老格式）同理 ⇒ 恒为 "wps"（Excel 不支持 .et）。
     .xlsx 走 `_read_xlsx_last_editor`（app.xml 的 `<Application>`，2026-12-01 起表格也按
     "谁做的"选引擎：WPS 生成 ⇒ WPS 表格优先，Excel 生成 ⇒ Excel 优先）。
     ⚠ `.doc`/`.docx` 的返回值里**不会**出现 "excel"（那是表格的取值），调用方按扩展名分派。
@@ -1434,6 +1486,11 @@ def _read_office_last_editor(file_path: str) -> str | None:
         return _read_docx_last_editor(file_path)
     if ext == ".doc":
         return _read_doc_last_editor(file_path)
+    if ext == ".wps":
+        return "wps"
+    if ext == ".et":
+        # WPS 表格老格式（OLE，Excel 打不开）⇒ 固定 WPS 表格优先
+        return "wps"
     if ext == ".xlsx":
         return _read_xlsx_last_editor(file_path)
     return None
@@ -2563,94 +2620,234 @@ def _discard_invalid_pdf(path: str) -> None:
         logger.warning(f"丢弃无效产物失败（忽略）: {path} ({e})")
 
 
-def _strip_docx_external_refs(src: str) -> tuple[str, int]:
-    """把 .docx 副本里**指向外部**的引用剥掉，返回 `(可交给引擎的路径, 剥离条数)`。
+_DANGEROUS_FIELD_RE = re.compile(
+    rb"(?<![A-Z0-9_])(?:INCLUDEPICTURE|INCLUDETEXT|IMPORT|LINK|DDEAUTO|DDE)(?![A-Z0-9_])")
+_FLD_TOKEN_RE = re.compile(
+    rb"<w:fldChar\b[^>]*>|<w:instrText\b[^>]*?(?:/>|>.*?</w:instrText>)", re.S | re.I)
+_FLDTYPE_RE = re.compile(rb'w:fldCharType\s*=\s*(["\'])(begin|separate|end)\1', re.I)
+_INSTR_OPEN_RE = re.compile(rb"<w:instrText\b[^>]*>", re.I)
+_INSTR_INNER_RE = re.compile(rb"<w:instrText\b[^>]*>(.*?)</w:instrText>", re.S | re.I)
 
-    为什么必须做（2026-10-25 真机验证实测，见 docs/S2-03沙箱三引擎验证_2026-10-25.md）：
-    Office 打开文档时会去抓 `TargetMode="External"` 的链接图片（诱捕服务实测 Word 抓 2 次、
-    WPS 1 次、LibreOffice 1 次，**开沙箱照样抓**）—— 这既是隐私泄露（谁在什么时候打印了什么
-    会打到外部服务器），也是"文档可访问内网"的入口。`AutomationSecurity`/`UpdateLinksAtOpen`
-    只挡 `INCLUDEPICTURE` 一类域，挡不住 blip 的 `r:link`。
 
-    做法（不重新序列化 XML，避免破坏 `mc:Ignorable` 的命名空间声明）：
-      1. 解析 `word/_rels/*.rels`，删掉 `TargetMode="External"` 的 `<Relationship>`，记下 Id；
-      2. 在对应部件里删掉**只**引用这些 Id 的属性（`r:link` / `r:embed` / `r:id`）；
-      3. 把 `w:instrText` 里以 INCLUDEPICTURE / LINK 开头的域指令清空（域结果保留占位）。
-    没有可剥的东西时**原样返回原路径**（不产生临时文件）。
+def _xml_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
 
-    只支持 .docx（OOXML = zip）。`.doc` 是复合二进制，改不了内容 —— 调用方记日志说明限制。
+
+def _rels_part_name(rels_name: str) -> str:
+    """`word/_rels/document.xml.rels` → `word/document.xml`；根关系返回 ""。"""
+    if rels_name == "_rels/.rels":
+        return ""
+    if "/_rels/" not in rels_name:
+        return ""
+    base, rels_file = rels_name.rsplit("/_rels/", 1)
+    part = rels_file[:-len(".rels")] if rels_file.endswith(".rels") else rels_file
+    return (base + "/" if base else "") + part
+
+
+def _strip_rels_part(raw: bytes) -> tuple[bytes, list[bytes]]:
+    """删掉 .rels 里所有 `TargetMode="External"`（不区分引号/自闭合）的关系。
+
+    用 ElementTree 解析而非正则：单引号属性、非自闭合的 `</Relationship>` 写法都是
+    合法 XML，正则很容易被它们绕过（2026-12 审计 M-2）。
+    """
+    import xml.etree.ElementTree as ET  # noqa: PLC0415
+
+    try:
+        root = ET.fromstring(raw)
+    except Exception:
+        return raw, []
+    removed_ids: list[bytes] = []
+    removed = []
+    for rel in list(root):
+        if _xml_local(rel.tag) != "Relationship":
+            continue
+        if (rel.get("TargetMode") or "").strip().lower() == "external":
+            rid = rel.get("Id") or ""
+            if rid:
+                removed_ids.append(rid.encode("utf-8"))
+            removed.append(rel)
+    if not removed:
+        return raw, []
+    for rel in removed:
+        root.remove(rel)
+    # 尽量保留原始默认命名空间，避免输出前缀变 ns0:
+    ns = ""
+    if isinstance(root.tag, str) and root.tag.startswith("{"):
+        ns = root.tag[1:].split("}", 1)[0]
+    if ns:
+        try:
+            ET.register_namespace("", ns)
+        except Exception:
+            pass
+    try:
+        out = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    except Exception:
+        return raw, []
+    return out, removed_ids
+
+
+def _clear_dangerous_fields(raw: bytes) -> tuple[bytes, int]:
+    """清空含远程抓取/链接指令的 `w:instrText` 节点（跨节点拆分的域也能识别）。
+
+    覆盖 INCLUDEPICTURE / INCLUDETEXT / IMPORT / LINK / DDE / DDEAUTO；一条域指令
+    常被 Word 拆到多个 `<w:instrText>` 里，所以按 `fldChar` begin/separate/end 聚合
+    整段指令后再判。字段结果（separate 之后）不动。
+    """
+    tokens = list(_FLD_TOKEN_RE.finditer(raw))
+    if not tokens:
+        return raw, 0
+    # 每个字段：{"nodes": [(start, end, inner)], "checked": bool}
+    stack: list[dict] = []
+    pending_standalone: list[tuple[int, int, bytes]] = []
+    field_hits = [0]
+    clear_spans: list[tuple[int, int]] = []
+
+    def _finalize(field: dict, count_marker: list[int] | None = None):
+        if field.get("checked"):
+            return
+        field["checked"] = True
+        nodes = field["nodes"]
+        if not nodes:
+            return
+        joined = b" ".join(n[2] for n in nodes).upper()
+        if not _DANGEROUS_FIELD_RE.search(joined):
+            return
+        for n in nodes:
+            clear_spans.append((n[0], n[1]))
+        if count_marker is not None:
+            count_marker[0] += 1
+
+    def _flush_standalone():
+        if pending_standalone:
+            _finalize({"nodes": list(pending_standalone), "checked": False}, field_hits)
+            pending_standalone.clear()
+
+    for m in tokens:
+        block = m.group(0)
+        if block.lstrip().lower().startswith(b"<w:fldchar"):
+            _flush_standalone()
+            ft = _FLDTYPE_RE.search(block)
+            kind = ft.group(2).lower() if ft else b""
+            if kind == b"begin":
+                if stack:
+                    _finalize(stack[-1])
+                stack.append({"nodes": [], "checked": False})
+            elif kind == b"separate":
+                if stack:
+                    _finalize(stack[-1])
+            elif kind == b"end":
+                if stack:
+                    _finalize(stack[-1])
+                    stack.pop()
+            continue
+        if not block.lstrip().lower().startswith(b"<w:instrtext"):
+            continue
+        im = _INSTR_INNER_RE.match(block)
+        if not im:
+            continue
+        inner = re.sub(rb"<[^>]+>", b"", im.group(1))
+        node = (m.start(), m.end(), inner)
+        if stack:
+            stack[-1]["nodes"].append(node)
+        else:
+            pending_standalone.append(node)
+
+    _flush_standalone()
+    for f in stack:
+        _finalize(f, field_hits)
+    if not clear_spans:
+        return raw, 0
+    # 逆序替换，保留首标签（含属性）但清空内容
+    out = bytearray(raw)
+    for start, end in sorted(clear_spans, reverse=True):
+        block = raw[start:end]
+        om = _INSTR_OPEN_RE.match(block)
+        head = om.group(0) if om else b"<w:instrText>"
+        replacement = head + b"</w:instrText>"
+        out[start:end] = replacement
+    return bytes(out), field_hits[0]
+
+
+def _strip_zip_external_refs(src: str, ext: str = ".docx") -> tuple[str, int]:
+    """剥离 OOXML（.docx / .xlsx）副本里的外部引用，返回 `(新路径, 剥离条数)`。
+
+    为什么必须做（2026-10-25 真机验证实测）：Office 打开文档时会去抓
+    `TargetMode="External"` 的链接图片/外部工作簿（诱捕服务实测 Word 抓 2 次、WPS 1 次、
+    LibreOffice 1 次，**开沙箱照样抓**）—— 既是隐私泄露，也是访问内网的入口。
+
+    2026-12 审计 M-2 加固：
+      · rels 用 XML 解析（单引号 / 非自闭合标签 / 根 `_rels/.rels` 全覆盖）；
+      · 引用 Id 的属性剥离不区分引号；
+      · 域指令按字段聚合（跨多个 `<w:instrText>` 的 INCLUDEPICTURE/LINK/DDE 等）；
+      · .xlsx 额外删除 `xl/externalLinks/` 部件。
+    没有可剥的东西时原样返回原路径（不产生临时文件）。
     """
     import zipfile  # noqa: PLC0415
-
-    rel_external = re.compile(rb'<Relationship\b[^>]*TargetMode\s*=\s*"External"[^>]*/>', re.I)
-    rel_id = re.compile(rb'\bId\s*=\s*"([^"]+)"')
-    instr = re.compile(rb'<w:instrText\b[^>]*>.*?</w:instrText>', re.S | re.I)
-
-    def _instr_inner(block: bytes) -> bytes:
-        m = re.match(rb'<w:instrText\b[^>]*>(.*?)</w:instrText>', block, re.S | re.I)
-        return m.group(1) if m else b""
 
     stripped = 0
     changed: dict[str, bytes] = {}
     external_ids: dict[str, set[bytes]] = {}
+    drop_parts: set[str] = set()
+    if ext == ".xlsx":
+        drop_parts = {n for n in []}  # 占位，实际在读取 namelist 后填充
 
     with zipfile.ZipFile(src) as zin:
         names = zin.namelist()
+        if ext == ".xlsx":
+            drop_parts = {n for n in names if n.startswith("xl/externalLinks/")}
         for name in names:
-            if not (name.endswith(".rels") and "/_rels/" in name):
+            if not name.endswith(".rels"):
                 continue
             raw = zin.read(name)
-            hit_ids: set[bytes] = set()
-            for m in rel_external.finditer(raw):
-                mid = rel_id.search(m.group(0))
-                if mid:
-                    hit_ids.add(mid.group(1))
+            body, hit_ids = _strip_rels_part(raw)
             if not hit_ids:
                 continue
-            body = rel_external.sub(b"", raw)
             changed[name] = body
             stripped += len(hit_ids)
-            base_dir, rels_name = name.rsplit("/_rels/", 1)
-            part = (base_dir + "/" if base_dir else "") + rels_name[:-len(".rels")]
-            external_ids.setdefault(part, set()).update(hit_ids)
+            part = _rels_part_name(name)
+            if part:
+                external_ids.setdefault(part, set()).update(hit_ids)
 
-        # 部件里删属性 + 清域指令
+        # 部件里删属性 + 清危险域指令
         targets = set(external_ids)
-        targets.update(n for n in names if n.startswith("word/") and n.endswith(".xml"))
+        if ext == ".docx":
+            targets.update(n for n in names
+                           if n.startswith("word/") and n.endswith(".xml"))
         for name in sorted(targets):
-            if name not in names:
+            if name not in names or name in drop_parts:
                 continue
             raw = changed.get(name) or zin.read(name)
             out = raw
             for rid in external_ids.get(name, ()):
-                pat = re.compile(rb'\s[\w]+:(?:link|embed|id)\s*=\s*"' + re.escape(rid) + rb'"')
+                if ext == ".xlsx":
+                    # `<externalReference r:id="rIdN"/>` 缺了 r:id 是非法 OOXML（Excel 会提示修复），
+                    # 整个元素一起删。
+                    out = re.sub(
+                        rb"<(?:\w+:)?externalReference\b[^>]*?\b[\w.-]+:id\s*=\s*([\"'])"
+                        + re.escape(rid) + rb"\1[^>]*?/>",
+                        b"", out, flags=re.I)
+                pat = re.compile(
+                    rb'\s[\w.-]+:(?:link|embed|id)\s*=\s*(["\'])'
+                    + re.escape(rid) + rb"\1")
                 out = pat.sub(b"", out)
-
             instr_hits = 0
-
-            def _clear(m):
-                nonlocal instr_hits
-                inner = re.sub(rb"<[^>]+>", b"", _instr_inner(m.group(0))).strip()
-                if inner.upper().startswith((b"INCLUDEPICTURE", b"LINK ")):
-                    instr_hits += 1
-                    head = m.group(0).split(b">", 1)[0]
-                    return head + b"></w:instrText>"
-                return m.group(0)
-
-            cleaned = instr.sub(_clear, out)
+            if ext == ".docx":
+                out, instr_hits = _clear_dangerous_fields(out)
             stripped += instr_hits
-            if cleaned != raw:
-                changed[name] = cleaned
+            if out != raw:
+                changed[name] = out
 
-    if not changed:
+    if not changed and not drop_parts:
         return src, 0
-
     import tempfile  # noqa: PLC0415
-    fd, out_path = tempfile.mkstemp(suffix=".docx", prefix="_hn_noref_")
+    suffix = ext if ext in (".docx", ".xlsx") else ".docx"
+    fd, out_path = tempfile.mkstemp(suffix=suffix, prefix="_hn_noref_")
     os.close(fd)
     try:
         with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out_path, "w") as zout:
             for item in zin.infolist():
+                if item.filename in drop_parts:
+                    continue
                 data = changed.get(item.filename)
                 if data is None:
                     data = zin.read(item.filename)
@@ -2665,6 +2862,11 @@ def _strip_docx_external_refs(src: str) -> tuple[str, int]:
             pass
         raise
     return out_path, stripped
+
+
+def _strip_docx_external_refs(src: str) -> tuple[str, int]:
+    """兼容入口：只处理 .docx（内部走 `_strip_zip_external_refs`）。"""
+    return _strip_zip_external_refs(src, ".docx")
 
 
 _RFONTS_ELEM_RE = re.compile(rb"<w:rFonts\b[^>]*/?>", re.I)
@@ -2762,23 +2964,27 @@ def _prepare_office_src(file_path: str) -> tuple[str, str]:
       ② 把写成列表的字体名修成单名（2026-11-25，否则 Word 静默回落默认字体）。
     """
     ext = ext_of(file_path)
-    if ext != ".docx":
-        if ext == ".doc":
-            logger.warning("老格式 .doc 是复合二进制，无法剥离文档内的外部引用或修正字体名；"
-                           "如需彻底隔离/正确字体，请把文档另存为 .docx 再打印")
+    if ext not in (".docx", ".xlsx"):
+        if ext in (".doc", ".wps", ".xls", ".et"):
+            logger.warning(f"老格式 {ext} 是复合二进制，无法剥离文档内的外部引用或修正字体名；"
+                           "如需彻底隔离/正确字体，请把文档另存为 .docx/.xlsx 再打印")
         return file_path, ""
 
     src, temp = file_path, ""
     # ① 外部引用
     try:
-        _stripped, n = _strip_docx_external_refs(src)
+        _stripped, n = _strip_zip_external_refs(src, ext)
     except Exception as e:  # noqa: BLE001 —— 净化是加固，失败不该拦住打印
-        logger.warning(f"剥离 docx 外部引用失败，按原文件转换（风险已记录）: {e}")
+        logger.warning(f"剥离 Office 外部引用失败，按原文件转换（风险已记录）: {e}")
         _stripped, n = src, 0
     if _stripped != src:
         logger.info(f"已剥离 {n} 处 Office 外部引用（转换过程不访问外网）"
                     f" ({os.path.basename(file_path)})")
         src, temp = _stripped, _stripped
+
+    if ext == ".xlsx":
+        # .xlsx 不参与 docx 的字体名修复（只修 `w:rFonts`），到此为止
+        return src, temp
 
     # ② 写坏的字体名（`黑体;黑体`）—— 在①的副本上继续修，中间副本用完就删
     try:
@@ -2821,6 +3027,12 @@ def _sanitize_office_refs(func):
     return wrapper
 
 
+def _call_office_com(fn, file_path: str, output_pdf: str, from_cloud: bool):
+    """以两参数调用 COM 引擎，并用 contextvar 传递云端来源（兼容所有两参数测试桩）。"""
+    with office_source_scope(from_cloud):
+        return fn(file_path, output_pdf)
+
+
 @_sanitize_office_refs
 def _convert_office_to_pdf(file_path: str, output_pdf: str,
                            from_cloud: bool = False,
@@ -2840,6 +3052,11 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
       `WpsCustomData` / `WPS Office`（WPS 私有痕迹）vs `Microsoft Office Word` / `MSWordDoc`
       （见 `_read_doc_last_editor`）；看不出来才回落到 Word → WPS → LibreOffice。
       2026-11-25 现场：WPS 生成的 `.doc` 页码是页脚里的文本框，Word 渲染会把「12」输出成「1」。
+    .wps（WPS Office 老格式，OLE 复合文档）:
+      只有 WPS 自己能正确渲染（Word 不支持该格式）。固定 WPS COM 优先；WPS 不可用/失败时
+      才降级 LibreOffice（它能读 .wps，但版式可能走样）。
+    .rtf（通用富文本）:
+      本地按作者程序走 Word → WPS → LibreOffice；云端来源照旧强制 LibreOffice。
 
     表格 (.xls/.xlsx)（2026-11-02；2026-11-03 起支持显式 print_options）:
       → 默认交给 Excel/WPS **自己排版**（`xlsx_printer.export_to_pdf`：Excel → WPS 表格 →
@@ -2876,12 +3093,12 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
     # 正确解释，本工具不自行改写；用户显式给了 print_options 才在临时副本上写 PageSetup。
     # 云端来源的顾客文件仍强制 LibreOffice（S1-04：绝不给 COM 宏/外链执行机会），
     # 那是本次改动前就有的行为，走本函数末尾的 LibreOffice 分支。
-    if print_options and ext in (".xls", ".xlsx") and from_cloud and not allow_cloud_com:
+    if print_options and ext in (".xls", ".xlsx", ".et") and from_cloud and not allow_cloud_com:
         logger.warning(
             "云端来源的表格强制走 LibreOffice，print_options 设置未生效"
             "（LibreOffice 不认页边距/缩放/打印范围设置）"
             f" ({os.path.basename(file_path)})")
-    if ext in (".xls", ".xlsx") and not (from_cloud and not allow_cloud_com):
+    if ext in (".xls", ".xlsx", ".et") and not (from_cloud and not allow_cloud_com):
         # 按「谁做的这份表」选引擎（2026-12-01）：WPS 生成的表格在 Excel 里会把 WPS 私有
         # 公式重算成 `#NAME?`（反过来 Excel 的动态数组/表格对象在 WPS 里也会掉）。判据与
         # Word 那条完全同源（`_read_office_last_editor`）；认不出/`.xls` ⇒ 空串 = 旧链不变。
@@ -2912,7 +3129,7 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
     if from_cloud and ext in COM_OFFICE_EXTS and not allow_cloud_com:
         if not _find_libreoffice():
             raise RuntimeError(
-                "云端来源的 Office 文档（.doc/.docx）强制用 LibreOffice 转换（不执行宏），"
+                "云端来源的 Office 文档（.doc/.docx/.wps/.rtf）强制用 LibreOffice 转换（不执行宏），"
                 "但本机未安装 / 未找到 LibreOffice。\n"
                 "请安装 LibreOffice 后再打印云端 Word 文档。\n"
                 "下载地址: https://www.libreoffice.org/download/"
@@ -2934,19 +3151,25 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
     if ext in COM_OFFICE_EXTS:
         # 优先用「生成/最后编辑它」的引擎渲染：docx 的 WPS 特殊布局、.doc 的页脚文本框页码
         # 都会被 Word 渲染错（2026-11-25 现场：WPS 生成的 .doc 页码 12/13 → Word 只出 1）。
-        preferred = "word"
-        try:
-            if _read_office_last_editor(file_path) == "wps":
-                preferred = "wps"
-        except Exception:
+        if ext == ".wps":
+            # .wps 只有 WPS 能正确打开：跳过 Word（它不认 .wps），失败后直接 LibreOffice
+            preferred = "wps"
+            engines_order = ["wps"]
+        else:
             preferred = "word"
+            try:
+                if _read_office_last_editor(file_path) == "wps":
+                    preferred = "wps"
+            except Exception:
+                preferred = "word"
 
-        engines_order = [preferred] + [e for e in ("word", "wps") if e != preferred]
+            engines_order = [preferred] + [e for e in ("word", "wps") if e != preferred]
         for eng in engines_order:
             if eng == "word" and _detect_word():
                 try:
                     logger.info(f"引擎选择: Microsoft Word COM ({os.path.basename(file_path)})")
-                    _convert_via_word_com(file_path, output_pdf)
+                    _call_office_com(_convert_via_word_com, file_path, output_pdf,
+                                     from_cloud)
                     if _pdf_product_ok(output_pdf):
                         return
                     # COM「静默成功」：没抛异常但产物是空的/不是 PDF ⇒ 丢掉残次品继续降级
@@ -2958,7 +3181,8 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
             elif eng == "wps" and _detect_wps():
                 try:
                     logger.info(f"引擎选择: WPS Office COM ({os.path.basename(file_path)})")
-                    _convert_via_wps_com(file_path, output_pdf)
+                    _call_office_com(_convert_via_wps_com, file_path, output_pdf,
+                                     from_cloud)
                     if _pdf_product_ok(output_pdf):
                         return
                     logger.warning(
@@ -2977,7 +3201,7 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
 def _convert_office_via_libreoffice(file_path: str, output_pdf: str) -> None:
     """
     Office 文档 → PDF（LibreOffice 无头模式）。
-    支持 .doc / .docx / .xls / .xlsx / .ppt / .pptx
+    支持 .doc / .docx / .wps / .xls / .xlsx / .ppt / .pptx
     """
     libreoffice = _find_libreoffice()
     if not libreoffice:
@@ -3195,7 +3419,7 @@ class UniversalConverter:
         for ext in (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff"):
             cm[ext] = _convert_image_to_pdf
         # Office 文档
-        for ext in (".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"):
+        for ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx"):
             cm[ext] = _convert_office_to_pdf
         # Markdown（HTML 支持按 D-2 **永久删除**：`.html/.htm` 不再注册；
         # `_convert_html_to_pdf` 保留，仅供 Markdown 内部调用）
@@ -3244,7 +3468,7 @@ class UniversalConverter:
 
         # print_options 只对表格有意义（docx 没有 PageSetup 语义）；其它格式一律按 None
         # 处理，避免把 xlsx 的选项顺手塞进 docx 转换链（也让沙箱分支不必关心它）。
-        if ext not in (".xls", ".xlsx"):
+        if ext not in (".xls", ".xlsx", ".et"):
             print_options = None
 
         # PDF 无需转换

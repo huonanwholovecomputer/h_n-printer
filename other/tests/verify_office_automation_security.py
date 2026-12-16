@@ -303,8 +303,8 @@ def _convert_call_has_no_self_print(src: str) -> bool:
 check("gui.py 云端任务预转换：from_cloud=True + 按「上传者」给 allow_cloud_com",
       check_preconvert_wiring(GUI_SRC))
 
-check("gui.py 打印兜底转换：按 job.task_id 判定云端来源后传 from_cloud + allow_cloud_com",
-      bool(re.search(r'_from_cloud\s*=\s*int\(getattr\(job,\s*"task_id",\s*0\)\s*or\s*0\)\s*>\s*0', GUI_SRC))
+check("gui.py 打印兜底转换：按独立 from_cloud 标记判定云端来源后传 from_cloud + allow_cloud_com",
+      bool(re.search(r'_from_cloud\s*=\s*job_is_from_cloud\(job\)', GUI_SRC))
       and bool(re.search(r"_allow_cloud_com\s*=\s*(?:_from_cloud\s+and\s+)?"
                          r"self\._cloud_com_allowed\(job\)", GUI_SRC))
       and bool(re.search(r"from_cloud=_from_cloud,\s*allow_cloud_com=_allow_cloud_com", GUI_SRC))
@@ -318,12 +318,67 @@ check("gui.py 打印兜底转换：按 job.task_id 判定云端来源后传 from
 # （转换结果要回到发起转换的那个标签页），所以判据改成"抓到这次调用、且里面没有云端关键字"，
 # 而不是钉死整行字面量 —— 否则加一个无关关键字参数就会假红。
 _local_calls = re.findall(
-    r"self\._start_convert_worker\(\s*i,\s*job\.file_path,\s*job\.engine\b([^)]*)\)",
+    r"self\._start_convert_worker\(\s*rows_before\s*\+\s*off,\s*job\.file_path,"
+    r"\s*job\.engine\b([^)]*)\)",
     GUI_SRC)
 check("gui.py 本地添加文件路径**不传** from_cloud（保持本地语义）",
       bool(_local_calls) and all(("from_cloud" not in t and "allow_cloud_com" not in t)
                                  for t in _local_calls),
       f"calls={_local_calls}")
+
+_PC_SRC = read(os.path.join(LOCAL_TOOL, "printer_config.py"))
+check("H-3 根因：PrintJob 有独立 from_cloud 字段（持久化 + 旧配置 task_id 兼容推断）",
+      bool(re.search(r"from_cloud:\s*bool\s*=\s*False", _PC_SRC))
+      and '"from_cloud": bool(self.from_cloud)' in _PC_SRC
+      and 'from_cloud=bool(data.get("from_cloud"' in _PC_SRC
+      and "def job_is_from_cloud(job)" in _PC_SRC)
+
+_start_body = _func_block(GUI_SRC, "_start_convert_worker")
+check("★ H-1/H-2/H-3 共用的兜底：_start_convert_worker 内部按任务重判来源并强制覆盖",
+      all(s in _start_body for s in (
+          "job_is_from_cloud(_job_ref)",
+          "from_cloud = True",
+          "allow_cloud_com = self._cloud_com_allowed(_job_ref)",
+          "from_cloud = False",
+          "allow_cloud_com = False",
+      )))
+
+_retry_body = _func_block(GUI_SRC, "_schedule_convert_retry")
+check("★ H-1：自动重试转换显式传 from_cloud / allow_cloud_com",
+      "_j_cloud = job_is_from_cloud(j)" in _retry_body
+      and "from_cloud=_j_cloud" in _retry_body
+      and "allow_cloud_com=bool(_j_cloud and self._cloud_com_allowed(j))" in _retry_body)
+
+_force_body = _func_block(GUI_SRC, "_force_reconvert_rows")
+check("★ H-2：右键「重新转换」显式传 from_cloud / allow_cloud_com",
+      "_j_cloud = job_is_from_cloud(job)" in _force_body
+      and "from_cloud=_j_cloud" in _force_body
+      and "allow_cloud_com=bool(" in _force_body)
+
+_copy_body = _func_block(GUI_SRC, "_add_rows_to_new_tab")
+check("★ H-3：「复制到新标签页」清零订单号但保留 from_cloud / uploader_is_admin",
+      "task_id=0," in _copy_body
+      and "from_cloud=job_is_from_cloud(job)," in _copy_body
+      and "uploader_is_admin=bool(getattr(job, \"uploader_is_admin\", False))" in _copy_body
+      and "from_cloud=_j_cloud" in _copy_body)
+
+_cw_body = _func_block(GUI_SRC, "ConvertWorker")
+check("★ M-1：ConvertWorker 直调 COM 前走 _prepare_office_src 净化并传 from_cloud",
+      "_prepare_office_src(self._file_path)" in GUI_SRC
+      and "office_source_scope(self._from_cloud)" in GUI_SRC
+      and "_convert_via_wps_com(_clean_src, temp_pdf)" in GUI_SRC
+      and "_convert_via_word_com(_clean_src, temp_pdf)" in GUI_SRC)
+
+_wps_body = _func_block(CONV_SRC, "_convert_via_wps_com")
+_word_body = _func_block(CONV_SRC, "_convert_via_word_com")
+check("★ M-3：云端文档遇 WPS/Word 缺 AutomationSecurity=3 时 fail-closed（不打开文档）",
+      "if from_cloud and not _applied.get(\"AutomationSecurity=3\")" in _wps_body
+      and "fail-closed" in _wps_body
+      and "if from_cloud and not _applied.get(\"AutomationSecurity=3\")" in _word_body)
+
+check("M-4：cloud_client LibreOffice 兜底路径也先净化外部引用",
+      "from converter import _prepare_office_src, _find_libreoffice" in CLOUD_SRC
+      and "_prepare_office_src(input_path)" in CLOUD_SRC)
 
 
 # ============================================================
@@ -496,6 +551,95 @@ finally:
 
 check("全程没有导入/使用 win32com（没有拉起真的 Office）", "win32com" not in sys.modules)
 
+# ============================================================
+# 4b. 行为：M-2 外链净化绕过（单引号 / 非自闭合 / 顶层 rels / 跨节点域 / xlsx 外链）
+# ============================================================
+section("4b. 行为：M-2 外链净化（XML 写法绕过 / 跨节点域 / xlsx externalLinks）")
+
+import zipfile  # noqa: E402
+
+_TMP2 = tempfile.mkdtemp(prefix="hn_m2_")
+try:
+    _docx = os.path.join(_TMP2, "bypass.docx")
+    _doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:instrText>INCLUDE</w:instrText></w:r>'
+        '<w:r><w:instrText>PICTURE "http://evil.example/a.png" \\\\d</w:instrText></w:r>'
+        '<w:r><w:instrText>DDEAUTO "cmd.exe"</w:instrText></w:r>'
+        '<w:r><w:instrText> HYPERLINK "http://ok.example" </w:instrText></w:r>'
+        '</w:p></w:body></w:document>'
+    ).encode("utf-8")
+    _rels_doc = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        "<Relationship Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/"
+        "relationships/image' Target='http://evil.example/a.png' TargetMode='External'>"
+        "</Relationship>"
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'relationships/settings" Target="settings.xml"/>'
+        "</Relationships>"
+    ).encode("utf-8")
+    _rels_root = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rIdRoot" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'relationships/oleObject" Target="http://evil.example/root.bin" TargetMode="External"/>'
+        "</Relationships>"
+    ).encode("utf-8")
+    with zipfile.ZipFile(_docx, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", _doc_xml)
+        zf.writestr("word/_rels/document.xml.rels", _rels_doc)
+        zf.writestr("_rels/.rels", _rels_root)
+    _clean, _n = C._strip_docx_external_refs(_docx)
+    with zipfile.ZipFile(_clean) as zf:
+        _all = b"".join(zf.read(n) for n in zf.namelist())
+    check("★ 单引号/非自闭合的 External 关系被剥离（docx）",
+          _clean != _docx and _n >= 2 and b"TargetMode='External'" not in _all
+          and b'TargetMode="External"' not in _all)
+    check("★ 顶层 _rels/.rels 的 External 关系也被剥离",
+          b"evil.example/root.bin" not in _all)
+    check("★ 跨多个 w:instrText 的 INCLUDEPICTURE 域被清空",
+          b"INCLUDEPICTURE" not in _all.upper() and b"evil.example/a.png" not in _all)
+    check("★ DDEAUTO 域也被清空（不只 INCLUDEPICTURE/LINK）",
+          b"DDEAUTO" not in _all.upper())
+    try:
+        os.remove(_clean)
+    except OSError:
+        pass
+
+    # xlsx：externalLinks 部件 + 指向它的外部关系
+    _xlsx = os.path.join(_TMP2, "linked.xlsx")
+    with zipfile.ZipFile(_xlsx, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("xl/workbook.xml", "<workbook><externalReferences/></workbook>")
+        zf.writestr("xl/_rels/workbook.xml.rels", (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://x/externalLink"'
+            ' Target="externalLinks/externalLink1.xml" TargetMode="External"/>'
+            "</Relationships>").encode())
+        zf.writestr("xl/externalLinks/externalLink1.xml", "<externalLink/>")
+        zf.writestr("xl/externalLinks/_rels/externalLink1.xml.rels", (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://x/externalLinkPath"'
+            ' Target="file:///C:/secret.xlsx" TargetMode="External"/>'
+            "</Relationships>").encode())
+    _cleanx, _nx = C._strip_zip_external_refs(_xlsx, ".xlsx")
+    with zipfile.ZipFile(_cleanx) as zf:
+        _xnames = zf.namelist()
+        _xall = b"".join(zf.read(n) for n in _xnames)
+    check("★ xlsx 的外部关系与 xl/externalLinks/ 部件被清除",
+          _cleanx != _xlsx and _nx >= 1
+          and not any(n.startswith("xl/externalLinks/") for n in _xnames)
+          and b"TargetMode" not in _xall)
+    try:
+        os.remove(_cleanx)
+    except OSError:
+        pass
+finally:
+    shutil.rmtree(_TMP2, ignore_errors=True)
+
 
 # ============================================================
 # 5. 变异自证：删掉任一设置 / 任一闸门 → 对应判据必须变红
@@ -551,7 +695,12 @@ mutations.append(("把 allow_cloud_com 默认值改成 True（云端默认走 CO
 _mut = CONV_SRC.replace(
     '        wps = _safe_wps_dispatch()\n'
     '        # S1-04：WPS 打开前同样收紧（宏/弹窗/外链）；属性缺失时日志记录实际生效项\n'
-    '        _harden_office_com_app(wps, "WPS")\n\n'
+    '        _applied = _harden_office_com_app(wps, "WPS")\n'
+    '        # 2026-12 审计 M-3：老 WPS 没有 AutomationSecurity=3 ⇒ 宏安全退化为信任中心配置。\n'
+    '        # 云端内容必须 fail-closed；本地文件保持旧降级行为。\n'
+    '        if from_cloud and not _applied.get("AutomationSecurity=3"):\n'
+    '            raise RuntimeError(\n'
+    '                "当前 WPS 版本不支持 AutomationSecurity=3，拒绝打开云端文档（fail-closed）")\n\n'
     '        doc = wps.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)',
     '        wps = _safe_wps_dispatch()\n\n'
     '        doc = wps.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)')

@@ -176,7 +176,7 @@ check("gui 里添加文件与云端任务都调统一入口（≥2 处）",
 check("gui 转换 worker 的注释明确 .doc 也带引擎后缀",
       "`.doc` / `.docx` 缓存 key 含引擎后缀" in _gui)
 check("cloud_client 的隔离扩展名清单包含 .doc",
-      '_CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx")' in _cc)
+      '_CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx", ".wps", ".rtf")' in _cc)
 check("页数分析侧也对 .doc 推断引擎（_infer_cache_engine 用隔离清单 + 统一入口）",
       "_read_office_last_editor(path)" in _cc
       and "if ext not in _CACHE_ENGINE_ISOLATED_EXTS or not path:" in _cc)

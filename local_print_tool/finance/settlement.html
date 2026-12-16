@@ -267,6 +267,8 @@ input[type=range]:focus, input[type=range]:focus-visible { outline: none; box-sh
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
 }
 .filter-bar .f-item label { display: block; font-size: .78rem; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+/* 结算区间那一格（标签 + tag + 改区间）：控件行统一 40px 高，和下拉同高才对得齐 */
+.pb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 40px; }
 
 /* ==================== 云端 · 全局口径栏（v6.0） ==================== */
 .scope-bar {
@@ -958,8 +960,13 @@ img, button { -webkit-user-drag: none; }
 .ptl-key i.g { background: var(--pos); }
 .ptl-key i.f { background: var(--neg); }
 .ptl-key i.w { background: rgba(245,158,11,.55); }
-.ptl-rows { display: flex; flex-direction: column; gap: 3px; }
-.ptl-row { display: grid; grid-template-columns: 94px minmax(160px, 1fr) 118px; align-items: center; gap: 10px; padding: 2px 4px; border-radius: 7px; }
+/* 行容器要 position:relative —— 十字线（.ptl-cursor / .ptl-cursor-time）是它的绝对定位子元素 */
+.ptl-rows { display: flex; flex-direction: column; gap: 3px; position: relative; }
+/* v7.40：右侧合计列原来是写死的 118px，单日单量一多（现场 110 单 · 810 张 · 2 小时 56 分）
+   文字就撑出格子、越过卡片右边界被裁掉（用户截图反馈）。现在由 _ptlFitMetaText() 量一遍
+   最长的那条、把宽度写进 --ptl-meta-w，所有行共用同一列宽 —— 不能用 max-content：
+   .ptl-row 各自是一个 grid，max-content 会让每行的第三列不一样宽，时间轨道的右端就对不齐了。 */
+.ptl-row { display: grid; grid-template-columns: 94px minmax(120px, 1fr) var(--ptl-meta-w, 118px); align-items: center; gap: 10px; padding: 2px 4px; border-radius: 7px; }
 .ptl-row:hover { background: var(--card-2); }
 .ptl-day { font-size: .78rem; color: var(--text); line-height: 1.25; }
 .ptl-day i { font-style: normal; margin-left: 5px; color: var(--muted); font-size: .72rem; }
@@ -974,6 +981,38 @@ img, button { -webkit-user-drag: none; }
 .ptl-wait { position: absolute; top: 4px; height: 12px; min-width: 2px; border-radius: 3px;
   background: repeating-linear-gradient(135deg, rgba(245,158,11,.6) 0 3px, rgba(245,158,11,.2) 3px 6px); }
 .ptl-meta { font-size: .74rem; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* ── v7.40：时间轴十字线（用户要求：悬停显示一根竖线，交汇处给具体时刻，且不能卡顿）──
+   只改 transform 与一小段文本，绝不重绘；pointer-events:none 免得它自己抢 hover。 */
+.ptl-cursor {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 0;
+  border-left: 1px dashed var(--primary); opacity: .9; display: none;
+  pointer-events: none; will-change: transform; z-index: 3;
+}
+.ptl-cursor-time {
+  position: absolute; top: 0; left: 0; display: none; pointer-events: none; z-index: 4;
+  margin: -26px 0 0 -24px; padding: 1px 7px; border-radius: 6px;
+  background: var(--primary); color: #fff; font-size: .72rem; font-weight: 600;
+  font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: var(--shadow-sm);
+  will-change: transform;
+}
+/* v7.42：订单 → 覆盖率表（照「订单明细」.order-table 的既有做法）——
+   固定布局 + 列宽由表头内联给出；展开行只占一个 colspan 单元格、里面是 grid，
+   所以展开/收起不会让任何一列换位置（旧写法 auto 布局 + colspan 会被超长中文文件名重算列宽：
+   实测「订单号」列被挤窄 19px、右边所有列整体位移 21~90px）。 */
+.cov-table { table-layout: fixed; width: 100%; }
+.cov-table .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cov-table tr.cov-files { display: none; }
+.cov-table tr.cov-files.open { display: table-row; }
+/* 同一条列轨：百分比与表头一一对应（11/19/9/8/9/11/11/9/13），所以展开出来的数字与
+   父行严格对齐；文件名跨前 3 列。padding 与 table cell 同值（10px 14px）。 */
+.cov-file-grid { display: grid; align-items: center;
+  grid-template-columns: 11% 19% 9% 8% 9% 11% 11% 9% 13%; }
+.cov-file-grid > * { padding: 5px 14px; text-align: center; }
+.cov-file-grid .fn { grid-column: 1 / span 3; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cov-file-grid.cov-sub-head { font-size: .72rem; font-weight: 600; color: var(--muted);
+  background: var(--card-2); border-top: 1px solid var(--border-strong); }
+.cov-file-grid.cov-sub-row { font-size: .78rem; color: var(--muted); border-top: 1px dashed var(--border); }
 .ptl-note { font-size: .75rem; color: var(--muted); line-height: 1.7; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
 .ptl-empty { text-align: center; color: var(--muted); font-size: .84rem; padding: 20px 8px; line-height: 1.7; }
 </style>
@@ -1003,6 +1042,8 @@ img, button { -webkit-user-drag: none; }
   </div>
   <nav class="tab-nav" id="tabNav">
     <button class="on" data-tab="dash"><span class="ico">📊</span>收支清算</button>
+    <button data-tab="timeline"><span class="ico">🕒</span>打印时段</button>
+    <button data-tab="coverage"><span class="ico">📊</span>覆盖率与耗材</button>
     <button data-tab="entry"><span class="ico">📝</span>手动记账</button>
     <button data-tab="cloud"><span class="ico">📡</span>云端数据</button>
     <button data-tab="printers"><span class="ico">🖨️</span>打印机折旧</button>
@@ -1016,6 +1057,8 @@ img, button { -webkit-user-drag: none; }
 
 <main>
   <div class="tab on" id="tab-dash"></div>
+  <div class="tab" id="tab-timeline"></div>
+  <div class="tab" id="tab-coverage"></div>
   <div class="tab" id="tab-entry"></div>
   <div class="tab" id="tab-cloud"></div>
   <div class="tab" id="tab-printers"></div>
@@ -1038,7 +1081,7 @@ img, button { -webkit-user-drag: none; }
   if (!fromUrl) {
     try { tab = sessionStorage.getItem('finance_last_tab'); } catch (e2) {}
   }
-  var valid = ['dash', 'entry', 'cloud', 'printers', 'fonts', 'history', 'settings', 'auth', 'about'];
+  var valid = ['dash', 'timeline', 'coverage', 'entry', 'cloud', 'printers', 'fonts', 'history', 'settings', 'auth', 'about'];
   if (!tab || valid.indexOf(tab) === -1) tab = 'dash';
   // FINANCE_MODE 此时还没赋值，这里按同样规则解析一次（仅用于本地模式隐藏授权入口的判定）
   var mode = '__FINANCE_MODE__';
@@ -1451,7 +1494,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.39';
+var APP_VER = 'v7.42';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -4042,6 +4085,8 @@ function switchTab(name) {
   var btn = document.querySelector('#tabNav button[data-tab="' + name + '"]');
   if (btn) btn.classList.add('on');
   if (name === 'dash') renderDash();
+  else if (name === 'timeline') renderTimeline();
+  else if (name === 'coverage') renderCoverage();
   else if (name === 'entry') renderEntry();
   else if (name === 'cloud') { if (FINANCE_MODE === 'local') renderCloud(); else { renderCloud(); ensureCloudMonths(); } }
   else if (name === 'printers') { renderPrinters(); if (FINANCE_MODE !== 'local') ensureCloudMonths(); }
@@ -4054,6 +4099,8 @@ function switchTab(name) {
 }
 function renderCurrent() {
   if (currentTab === 'dash') renderDash();
+  else if (currentTab === 'timeline') renderTimeline();
+  else if (currentTab === 'coverage') renderCoverage();
   else if (currentTab === 'entry') renderEntry();
   else if (currentTab === 'cloud') renderCloud();
   else if (currentTab === 'printers') renderPrinters();
@@ -4063,7 +4110,7 @@ function renderCurrent() {
   else if (currentTab === 'auth') renderAuth();
   else if (currentTab === 'about') renderAbout();
 }
-function renderAll() { renderDash(); renderEntry(); renderCloud(); renderPrinters(); renderHistory(); renderSettings(); renderAuth(); renderAbout(); }
+function renderAll() { renderDash(); renderTimeline(); renderCoverage(); renderEntry(); renderCloud(); renderPrinters(); renderHistory(); renderSettings(); renderAuth(); renderAbout(); }
 
 /* ==================== 月份选择器 ==================== */
 function monthSelectHTML(id, selected) {
@@ -4682,6 +4729,7 @@ function onScopeSelectAll(which, selectAll) {
    （_scopeTime/_scopeMembers/_scopeSources/_cloudData），谁在前台就只重绘谁。 */
 function _renderScopeViews() {
   if (currentTab === 'printers') renderPrinters();
+  else if (currentTab === 'coverage') renderCoverage();   /* v7.40：覆盖率页的「本周」卡要看 _cloudData */
   else renderCloud();
 }
 /* 点击口径栏下拉外部时收起（复选触发整页重渲染时 _ddOpen 保持，面板不丢展开状态） */
@@ -8393,7 +8441,11 @@ function _usageEmpty(key) {
            wasteSheets: {}, wasteTotal: 0, wasteManualCount: 0, wasteUnattributedSheets: 0,
            /* v7.39「打印时段」：逐单 { s,w,t,n,p,d,st,no,mid,c } —— 只给时间轴用，
               不参与任何金额/页数计算（失败单也要画在时间轴上，所以挂在正常用量之外）。 */
-           sessions: [] };
+           sessions: [],
+           /* v7.42「订单 → 覆盖率」：逐单 + 逐文件的墨量明细
+              { no,d,at,mid,p,m,x,e,st,f:[{n,p,m,e,x}] } —— 与 sessions 同一条纪律：
+              只给覆盖率页那张表看，不参与任何金额/页数计算。 */
+           covOrders: [] };
 }
 function usageOfMonth(key) { return _usageCache[key] || null; }
 function usageStateOfMonth(key) {
@@ -8527,6 +8579,25 @@ function _usageFromOrders(orders) {
       eqSum += fe.equiv;
       eqEst += fe.estimated;
     });
+    /* v7.42：逐单 / 逐文件的覆盖率明细 —— 「覆盖率与耗材」页的「订单 → 覆盖率」表与结清快照共用。
+       只记正常用量（与上面 eqSum 同一批 sent 子文件）；纯展示旁路，算不动就跳过，绝不影响页数/金额。
+       字段短：p=页数 · m=采集页 · x=估算页 · e=等效页 · f=逐文件 { n,p,m,e,x }。 */
+    try {
+      var _covF = [], _covM = 0, _covX = 0;
+      (o.files || []).forEach(function (f) {
+        if (String((f && f.status) || '') !== 'sent') return;
+        var fe = _fileEquivOf(f);
+        _covM += fe.measured; _covX += fe.estimated;
+        _covF.push({ n: String(f.file_name || f.original_name || '—'), p: fe.pages,
+                     m: fe.measured, e: Math.round(fe.equiv * 100) / 100, x: fe.estimated });
+      });
+      if (_covF.length) {
+        u.covOrders.push({ no: String(o.order_number || o.order_id || ''),
+                           d: _fmtDate(o.created_at), at: String(o.created_at || ''),
+                           mid: mid, p: pages, m: _covM, x: _covX,
+                           e: Math.round(eqSum * 100) / 100, st: ost, f: _covF });
+      }
+    } catch (eCov) { /* 展示旁路：绝不因此让整月统计崩掉 */ }
     if (eqSum > 0) {
       u.equivPages += eqSum;
       var eqDay = _fmtDate(o.created_at);
@@ -8966,6 +9037,13 @@ function _usageSummaryForSnapshot(u) {
   });
   /* v7.39：打印时段也要冻住 —— 结清之后重新进页面没有 usage 缓存，逐单开打时刻只在这里
      只剩得下（每单约 90 字节，一个月几十单也就几 KB）。字段与 _printSessionOf 一一对应。 */
+  /* v7.42：逐单/逐文件的覆盖率也要冻住 —— 结清后重新进页面没有 usage 缓存，只剩快照里这一份。 */
+  if (Array.isArray(u.covOrders) && u.covOrders.length) {
+    out.covOrders = u.covOrders.map(function (o) {
+      return { no: o.no, d: o.d, at: o.at, mid: o.mid, p: o.p, m: o.m, x: o.x, e: o.e, st: o.st,
+               f: (o.f || []).map(function (x) { return { n: x.n, p: x.p, m: x.m, e: x.e, x: x.x }; }) };
+    });
+  }
   if (Array.isArray(u.sessions) && u.sessions.length) {
     out.sessions = u.sessions.map(function (s) {
       return { s: s.s, w: s.w, t: s.t, n: s.n, p: s.p, d: s.d, st: s.st, no: s.no, mid: s.mid, c: s.c };
@@ -9066,11 +9144,14 @@ function periodBadgeHTML(key) {
   var frozen = isMonthSettled(key);
   var tip = rg.start + ' ~ ' + rg.end + '（含首尾两天，按订单/采购/代收/评分/转账的日期归月）';
   var h = '<div class="f-item"><label>结算区间</label>'
+    /* v7.40：包一层 40px 高的行 —— 与「结算月份」下拉、云端口径栏的控件同高，
+       否则标签行会因这一格只有 24px 的 tag 而被顶高，和旁边下拉的标签对不齐。 */
+    + '<div class="pb-row">'
     + '<span class="tag ' + (frozen ? 'g' : 'b') + '" title="' + esc(tip) + '">'
     + esc(rg.start.slice(5) + ' ~ ' + rg.end.slice(5)) + (rg.custom ? '' : ' · 自然月') + '</span>';
   if (frozen) h += ' <span class="tag y" title="本月已结清冻结，区间随快照定稿">🔒 已冻结</span>';
   else h += ' <button class="btn ghost sm" onclick="openPeriodEditor(\'' + esc(key) + '\')" title="改这个月的起止日（要与相邻月份首尾相接）">✏️ 改区间</button>';
-  h += '</div>';
+  h += '</div></div>';
   return h;
 }
 function openPeriodEditor(mk) {
@@ -9464,6 +9545,35 @@ function _ptlTip(s) {
   return p.join(' · ');
 }
 
+/* ── v7.41：一行的可读时间窗（入参/出参都是「当天第几秒」）─────────────────
+   现场（2026-12-11）：某天只有一单（12 张 · 2 分 33 秒），那一行被自适应缩放到
+   只剩 10 分钟的比例尺 ⇒ 一根 153 秒的柱子占了整行 25% 宽，比「67 单 · 1 小时 23 分」
+   那天任何一段都长，看着像打了一个小时。根因是最早一单 / 最晚一单 + 6% 边之后窗口
+   只剩几分钟，而 600 秒的兜底还是太小。
+   现在的口径（两条，缺一不可）：
+     ① 窗口最小 1 小时（单均几十秒也看得见，但不会再被放大成巨条）；
+     ② 对齐到 30 分钟整格（19:41–19:51 ⇒ 19:30–20:30）——
+        行首那对时刻就是这一行的比例尺，整点读数才看得出「这是尺子，不是打了这么久」。
+   代价：窗口比数据宽，柱子会变小 —— 但位置/长度仍是同一套 pos()，悬停与十字线
+   读的也是这份 lo/hi，所以「看形状」和「读时刻」永远是同一把尺子。 */
+var PTL_MIN_SPAN = 3600, PTL_SNAP = 1800;
+function _ptlWindow(lo, hi) {
+  lo = Math.max(0, Math.min(86400, +lo || 0));
+  hi = Math.max(lo, Math.min(86400, +hi || 0));
+  var pad = Math.max(120, Math.round((hi - lo) * 0.06));
+  lo = Math.floor((lo - pad) / PTL_SNAP) * PTL_SNAP;
+  hi = Math.ceil((hi + pad) / PTL_SNAP) * PTL_SNAP;
+  lo = Math.max(0, lo); hi = Math.min(86400, hi);
+  /* 够不到 1 小时就按 30 分钟格往外补：先补右边（一天里后面的时间更常见），
+     右边顶到 24:00 再往左借 —— 两头都贴边时（整天都在打）就停，别死循环 */
+  for (var guard = 0; guard < 48 && hi - lo < PTL_MIN_SPAN; guard++) {
+    if (hi + PTL_SNAP <= 86400) hi += PTL_SNAP;
+    else if (lo - PTL_SNAP >= 0) lo -= PTL_SNAP;
+    else break;
+  }
+  return [lo, hi];
+}
+
 function printTimelineHTML(r, m) {
   var key = (m && m.key) || currentKey;
   /* 已结清月没有 usage 缓存，逐单时段来自冻结快照（r.usage.sessions） */
@@ -9505,7 +9615,8 @@ function printTimelineHTML(r, m) {
     + '<span class="ptl-key"><i class="w"></i>等设备开打</span>'
     + '</span></div>';
 
-  h += '<div class="ptl-rows">';
+  h += '<div class="ptl-rows" onpointermove="_ptlCursorMove(event,this)"'
+    + ' onpointerleave="_ptlCursorHide(this)" onpointercancel="_ptlCursorHide(this)">';
   days.forEach(function (d) {
     var arr = byDay[d].slice().sort(function (a, b) { return (+a.s || 0) - (+b.s || 0); });
     var lo = 86400, hi = 0, sheets = 0, dur = 0;
@@ -9518,16 +9629,15 @@ function printTimelineHTML(r, m) {
       dur += Math.max(0, +s.t || 0);
     });
     if (!(hi > lo)) { lo = 0; hi = 86400; }
-    /* 单均几十秒：窗口太窄就按 10 分钟兜底，否则一条时段会细成一根线看不出位置 */
-    var pad = Math.max(120, Math.round((hi - lo) * 0.06));
-    lo -= pad; hi += pad;
-    if (hi - lo < 600) { var mid = (lo + hi) / 2; lo = mid - 300; hi = mid + 300; }
-    lo = Math.max(0, lo); hi = Math.min(86400, hi);
+    /* v7.41：窗口最小 1 小时 + 对齐 30 分钟整格（见 _ptlWindow；旧口径 600 秒兜底会让
+       「只有一单的那天」的柱子放大成整行的 1/4，现场 2026-12-11） */
+    var win = _ptlWindow(lo, hi);
+    lo = win[0]; hi = win[1];
     var span = Math.max(1, hi - lo);
     var pos = function (sec) {
       return Math.max(0, Math.min(100, (Math.max(0, Math.min(86400, sec)) - lo) / span * 100));
     };
-    h += '<div class="ptl-row">';
+    h += '<div class="ptl-row" data-lo="' + (+lo).toFixed(2) + '" data-hi="' + (+hi).toFixed(2) + '">';
     h += '<div class="ptl-day">' + esc(String(d).slice(5)) + '<i>' + esc(_ptlWeekday(d)) + '</i>'
       + '<em>' + _ptlClock(lo) + '–' + _ptlClock(hi) + '</em></div>';
     h += '<div class="ptl-lane">';
@@ -9550,6 +9660,9 @@ function printTimelineHTML(r, m) {
     h += '<div class="ptl-meta">' + arr.length + ' 单 · ' + fmtInt(sheets) + ' 张 · ' + _ptlDur(dur) + '</div>';
     h += '</div>';
   });
+  /* 十字线：竖线贯穿整个行区，时刻牌跟着鼠标（见 _ptlCursorMove） */
+  h += '<div class="ptl-cursor" aria-hidden="true"></div>'
+    + '<div class="ptl-cursor-time" aria-hidden="true"></div>';
   h += '</div>';
 
   h += '<div class="ptl-note">'
@@ -9558,12 +9671,76 @@ function printTimelineHTML(r, m) {
     + (mdl.flip > 0 ? '，两趟之间再留 ' + _ptlSec(mdl.flip) + ' 秒翻页' : '') + '。'
     + '参数' + (mdl.fromProfile ? '取自本机打印档案的实测样本' : '是本机档案还没测过速时的默认值（帮助 → 打印速度… 可校准）')
     + '；设备只回报「数据送进端口」，纸真正打完的时间没人上报，所以这是估算不是实测，页数未知的文件按 1 页算。'
-    + '时间轴每行按当天首末时段自适应缩放（不是 24 小时等宽，否则几十秒的段会细成一根线），行首的起止时刻就是这一行的比例尺。'
+    + '时间轴每行按当天首末时段自适应缩放（不是 24 小时等宽，否则几十秒的段会细成一根线），'
+    + '但比例尺最小 1 小时、并对齐到 30 分钟整格 —— 只有一单的那天不会被放大成一根巨条；行首的起止时刻就是这一行的比例尺。'
     + '</div>';
   return h;
 }
 
-/* 折叠块的摘要行（收起态就看这几个数）：与块内同一份 _printSessionStats()，不另算 */
+/* ── v7.40：时间轴十字线 + 每行的时间比例尺 ───────────────────────────────
+   用户要求：「图上鼠标光标悬浮的时候显示一根竖线，这根竖线不能卡顿，竖线和鼠标
+   交汇的地方需要有具体时间，格式为 00:00。」
+   · 每行的可读时间范围（当天首末时段按 6% 加边后的 lo~hi，与柱子的 pos() 同一份）
+     在渲染时就写进 data-lo / data-hi，移动时只做一次算术，不再查数据、不再重绘。
+   · 竖线贯穿整个行区：各行的时间窗不同（自适应缩放），所以**时刻取鼠标所在那一行**
+     的比例尺算 —— 这也是唯一诚实的时间。
+   · 只写 transform 与一个文本节点：任何 innerHTML / renderTimeline 都会重排整块，
+     鼠标一动就重绘必然卡顿（用户明确要求不能卡顿）。pointer-events:none 让它不抢 hover。 */
+function _ptlRowAtY(root, y) {
+  var rows = root.querySelectorAll('.ptl-row');
+  for (var i = 0; i < rows.length; i++) {
+    var b = rows[i].getBoundingClientRect();
+    if (y >= b.top && y <= b.bottom) return rows[i];
+  }
+  return null;
+}
+function _ptlCursorMove(e, root) {
+  if (!root) return;
+  var cursor = root.querySelector('.ptl-cursor');
+  var badge = root.querySelector('.ptl-cursor-time');
+  if (!cursor || !badge) return;
+  var row = (e.target && e.target.closest) ? e.target.closest('.ptl-row') : null;
+  if (!row) row = _ptlRowAtY(root, e.clientY);      /* 行进之间的 3px 缝里也不闪没 */
+  var lane = row ? row.querySelector('.ptl-lane') : null;
+  if (!lane) { _ptlCursorHide(root); return; }
+  var lr = lane.getBoundingClientRect();
+  var rr = root.getBoundingClientRect();
+  var x = Math.max(0, Math.min(lr.width, e.clientX - lr.left));
+  var lo = parseFloat(row.getAttribute('data-lo'));
+  var hi = parseFloat(row.getAttribute('data-hi'));
+  if (!isFinite(lo)) lo = 0;
+  if (!isFinite(hi) || hi <= lo) hi = lo + 86400;
+  var sec = lo + (lr.width > 0 ? (x / lr.width) : 0) * (hi - lo);
+  var px = (lr.left - rr.left) + x;
+  var py = Math.max(0, Math.min(rr.height, e.clientY - rr.top));
+  if (cursor.style.display !== 'block') cursor.style.display = 'block';
+  cursor.style.transform = 'translate3d(' + px.toFixed(1) + 'px,0,0)';
+  /* 时刻牌贴着交汇点（往左上让开鼠标），左右留 26px 免得在卡片边缘被裁 */
+  var bx = Math.max(26, Math.min(rr.width - 26, px));
+  badge.textContent = _ptlClock(sec);
+  if (badge.style.display !== 'block') badge.style.display = 'block';
+  badge.style.transform = 'translate3d(' + bx.toFixed(1) + 'px,' + py.toFixed(1) + 'px,0)';
+}
+function _ptlCursorHide(root) {
+  if (!root) return;
+  var c = root.querySelector('.ptl-cursor');
+  var t = root.querySelector('.ptl-cursor-time');
+  if (c) c.style.display = 'none';
+  if (t) t.style.display = 'none';
+}
+/* 右侧合计列（N 单 · N 张 · X 时间）的列宽：量一遍最长的那条写进 --ptl-meta-w，
+   所有行共用一列。各行自带 grid 各自 max-content 会让时间轨道右端参差不齐。 */
+function _ptlFitMetaText() {
+  var wrap = document.querySelector('#timelineSection .ptl-rows');
+  if (!wrap) return;
+  var cells = wrap.querySelectorAll('.ptl-meta');
+  var max = 0;
+  for (var i = 0; i < cells.length; i++) {
+    var w = cells[i].scrollWidth || 0;    /* 白名单是 nowrap ⇒ scrollWidth 就是完整文字宽 */
+    if (w > max) max = w;
+  }
+  if (max > 0) wrap.style.setProperty('--ptl-meta-w', Math.ceil(max + 4) + 'px');
+}
 function _ptlFoldSum(m, r) {
   var key = (m && m.key) || currentKey;
   var u = usageOfMonth(key) || (r && r.usage) || {};
@@ -9576,6 +9753,146 @@ function _ptlFoldSum(m, r) {
   var st = _printSessionStats(list);
   return st.orders + ' 单 · 约 ' + _ptlDur(st.total)
     + (st.peakHour >= 0 ? (' · 最忙 ' + st.peakHour + ' 点') : '');
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   v7.40：🕒 打印时段 / 📊 覆盖率与耗材 —— 标题栏独立标签页
+   ──────────────────────────────────────────────────────────────────────────
+   用户口径（2026-12-10）：「这两个模块都在标题栏加上新标签页，不要塞到收支清算
+   界面中。在单独的标签页中详细展示内容。」
+   · 收支清算页（renderDash）不再编排这两块；这两个页直接复用同一对块函数
+     （printTimelineHTML / coverageStatsSectionHTML），口径一字不改。
+   · 页里只多三样「壳」：月份选择 + 结算区间 + 「重新统计」按钮；以及
+     「逐单明细 / 逐日明细」表（数据仍只读 usage，绝不另算一遍）。
+   · 取数与收支清算同一条链：usageStateOfMonth === 'idle' 才 ensureUsage，
+     回调里**只在还停在本页**时重绘；没有成员时**不取数**（否则会像 renderDash
+     注释里写的那样，把用量缓存成「全部未归属」）。
+   ══════════════════════════════════════════════════════════════════════════ */
+/* 两个标签页共用的筛选条。v7.40：结构与「云端数据」页的口径栏（.scope-bar / .scope-row /
+   .scope-summary）逐字对齐 —— 用户现场反馈：这一页的下拉/标签/右侧按钮跟云端口径栏不在一条线上
+   （原来是 .filter-bar + align-items:center，标签行被 24px 高的 tag 顶得高低不一）。
+   现在月份下拉与结算区间同高（.pb-row 40px）、右侧动作带一个空 label 跟控件行齐、
+   摘要挪到底部虚线行（与 .scope-summary 同一个样式）。 */
+function _viewMonthBar(selectId, key, summary) {
+  var rg = periodRangeOf(key);
+  var h = '<div class="scope-bar view-bar" id="' + selectId + '-bar"><div class="scope-row">';
+  h += '<div class="f-item"><label>📅 结算月份</label>'
+    + '<div style="display:flex;align-items:center;min-height:40px">' + monthSelectHTML(selectId, key) + '</div></div>';
+  h += periodBadgeHTML(key);
+  h += '<div class="f-item" style="margin-left:auto;text-align:right"><label>&nbsp;</label>'
+    + '<div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;min-height:40px;flex-wrap:wrap">'
+    + '<button type="button" class="btn" id="' + selectId + '-refresh" onclick="refreshViewUsage()" '
+    + 'title="清掉本月用量缓存重新取一次（订单刚改过 / 上次取数失败时用）">🔄 重新统计</button>'
+    + '</div></div>';
+  h += '</div>';
+  h += '<div class="scope-summary">📌 当前口径：<b>' + esc(rg.start + ' ~ ' + rg.end) + '</b>'
+    + (summary ? ' · <span id="' + selectId + '-sum" title="与下面明细同一份数据">' + summary + '</span>' : '')
+    + '</div>';
+  h += '</div>';
+  return h;
+}
+/* 没有成员时的空态：这两页都依赖订单归属，先把人加上再回来看 */
+function _viewMembersHintHTML(what) {
+  return '<div class="section" style="text-align:center;padding:60px 20px"><div class="empty">'
+    + '<div class="ico">👥</div><h3>暂无成员</h3>'
+    + '<p style="margin-top:6px">订单归属与按用量统计都依赖成员，' + what + '要用到它们。请先在「设置」中添加成员。</p>'
+    + '<button class="btn pri" style="margin-top:16px" onclick="switchTab(\'settings\')">⚙️ 去设置添加成员</button>'
+    + '</div></div>';
+}
+/* 「重新统计」：清掉本月用量缓存后重绘当前页（覆盖率页连带清掉摊销链路的失败标记，
+   否则 ensureUsageMany 会跳过失败月份，摊销永远停在 failed） */
+function refreshViewUsage() {
+  invalidateUsage(currentKey);
+  if (currentTab === 'coverage') {
+    amortNeededMonths(currentKey).forEach(function (mk) { delete _usageFailed[mk]; });
+    _amortKick[currentKey] = false;
+  }
+  if (currentTab === 'timeline') renderTimeline();
+  else if (currentTab === 'coverage') renderCoverage();
+  else renderCurrent();
+}
+
+/* ── 「打印时段」标签页 ─────────────────────────────────────────────────── */
+function renderTimeline() {
+  var el = $('#tab-timeline');
+  if (!el) return;
+  var keys = allMonthKeys();
+  if (!keys.includes(currentKey)) currentKey = keys[keys.length - 1] || currentMonthKey();
+  var m = monthFromRecords(currentKey);
+
+  if (!getMembers().length) {
+    el.innerHTML = _viewMonthBar('timeline-month', currentKey, '') + _viewMembersHintHTML('打印时段');
+    return;
+  }
+  if (usageStateOfMonth(currentKey) === 'idle') {
+    var _uKey = currentKey;
+    ensureUsage(_uKey, function () {
+      if (currentTab === 'timeline' && currentKey === _uKey) renderTimeline();
+    });
+  }
+  var r = calcMonthWithUsage(currentKey);
+  var summary = '';
+  try { summary = _ptlFoldSum(m, r); } catch (e) { summary = ''; }
+
+  var h = _viewMonthBar('timeline-month', currentKey, esc(summary));
+  h += '<div class="section" id="timelineSection"><h2>🕒 打印时段 '
+    + '<span class="hint">（结算区间内一天一行：柱子位置 = 订单发起 / 开打时刻，长度 = 预估打印时长；'
+    + '本机双面要人工翻纸的整单按两趟算）</span></h2>';
+  h += printTimelineHTML(r, m);
+  h += _timelineDetailHTML(r, m);
+  h += '</div>';
+  el.innerHTML = h;
+  /* 量一次右侧合计列的真实宽度（见 _ptlFitMetaText）：必须在 innerHTML 之后 */
+  _ptlFitMetaText();
+}
+/* 逐单明细：与时间轴同一份 usage.sessions（已结清月来自冻结快照），按「日期 + 开打时刻」排序。
+   时间轴看形状，这张表看数字（几点、几张、多久、多少钱），两者永远同源。 */
+function _timelineDetailHTML(r, m) {
+  var key = (m && m.key) || currentKey;
+  var u = usageOfMonth(key) || (r && r.usage) || {};
+  var list = u.sessions || null;
+  /* 加载 / 失败 / 本月无打印 / 结清无时段 这几种空态都由 printTimelineHTML 说清楚，这里不重复画空表 */
+  if (!list || !list.length) return '';
+  var rows = list.slice().sort(function (a, b) {
+    var da = String(a.d || ''), db = String(b.d || '');
+    if (da !== db) return da < db ? -1 : 1;
+    return (+a.s || 0) - (+b.s || 0);
+  });
+  var tn = 0, tt = 0, tc = 0;
+  var h = '<div style="margin-top:18px;padding-top:14px;border-top:1px dashed var(--border)">'
+    + '<div style="font-size:.88rem;font-weight:700;margin-bottom:8px">逐单明细 '
+    + '<span style="font-weight:400;color:var(--muted)">（同一份会话表，按日期 + 开打时刻排序；金额取订单实收）</span></div>'
+    + '<div class="table-wrap"><table><thead><tr><th>日期 / 时刻</th><th>订单号</th><th>成员</th>'
+    + '<th>张数</th><th>趟数</th><th>预估时长</th><th>状态</th><th style="text-align:right">实收</th>'
+    + '</tr></thead><tbody>';
+  rows.forEach(function (s) {
+    var nm = s.mid ? _memberNameOf(s.mid) : '';
+    tn += Math.max(0, +s.n || 0);
+    tt += Math.max(0, +s.t || 0);
+    tc += Math.max(0, +s.c || 0);
+    h += '<tr>';
+    /* v7.42：这一格**只占一行** —— 有等待时把「发起 / 等了多久」做成同一行的浅色后缀，
+       完整文案放 title。旧写法多出一个 <div>，同一张表里就一行高一行矮（用户截图反馈行距不一致）。 */
+    var _waitIso = (+s.w > 0)
+      ? ('title="' + esc(_ptlClock((+s.s || 0) - (+s.w || 0)) + ' 发起，等了 ' + _ptlDur(s.w) + ' 才开打') + '"')
+      : '';
+    h += '<td style="white-space:nowrap" ' + _waitIso + '>' + esc(String(s.d || '').slice(5)) + ' ' + _ptlClock(s.s)
+      + ((+s.w > 0)
+          ? '<span style="font-size:.74rem;color:var(--muted)"> · 等 ' + esc(_ptlDur(s.w)) + '</span>'
+          : '') + '</td>';
+    h += '<td>' + esc(s.no || '—') + '</td>';
+    h += '<td>' + (nm ? esc(nm) : '<span style="color:var(--muted)">未归属</span>') + '</td>';
+    h += '<td>' + fmtInt(Math.max(0, +s.n || 0)) + '</td>';
+    h += '<td>' + ((+s.p || 1) > 1 ? '两趟' : '一趟') + '</td>';
+    h += '<td>' + _ptlDur(s.t) + '</td>';
+    h += '<td><span class="tag ' + esc(statusClass(s.st || '')) + '">' + esc(statusLabel(s.st || '')) + '</span></td>';
+    h += '<td style="text-align:right;font-variant-numeric:tabular-nums">' + (s.c > 0 ? RMB(s.c) : '—') + '</td>';
+    h += '</tr>';
+  });
+  h += '</tbody><tfoot><tr class="tfoot"><td>合计 ' + rows.length + ' 单</td><td></td><td></td>'
+    + '<td>' + fmtInt(tn) + ' 张</td><td></td><td>' + _ptlDur(tt) + '</td><td></td>'
+    + '<td style="text-align:right">' + RMB(tc) + '</td></tr></tfoot></table></div></div>';
+  return h;
 }
 
 function paperStatsSectionHTML(r, m) {
@@ -9702,7 +10019,10 @@ function coverageStatsSectionHTML(r, m) {
       momText = ' · 环比 ' + (delta > 0 ? '+' : '−') + Math.abs(delta).toFixed(2) + ' 个百分点';
     }
   }
-  var cardStyle = 'flex:1 1 180px;min-width:170px;border:1px solid var(--line,#e2e2e2);border-radius:10px;padding:10px 12px;background:var(--card,#fff)';
+  /* v7.40：这四张卡与「本周」卡的边框原来写的是 var(--line,#e2e2e2) —— 页面根本没有 --line
+     这个令牌，深色模式下就退回浅色的 #e2e2e2，卡片描边在暗底上发白（用户截图反馈）。
+     统一用主题令牌 var(--border)；趋势条也用 --primary，跟主题蓝一致。 */
+  var cardStyle = 'flex:1 1 180px;min-width:170px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)';
   var lblStyle = 'font-size:.76rem;color:var(--muted);margin-bottom:4px';
   var bigStyle = 'font-size:1.15rem;font-weight:700';
   h += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">';
@@ -9768,7 +10088,7 @@ function coverageStatsSectionHTML(r, m) {
       var w = maxEq > 0 ? Math.max(2, Math.round(de / maxEq * 100)) : 0;
       h += '<div style="display:flex;align-items:center;gap:6px" title="' + esc(d) + ' 等效 ' + de.toFixed(1) + ' 页">'
         + '<span style="width:34px;color:var(--muted)">' + esc(String(d).slice(5)) + '</span>'
-        + '<span style="display:inline-block;height:8px;border-radius:4px;background:var(--accent,#4c9aff);width:' + w + '%;max-width:110px"></span>'
+        + '<span style="display:inline-block;height:8px;border-radius:4px;background:var(--primary);width:' + w + '%;max-width:110px"></span>'
         + '<span style="color:var(--muted)">' + de.toFixed(1) + ' 等效 · ' + _covFmtPct(_covPct(de, dp)) + '</span></div>';
     });
     h += '</div>';
@@ -9786,7 +10106,7 @@ function coverageStatsSectionHTML(r, m) {
   var wagg = _coverageWeekAgg(wrange);
   var wavg = _covPct(wagg.equiv, wagg.pages);
   var westRatio = wagg.equiv > 0 ? (wagg.est / wagg.equiv) : 0;
-  h += '<div style="margin-top:10px;padding:8px 10px;border:1px dashed var(--line,#e2e2e2);border-radius:8px;font-size:.8rem">'
+  h += '<div style="margin-top:10px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;font-size:.8rem">'
     + '<b>本周</b> <span style="color:var(--muted)">' + esc(wrange.key) + '（' + esc(wrange.start) + ' ~ ' + esc(wrange.end) + '）</span>'
     + ' · 页数 ' + fmtInt(wagg.pages)
     + ' · 等效 ' + wagg.equiv.toFixed(1) + ' 页'
@@ -9935,6 +10255,238 @@ function exportCoverageWeek() {
   }
   toast(done ? '✅ 周报已复制到剪贴板，并已下载 Markdown 文件。' : '✅ 周报已下载 Markdown 文件。', 'success');
 }
+
+/* ── 「覆盖率与耗材」标签页 ─────────────────────────────────────────────── */
+function renderCoverage() {
+  var el = $('#tab-coverage');
+  if (!el) return;
+  var keys = allMonthKeys();
+  if (!keys.includes(currentKey)) currentKey = keys[keys.length - 1] || currentMonthKey();
+  var m = monthFromRecords(currentKey);
+
+  if (!getMembers().length) {
+    el.innerHTML = _viewMonthBar('coverage-month', currentKey, '') + _viewMembersHintHTML('覆盖率与耗材');
+    return;
+  }
+  if (usageStateOfMonth(currentKey) === 'idle') {
+    var _uKey = currentKey;
+    ensureUsage(_uKey, function () {
+      if (currentTab === 'coverage' && currentKey === _uKey) renderCoverage();
+    });
+  }
+  /* 硒鼓余量来自长期耗材台账（要「最早采购月 ~ 本月」的逐日用量），缺月就补取 —— 与收支清算同一条链 */
+  var _amKey = currentKey;
+  if (amortStateOfMonth(_amKey) === 'loading') {
+    kickAmortUsage(_amKey, function () {
+      if (currentTab === 'coverage' && currentKey === _amKey) renderCoverage();
+    });
+  }
+  /* 「本周」卡读的是云端口径订单（_cloudData）：还没取过就按「云端数据」页同一条路补一次，
+     到货后 _renderScopeViews() 会重绘本页（见那里的分支）。取不到就按 0 出，页面另有文案。 */
+  if (!_cloudData && !_cloudLoading && FINANCE_MODE !== 'local') {
+    var _rk = _scopeRange(), _rkKey = _rk ? (_rk.start + '_' + _rk.end) : '';
+    if (_rk && _scopeFailedKey !== _rkKey) { try { fetchScopeData(); } catch (e) { /* 保持空态，别把整页打挂 */ } }
+  }
+
+  var r = calcMonthWithUsage(currentKey);
+  var u = r.usage || usageOfMonth(currentKey) || null;
+  var pages = Math.max(0, Math.round(+((u && u.pages) || 0)));
+  var equiv = Math.max(0, +((u && u.equivPages) || 0));
+  var summary = '';
+  if (usageStateOfMonth(currentKey) === 'loading') summary = '统计中…';
+  else if (!pages) summary = '本月无覆盖率数据';
+  else summary = '等效 ' + fmtInt(Math.round(equiv)) + ' 页 · 均覆盖率 ' + _covFmtPct(_covPct(equiv, pages));
+
+  var h = _viewMonthBar('coverage-month', currentKey, summary);
+  h += coverageStatsSectionHTML(r, m);
+  if (pages) h += _coverageByOrderHTML(u);      /* v7.42：每一单 / 每一份文件的覆盖率 */
+  if (pages) h += _coverageDailyHTML(u);
+  el.innerHTML = h;
+}
+/* 逐日明细：与「趋势」卡同一份 usage（pagesByDay / equivByDay / equivEstimatedByDay），外加
+   「失败单磨损」（equivWearByDay，与「本周」卡的失败单磨损同一个来源）—— 只出正常页的天会在
+   这里漏掉「当天只有失败单」的日子，而那天鼓照样被磨了，逐日核对时对不上。
+   均覆盖率仍是月报同一条公式（等效页 × 5 ÷ 页数）；估算占比只算「没采集覆盖率的正常页」，
+   与概览卡的「估算页占比」同源，不把磨损混进去（磨损在周报里单列）。 */
+function _coverageDailyHTML(u) {
+  var pBy = (u && u.pagesByDay) || {};
+  var eBy = (u && u.equivByDay) || {};
+  var estBy = (u && u.equivEstimatedByDay) || {};
+  var wearBy = (u && u.equivWearByDay) || {};
+  var set = {};
+  Object.keys(pBy).forEach(function (d) { set[d] = 1; });
+  Object.keys(eBy).forEach(function (d) { set[d] = 1; });
+  Object.keys(wearBy).forEach(function (d) { set[d] = 1; });
+  var days = Object.keys(set).sort();
+  if (!days.length) return '';
+  var tp = 0, te = 0, teSt = 0, tw = 0;
+  var h = '<div class="section" id="coverageDaily"><h2>📅 逐日明细 '
+    + '<span class="hint">（同一个月报口径：页数 / 等效页 / 均覆盖率 / 其中按 5% 估算的等效页；'
+    + '失败单磨损单列，不进正常页数）</span></h2>'
+    + '<div class="table-wrap"><table><thead><tr><th>日期</th><th>页数</th><th>等效页</th>'
+    + '<th>均覆盖率</th><th>估算等效页</th><th>失败单磨损</th><th>估算占比</th></tr></thead><tbody>';
+  days.forEach(function (d) {
+    var dp = Math.max(0, Math.round(+pBy[d] || 0));
+    var de = Math.max(0, +eBy[d] || 0);
+    var dest = Math.max(0, +estBy[d] || 0);
+    var dwe = Math.max(0, +wearBy[d] || 0);
+    tp += dp; te += de; teSt += dest; tw += dwe;
+    h += '<tr>';
+    h += '<td style="white-space:nowrap">' + esc(String(d).slice(5))
+      + ' <span style="color:var(--muted);font-size:.74rem">' + esc(_ptlWeekday(d)) + '</span></td>';
+    h += '<td>' + fmtInt(dp) + '</td>';
+    h += '<td>' + fmtInt(Math.round(de)) + '</td>';
+    h += '<td>' + (dp > 0 ? _covFmtPct(_covPct(de, dp)) : '—') + '</td>';
+    h += '<td>' + (dest > 0 ? fmtInt(Math.round(dest)) : '—') + '</td>';
+    h += '<td>' + (dwe > 0 ? fmtInt(Math.round(dwe)) : '—') + '</td>';
+    h += '<td>' + (de > 0 ? _covFmtPct(dest / de * 100) : '—') + '</td>';
+    h += '</tr>';
+  });
+  h += '</tbody><tfoot><tr class="tfoot"><td>合计 ' + days.length + ' 天</td><td>' + fmtInt(tp) + ' 页</td><td>'
+    + fmtInt(Math.round(te)) + '</td><td>' + (tp > 0 ? _covFmtPct(_covPct(te, tp)) : '—') + '</td><td>'
+    + (teSt > 0 ? fmtInt(Math.round(teSt)) : '—') + '</td><td>' + (tw > 0 ? fmtInt(Math.round(tw)) : '—') + '</td><td>'
+    + (te > 0 ? _covFmtPct(teSt / te * 100) : '—') + '</td>'
+    + '</tr></tfoot></table></div></div>';
+  return h;
+}
+
+/* ── v7.42：订单 → 覆盖率（参考「🖨️ 打印机折旧」页的「订单 → 打印机」）─────
+   现场（2026-12-11 用户）：「我希望看到每一个订单的覆盖率是多少，甚至每一个文件的覆盖率是多少。」
+   原来这一页只有四张聚合卡（本月 / 按打印机 / 按成员 / 趋势）+ 逐日明细，
+   任何一单墨量异常都只能等它在聚合里把平均值拽下来才看得出来 —— 没法定位到单、更没法定位到文件。
+   口径纪律（与四张卡、逐日明细完全同一套，绝不另算一份）：
+     · 逐单/逐文件的数字全部来自 usage.covOrders（_usageFromOrders 建、结清时随快照冻结）；
+     · 均覆盖率 = 等效页 × 5 ÷ 页数（_covPct）—— 与「本月概览」同一行代码；
+     · 只列正常用量（sent 子文件）；失败单的磨损记在「失败单磨损」一栏，不进这张表；
+     · 表尾合计取 usage 的月度 KPI（pages / equivPages），不把 50 行加起来另算一个数。
+   行高：所有行都只有一行字（内联 nowrap、文件名缩略 + 悬停看全名），
+   与打印机折旧那张表一样是等高的，不许再出现「有的行两行、有的行一行」。 */
+function _covOrderTotals(u) {
+  var rows = (u && u.covOrders) || [];
+  var tp = 0, tm = 0, tx = 0;
+  rows.forEach(function (o) {
+    tp += Math.max(0, +o.p || 0);
+    tm += Math.max(0, +o.m || 0);
+    tx += Math.max(0, +o.x || 0);
+  });
+  return { n: rows.length, pages: tp, measured: tm, est: tx };
+}
+/* 展开 / 收起逐文件：只切 class，不重绘、不重排（与订单明细 _toggleOrderExpand 同一套做法） */
+function covToggleFiles(btn) {
+  if (!btn || !btn.closest) return;
+  var tr = btn.closest('tr');
+  if (!tr) return;
+  var key = tr.getAttribute('data-okey') || '';
+  var open = tr.classList.toggle('open');
+  var sub = key ? document.querySelector('#coverageByOrder tr.cov-files[data-okey="' + key + '"]') : null;
+  if (sub) sub.classList.toggle('open', open);
+  btn.setAttribute('data-open', open ? '1' : '0');
+  btn.textContent = (open ? '▾ ' : '▸ ') + (btn.getAttribute('data-n') || '') + ' 份文件';
+}
+function _coverageByOrderHTML(u) {
+  var key = currentKey;
+  var rows = (u && u.covOrders) || null;
+  var h = '<div class="section" id="coverageByOrder"><h2>📄 订单 → 覆盖率 <span class="hint">'
+    + '（逐单实测墨量；点「N 份文件」展开到文件 —— 与上面四张卡同一套口径：均覆盖率 = 等效页 × 5 ÷ 页数，'
+    + '没采集覆盖率的页按 5% 估算并标「估算」）</span></h2>';
+  if (!rows) {
+    h += '<div style="color:var(--muted);font-size:.85rem">'
+      + (isMonthSettled(key)
+          ? '本月已结清：这份冻结快照是在「订单 → 覆盖率」上线前生成的，里面没留逐单覆盖率（下个月起结清会一并冻结）。'
+          : '还没取到本月订单：切进这一页会自己取一次，取不到就点上面的「重试」。')
+      + '</div></div>';
+    return h;
+  }
+  if (!rows.length) {
+    h += '<div style="color:var(--muted);font-size:.85rem">本月没有真正进过纸的订单（取消 / 放弃 / 驳回 / 还没开打的不进这张表）。</div></div>';
+    return h;
+  }
+  var t = _covOrderTotals(u);
+  /* 时间倒序：最近一单在最上面（与「订单 → 打印机」一致），同一天按时刻排 */
+  var list = rows.slice().sort(function (a, b) {
+    return String(b.at || b.d || '').localeCompare(String(a.at || a.d || ''));
+  });
+  /* 列宽写死在表头上（固定布局的唯一真相）—— 与订单明细 ORDER_FIXED_COLS 同一手法：
+     窗口比 min-width 窄时 .table-wrap 横向滚动，比它宽时多余空间按列宽比例摊到各列。 */
+  /* 时间 订单号 成员 页数 采集页 估算页 均覆盖率 等效页 文件（百分比：表缩到 min-width 时仍按比例） */
+  var cols = [11, 19, 9, 8, 9, 11, 11, 9, 13];
+  var th = function (i, label) {
+    return '<th style="width:' + cols[i] + '%">' + label + '</th>';
+  };
+  h += '<div class="table-wrap"><table class="cov-table" style="min-width:860px"><thead><tr>'
+    + th(0, '时间') + th(1, '订单号') + th(2, '成员') + th(3, '页数') + th(4, '采集页')
+    + th(5, '估算页') + th(6, '均覆盖率') + th(7, '等效页') + th(8, '文件')
+    + '</tr></thead><tbody>';
+  list.forEach(function (o, i) {
+    var okey = 'cov' + i;
+    var op = Math.max(0, Math.round(+o.p || 0));
+    var om = Math.max(0, Math.round(+o.m || 0));
+    var ox = Math.max(0, Math.round(+o.x || 0));
+    var oe = Math.max(0, +o.e || 0);
+    var nm = o.mid ? _memberNameOf(o.mid) : '';
+    var files = o.f || [];
+    var at = String(o.at || o.d || '');
+    h += '<tr class="cov-ord" data-okey="' + okey + '">';
+    h += '<td style="font-size:.8rem">' + esc(at.slice(5, 16) || at.slice(0, 10)) + '</td>';
+    h += '<td class="ell" style="font-family:monospace;font-size:.78rem">' + esc(o.no || '—') + '</td>';
+    h += '<td class="ell" style="font-size:.82rem">' + (nm ? esc(nm) : '<span style="color:var(--muted)">未归属</span>') + '</td>';
+    h += '<td>' + fmtInt(op) + '</td>';
+    h += '<td>' + (om > 0 ? fmtInt(om) : '—') + '</td>';
+    h += '<td>' + (ox > 0 ? '<span style="color:var(--muted)">' + fmtInt(ox) + ' 估算</span>' : '—') + '</td>';
+    /* 均覆盖率与卡片同一条公式：等效页 × 5 ÷ 页数（分母是全部正常页，含估算页） */
+    h += '<td>' + (op > 0 ? _covFmtPct(_covPct(oe, op)) : '—') + '</td>';
+    h += '<td>' + fmtInt(Math.round(oe)) + '</td>';
+    h += '<td>'
+      + (files.length
+          ? '<button type="button" class="btn sm" data-n="' + files.length + '" data-open="0"'
+            + ' style="padding:1px 7px;font-size:.74rem" onclick="covToggleFiles(this)">▸ ' + files.length + ' 份文件</button>'
+          : '<span style="color:var(--muted)">—</span>')
+      + '</td>';
+    h += '</tr>';
+    /* 逐文件：与订单明细的「文件级明细」同一种结构 —— 展开行只占**一个 colspan 单元格**，
+       里面是 CSS grid（不参与外层列宽计算），所以展开/收起不会让任何一列换位置。
+       默认收起（一个月几百单 × 每单几个文件全铺开就没法看）。 */
+    if (files.length) {
+      h += '<tr class="cov-files" data-okey="' + okey + '"><td colspan="' + cols.length + '" style="padding:0">'
+        + '<div class="cov-file-grid cov-sub-head"><span class="fn">📄 文件名</span><span>页数</span>'
+        + '<span>采集页</span><span>估算页</span><span>均覆盖率</span><span>等效页</span></div>';
+      files.forEach(function (f) {
+        var fp = Math.max(0, Math.round(+f.p || 0));
+        var fm = Math.max(0, Math.round(+f.m || 0));
+        var fx = Math.max(0, Math.round(+f.x || 0));
+        var fe = Math.max(0, +f.e || 0);
+        var fnm = String(f.n || '—');
+        h += '<div class="cov-file-grid cov-sub-row" title="' + esc(fnm) + '">'
+          + '<span class="fn">↳ ' + esc(fnm) + '</span>'
+          + '<span>' + fmtInt(fp) + '</span>'
+          + '<span>' + (fm > 0 ? fmtInt(fm) : '—') + '</span>'
+          + '<span>' + (fx > 0 ? fmtInt(fx) + ' 估算' : '—') + '</span>'
+          + '<span>' + (fp > 0 ? _covFmtPct(_covPct(fe, fp)) : '—') + '</span>'
+          + '<span>' + fmtInt(Math.round(fe)) + '</span>'
+          + '</div>';
+      });
+      h += '</td></tr>';
+    }
+  });
+  /* 合计：单数 / 页数 / 采集 / 估算 取本表逐单之和；等效页与均覆盖率取 usage 的月度 KPI
+     （同一份数据、同一个取整口径 —— 两者必须相等，验收脚本会核对） */
+  var uPages = Math.max(0, Math.round(+((u && u.pages) || 0)));
+  var uEquiv = Math.max(0, +((u && u.equivPages) || 0));
+  h += '</tbody><tfoot><tr class="tfoot"><td>合计 ' + t.n + ' 单</td><td></td><td></td>'
+    + '<td>' + fmtInt(t.pages) + '</td>'
+    + '<td>' + (t.measured > 0 ? fmtInt(t.measured) : '—') + '</td>'
+    + '<td>' + (t.est > 0 ? fmtInt(t.est) : '—') + '</td>'
+    + '<td>' + (uPages > 0 ? _covFmtPct(_covPct(uEquiv, uPages)) : '—') + '</td>'
+    + '<td>' + fmtInt(Math.round(uEquiv)) + '</td><td></td></tr></tfoot></table></div>';
+  h += '<div style="margin-top:6px;font-size:.78rem;color:var(--muted)">'
+    + '「采集页」= 设备真的回报了逐页墨量的页数；「估算页」= 没采到的页（老客户端 / Sumatra 兜底 / 页数未知），'
+    + '一律按 5% 记 —— 估算页越多，这一单的均覆盖率越接近「标准量」而不是实测。'
+    + '失败单没有覆盖率数据（print_runs 只写成功单），它们的鼓磨损记在「失败单磨损」里，不进这张表。'
+    + '</div></div>';
+  return h;
+}
+
+
 function consumableAmortSectionHTML(r, m) {
   var am = (r && r.amort) ? r.amort : null;
   var state = am && am.state ? am.state : 'none';
@@ -10207,10 +10759,9 @@ function renderDash() {
                dashExpenseHTML(r, basisLabel) + dashShareHTML(r), false);
   h += secFold('paper', { title: '🧻 用纸统计', hint: '正常出纸 + 废纸', sum: FS.paper },
                paperStatsSectionHTML(r, m), false);
-  /* v7.39 打印时段：紧跟用纸统计 */
-  h += secFold('timeline', { title: '🕒 打印时段', hint: '按发起时间 + 预估时长', sum: FS.timeline }, printTimelineHTML(r, m), false);
-  h += secFold('coverage', { title: '📊 覆盖率与耗材', hint: '等效页 · 估算占比', sum: FS.coverage },
-               coverageStatsSectionHTML(r, m), false);
+  /* 🕒 打印时段 / 📊 覆盖率与耗材 已搬进标题栏的独立标签页（v7.40）：
+     这两块数据量大、又是「按天看」的视角，塞在收支清算的折叠流里既挤又要滚半天。
+     块函数本身没动（printTimelineHTML / coverageStatsSectionHTML），这里不再编排。 */
   h += secFold('amort', { title: '🧾 长期耗材摊销', hint: FS.amortHint, sum: FS.amort },
                consumableAmortSectionHTML(r, m), false);
   h += secFold('dep', { title: '🖨️ 设备折旧', hint: '非现金成本', sum: FS.dep },
@@ -10365,23 +10916,8 @@ function _foldSums(r, m) {
   return {
     expense: RMB(t.totalExp) + ' · ' + (r.expenses || []).length + ' 笔',
     paper: '正常 ' + fmtInt(normalSheets) + ' 张 · 废纸 ' + fmtInt(u.wasteTotal || 0) + ' 张',
-    /* 🕒 打印时段：与块内同一份会话表；取不到/结清都如实说，不假装 0 */
-    timeline: (function () { try { return _ptlFoldSum(m, r); } catch (e) { return '—'; } })(),
-    /* 📊 覆盖率与耗材：摘要行只复述块内「① 本月概览」的两个数（等效页 / 均覆盖率），
-       不另算一套 —— 与 coverageStatsSectionHTML 同源（u.pages / u.equivPages）。
-       没取到用量 / 本月无打印时如实说，绝不假装 0 页。 */
-    coverage: (function () {
-      if (usageStateOfMonth(m.key) === 'loading') return '统计中…';
-      var cp = Math.max(0, Math.round(+((u && u.pages) || 0)));
-      var ce = Math.max(0, +((u && u.equivPages) || 0));
-      if (!cp) return '本月无覆盖率数据';
-      var estDay = (u && u.equivEstimatedByDay) || {};
-      var estEq = 0;
-      Object.keys(estDay).forEach(function (d) { estEq += Math.max(0, +estDay[d] || 0); });
-      var estRatio = ce > 0 ? (estEq / ce) : 0;
-      return '等效 ' + fmtInt(Math.round(ce)) + ' 页 · 均覆盖率 ' + _covFmtPct(_covPct(ce, cp))
-        + (estRatio > 0 ? (' · 估算 ' + _covFmtPct(estRatio * 100)) : '');
-    })(),
+    /* 🕒 打印时段 / 📊 覆盖率与耗材 自 v7.40 起是独立标签页，不再有折叠摘要行。
+       它们的「扫一眼」数字仍由同一份数据算：_ptlFoldSum（时段）与标签页里的本月概览卡。 */
     amort: (amort.totalCents > 0 ? ('本月 ' + RMB(amort.totalCents) + ' · ' + lots.length + ' 批') : '本月 ¥0.00 · 无在摊批次'),
     amortHint: amortHint,
     /* 只写团队成本（= KPI 本月盈亏里被扣掉的那笔折旧）；损耗费是成员之间互相补的，单列不混算 */
@@ -15173,6 +15709,52 @@ function renderAbout() {
     '「最早一单前 5 分钟 ~ 最晚一单完成后 5 分钟」，<b>不是 24 小时等宽</b>：单均几十秒的东西放在 24 小时' +
     '的尺子上只有 1 像素宽，看不出任何形状。⑤ 脚注写明这是<b>估算</b>：不含文档转换、封面与人为停顿，' +
     '页数未知的老单按 1 页算；已结清的月份看的是冻结快照里的时段，不随后来的订单改动变化。</p>' +
+    '<p style="margin-top:10px">v7.40：<b>打印时段 / 覆盖率与耗材 拆成标题栏的独立标签页</b> —— ' +
+    '① 现场：这两块原先都塞在「收支清算」的折叠明细流里 —— 时间轴要整行铺开才看得清形状，' +
+    '覆盖率又是四张卡 + 周报 + 口径说明，滚到它得翻好几屏；而且一块是「按天看时间」、' +
+    '一块是「按页看墨量」，跟月末对账不是一回事。② 现在标题栏在「收支清算」后面多了两个页签：' +
+    '<b>🕒 打印时段</b> 与 <b>📊 覆盖率与耗材</b>，各自带月份选择、结算区间徽标与「重新统计」按钮；' +
+    '内容与原来<b>完全同源</b>（同一份用量、同一套等效页公式），只是不再折成一行摘要、整页铺开。' +
+    '③ 两页各自补了明细表：打印时段给出<b>逐单明细</b>（日期时刻 / 订单号 / 成员 / 张数 / 趟数 / ' +
+    '预估时长 / 状态 / 实收，末行合计），覆盖率给出<b>逐日明细</b>（页数 / 等效页 / 均覆盖率 / ' +
+    '估算等效页 / 失败单磨损 / 估算占比）。④ 收支清算页的折叠明细区从 14 块减到 12 块，账目口径一处未动；' +
+    '已结清月份照旧看冻结快照里的时段。⑤ 时间轴加了<b>十字线</b>：鼠标停在图上就出一根虚线竖线、' +
+    '交汇处跟着一个时刻牌（00:00）；时刻取<b>鼠标所在那一行</b>的时间窗（各行各段自适应缩放，' +
+    '只有这一行的时间才是真的），移动时只改 transform 不重绘，所以跟手不卡。' +
+    '⑥ 现场两处观感问题一并修了：单日单量一多（110 单 · 810 张 · 2 小时 56 分）右侧合计文字会撑出卡片' +
+    '被裁 —— 现在按最长那条量一次列宽、所有行共用；打印时段/覆盖率页的月份选择条改成与「云端数据」' +
+    '页的口径栏同一套结构（同高控件、空 label 对齐右侧按钮、底部虚线口径行）；' +
+    '覆盖率四张卡与「本周」卡的边框原来引用了不存在的 --line 令牌，深色模式下退回浅色发白，' +
+    '现在统一用主题的 --border。</p>' +
+    '<p style="margin-top:10px">v7.41：<b>打印时段 —— 只有一单的那天不再画成巨条</b> —— ' +
+    '① 现场（12-11）：11-14 那天只有一单（12 张 · 2 分 33 秒），时间轴上却是一根占了整行' +
+    '四分之一的粗柱，比「67 单 · 1 小时 23 分」那天任何一段都长，看着像打了一个小时。' +
+    '② 根因：每行按当天首末时段自适应缩放（本来是为了让几十秒的段看得见），最早/最晚一单' +
+    '前后各加 6% 边之后，只有一单的那天窗口只剩几分钟，而原来「不足 10 分钟就按 10 分钟兜底」' +
+    '还是太小 —— 153 秒 ÷ 600 秒 = 25.5% 行宽。③ 现在比例尺<b>最小 1 小时</b>、并对齐到' +
+    '<b>30 分钟整格</b>（19:41–19:51 的那一行 ⇒ 19:30–20:30）：同一根柱子从 25.5% 行宽缩到' +
+    '约 4%，和别行的观感一致，行首那对整点时刻也一眼看出是尺子而不是「那天打了这么久」。' +
+    '④ 位置/长度/十字线/悬停文案仍共用同一个 lo–hi，所以看形状和读时刻还是同一把尺子。' +
+    '判据写在 crosshair 之外：<b>_ptlWindow()</b> 一个出口，别再在渲染里另算一套。</p>' +
+    '<p style="margin-top:10px">v7.42：<b>📄 订单 → 覆盖率（逐单、逐文件）+ 逐单明细行距统一</b> —— ' +
+    '① 现场（12-11 用户）：「我希望看到每一个订单的覆盖率是多少，甚至每一个文件的覆盖率是多少。」' +
+    '原来「覆盖率与耗材」页只有四张聚合卡（本月 / 按打印机 / 按成员 / 趋势）+ 逐日明细，' +
+    '一单墨量异常只能等它把平均值拽下来才看得出来，定位不到单、更定位不到文件。' +
+    '② 现在多一块<b>「订单 → 覆盖率」</b>，写法照「🖨️ 打印机折旧」页的「订单 → 打印机」：' +
+    '一行一单（时间 / 订单号 / 成员 / 页数 / 采集页 / 估算页 / 均覆盖率 / 等效页），' +
+    '行尾「N 份文件」点开就地展开<b>逐文件</b>的同一组数字。③ 口径一个字没改：' +
+    '均覆盖率仍是<b>等效页 × 5 ÷ 页数</b>（与「本月概览」同一行代码），只列正常用量（sent 子文件），' +
+    '失败单磨损不进表；表尾合计的单数/页数/采集/估算取逐单之和，等效页与均覆盖率取 usage 的月末 KPI，' +
+    '两套必须相等（验收脚本核对）—— 所以这张表<b>不可能</b>和上面的卡说两个数。' +
+    '④ 结清冻结时逐单/逐文件覆盖率一并进快照（与 v7.39 的逐单时段同一条规矩），' +
+    '上线前就结清的老快照会如实说「这份快照没留逐单覆盖率」。' +
+    '⑤ 顺手修「🕒 打印时段 → 逐单明细」的视觉失衡（用户截图：有的行两行、有的行一行，行距一跳一跳）：' +
+    '有等待的单不再在时刻下面多插一行，改成同一行的浅色后缀「· 等 1 分 34 秒」，' +
+    '完整文案（发起时刻 + 等了多久）放悬停 —— 整张表每行等高，与「订单 → 打印机」一个观感。' +
+    '⑥ 覆盖率表的展开行改用<b>「订单明细」那套既有做法</b>（固定列宽 + 展开行只占一个 colspan 单元格、' +
+    '里面是同一套列轨的 grid、展开只切 class）：旧写法把 8 个格子（含 colspan=2）塞进 9 列的表，' +
+    'auto 布局会拿超长中文文件名重算列宽 —— 现场实测「订单号」列被挤窄 19px、右边所有列整体位移 21~90px，' +
+    '看着就像「展开之后列变了」。现在展开/收起每一列零位移，文件名还带省略号（悬停看全名）。</p>' +
     '</div>' +
     '</div>');
 }

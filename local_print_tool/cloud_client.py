@@ -201,7 +201,9 @@ _CACHE_ENGINE_SUFFIXABLE = ("word", "wps")
 # 「12/13」打成一个「1」（实测同一份 `计科2504朱佳琳.doc`：WPS 版 12/13、Word 版 1/1）
 # ⇒ `.doc` 的渲染**不是**与引擎无关，必须像 `.docx` 一样按引擎隔离，否则改了引擎
 # （或识别出作者是 WPS）之后仍会命中旧 Word 产物。
-_CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx")
+# `.wps`（WPS 老格式）同理：默认固定 WPS，但换引擎/降级 LibreOffice 时产物不同。
+# `.rtf` 也按引擎隔离（Word/WPS/LibreOffice 折行与字体替换不同）。
+_CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx", ".wps", ".rtf")
 # Markdown 的 PDF 产物也随引擎变化（wkhtmltopdf 与 Chromium 的折行、断页、
 # 中文字体回退都不一样）⇒ 缓存 key 必须带引擎身份（Phase 0.3）。
 _CACHE_MD_EXTS = (".md", ".markdown", ".mdown", ".mkd")
@@ -221,7 +223,7 @@ def md_cache_tag(md_engine: str) -> str:
 def cache_engine_for(source_ext_or_path: str, engine: str, md_engine: str = "") -> str:
     """缓存 key 的引擎后缀判定 —— 写侧 / 读侧 / 打印侧的**唯一**口径。
 
-    规则：**`.doc` / `.docx` 且引擎 ∈ {word, wps}** 才返回引擎名（key 里加 `_e{engine}`），
+    规则：**`.doc` / `.docx` / `.wps` / `.rtf` 且引擎 ∈ {word, wps}** 才返回引擎名（key 里加 `_e{engine}`），
     其余一律返回 ""。理由：这两种格式的渲染结果随引擎变化（docx 的 WPS 特殊布局、
     `.doc` 的 WPS 页脚文本框页码都会被 Word 渲染错），必须按引擎隔离缓存；
     图片/PDF/TXT 的渲染与引擎无关，加后缀只会让同一个文件在写侧与读侧算出不同的键。
@@ -699,6 +701,15 @@ class CloudClient(QObject):
         # 连上后若本机配置为接单 → 自动向后端 claim（重启/断线重连后自动续接单）；
         # 被其他在线设备占用时 claim 被拒 → take_orders 复位为 False 并通知 GUI 弹窗。
         self.take_orders: bool = False
+        # 2026-12：暂停接单 / 仅转换 模式（GUI 按「启用接单 × 暂停时段」同步；
+        # accept_orders=False 时不再接收打印任务（在途 task 退回云端 queued），
+        # convert_worker=True 时仍接收管理员文档的页数分析请求。
+        self.accept_orders: bool = True
+        self.convert_worker: bool = True
+        self.pause_source: str = ""
+        self.pause_reason: str = ""
+        self.pause_until: str = ""
+        self._mode_lock = threading.Lock()
         # 最近一次后端下发的接单状态（printer_state 事件），GUI 可据此展示接管者
         self.last_printer_state: dict = {}
 
@@ -922,6 +933,115 @@ class CloudClient(QObject):
 
     def is_connected(self) -> bool:
         return self._connected
+
+    # ── 2026-12：接单 / 仅转换 模式 ──
+
+    def _mode_payload(self) -> dict:
+        with self._mode_lock:
+            return {
+                "accept_orders": bool(self.accept_orders),
+                "convert_worker": bool(self.convert_worker),
+                "pause_source": str(self.pause_source or ""),
+                "pause_reason": str(self.pause_reason or ""),
+                "pause_until": str(self.pause_until or ""),
+            }
+
+    def get_mode_state(self) -> dict:
+        return self._mode_payload()
+
+    def set_mode_state(self, *, accept_orders=None, convert_worker=None,
+                       pause_source=None, pause_reason=None, pause_until=None,
+                       report: bool = True) -> None:
+        """更新本机模式并（可选）上报。GUI 在模式/时段变化时调用。"""
+        with self._mode_lock:
+            if accept_orders is not None:
+                self.accept_orders = bool(accept_orders)
+            if convert_worker is not None:
+                self.convert_worker = bool(convert_worker)
+            if pause_source is not None:
+                self.pause_source = str(pause_source or "")
+            if pause_reason is not None:
+                self.pause_reason = str(pause_reason or "")
+            if pause_until is not None:
+                self.pause_until = str(pause_until or "")
+        if report:
+            self.report_mode_state()
+
+    def report_mode_state(self) -> None:
+        """把当前模式发给后端：SocketIO 事件 + HTTP 兜底（幂等，两条都发）。"""
+        payload = self._mode_payload()
+        payload["client_id"] = self.client_id
+        sio = self._sio
+        if sio is not None and self._connected:
+            try:
+                sio.emit("device_mode_state", payload)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"上报 device_mode_state 失败: {e}")
+        if not self.api_url or not self.token:
+            return
+
+        def _http_report():
+            try:
+                http_requests.post(
+                    f"{self.api_url.rstrip('/')}/api/printer/mode",
+                    headers=self._auth_headers(),
+                    json=payload, timeout=8,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"HTTP 上报设备模式失败: {e}")
+
+        try:
+            threading.Thread(target=_http_report, daemon=True,
+                             name="cloud-mode-report").start()
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"启动模式上报线程失败: {e}")
+
+    def defer_task_ids(self, task_ids) -> None:
+        """暂停接单时把已锁定的云端子任务退回 queued（后端 pause_deferred 事件）。"""
+        ids = []
+        for tid in (task_ids or []):
+            try:
+                v = int(tid)
+                if v > 0:
+                    ids.append(v)
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return
+        sio = self._sio
+        if sio is not None and self._connected:
+            try:
+                sio.emit("pause_deferred", {"client_id": self.client_id,
+                                            "task_ids": ids})
+                return
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"上报 pause_deferred 失败: {e}")
+        if not self.api_url or not self.token:
+            return
+
+        def _http_defer():
+            try:
+                http_requests.post(
+                    f"{self.api_url.rstrip('/')}/api/printer/pause_deferred",
+                    headers=self._auth_headers(),
+                    json={"client_id": self.client_id, "task_ids": ids},
+                    timeout=8,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"HTTP 退回暂停期间任务失败: {e}")
+
+        try:
+            threading.Thread(target=_http_defer, daemon=True,
+                             name="cloud-pause-defer").start()
+        except Exception:
+            pass
+
+    def drop_pending_task(self, task_id: int) -> None:
+        """从待处理缓存移除一个任务（暂停退回后，等云端重新推送同一 task_id）。"""
+        try:
+            self._pending_tasks.pop(int(task_id), None)
+        except (TypeError, ValueError):
+            pass
 
     def get_pending_tasks(self) -> list[CloudTask]:
         """返回当前待处理任务列表。"""
@@ -1492,6 +1612,18 @@ class CloudClient(QObject):
             )
             if resp.ok:
                 data = resp.json()
+                if data.get("success") and data.get("orders") and not self.accept_orders:
+                    # 暂停接单期间即使旧后端仍返回了已锁定的订单，也不接收：退回 queued。
+                    ids = []
+                    for item in data.get("orders") or []:
+                        try:
+                            ids.append(int(item.get("task_id") or item.get("id") or 0))
+                        except (TypeError, ValueError):
+                            continue
+                    self.defer_task_ids(ids)
+                    self.status_message.emit(
+                        f"⏸ 暂停接单中，已把 {len([i for i in ids if i])} 个云端任务退回排队")
+                    return True
                 if data.get("success") and data.get("orders"):
                     for item in data["orders"]:
                         try:
@@ -1753,13 +1885,14 @@ class CloudClient(QObject):
                     })
             except Exception as e:
                 logger.warning(f"接单续期异常: {e}")
-        try:
-            # 必须**连续**拉到空：拉单接口每次只给一个任务，而同一订单的多文件要尽量
-            # 同时到齐（自动打印只等 AUTO_PRINT_DEBOUNCE_MS=8s，晚到的会被拆成第二个
-            # 打印作业 —— 2026-10-25 HN20261025-0005 现场）。见 pull_pending_all。
-            self.pull_pending_all()
-        except Exception as e:
-            logger.warning(f"拉取排队任务异常: {e}")
+        if self.accept_orders:
+            try:
+                # 必须**连续**拉到空：拉单接口每次只给一个任务，而同一订单的多文件要尽量
+                # 同时到齐（自动打印只等 AUTO_PRINT_DEBOUNCE_MS=8s，晚到的会被拆成第二个
+                # 打印作业 —— 2026-10-25 HN20261025-0005 现场）。见 pull_pending_all。
+                self.pull_pending_all()
+            except Exception as e:
+                logger.warning(f"拉取排队任务异常: {e}")
 
     # ── 内部实现 ──
 
@@ -1869,6 +2002,13 @@ class CloudClient(QObject):
                 logger.error(f"解析推送的任务数据失败，已跳过: {e}")
                 self.status_message.emit(f"☁ 收到无法解析的云任务，已跳过: {e}")
                 return
+            if not self.accept_orders:
+                # 暂停接单的本地二次闸门（服务端已拦，这里兜竞态）：不落标签页、不自动下载/打印，
+                # 立即让后端把已锁定的子任务退回 queued，等恢复接单后重推。
+                self.defer_task_ids([task.task_id])
+                self.status_message.emit(
+                    f"⏸ 暂停接单中，已把云端任务 #{task.task_id} 退回队列: {task.file_name}")
+                return
             if task.task_id not in self._pending_tasks:
                 self._pending_tasks[task.task_id] = task
                 self.task_received.emit(task)
@@ -1891,6 +2031,10 @@ class CloudClient(QObject):
             本地通常已按 scheduled_ts 自触发，此信号用于冻结解除/兜底，GUI 侧幂等处理。"""
             order_id = data.get("order_id")
             task_ids = data.get("task_ids") or []
+            if not self.accept_orders:
+                self.status_message.emit(
+                    f"⏸ 暂停接单中，忽略预约单 #{order_id} 的开始打印指令")
+                return
             if isinstance(task_ids, int):
                 task_ids = [task_ids]
             scheduled_ts = int(data.get("scheduled_ts", 0) or 0)
@@ -1901,6 +2045,9 @@ class CloudClient(QObject):
 
         @sio.on("analyze_page_count")
         def _on_analyze_page_count(data):
+            if not self.convert_worker:
+                self.status_message.emit("⏸ 云端转换服务已关闭，忽略页数分析请求")
+                return
             file_id = data.get("file_id", "")
             file_name = data.get("file_name", "")
             download_url = data.get("download_url", "")
@@ -2181,10 +2328,16 @@ class CloudClient(QObject):
 
         # 连接
         # S1-01：token 只走 X-Printer-Token 头（query 里不再出现 token，nginx/代理日志零凭据）
+        _mode = self._mode_payload()
         connect_url = (f"{self.ws_url}?client_id={self.client_id}"
                        f"&device_name={quote(self.device_name)}"
                        f"&log_proto={LOG_PROTO}"
-                       f"&sched_proto=1")
+                       f"&sched_proto=1"
+                       f"&accept_orders={1 if _mode['accept_orders'] else 0}"
+                       f"&convert_worker={1 if _mode['convert_worker'] else 0}"
+                       f"&pause_source={quote(_mode['pause_source'])}"
+                       f"&pause_reason={quote(_mode['pause_reason'])}"
+                       f"&pause_until={quote(_mode['pause_until'])}")
         self.status_message.emit(f"☁ 正在连接 {self.ws_url} ...")
         _try = 0
         while True:
@@ -2933,7 +3086,7 @@ class CloudClient(QObject):
             # cloud_client/gui 也是 converter.convert(from_cloud=…, allow_cloud_com=…)，
             # 分析用哪个引擎、打印就用哪个（Excel COM 与 LibreOffice 的分页可能不同，
             # 页数是计费输入，两边必须同源）。
-            if ext in (".doc", ".docx", ".xls", ".xlsx"):
+            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
                 if _canceled():
                     return
                 self.status_message.emit(f"☁ 页数分析: 转换 {file_name} → PDF ...")
@@ -2997,23 +3150,53 @@ class CloudClient(QObject):
     @staticmethod
     def _convert_via_libreoffice(input_path: str) -> str | None:
         """通过 LibreOffice 子进程将文档转为 PDF（线程安全，不依赖 COM/Qt）。
-        返回输出 PDF 路径，失败返回 None。"""
+        返回输出 PDF 路径，失败返回 None。
+
+        2026-12 审计 M-4 加固：兜底路径以前绕过外部引用净化、也没有独立 LO profile
+        （与用户已打开的 LibreOffice 抢配置锁）。现在先走 `_prepare_office_src`，
+        每次用临时 UserInstallation，输出仍落在 input_path 同目录（调用方按原约定清理）。
+        """
+        import shutil
         import subprocess
-        outdir = os.path.dirname(input_path)
+        work = ""
+        clean_src = input_path
+        clean_tmp = ""
         try:
+            try:
+                from converter import _prepare_office_src, _find_libreoffice
+                clean_src, clean_tmp = _prepare_office_src(input_path)
+                exe = _find_libreoffice() or "soffice"
+            except Exception:
+                exe = "soffice"
+            work = tempfile.mkdtemp(prefix="hn_lo_fallback_")
+            profile = os.path.join(work, "profile")
+            os.makedirs(profile, exist_ok=True)
+            env = dict(os.environ)
+            env["HOME"] = work
             result = subprocess.run(
-                ["soffice", "--headless", "--convert-to", "pdf", "--outdir", outdir, input_path],
-                capture_output=True, text=True, timeout=60,
+                [exe, "--headless", "--norestore", "--nologo", "--nodefault",
+                 "--nolockcheck", "--nofirststartwizard",
+                 "-env:UserInstallation=file://" + profile.replace("\\", "/"),
+                 "--convert-to", "pdf", "--outdir", work, clean_src],
+                capture_output=True, text=True, timeout=60, env=env,
             )
             if result.returncode != 0:
                 logger.warning(f"LibreOffice 转换失败 (rc={result.returncode})")
                 return None
-            base = os.path.splitext(os.path.basename(input_path))[0]
-            pdf_path = os.path.join(outdir, base + ".pdf")
-            if os.path.isfile(pdf_path):
-                return pdf_path
-            logger.warning(f"LibreOffice 未生成预期 PDF: {pdf_path}")
-            return None
+            base = os.path.splitext(os.path.basename(clean_src))[0]
+            generated = os.path.join(work, base + ".pdf")
+            if not os.path.isfile(generated):
+                logger.warning(f"LibreOffice 未生成预期 PDF: {generated}")
+                return None
+            outdir = os.path.dirname(input_path)
+            pdf_path = os.path.join(outdir, os.path.splitext(os.path.basename(input_path))[0] + ".pdf")
+            if os.path.exists(pdf_path):
+                try:
+                    os.remove(pdf_path)
+                except OSError:
+                    pass
+            shutil.move(generated, pdf_path)
+            return pdf_path
         except FileNotFoundError:
             logger.warning("LibreOffice (soffice) 未安装")
             return None
@@ -3023,6 +3206,14 @@ class CloudClient(QObject):
         except Exception as e:
             logger.warning(f"LibreOffice 转换异常: {e}")
             return None
+        finally:
+            if clean_tmp and os.path.isfile(clean_tmp):
+                try:
+                    os.remove(clean_tmp)
+                except OSError:
+                    pass
+            if work:
+                shutil.rmtree(work, ignore_errors=True)
 
     # ── 首页缩略图回传（2026-11-19 阶段二）──────────────────────────────
     # 服务端渲 .doc/.xls 必须串行起 soffice（线上 2GB 内存只许一个），而本地本来就要把

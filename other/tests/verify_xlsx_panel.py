@@ -217,7 +217,7 @@ check("读缓存也带版式（否则改完页边距拿到旧版式的那份）"
       "_xp.find_cached_pdf(source_md5, image_orientation," in SRC
       and "print_options=_print_options" in SRC.split("_xp.find_cached_pdf")[1][:200])
 check("只对表格文件解析版式（docx/pdf 不受影响）",
-      'if _ext_of_file in (".xls", ".xlsx"):' in SRC
+      'if _ext_of_file in (".xls", ".xlsx", ".et"):' in SRC
       and "resolve_xlsx_print_options(" in SRC)
 # 「PageSetup」只允许出现在注释里（解释分工），代码里不许有真调用：判据看属性访问写法
 check("面板只收集参数：代码里没有任何 PageSetup 属性访问（改版式交给引擎）",

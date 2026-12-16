@@ -485,6 +485,16 @@ QLabel#cloudStatusOff {
     font-weight: bold;
     font-size: 12px;
 }
+QLabel#cloudStatusPaused {
+    color: #f9e2af;
+    font-weight: bold;
+    font-size: 12px;
+}
+QLabel#cloudStatusConvert {
+    color: #89b4fa;
+    font-weight: bold;
+    font-size: 12px;
+}
 QPushButton#cloudPanelToggle {
     background: transparent;
     border: none;

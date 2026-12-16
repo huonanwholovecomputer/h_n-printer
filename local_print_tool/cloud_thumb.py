@@ -36,7 +36,7 @@ MAX_PAGES = 20
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
 TEXT_EXTS = {".txt", ".csv", ".md"}
 # 这些类型必须先把文件转成 PDF 才能出图；转不出来（没有缓存）就交给服务端自己渲。
-OFFICE_EXTS = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}
+OFFICE_EXTS = {".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx"}
 
 _CJK_FONT_CANDIDATES = (
     r"C:\Windows\Fonts\msyh.ttc",       # 微软雅黑

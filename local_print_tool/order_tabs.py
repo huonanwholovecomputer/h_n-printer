@@ -421,9 +421,9 @@ class FileCardWidget(QFrame):
             ext = os.path.splitext(file_name)[1].lower()
             if ext == ".pdf":
                 self._icon_label.setText("📕")
-            elif ext in (".doc", ".docx"):
+            elif ext in (".doc", ".docx", ".wps", ".rtf"):
                 self._icon_label.setText("📝")
-            elif ext in (".xls", ".xlsx"):
+            elif ext in (".xls", ".xlsx", ".et"):
                 # 2026-11-02 起表格支持本地打印（走 Excel/WPS 自己的排版）
                 self._icon_label.setText("📊")
             else:

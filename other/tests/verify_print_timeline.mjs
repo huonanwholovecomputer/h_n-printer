@@ -19,12 +19,20 @@
  *   T4 发起→开打之间的排队时间画成等待段，且等待秒数就是两个时刻之差
  *   T5 一天一行，只列有出纸的天；行内按开打时刻升序
  *   T6 块的位置/宽度落在行内（0~100%）、宽度不为 0（「看不见」等于没有这个功能）
- *   T7 摘要行（收起态）与块内同一份会话表：4 单 / 合计 X
+ *   T7 摘要（筛选条上的圆角标）与块内同一份会话表：4 单 / 合计 X
  *   T8 悬停文案把「发起、开打、预估完成、张数、状态」都写出来
  *   T9 块内说明写明是估算 + 注入的模型参数（8 秒 / 3.5 秒 / 翻页 10 秒）
  *   T10 没有订单的月份如实说「本月无打印」，不画空行、不假装 0 单
  *   T11 结清冻结快照必须带上 sessions（否则结清后这块永远画不出来）
  *   T12 模型串坏掉/没注入时回落默认值，页面不炸（裸 HTML 直接打开就是这种情形）
+ *   T13 v7.40：打印时段在标题栏是**独立标签页**，收支清算页里不再有这块
+ *   T14 逐单明细表与时间轴同源（同样 4 单，末行合计 = 会话表合计）
+ *   T15 v7.40：悬停十字线 —— 竖线 + 交汇处 00:00 时刻（按所在行的时间窗算），连续移动只改 transform 不重绘
+ *   T16 v7.40：右侧合计列不再撑出卡片（110 单 · 810 张 · 2 小时 56 分），各行时间轨道左右端仍一致
+ *   T17 v7.41：每行比例尺最小 1 小时 + 30 分钟整格 —— 只有一单的那天不许再被放大成巨条
+ *          （现场 2026-12-11：12 张 · 2 分 33 秒 占了整行 25% 宽）
+ *   T18 v7.42：逐单明细行距统一 —— 有等待的单不再多插一行（用户截图：行高一跳一跳），
+ *          等待信息改成同一行的浅色后缀 + 悬停，整张表每行等高（实测像素高一致）。
  *
  * 用法：node tests/verify_print_timeline.mjs [settlement.html 路径]
  * exit 0 = 全部通过。
@@ -197,24 +205,25 @@ async function openMonth(month) {
   await page.waitForFunction(() => !!window.FINANCE_SESSION, null, { timeout: 10000 });
   /* 等配置真的落地（成员进内存）—— 配置是异步拉的，早切月份会被随后的 loadConfig 重绘打回「本月」 */
   await page.waitForFunction(() => window.getMembers && window.getMembers().length >= 3, null, { timeout: 20000 });
-  await page.evaluate((k) => { window.switchTab('dash'); window.onSelMonth(k); }, month);
+  /* v7.40：打印时段是标题栏的独立标签页（不再是收支清算里的折叠块） */
+  await page.evaluate((k) => { window.switchTab('timeline'); window.onSelMonth(k); }, month);
   try {
-    await page.waitForFunction((k) => window.currentKey === k && !!document.querySelector('#cs-timeline'), month, { timeout: 20000 });
+    await page.waitForFunction((k) => window.currentKey === k && !!document.querySelector('#timelineSection'), month, { timeout: 20000 });
   } catch (e) {
     const diag = await page.evaluate(() => ({
       key: window.currentKey, mode: typeof FINANCE_MODE !== 'undefined' ? FINANCE_MODE : '?',
-      tab: (document.querySelector('#tab-dash') || {}).textContent ? document.querySelector('#tab-dash').textContent.slice(0, 200) : null,
+      tab: (document.querySelector('#tab-timeline') || {}).textContent ? document.querySelector('#tab-timeline').textContent.slice(0, 200) : null,
       csCount: document.querySelectorAll('.cs').length,
-      hasRender: typeof window.renderDash === 'function',
+      hasRender: typeof window.renderTimeline === 'function',
       members: (window.getMembers ? window.getMembers().length : -1),
     }));
     console.log('[DIAG] ' + JSON.stringify(diag));
     console.log('[DIAG pageerror] ' + JSON.stringify(pageErrors.slice(0, 3)));
     throw e;
   }
-  /* 等用量真的取到（timeline 的摘要行不再是「统计中…」） */
+  /* 等用量真的取到（筛选条上的摘要不再显示「统计中…」） */
   await page.waitForFunction(() => {
-    const s = document.querySelector('#cs-timeline .cs-sum');
+    const s = document.querySelector('#timeline-month-sum');
     return s && s.textContent.trim() && s.textContent.indexOf('统计中') < 0;
   }, null, { timeout: 20000 });
   await page.waitForTimeout(300);
@@ -272,23 +281,18 @@ try {
       }));
 
   /* ══ T6/T7/T8/T9：渲染出来的时间轴 ══ */
-  /* 走真实用户路径：点摘要行展开（foldSet 只写存储，重绘后会被 data-open 复位） */
-  await page.click('#cs-timeline .cs-head');
-  await page.waitForFunction(() => {
-    const s = document.querySelector('#cs-timeline');
-    return s && s.getAttribute('data-open') === '1';
-  }, null, { timeout: 10000 });
+  /* v7.40：独立标签页里内容是常驻展开的（不再有折叠摘要行要点击） */
   await page.waitForTimeout(450);
   const dom = await page.evaluate(() => {
-    const sec = document.querySelector('#cs-timeline');
+    const sec = document.querySelector('#timelineSection');
     const rows = Array.prototype.slice.call(sec.querySelectorAll('.ptl-row'));
     const laneW = (r) => (r.querySelector('.ptl-lane') || {}).getBoundingClientRect
       ? r.querySelector('.ptl-lane').getBoundingClientRect().width : 0;
     return {
-      open: sec.getAttribute('data-open'),
-      sum: (sec.querySelector('.cs-sum') || {}).textContent || '',
+      sum: (document.querySelector('#timeline-month-sum') || {}).textContent || '',
       rows: rows.map((r) => ({
         day: (r.querySelector('.ptl-day') || {}).textContent || '',
+        lo: parseFloat(r.getAttribute('data-lo')), hi: parseFloat(r.getAttribute('data-hi')),
         blks: Array.prototype.slice.call(r.querySelectorAll('.ptl-blk')).map((b) => ({
           left: parseFloat(b.style.left), width: parseFloat(b.style.width),
           cls: b.className, title: b.getAttribute('title') || '',
@@ -300,14 +304,14 @@ try {
       })),
       note: (sec.querySelector('.ptl-note') || {}).textContent || '',
       bar: (sec.querySelector('.ptl-bar') || {}).textContent || '',
-      title: (sec.querySelector('.cs-head') || {}).textContent || '',
+      title: (sec.querySelector('h2') || {}).textContent || '',
       empty: sec.querySelectorAll('.ptl-empty').length,
     };
   });
-  chk('T6a 块展开了、三天各一行、一共 4 个时段块（没有把单挤成一根线）',
-      dom.open === '1' && dom.rows.length === 3
+  chk('T6a 三天各一行、一共 4 个时段块（没有把单挤成一根线）',
+      dom.rows.length === 3
       && dom.rows.reduce((a, r) => a + r.blks.length, 0) === 4 && dom.empty === 0,
-      { open: dom.open, rows: dom.rows.length, blks: dom.rows.map((r) => r.blks.length) });
+      { rows: dom.rows.length, blks: dom.rows.map((r) => r.blks.length) });
   chk('T6b 每个块都落在行内（0~100%）且宽度 > 0、实际像素宽 >= 2px',
       dom.rows.every((r) => r.blks.every((b) => b.left >= 0 && b.left + b.width <= 100.001
         && b.width > 0 && b.w >= 2 && b.left >= 0))
@@ -322,7 +326,7 @@ try {
   chk('T6d 行内按开打时刻升序（后开的块不会跑到前面）',
       dom.rows.every((r) => r.blks.every((b, i) => i === 0 || b.left >= r.blks[i - 1].left)),
       dom.rows.map((r) => r.blks.map((b) => b.left)));
-  chk('T7 摘要行（收起态）与块内同一份会话表：4 单 + 合计时长',
+  chk('T7 筛选条摘要与块内同一份会话表：4 单 + 合计时长',
       /4\s*单/.test(dom.sum) && dom.sum.indexOf('约') >= 0, dom.sum.trim());
   chk('T8 悬停文案把发起/开打/预估完成/张数/状态都写出来',
       dom.rows[0].blks.some((b) => /发起 \d{2}:\d{2}/.test(b.title) && /预估 \d{2}:\d{2}/.test(b.title)
@@ -337,19 +341,204 @@ try {
       && dom.rows.some((r) => r.blks.some((b) => / f$/.test(b.cls))),
       dom.rows.map((r) => r.blks.map((b) => b.cls)));
 
+  /* ══ T17：v7.41 一行的比例尺（现场 2026-12-11：只有一单的那天被画成巨条） ══
+     现场：11-14 只有一单（12 张 · 2 分 33 秒），旧口径「不足 10 分钟按 10 分钟兜底」
+     ⇒ 153 / 600 = 25.5% 行宽，比 67 单那天的整段还长。现在窗口最小 1 小时 + 对齐 30 分钟。
+     夹具里 10-23（376 秒一单）与 10-25（47 秒一单）都是「只有一单」的天，正好当哨兵。 */
+  const narrow = dom.rows.filter((r) => r.blks.length === 1);
+  chk('T17a 单日只有一单的行：比例尺（data-hi − data-lo）至少 1 小时、且是 30 分钟整格',
+      narrow.length === 2 && narrow.every((r) => r.hi - r.lo >= 3600 && (r.hi - r.lo) % 1800 === 0
+        && r.lo % 1800 === 0 && r.hi % 1800 === 0),
+      narrow.map((r) => ({ day: r.day.trim().slice(0, 6), lo: r.lo, hi: r.hi })));
+  const shortRow = narrow.filter((r) => r.day.indexOf('10-25') === 0)[0];   /* 47 秒那一单 */
+  const longRow = narrow.filter((r) => r.day.indexOf('10-23') === 0)[0];    /* 376 秒那一单 */
+  chk('T17b 柱宽 = 这一单时长 ÷ 行比例尺；47 秒那一单只剩 1.3% 行宽（旧口径 7.8%）且像素仍 >= 2px',
+      !!shortRow && !!longRow
+      && Math.abs(longRow.blks[0].width - dur(50, 2) / (longRow.hi - longRow.lo) * 100) < 0.3
+      && Math.abs(shortRow.blks[0].width - dur(3, 2) / (shortRow.hi - shortRow.lo) * 100) < 0.3
+      && shortRow.blks[0].width <= 3 && shortRow.blks[0].w >= 2,
+      narrow.map((r) => ({ day: r.day.trim().slice(0, 5), width: r.blks[0].width,
+                           px: Math.round(r.blks[0].w), span: r.hi - r.lo })));
+  chk('T17c 行首写的就是这对整点时刻（19:41–19:51 那种 ⇒ 19:30–20:30，一眼看出是尺子）',
+      narrow.every((r) => {
+        const hh = (s) => String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+        const want = hh(r.lo) + '–' + hh(r.hi);
+        return r.day.indexOf(want) >= 0;
+      }),
+      narrow.map((r) => r.day.trim()));
+  chk('T17d _ptlWindow 是唯一出口：最小 3600 秒 + 30 分钟整格 + 贴午夜也不越界',
+      await page.evaluate(() => {
+        const w = window._ptlWindow;
+        if (typeof w !== 'function') return false;
+        const a = w(19 * 3600 + 41 * 60, 19 * 3600 + 51 * 60);   /* 现场那一行 ⇒ 19:30–20:30 */
+        const b = w(5, 65);                                      /* 凌晨：不许出现负数 */
+        const c = w(86300, 86450);                               /* 贴午夜：不许越过 86400 */
+        const ok = (r) => r[0] >= 0 && r[1] <= 86400 && r[1] - r[0] >= 3600
+          && r[0] % 1800 === 0 && r[1] % 1800 === 0;
+        return a[0] === 70200 && a[1] === 73800 && ok(b) && ok(c);
+      }),
+      await page.evaluate(() => {
+        const w = window._ptlWindow;
+        return { a: w(19 * 3600 + 41 * 60, 19 * 3600 + 51 * 60), b: w(5, 65), c: w(86300, 86450) };
+      }));
+
+  /* ══ T15：十字线（v7.40 用户要求：悬停一根竖线 + 交汇处写具体时刻，且不能卡顿） ══
+     ① 竖线与时刻牌都出现、时刻按「鼠标所在那一行」的比例尺算（各行时间窗不同，别拿全局算）；
+     ② 连续移动只改 transform 与一段文字 —— 节点不重建（重建一次就要重排整块，必然卡顿）。 */
+  const spot = await page.evaluate(() => {
+    const row = document.querySelectorAll('#timelineSection .ptl-row')[0];
+    const l = row.querySelector('.ptl-lane').getBoundingClientRect();
+    return { x: l.left + l.width * 0.35, y: l.top + l.height / 2,
+             lo: +row.getAttribute('data-lo'), hi: +row.getAttribute('data-hi'), laneW: l.width,
+             laneLeft: l.left, rootLeft: document.querySelector('#timelineSection .ptl-rows').getBoundingClientRect().left };
+  });
+  await page.mouse.move(spot.x, spot.y);
+  await page.waitForTimeout(120);
+  const cross = await page.evaluate((sp) => {
+    const root = document.querySelector('#timelineSection .ptl-rows');
+    const c = root.querySelector('.ptl-cursor'), t = root.querySelector('.ptl-cursor-time');
+    const sec = sp.lo + 0.35 * (sp.hi - sp.lo);
+    const want = String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+    const m = /translate3d\(([-0-9.]+)px/.exec(c.style.transform || '');
+    const mins = (s) => { const p = String(s).split(':'); return p.length === 2 ? (+p[0]) * 60 + (+p[1]) : NaN; };
+    return { cursorOn: getComputedStyle(c).display !== 'none', badgeOn: getComputedStyle(t).display !== 'none',
+             badge: (t.textContent || '').trim(), want: want, fmt: /^\d{2}:\d{2}$/.test((t.textContent || '').trim()),
+             diffMin: Math.abs(mins(t.textContent) - mins(want)),
+             lineX: m ? +m[1] : NaN, wantX: (sp.laneLeft - sp.rootLeft) + sp.laneW * 0.35 };
+  }, spot);
+  chk('T15a 悬停出现竖线与时刻牌，时刻按所在行的时间窗算（35% 处，±1 分钟；格式 00:00）',
+      cross.cursorOn && cross.badgeOn && cross.fmt && cross.diffMin <= 1
+      && Math.abs(cross.lineX - cross.wantX) <= 2, cross);
+  await page.evaluate(() => { document.querySelector('#timelineSection .ptl-cursor').setAttribute('data-probe', '1'); });
+  const seq = [];
+  for (let i = 1; i <= 6; i++) {
+    await page.mouse.move(spot.x + i * 15, spot.y);
+    seq.push(await page.evaluate(() => {
+      const root = document.querySelector('#timelineSection .ptl-rows');
+      const c = root.querySelector('.ptl-cursor');
+      return { probe: c.getAttribute('data-probe'), badge: (root.querySelector('.ptl-cursor-time').textContent || '').trim(),
+               x: c.style.transform, rows: root.querySelectorAll('.ptl-row').length };
+    }));
+  }
+  chk('T15b 连续移动只改 transform/文字（十字线节点不重建 ⇒ 不整块重绘、不卡顿；行数不变）',
+      seq.every((s) => s.probe === '1') && seq.every((s) => s.rows === 3)
+      && new Set(seq.map((s) => s.badge)).size > 1
+      && seq.every((s, i) => i === 0 || parseFloat(s.x.split(',')[0].replace('translate3d(', '')) > parseFloat(seq[i - 1].x.split(',')[0].replace('translate3d(', ''))),
+      seq.map((s) => s.badge + '@' + s.x));
+
+  /* ══ T16：右侧合计列不再撑出卡片（现场：110 单 · 810 张 · 2 小时 56 分 被裁） ══
+     直接把最长的合计文字写进去、让 _ptlFitMetaText() 重新量：列宽要被撑开，
+     各行时间轨道左右端仍一致（各自 grid 用 max-content 会让轨道参差），文字不越过卡片内容区。 */
+  const t16 = await page.evaluate(() => {
+    const sec = document.querySelector('#timelineSection');
+    const wrap = sec.querySelector('.ptl-rows');
+    const meta = wrap.querySelector('.ptl-meta');
+    const before = wrap.style.getPropertyValue('--ptl-meta-w');
+    meta.textContent = '110 单 · 810 张 · 2 小时 56 分';
+    window._ptlFitMetaText();
+    const after = wrap.style.getPropertyValue('--ptl-meta-w');
+    const cs = getComputedStyle(sec);
+    const rightEdge = sec.getBoundingClientRect().right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+    const lanes = Array.prototype.slice.call(wrap.querySelectorAll('.ptl-lane')).map((l) => {
+      const b = l.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right)];
+    });
+    const metas = Array.prototype.slice.call(wrap.querySelectorAll('.ptl-meta')).map((m) => Math.round(m.getBoundingClientRect().right));
+    const row = wrap.querySelector('.ptl-row');
+    return { before: before, after: after,
+             laneSame: lanes.every((l) => l[0] === lanes[0][0] && l[1] === lanes[0][1]), lanes: lanes[0],
+             overflow: Math.max.apply(null, metas) - rightEdge,
+             rowScroll: row.scrollWidth, rowClient: row.clientWidth };
+  });
+  chk('T16a 最长的「N 单 · N 张 · X 时间」会把合计列撑开、且各行时间轨道左右端一致',
+      parseFloat(t16.after) > parseFloat(t16.before) && t16.laneSame && t16.rowScroll <= t16.rowClient + 1, t16);
+  chk('T16b 合计文字不再越过卡片内容区右边界（现场被裁的那条）', t16.overflow <= 0, t16);
+
   /* ══ T10：没有订单的月份如实说 ══ */
-  await page.evaluate(() => { window.switchTab('dash'); window.onSelMonth('2026-11'); });
-  await page.waitForFunction(() => window.currentKey === '2026-11' && !!document.querySelector('#cs-timeline'), null, { timeout: 20000 });
+  await page.evaluate(() => { window.switchTab('timeline'); window.onSelMonth('2026-11'); });
+  await page.waitForFunction(() => window.currentKey === '2026-11' && !!document.querySelector('#timelineSection'), null, { timeout: 20000 });
   await page.waitForTimeout(800);
   const empty = await page.evaluate(() => {
-    const sec = document.querySelector('#cs-timeline');
+    const sec = document.querySelector('#timelineSection');
     return { empty: (sec.querySelector('.ptl-empty') || {}).textContent || '',
              rows: sec.querySelectorAll('.ptl-row').length,
-             sum: (sec.querySelector('.cs-sum') || {}).textContent || '' };
+             sum: (document.querySelector('#timeline-month-sum') || {}).textContent || '' };
   });
   chk('T10 没有出纸的月份：块内说「本月没有真正进过纸的订单」、不画行，摘要写「本月无打印」',
       empty.rows === 0 && /没有真正进过纸/.test(empty.empty) && /本月无打印/.test(empty.sum),
       empty);
+
+  /* ══ T13：v7.40 独立标签页（用户 2026-12-10 要求：不要塞在收支清算里） ══ */
+  const tabs = await page.evaluate(() => {
+    const btn = document.querySelector('#tabNav button[data-tab="timeline"]');
+    const cov = document.querySelector('#tabNav button[data-tab="coverage"]');
+    return {
+      hasTlBtn: !!btn, tlText: btn ? btn.textContent.trim() : '',
+      hasCovBtn: !!cov, covText: cov ? cov.textContent.trim() : '',
+      hasTlPane: !!document.querySelector('#tab-timeline'),
+      hasCovPane: !!document.querySelector('#tab-coverage'),
+      fn: [typeof window.renderTimeline, typeof window.renderCoverage],
+    };
+  });
+  chk('T13a 标题栏多了「🕒 打印时段」「📊 覆盖率与耗材」两个页签，且都有独立渲染函数',
+      tabs.hasTlBtn && /打印时段/.test(tabs.tlText) && tabs.hasCovBtn && /覆盖率与耗材/.test(tabs.covText)
+      && tabs.hasTlPane && tabs.hasCovPane && tabs.fn.join(',') === 'function,function', tabs);
+  await page.evaluate(() => window.switchTab('dash'));
+  await page.waitForTimeout(300);
+  const dashClean = await page.evaluate(() => {
+    const el = document.querySelector('#tab-dash');
+    return {
+      csTl: !!document.querySelector('#tab-dash #cs-timeline'),
+      csCov: !!document.querySelector('#tab-dash #coverageStatsSection'),
+      titleHit: (el.textContent || '').indexOf('打印时段') >= 0 || (el.textContent || '').indexOf('覆盖率与耗材') >= 0,
+      csCount: document.querySelectorAll('#tab-dash .cs').length,
+    };
+  });
+  chk('T13b 收支清算页里已经不再有这两块（也不再出现在折叠明细区里，块数 14 → 12）',
+      dashClean.csTl === false && dashClean.csCov === false && dashClean.titleHit === false
+      && dashClean.csCount === 12, dashClean);
+
+  /* ══ T14：逐单明细表（与时间轴同源，末行合计 = 会话表合计） ══ */
+  await page.evaluate(() => { window.switchTab('timeline'); window.onSelMonth('2026-10'); });
+  await page.waitForFunction(() => window.currentKey === '2026-10' && !!document.querySelector('#timelineSection table tbody tr'), null, { timeout: 20000 });
+  const det = await page.evaluate(() => {
+    const sec = document.querySelector('#timelineSection');
+    const tbody = sec.querySelector('table tbody');
+    const rows = Array.prototype.slice.call(tbody ? tbody.querySelectorAll('tr') : []);
+    const foot = sec.querySelector('table tfoot tr');
+    return {
+      n: rows.length,
+      first: rows[0] ? Array.prototype.map.call(rows[0].children, (td) => td.textContent.trim()) : [],
+      no: rows.map((tr) => (tr.children[1] || {}).textContent || ''),
+      foot: foot ? foot.textContent.replace(/\s+/g, ' ').trim() : '',
+      sumSheets: 50 + 10 + 5 + 3,
+      /* v7.42：行高一致性 —— 用真实像素高量，别用「长得一样」这种眼睛判据 */
+      heights: rows.map((tr) => Math.round(tr.getBoundingClientRect().height)),
+      nested: rows.reduce((a, tr) => a + tr.querySelectorAll('td div').length, 0),
+      /* 等待信息现在只能是「时刻格里的一个 span」（浅色后缀），不是新起一行 */
+      waitSpans: rows.map((tr) => (tr.children[0] ? tr.children[0].querySelectorAll('span').length : 0)),
+      waitTitle: rows.map((tr) => tr.children[0] ? (tr.children[0].getAttribute('title') || '') : ''),
+    };
+  });
+  chk('T14a 逐单明细 4 行、按日期时刻升序（首行 = 10-23 10:05 开打那单）',
+      det.n === 4 && /^10-23 10:05/.test(det.first[0] || '') && det.no[0] === 'HN20261023-001',
+      det);
+  chk('T14b 逐单明细末行合计 = 会话表张数合计（68 张）与实收合计',
+      /合计 4 单/.test(det.foot) && det.foot.indexOf(det.sumSheets + ' 张') >= 0 && /50\.00/.test(det.foot),
+      det.foot);
+
+  /* T18（v7.42）：用户截图「这一页有严重的视觉失衡，行距需要保持一致，参考打印机折旧」——
+     有等待的单（A 等了 300 秒、B 等了 30 秒）原来会在时刻下面多插一行，行高一跳一跳。
+     现在所有行等高：时刻格里不许再出现子 div，等待信息是同一行的浅色后缀 + title 悬停。 */
+  chk('T18a 逐单明细每行等高（实测像素高一致，±1px），不再一行两行一行一行',
+      det.heights.length === 4 && Math.max.apply(null, det.heights) - Math.min.apply(null, det.heights) <= 1
+      && det.heights.every((h) => h > 0), det.heights);
+  chk('T18b 时刻格里没有子 div（等待信息只占一行），有等待的两单只多出一个内联 span',
+      det.nested === 0 && det.waitSpans.filter((n) => n === 1).length === 2
+      && det.waitSpans.filter((n) => n === 0).length === 2,
+      { nested: det.nested, waitSpans: det.waitSpans });
+  chk('T18c 完整文案没丢：有等待的两行带 title 悬停文案，没等待的两行没有',
+      det.waitTitle.filter((t) => t && t.length >= 8).length === 2
+      && det.waitTitle.filter((t) => !t).length === 2, det.waitTitle);
 
   /* ══ T11：结清冻结快照要带走 sessions ══ */
   const snap = await page.evaluate(() => {

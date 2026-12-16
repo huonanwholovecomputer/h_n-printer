@@ -204,6 +204,10 @@ mobile_apps/printer-backend/printer_claim.json
 mobile_apps/printer-backend/devices.json
 mobile_apps/printer-backend/order_counter.json
 
+# 验收脚本从仓库根目录启动后端时会在根目录生成的运行时产物
+/uploads/
+/devices.json
+
 # Backup files (may contain secrets)
 *.bak
 *.bak-*

@@ -190,7 +190,9 @@ try {
       hint: document.querySelector('#cloud-trend .hint').textContent,
       hasBack: !!document.querySelector('#cloud-trend button[onclick="undoTrendDrill()"]'),
       selValue: document.getElementById('scopeTimeSel').value,
-      summary: document.querySelector('.scope-summary').textContent,
+      /* v7.40：「打印时段 / 覆盖率与耗材」两个标签页也用了 .scope-summary 样式，
+         全局第一个命中会落到隐藏的 tab 上 ⇒ 这里必须钉在云端口径栏里（本断言只关心它）。 */
+      summary: document.querySelector('#tab-cloud .scope-summary').textContent,
       /* KPI 数字是 countUp 动画跑出来的，别读瞬时文本；读 data-count（单位：分） */
       kpiCents: Number(document.querySelector('.hero-card .num[data-count]').getAttribute('data-count')),
     };

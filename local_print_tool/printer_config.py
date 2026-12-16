@@ -312,6 +312,10 @@ class PrintJob:
     image_orientation: str = "auto"   # 图片打印方向: 'auto' | 'landscape' | 'portrait'
     task_id: int = 0         # 云端任务子任务 ID (order_files.id)，0=本地任务
     order_id: int = 0        # 云端父订单 ID (orders.id)，0=本地任务
+    # 内容来源标记（安全字段，**不可洗白**）：True = 文件内容来自云端（顾客/管理员上传）。
+    # 与 task_id/order_id 解耦：复制到新标签页会清零订单号，但必须原样带走本字段。
+    # 旧配置没有该字段时由 `job_is_from_cloud()` 用 task_id>0 兼容推断。
+    from_cloud: bool = False
     # 云端文件 ID（files.id）。打印收尾时要把「本地实际打印的 PDF」渲出来的缩略图
     # 回传到这个 file_id 上（2026-11-21）：服务端 LibreOffice 重渲 docx 会换字体，
     # 只有从本地打印用 PDF 出图才跟纸面一致。本地任务恒为 ""。
@@ -436,6 +440,7 @@ class PrintJob:
             "display_name": self.display_name,
             "task_id": self.task_id,
             "order_id": self.order_id,
+            "from_cloud": bool(self.from_cloud),
             "file_id": str(self.file_id or ""),
             "order_number": self.order_number,
             "remark": self.remark,
@@ -478,6 +483,8 @@ class PrintJob:
             display_name=data.get("display_name", ""),
             task_id=_num_or_default(data.get("task_id"), 0, int),
             file_id=str(data.get("file_id", "") or ""),
+            from_cloud=bool(data.get("from_cloud", False)
+                            or _num_or_default(data.get("task_id"), 0, int) > 0),
             sent=bool(data.get("sent", False)),
             finished_at=str(data.get("finished_at", "") or ""),
             remedy_pending=str(data.get("remedy_pending", "") or ""),
@@ -534,6 +541,20 @@ def cloud_word_com_allowed(uploader_is_admin: bool) -> bool:
     注意这只决定**转换引擎**，不改变订单类型/计费（该单照旧按「接单」计入营收）。
     """
     return bool(uploader_is_admin)
+
+
+def job_is_from_cloud(job) -> bool:
+    """该任务的内容来源是否属于云端（**唯一判据**）。
+
+    优先读独立字段 `from_cloud`，兼顾旧配置/旧数据的 `task_id > 0` 推断。
+    绝不能用 task_id 单独判定：复制到新标签页会清零 task_id 但内容仍来自云端。
+    """
+    if bool(getattr(job, "from_cloud", False)):
+        return True
+    try:
+        return int(getattr(job, "task_id", 0) or 0) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _parse_range_parts(raw: str, total_pages: int) -> set[int]:
@@ -833,6 +854,28 @@ def _bool_or_default(value, default: bool) -> bool:
     return default
 
 
+def _normalize_order_schedule(raw) -> dict:
+    """暂停接单时段配置归一（坏值/旧配置回退默认空规则）。"""
+    try:
+        from order_schedule import normalize_schedule  # noqa: PLC0415
+        return normalize_schedule(raw)
+    except Exception:
+        if isinstance(raw, dict):
+            # 极端兜底（导入失败时至少保持 dict 形态，不把坏数据带进运行时）
+            return {
+                "enabled": bool(raw.get("enabled", True)),
+                "pause_policy": "queue_on_server",
+                "manual_override": {"mode": "none", "until": "", "reason": ""},
+                "rules": [],
+            }
+        return {
+            "enabled": True,
+            "pause_policy": "queue_on_server",
+            "manual_override": {"mode": "none", "until": "", "reason": ""},
+            "rules": [],
+        }
+
+
 def _num_or_default(value, default, cast):
     """数值字段归一：None / 非数值 / 结构不符一律回落 default。
 
@@ -943,7 +986,7 @@ def normalize_paper_size(value) -> str:
 # 图片由工具自己缩放居中；Word / PDF 的纸张、方向、页边距都写在文档里，再拿工具里的
 # A4 去覆盖只会让版面变形 —— 这两类一律用文档自带的页面设置（出纸时 paper=""）。
 PAGE_SETUP_EXTS = (
-    ".xls", ".xlsx",                                                    # 表格（xlsx print_options）
+    ".xls", ".xlsx", ".et",                                             # 表格（xlsx print_options）
     ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff",  # 图片
 )
 
@@ -1789,6 +1832,11 @@ class PrinterConfig:
     cloud_auto_accept: bool = False         # 是否自动接受云端任务（false=手动确认）
     # v5.22：启用接单（多设备共连服务器时，仅启用接单的设备接收订单；同一时间唯一接管者）
     cloud_take_orders: bool = False         # 是否启用接单（保存后由云端设置对话框同步到后端）
+    # 2026-12：后台云端转换服务（页数分析/COM 转换）与「是否接打印单」解耦：
+    # 关掉接单或处于暂停时段，仍可在后台接收管理员文档转换请求。老配置没有该键 ⇒ 开。
+    cloud_convert_worker: bool = True
+    # 2026-12：暂停接单时间段配置（结构见 order_schedule.py）。空 dict = 无定时规则。
+    cloud_order_schedule: dict = field(default_factory=dict)
     # v5.23：本设备所有者（收支清算「授权」页绑定的成员姓名，由后端 printer_state 推送同步缓存）。
     # 新建标签页时作为默认订单归属者；未绑定/离线时为空串，回退现有「落到第一个成员」逻辑。
     cloud_owner_name: str = ""
@@ -1980,6 +2028,8 @@ class PrinterConfig:
             "cloud_device_token": self.cloud_device_token,
             "cloud_auto_accept": self.cloud_auto_accept,
             "cloud_take_orders": self.cloud_take_orders,
+            "cloud_convert_worker": bool(self.cloud_convert_worker),
+            "cloud_order_schedule": dict(self.cloud_order_schedule or {}),
             "cloud_owner_name": self.cloud_owner_name,
             "cloud_font_auto_upload": self.cloud_font_auto_upload,
             "cloud_font_auto_install": self.cloud_font_auto_install,
@@ -2071,6 +2121,8 @@ class PrinterConfig:
             cloud_device_token=data.get("cloud_device_token", "") or "",
             cloud_auto_accept=bool(data.get("cloud_auto_accept", False)),
             cloud_take_orders=bool(data.get("cloud_take_orders", False)),
+            cloud_convert_worker=_bool_or_default(data.get("cloud_convert_worker"), True),
+            cloud_order_schedule=_normalize_order_schedule(data.get("cloud_order_schedule")),
             cloud_owner_name=(data.get("cloud_owner_name") or "").strip(),
             cloud_font_auto_upload=bool(data.get("cloud_font_auto_upload", False)),
             cloud_font_auto_install=bool(data.get("cloud_font_auto_install", False)),

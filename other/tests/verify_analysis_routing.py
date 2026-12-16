@@ -56,6 +56,8 @@ except Exception:
 
 # 临时目录里的 orders.db/users.db 由 init_db() 建表（含 target_client 等迁移列）
 backend.init_db()
+# 2026-12：普通用户文件不再下发本地分析；本脚本验证的是路由逻辑，把夹具文件算作管理员上传。
+backend.ADMIN_OPENIDS.add("openid_test")
 
 # ==================== 桩：在线设备 / 接单设备 / socketio ====================
 CLAIMING = ["A", "B"]

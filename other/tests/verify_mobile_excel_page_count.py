@@ -78,42 +78,44 @@ mp = _read(MP_INDEX)
 ap = _read(APP_PRINT)
 
 check("get_file_page_count 把 xls/xlsx 归入「等本地工具分析」",
-      'if file_type in ("doc", "docx", "xls", "xlsx"):' in src)
+      'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' in src)
 check("同函数对上述类型返回 0（待验证）而非 1",
       "等待本地打印工具分析页数" in src and "return 0" in src)
 check("上传成功后的补推条件含 xls/xlsx",
-      'if page_count == 0 and ext_lower in ("doc", "docx", "xls", "xlsx")' in src)
+      'if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")' in src)
 check("/api/file_page 补推判据含 xls/xlsx",
-      'or ext in (".doc", ".docx", ".xls", ".xlsx"))):' in src)
+      '_office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")' in src
+      and "if (not row[\"page_count_verified\"]" in src
+      and "or ext in _office_exts" in src)
 check("/api/file_page 服务端数页排除表含 xls/xlsx",
-      'if ext and ext not in (".doc", ".docx", ".xls", ".xlsx"):' in src)
+      'if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):' in src)
 check("_pending_page_analysis_rows 的 SQL 覆盖 .xls/.xlsx",
       "LIKE '%.xls'" in src and "LIKE '%.xlsx'" in src)
 check("_plan_order_files 的 verified 判定含 xls/xlsx",
-      'page_count_verified = ext not in ("doc", "docx", "xls", "xlsx")' in src)
+      'page_count_verified = ext not in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")' in src)
 check("设备端页数分析分支含 xls/xlsx（与打印同一引擎）",
-      'if ext in (".doc", ".docx", ".xls", ".xlsx"):' in cc)
+      'if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):' in cc)
 check("小程序 supportedExts 收 .xls/.xlsx",
-      "const supportedExts = ['.pdf', '.doc', '.docx', '.xls', '.xlsx'" in mp)
+      "const supportedExts = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et'" in mp)
 check("小程序 unsupportedExts 已剔除 .xls/.xlsx",
       "const unsupportedExts = ['.ppt', '.pptx', '.dwg', '.dxf']" in mp)
 check("APP SUPPORTED_EXTS 收 .xls/.xlsx",
-      "'.docx', '.xls', '.xlsx', '.txt'" in ap)
+      "'.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt'" in ap)
 check("APP UNSUPPORTED_EXTS 已剔除 .xls/.xlsx",
       "const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];" in ap)
 # 页数可信闸门：表格与 Word 同属「必须本地分析」一类，未 verified 的页数不得被当成可信价
 check("小程序 PAGE_COUNT_LOCAL_EXTS 含 xls/xlsx（未 verified 不可信）",
-      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx']" in mp)
+      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf']" in mp)
 check("小程序 PAGE_COUNT_LOCAL_TYPE_LABELS 有表格文案",
       "xls: '表格', xlsx: '表格'" in mp)
 check("APP PAGE_COUNT_LOCAL_EXTS 含 xls/xlsx（未 verified 不可信）",
-      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx'];" in ap)
+      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf'];" in ap)
 check("APP PAGE_COUNT_LOCAL_TYPE_LABELS 有表格文案",
       "xls: '表格', xlsx: '表格'" in ap)
 check("小程序页数轮询的 needLocal 含表格（设备离线要提示而不是无限等待）",
       "const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in mp)
 check("APP 页数轮询的 needLocal 含表格",
-      "const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx';" in ap)
+      "const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in ap)
 
 # ============================================================
 # B. 行为（真 Flask + 真 SQLite）
@@ -190,6 +192,7 @@ def _spy(file_id, file_name, prefer_client=""):
 
 backend.request_page_analysis = _spy
 backend.is_printer_available = lambda: True
+backend._has_online_convert_worker = lambda: True
 try:
     calls.clear()
     body = (client.get(f"/api/file_page/{FID}", headers=HDR).get_json() or {})
@@ -199,6 +202,7 @@ try:
 finally:
     backend.request_page_analysis = _orig_req
     backend.is_printer_available = lambda: len(backend.get_claiming_device_ids()) > 0
+    backend._has_online_convert_worker = lambda: False
 
 print("\n=== B4. 页数回报后：金额与父单页数一起重算 ===")
 conn = backend.get_db()
@@ -220,11 +224,11 @@ check("★ 父订单总价与页数同步（4×2=8）",
 # C. 变异自证
 # ============================================================
 print("\n=== C. 变异自证（判据必须能红）===")
-mutated = src.replace('if file_type in ("doc", "docx", "xls", "xlsx"):',
+mutated = src.replace('if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):',
                       'if file_type in ("doc", "docx"):', 1)
-check("改动前判据为真", 'if file_type in ("doc", "docx", "xls", "xlsx"):' in src)
+check("改动前判据为真", 'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' in src)
 check("把 xls/xlsx 从待验证元组删掉后判据变红",
-      'if file_type in ("doc", "docx", "xls", "xlsx"):' not in mutated)
+      'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' not in mutated)
 
 print("\n" + ("=" * 60))
 print("移动端 Excel 页数 · 验收: " + ("全部通过 ✅" if ok_all else "存在失败 ❌"))

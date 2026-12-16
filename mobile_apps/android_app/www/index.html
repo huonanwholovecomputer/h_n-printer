@@ -67,6 +67,7 @@
               <view class="device-order-entry" id="deviceOrderEntry" style="display:none">显示顺序</view>
             </view>
             <view class="device-list" id="deviceList"></view>
+            <view class="device-pause-hint" id="devicePauseHint" style="display:none"></view>
           </view>
 
           <!-- 打印文件 -->
@@ -86,7 +87,7 @@
               <text id="addFileBtnText">选择打印文件</text>
             </button>
             <input type="file" id="fileInput"
-              accept=".pdf,.doc,.docx,.txt,.csv,.md,.jpg,.jpeg,.png,.bmp,.gif,.webp,.tiff,.tif,.xls,.xlsx,.ppt,.pptx,.dwg,.dxf"
+              accept=".pdf,.doc,.docx,.wps,.rtf,.txt,.csv,.md,.jpg,.jpeg,.png,.bmp,.gif,.webp,.tiff,.tif,.xls,.xlsx,.et,.ppt,.pptx,.dwg,.dxf"
               style="display:none" multiple>
           </view>
 
@@ -871,6 +872,7 @@
       <text class="order-number-modal" id="successOrderNumber"></text>
       <text class="body-small schedule-success-text" id="successScheduleText" style="display:none"></text>
       <text class="body-small admin-print-success-text" id="successAdminPrintText" style="display:none"></text>
+      <text class="body-small device-pause-hint" id="successPauseHint" style="display:none"></text>
       <text class="body-small" id="successDefaultText" style="display:none">文件已上传，打印任务已创建</text>
       <!-- 页数未完成计算（Word/md 等需本地转换的类型，接管设备离线时等不到）→ 价格无效 -->
       <text class="body-small price-invalid-hint" id="successPriceHint" style="display:none"></text>

@@ -47,8 +47,8 @@ function typeIcon(name) {
   const ext = String(name || '').toLowerCase().split('.').pop()
   if (ext === 'pdf') return '📕'
   if (['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'tif', 'tiff'].indexOf(ext) >= 0) return '🖼'
-  if (['doc', 'docx'].indexOf(ext) >= 0) return '📘'
-  if (['xls', 'xlsx'].indexOf(ext) >= 0) return '📗'
+  if (['doc', 'docx', 'wps', 'rtf'].indexOf(ext) >= 0) return '📘'
+  if (['xls', 'xlsx', 'et'].indexOf(ext) >= 0) return '📗'
   if (['ppt', 'pptx'].indexOf(ext) >= 0) return '📙'
   return '📄'
 }

@@ -226,6 +226,8 @@ except Exception as e:  # noqa: BLE001
     sys.exit(1)
 
 backend.init_db()
+# 2026-12：普通用户文件不再推送本地分析；本脚本验证事件归属，夹具文件按管理员上传算。
+backend.ADMIN_OPENIDS.add("own-guest")
 
 TOK = "test-token-d3"
 backend.PRINTER_TOKEN = TOK          # 无 config.py 时默认 None ⇒ 连接会被拒

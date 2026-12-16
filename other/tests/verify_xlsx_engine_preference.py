@@ -265,7 +265,7 @@ def main() -> int:
         _start = _src[_src.find("def _start_convert_worker("):]
         _start = _start[:_start.find("\n    def ", 10)]
         check("_start_convert_worker 对表格文件注入 prefer",
-              "set_prefer_xlsx_engine" in _start and '".xls", ".xlsx"' in _start)
+              "set_prefer_xlsx_engine" in _start and '".xls", ".xlsx", ".et"' in _start)
         check("_run_convert 把 prefer 传给 export_to_pdf",
               "prefer_engine=self._prefer_xlsx_engine" in _src)
 

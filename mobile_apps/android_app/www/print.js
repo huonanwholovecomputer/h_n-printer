@@ -2,7 +2,7 @@
 
 // 2026-11-15：Excel（.xls/.xlsx）转为支持 —— 页数由本地打印工具转换后回报，
 // 版式（纸张/缩放/页边距/打印区域）按工作簿自身的页面设置，与本地打印工具口径一致。
-const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.txt', '.csv', '.md',
+const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt', '.csv', '.md',
   '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
 const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];
@@ -1488,7 +1488,8 @@ function startPageCountPoll(f, fileId) {
         // v4.4：doc/docx 需要本地打印工具分析页数 → 离线时才提示黄色警告（2026-11-15 起表格 xls/xlsx 同列）；
         // PDF 等后端可直接数页的类型保持「等待中」，后端未返回时正常等待即可
         const fext = (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '';
-        const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx';
+        const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+          || fext === 'wps' || fext === 'et' || fext === 'rtf';
         f.pageCountStatus = (r.data.printer_online || !needLocal) ? 'analyzing' : 'offline';
         attempts++;
         if (attempts >= MAX_POLL_ATTEMPTS) stopPageCountPoll(f);
@@ -2601,6 +2602,18 @@ function onSubmit() {
   }
   const scheduleErr = validateSchedule();
   if (scheduleErr) { showToast(scheduleErr, 2500); return; }
+  // 2026-12：目标设备暂停接单（仅作转换）—— 决策：允许提交排队；
+  // 无障碍「立即」单显式提示：无法立即出纸，可改为排队（恢复后自动处理）。
+  const _pausedDev = (typeof getSelectedDevice === 'function') ? getSelectedDevice() : null;
+  if (_pausedDev && _pausedDev.order_paused === true &&
+      printState.autoPrintEnabled && printState.scheduleMode === 'now') {
+    const _devLabel = _pausedDev.label || _pausedDev.device_name || _pausedDev.client_id;
+    const _pt = (typeof pauseTextOf === 'function') ? pauseTextOf(_pausedDev) : '暂停接单';
+    showConfirm('当前暂停接单',
+      '目标设备「' + _devLabel + '」当前暂停接单（' + _pt + '）。无法立即自动出纸；可以改为排队，设备恢复接单后会按顺序处理。',
+      '继续排队', '#FF9500', () => { doSubmit(false); });
+    return;
+  }
   doSubmit(false);
 }
 
@@ -2614,6 +2627,12 @@ function doSubmit(skipPageValidation) {
     return;
   }
   const printable = printState.selectedFiles.filter(f => !f.excelWarning && !f.unsupportedFormat);
+  const _pausedDev2 = (typeof getSelectedDevice === 'function') ? getSelectedDevice() : null;
+  const _pauseQueueHint = (_pausedDev2 && _pausedDev2.order_paused === true)
+    ? ('目标设备「' + (_pausedDev2.label || _pausedDev2.device_name || _pausedDev2.client_id) +
+       '」当前暂停接单（' + ((typeof pauseTextOf === 'function') ? pauseTextOf(_pausedDev2) : '暂停接单') +
+       '）。订单已提交排队，设备恢复接单后按顺序处理。')
+    : '';
   printState.submitting = true;
   const btn = document.getElementById('submitBtn');
   btn.disabled = true;
@@ -2689,7 +2708,12 @@ function doSubmit(skipPageValidation) {
       const apEl = document.getElementById('successAdminPrintText');
       if (stEl) { stEl.textContent = st; stEl.style.display = st ? '' : 'none'; }
       if (apEl) { apEl.textContent = apText; apEl.style.display = apText ? '' : 'none'; }
-      if (defEl) defEl.style.display = (st || apText) ? 'none' : '';
+      const phEl = document.getElementById('successPauseHint');
+      if (phEl) {
+        phEl.textContent = _pauseQueueHint ? ('⏸ ' + _pauseQueueHint) : '';
+        phEl.style.display = _pauseQueueHint ? '' : 'none';
+      }
+      if (defEl) defEl.style.display = (st || apText || _pauseQueueHint) ? 'none' : '';
       // 页数未完成计算（Word/md 等需本地转换的类型，接管设备离线时等不到）
       // → 弹窗内先亮出提示：此时价格无效，点「复制价格」会被拦下
       refreshPriceInvalidHint();
@@ -2751,8 +2775,8 @@ function clearFilesAfterSuccess() {
    page_count_verified=1，即本地打印工具转换回报过）。 */
 // 表格（xls/xlsx）同属「必须本地打印工具分析」一类（2026-11-15 Excel 接入）：服务端不数页，
 // 未 verified 的页数一律不可信。
-const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx'];
-const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格' };
+const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf'];
+const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格' };
 
 /** 取小写扩展名（不含点）；无扩展名返回 ''。 */
 function extLowerOf(name) {

@@ -209,8 +209,8 @@ const SIMPLEX_DEFAULT_PAGES = '1'
    page_count_verified=1，即本地打印工具转换回报过）。 */
 // 表格（xls/xlsx）也归「必须本地打印工具分析」一类：Excel/LibreOffice 分页只能由设备转出，
 // 服务端不数页；page_count>0 但 verified=0 的历史脏数据同样不可信（2026-11-15 Excel 接入）。
-const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx']
-const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格' }
+const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf']
+const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格' }
 
 /* 取小写扩展名（不含点）；无扩展名返回 ''。 */
 function _extLower(name) {
@@ -273,6 +273,10 @@ Component({
     // 可接单设备（2026-12 多设备接单）：全部启用接单的设备 + 当前选中的目标设备
     claimingDevices: [],
     selectedDeviceId: '',
+    // 2026-12：暂停接单（仅作转换）—— 设备条徽标 + 选中设备提示 + 成功弹窗排队提示
+    selectedDevicePaused: false,
+    selectedDevicePauseText: '',
+    pauseQueueHint: '',
     // 攒批模式远程切换中（client_id）：非空时开关置灰、拒绝重复点击
     stackTogglingId: '',
     // 「接单设备显示顺序」弹窗（置顶 + 调序；入口仅 admin/super_admin 渲染）
@@ -1286,7 +1290,7 @@ Component({
           // 缩放/页边距/打印区域）完全按工作簿自身的页面设置，与本地打印工具的默认口径一致。
           const unsupportedExts = ['.ppt', '.pptx', '.dwg', '.dxf']
           // 可打印的支持格式（html/htm 已移除）
-          const supportedExts = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.txt', '.csv', '.md',
+          const supportedExts = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt', '.csv', '.md',
             '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif']
           let oversizeCount = 0
           let unknownCount = 0
@@ -2262,6 +2266,7 @@ Component({
                 const fname = files[fileIndex].name || ''
                 const fext = fname.indexOf('.') >= 0 ? fname.split('.').pop().toLowerCase() : ''
                 const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+                  || fext === 'wps' || fext === 'et' || fext === 'rtf'
                 if (!printerOnline && needLocal) {
                   // 打印机离线 → 显示黄色警告；离线同样计数，避免无限轮询
                   if (currentStatus !== 'offline') {
@@ -2977,6 +2982,45 @@ Component({
       return Object.assign({}, d, {
         stack_view: view,
         stack_pending: d.stack_pending === true,
+        // 2026-12：暂停接单 / 仅转换模式（后端 /api/claiming_devices 下发）
+        order_paused: d.order_paused === true,
+        pause_reason: d.pause_reason || '',
+        pause_until: d.pause_until || '',
+      })
+    },
+
+    // 暂停接单提示文案（设备条内只放「⏸ 暂停接单」短徽标；完整原因/恢复时间显示在设备列表下方）
+    _pauseTextOf(d) {
+      if (!d || d.order_paused !== true) return ''
+      const why = d.pause_reason || '暂停接单'
+      let until = ''
+      const raw = String(d.pause_until || '').trim()
+      if (raw) {
+        const m = raw.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/)
+        if (m) {
+          const now = new Date()
+          const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0')
+          const tomorrowDate = new Date(now.getTime() + 86400000)
+          const tomorrow = tomorrowDate.getFullYear() + '-' + String(tomorrowDate.getMonth() + 1).padStart(2, '0') + '-' + String(tomorrowDate.getDate()).padStart(2, '0')
+          const dstr = m[1] + '-' + m[2] + '-' + m[3]
+          until = dstr === today ? m[4] : (dstr === tomorrow ? ('明日 ' + m[4]) : (m[2] + '-' + m[3] + ' ' + m[4]))
+        }
+      }
+      return why + (until ? (' · 预计 ' + until + ' 恢复') : ' · 手动恢复后继续') + '；订单将排队等待'
+    },
+
+    _selectedDevice() {
+      const list = this.data.claimingDevices || []
+      const id = this.data.selectedDeviceId
+      return list.filter(d => d && d.client_id === id)[0] || null
+    },
+
+    _syncSelectedDevicePause() {
+      const dev = this._selectedDevice()
+      const paused = !!(dev && dev.order_paused === true)
+      this.setData({
+        selectedDevicePaused: paused,
+        selectedDevicePauseText: paused ? this._pauseTextOf(dev) : '',
       })
     },
 
@@ -3015,9 +3059,14 @@ Component({
             this._deviceChosenByUser = false   // 重置出来的仍是自动选择
           }
           const _devCountBefore = (this.data.claimingDevices || []).length
+          const _normDevices = devices.map(d => this._normalizeDeviceStack(d))
+          const _selDev = _normDevices.filter(d => d.client_id === selected)[0] || null
+          const _selPaused = !!(_selDev && _selDev.order_paused === true)
           this.setData({
-            claimingDevices: devices.map(d => this._normalizeDeviceStack(d)),
+            claimingDevices: _normDevices,
             selectedDeviceId: selected,
+            selectedDevicePaused: _selPaused,
+            selectedDevicePauseText: _selPaused ? this._pauseTextOf(_selDev) : '',
           })
           // 「选择接单设备」卡按 claimingDevices.length 显隐：出现/消失会整块改内容高
           // （Chromium 实测单卡 ≈153px）。以前这条路径完全不重测 ⇒ maxY 停在旧值，
@@ -3039,7 +3088,13 @@ Component({
       // 这是用户**真手点**的唯一入口 ⇒ 打开状态位：之后 30s 轮询/刷新都不许把它抢回去
       // （除非那台设备从列表里消失，或用户自己又保存了新的置顶顺序）。
       this._deviceChosenByUser = true
-      this.setData({ selectedDeviceId: id })
+      const dev = (this.data.claimingDevices || []).filter(d => d && d.client_id === id)[0] || null
+      const paused = !!(dev && dev.order_paused === true)
+      this.setData({
+        selectedDeviceId: id,
+        selectedDevicePaused: paused,
+        selectedDevicePauseText: paused ? this._pauseTextOf(dev) : '',
+      })
     },
 
     // ==================== 接单设备显示顺序（置顶 / 调序）====================
@@ -4645,6 +4700,24 @@ Component({
         return
       }
 
+      // 2026-12：目标设备暂停接单（仅作转换）。决策：允许提交订单排队；
+      // 无障碍「立即」单会让人误以为马上出纸 ⇒ 明确提示改为排队（恢复后自动处理）。
+      const _pausedDev = this._selectedDevice()
+      if (_pausedDev && _pausedDev.order_paused === true) {
+        if (this.data.autoPrintEnabled && this.data.scheduleMode === 'now') {
+          wx.showModal({
+            title: '当前暂停接单',
+            content: '目标设备「' + (_pausedDev.label || _pausedDev.device_name || _pausedDev.client_id) +
+              '」当前暂停接单（' + this._pauseTextOf(_pausedDev) + '）。无法立即自动出纸；' +
+              '可以改为排队，设备恢复接单后会按顺序处理。',
+            confirmText: '继续排队',
+            cancelText: '取消',
+            success: (r) => { if (r.confirm) this._doSubmit(false) },
+          })
+          return
+        }
+      }
+
       this._doSubmit(false)
     },
 
@@ -4694,10 +4767,16 @@ Component({
         return
       }
       const { selectedFiles } = this.data
+      const _pausedDev = this._selectedDevice()
+      const _pauseQueueHint = (_pausedDev && _pausedDev.order_paused === true)
+        ? ('目标设备「' + (_pausedDev.label || _pausedDev.device_name || _pausedDev.client_id) +
+           '」当前暂停接单（' + this._pauseTextOf(_pausedDev) + '）。订单已提交排队，' +
+           '设备恢复接单后按顺序处理。')
+        : ''
       // 提交时跳过不支持格式（PPT/CAD），仅提交可打印文件
       const printableFiles = selectedFiles.filter(f => !f.excelWarning && !f.unsupportedFormat)
 
-      this.setData({ submitting: true })
+      this.setData({ submitting: true, pauseQueueHint: '' })
       wx.showLoading({ title: '提交中...' })
 
       const filesPayload = printableFiles.map((f, sortIndex) => {
@@ -4788,6 +4867,7 @@ Component({
           this.setData({
             submitting: false,
             showSuccessModal: true,
+            pauseQueueHint: _pauseQueueHint,
             // S2-08（2026-10-26）：同意已持久化，**不再**在本单结束后清空（旧行为会让下一单重新勾选）
             lastOrderNumber: submitRes.data.order_number || '',
             // 页数未完成计算（Word/md 等需本地转换的类型，接管设备离线时等不到）

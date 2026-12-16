@@ -133,6 +133,7 @@ def _spy(file_id, file_name, prefer_client=""):
 
 backend.request_page_analysis = _spy
 backend.is_printer_available = lambda: True
+backend._has_online_convert_worker = lambda: True
 try:
     calls.clear()
     resp = client.get(f"/api/file_page/{FID}", headers=HDR)
@@ -150,6 +151,7 @@ try:
 finally:
     backend.request_page_analysis = _orig_req
     backend.is_printer_available = lambda: len(backend.get_claiming_device_ids()) > 0
+    backend._has_online_convert_worker = lambda: False
 
 print("\n=== D. 页数回报后：金额与页数一起回溯修正 ===")
 conn = backend.get_db()

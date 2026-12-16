@@ -89,8 +89,12 @@
                   data-index="{{index}}"
                 >{{item.stack_view === true ? '关闭攒批' : '开启攒批'}}</view>
               </block>
+              <text wx:if="{{item.order_paused}}" class="device-paused-badge">⏸ 暂停接单</text>
               <text class="device-state {{item.online ? 'device-state-on' : 'device-state-off'}}">{{item.online ? '在线' : '离线'}}</text>
             </view>
+          </view>
+          <view wx:if="{{selectedDevicePaused && selectedDevicePauseText}}" class="device-pause-hint">
+            ⏸ {{selectedDevicePauseText}}
           </view>
         </view>
 
@@ -638,6 +642,7 @@
     <text class="title-medium" style="margin-bottom: 8rpx;">任务提交成功</text>
     <text wx:if="{{lastOrderNumber}}" class="order-number-modal">{{lastOrderNumber}}</text>
     <text wx:if="{{lastScheduleText}}" class="body-small schedule-success-text">{{lastScheduleText}}</text>
+    <text wx:if="{{pauseQueueHint}}" class="body-small device-pause-hint">⏸ {{pauseQueueHint}}</text>
     <text wx:elif="{{lastAdminPrintText}}" class="body-small admin-print-success-text">{{lastAdminPrintText}}</text>
     <text wx:else class="body-small">文件已上传，打印任务已创建</text>
     <!-- 页数未完成计算（Word/md 等需本地转换的类型，接管设备离线时等不到）→ 价格无效 -->
