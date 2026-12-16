@@ -16,6 +16,22 @@
 // 更靠后的页在用户翻到时按需生成（见 /api/file_preview/<id>?page=N）。旧实现把两者
 // 当成同一个数，导致 41 页的文档预览只显示 12/12，白丢一半内容。
 const PREVIEW_MAX_PAGES = 200
+// 2026-12：Markdown 预览缓存按引擎隔离 —— 只有 wkhtmltopdf / browser / pandoc 才拼 &engine=，
+// auto / 空保持旧缓存路径（与后端 _preview_engine 同白名单）
+const MD_PREVIEW_ENGINES = ['wkhtmltopdf', 'browser', 'pandoc']
+
+function isMdName(name) {
+  return /\.(md|markdown|mdown|mkd)$/i.test(String(name || ''))
+}
+function mdPreviewEngine(raw) {
+  const e = String(raw == null ? '' : raw).trim().toLowerCase()
+  return MD_PREVIEW_ENGINES.indexOf(e) >= 0 ? e : ''
+}
+function mdEngineLabel(raw) {
+  const e = mdPreviewEngine(raw)
+  if (!e) return ''
+  return e === 'browser' ? '浏览器' : (e === 'pandoc' ? 'Pandoc' : 'wkhtml')
+}
 
 // order_files.status 的词表：sent 才是"已完成"（success 只在旧数据里出现）
 const STATUS_TEXT = {
@@ -56,15 +72,18 @@ function typeIcon(name) {
 // <image> 带不了 Authorization 头，只能把 token 拼进查询串（后端 _openid_for_media 认这个）
 // 2026-11-19 分层尺寸 + 格式协商：size t=320 / p=640（详情默认）/ z=1024（全屏）；
 // fmt webp 同尺寸比 JPEG 小 34~39%，真机解码不了时页面会把整块退回 jpeg（见各页 onMyFilePreviewError）。
-function previewUrl(baseUrl, fileId, page, token, size, fmt) {
+function previewUrl(baseUrl, fileId, page, token, size, fmt, engine) {
   const p = Number(page) > 0 ? Math.floor(Number(page)) : 1
-  return String(baseUrl) + '/api/file_preview/' + encodeURIComponent(String(fileId)) +
+  let url = String(baseUrl) + '/api/file_preview/' + encodeURIComponent(String(fileId)) +
     '?token=' + encodeURIComponent(String(token || '')) + '&page=' + p +
     '&size=' + (size || 'p') + '&fmt=' + (fmt || 'webp')
+  const eng = mdPreviewEngine(engine)
+  if (eng) url += '&engine=' + encodeURIComponent(eng)
+  return url
 }
 
 // 只让当前页 ±1 页真的发请求：一份 12 页的 PDF 不该一展开就拉 12 张图
-function shots(baseUrl, token, fileId, total, index, keepLoaded, fmt) {
+function shots(baseUrl, token, fileId, total, index, keepLoaded, fmt, engine) {
   const n = Math.max(1, Math.min(PREVIEW_MAX_PAGES, Number(total) || 1))
   let cur = Number(index) || 0
   if (cur < 0) cur = 0
@@ -77,7 +96,7 @@ function shots(baseUrl, token, fileId, total, index, keepLoaded, fmt) {
     const near = Math.abs(p - 1 - cur) <= 1
     out.push({
       page: p,
-      url: previewUrl(baseUrl, fileId, p, token, 'p', fmt || 'webp'),
+      url: previewUrl(baseUrl, fileId, p, token, 'p', fmt || 'webp', engine),
       // 翻到第 N 页时，第 N 页及其左右各一页必须变 ready（否则 swiper 停在一张
       // 永远不发请求的骨架上）；已经 ready 的页保持 ready，loaded 也不重拉。
       ready: prev ? (!!prev.ready || near) : near,
@@ -111,7 +130,10 @@ function decorate(file, opt) {
   // 后端在 has_preview=false 或没有 preview_url 时不给图；否则拼 ?token=&page=1
   const hasShot = f.has_preview !== false && !!previewPath
   const slug = String(f.file_id == null ? '' : f.file_id)
-  const first = hasShot && slug ? previewUrl(baseUrl, slug, 1, token, 'p', 'webp') : ''
+  const _rawEng = (options.mdEngine !== undefined && options.mdEngine !== null)
+    ? options.mdEngine : f.md_engine
+  const engine = isMdName(f.original_name || f.file_name) ? mdPreviewEngine(_rawEng) : ''
+  const first = hasShot && slug ? previewUrl(baseUrl, slug, 1, token, 'p', 'webp', engine) : ''
   const pages = Number(f.page_count) || 0
   const hint = Math.max(0, Number(f.preview_pages) || 0)
   return Object.assign({}, f, {
@@ -121,6 +143,9 @@ function decorate(file, opt) {
     previewUrl: first,
     // 2026-11-19：默认 WebP，页面 <image> 加载失败时整块退回 jpeg 重建（各页 onMyFilePreviewError）
     previewFmt: 'webp',
+    mdEngine: engine,
+    engineLabel: mdEngineLabel(engine),
+    engineText: engine ? ('引擎：' + mdEngineLabel(engine)) : '',
     previewPages: hint > 0 ? Math.min(hint, PREVIEW_MAX_PAGES) : (first ? 1 : 0),
     previewShots: first ? [{ page: 1, url: first, ready: true, loaded: false, failed: false }] : [],
     previewIndex: 0,
@@ -179,6 +204,7 @@ function localDetail(rowFile, reason, opt) {
   const f = rowFile || {}
   const o = opt || {}
   const name = f.original_name || f.file_name || '未知文件'
+  const engine = isMdName(name) ? mdPreviewEngine(f.md_engine) : ''
   const copies = Number(f.copies) || 1
   const pages = Number(f.page_count) || 0
   const eff = Number(f.effective_pages) || pages
@@ -214,6 +240,8 @@ function localDetail(rowFile, reason, opt) {
     local_only: true,
     original_name: name,
     typeIcon: typeIcon(name),
+    mdEngine: engine,
+    engineText: engine ? ('引擎：' + mdEngineLabel(engine)) : '',
     localNote: note,
     localRows: rows,
     localShots: shots,
@@ -224,6 +252,8 @@ function localDetail(rowFile, reason, opt) {
 
 module.exports = {
   PREVIEW_MAX_PAGES: PREVIEW_MAX_PAGES,
+  mdPreviewEngine: mdPreviewEngine,
+  mdEngineLabel: mdEngineLabel,
   fmtSize: fmtSize,
   typeIcon: typeIcon,
   previewUrl: previewUrl,

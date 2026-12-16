@@ -940,6 +940,14 @@
         <text class="preview-title" id="previewTitle"></text>
         <view class="preview-close" id="previewClose" onclick="closePreview()">✕</view>
       </view>
+      <!-- 2026-12：.md 专用「排版效果 / 源码」两态切换 + 离线回退提示 -->
+      <view class="preview-md-bar" id="previewMdBar" style="display:none">
+        <view class="preview-md-tabs">
+          <view class="preview-md-tab" id="previewMdTabRender" data-md-tab="render" onclick="setMdPreviewTab('render')">排版效果</view>
+          <view class="preview-md-tab" id="previewMdTabSource" data-md-tab="source" onclick="setMdPreviewTab('source')">源码</view>
+        </view>
+        <text class="preview-md-offline-tip" id="previewMdOfflineTip" style="display:none">本地打印工具离线，暂以源码预览</text>
+      </view>
       <view class="preview-body" id="previewBody"></view>
       <text class="preview-truncated" id="previewTruncated" style="display:none">文件较大，仅预览前面部分内容</text>
     </view>

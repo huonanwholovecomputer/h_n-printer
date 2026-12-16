@@ -9,6 +9,12 @@ const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];
 const MAX_FILES = 20;
 const MAX_FILE_MB = 50;
 const MAX_POLL_ATTEMPTS = 60;
+// 2026-12：Markdown 转换引擎（与本地 converter.MD_ENGINES / 后端 order_files.md_engine 同一份清单）
+const MD_ENGINE_CHOICES = ['auto', 'wkhtmltopdf', 'browser', 'pandoc'];
+const MD_ENGINE_LABELS = { auto: '自动', wkhtmltopdf: 'wkhtml', browser: '浏览器', pandoc: 'Pandoc' };
+const MD_PREVIEW_ENGINES = ['wkhtmltopdf', 'browser', 'pandoc'];
+// 本地打印工具回传缩略图的上限（与后端 PREVIEW_MAX_PAGES=12 对齐）；更后面的页不下单前展示
+const MD_PREVIEW_RENDER_CAP = 12;
 // 上传超时上限（D5 最后一条）：给大文件 + 慢网留足时间，但"连上却收不到数据"时必须能退出来。
 // 常量放在**本文件**（唯一使用者）：它是词法作用域，跨文件依赖 app.js 会让"单独加载本文件"的
 // 守卫拿不到（历史守卫就是单独跑 print.js 的）——每个文件自带自己的超时常量，不需要垫片。
@@ -465,6 +471,9 @@ function setupFileInput() {
         simplexEditing: false,                          // 正在编辑（false 且已有值 → 收起成一行摘要）
         duplex: isImage ? 'off' : 'on',
         imageOrientation: 'auto',
+        mdEngine: 'auto',                // 仅 .md 生效：auto|wkhtmltopdf|browser|pandoc
+        previewReady: false,             // 仅 .md：本地工具渲染图是否就绪（/api/file_page 回报）
+        previewPages: 0,                 // 仅 .md：该引擎可预览的页数
         isImage, excelWarning: isUnsupported, unsupportedFormat: false,
         pageCount: 0, pageCountStatus: '', singlePage: false,
         entering: true, removing: false,
@@ -558,6 +567,24 @@ function fileControlsHTML(f) {
         <view class="stepper-btn" data-action="copies-plus" data-hover="stepper-hover">+</view>
       </view>
     </view>`;
+  // 2026-12：仅 .md 显示「引擎」一行（四档：自动 / wkhtml / 浏览器 / Pandoc）
+  if (isMdFileName(f.name)) {
+    const curEngine = mdEngineOf(f);
+    const curPos = Math.max(0, MD_ENGINE_CHOICES.indexOf(curEngine));
+    const availEngines = mdEnginesForCurrentDevice();
+    const engineOpts = MD_ENGINE_CHOICES.map(e => {
+      const disabled = availEngines.indexOf(e) < 0;
+      return `<view class="md-engine-opt ${e === curEngine ? 'opt-active' : ''} ${disabled ? 'md-engine-opt-disabled' : ''}" data-action="md-engine" data-value="${e}">${MD_ENGINE_LABELS[e]}</view>`;
+    }).join('');
+    html += `
+      <view class="control-row">
+        <text class="control-label">引擎</text>
+        <view class="md-engine-toggle">
+          <view class="md-engine-slider slider-pos-${curPos}"></view>
+          ${engineOpts}
+        </view>
+      </view>`;
+  }
   if (f.isImage) {
     html += `
       <view class="control-row">
@@ -1315,6 +1342,100 @@ function setOrientation(idx, val) {
   }
 }
 
+/* ================= Markdown 转换引擎（2026-12） =================
+   四档：auto / wkhtmltopdf / browser / pandoc（标签：自动 / wkhtml / 浏览器 / Pandoc）。
+   · 设备可用引擎来自 /api/claiming_devices 每台设备的 md_engines；未上报/无设备只开放 auto；
+   · 切换引擎后按新引擎重新轮询页数/渲染预览（请求带 md_engine + target_client_id）；
+   · 切换接单设备时若当前引擎在新设备不可用 → 自动回退 auto 并重新分析。 */
+function isMdFileName(name) {
+  const ext = extLowerOf(name);
+  return ext === 'md' || ext === 'markdown' || ext === 'mdown' || ext === 'mkd';
+}
+
+function mdEngineOf(f) {
+  const e = String((f && f.mdEngine) || '').trim().toLowerCase();
+  return MD_ENGINE_CHOICES.indexOf(e) >= 0 ? e : 'auto';
+}
+
+/** 当前选中接单设备上报的可用 Markdown 引擎（auto 永远可用；无设备/未上报 ⇒ 只有 auto）。 */
+function mdEnginesForCurrentDevice() {
+  const devices = (typeof claimingDevices !== 'undefined' && Array.isArray(claimingDevices)) ? claimingDevices : [];
+  const id = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
+  if (!id) return ['auto'];
+  const dev = devices.filter(d => d && d.client_id === id)[0];
+  if (!dev) return ['auto'];
+  let raw = dev.md_engines;
+  if (typeof raw === 'string') raw = raw.split(',');
+  if (!Array.isArray(raw)) return ['auto'];
+  const norm = raw.map(x => String(x || '').trim().toLowerCase());
+  const out = ['auto'];
+  MD_ENGINE_CHOICES.forEach(e => {
+    if (e !== 'auto' && norm.indexOf(e) >= 0 && out.indexOf(e) < 0) out.push(e);
+  });
+  return out;
+}
+
+/** 当前选中接单设备是否在线（排版效果预览是否可用：设备在线 + 文件已上传）。 */
+function selectedDeviceOnline() {
+  const devices = (typeof claimingDevices !== 'undefined' && Array.isArray(claimingDevices)) ? claimingDevices : [];
+  const id = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
+  if (!id) return false;
+  const dev = devices.filter(d => d && d.client_id === id)[0];
+  return !!(dev && dev.online === true);
+}
+
+/** 切换引擎后的统一重置 + 重新分析（不负责重绘卡片，调用方决定）。 */
+function applyMdEngineChange(f, engine) {
+  if (!f) return;
+  f.mdEngine = engine;
+  f.previewReady = false;
+  f.previewPages = 0;
+  f.pageCount = 0;
+  f.pageCountStatus = 'analyzing';
+  f.singlePage = computeSinglePage(f);
+  stopPageCountPoll(f);
+  if (f.fileId && !f.uploading) startPageCountPoll(f, f.fileId);
+  if (typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
+}
+
+function setMdEngine(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || !isMdFileName(f.name)) return;
+  if (MD_ENGINE_CHOICES.indexOf(val) < 0) return;
+  if (mdEnginesForCurrentDevice().indexOf(val) < 0) {
+    showToast('当前设备未安装该引擎');
+    return;
+  }
+  if (mdEngineOf(f) === val) return;
+  applyMdEngineChange(f, val);
+  renderFileList();
+}
+
+// 设备切换 / 设备能力刷新后调用（app.js）：当前 md 引擎在新设备不可用 → 回退 auto + 重新分析；
+// 可用引擎清单变化也要重绘卡片（置灰档位跟着变）。
+let _mdEngineAvailSig = '';
+function reconcileMdEnginesForDevice() {
+  const files = printState.selectedFiles || [];
+  const avail = mdEnginesForCurrentDevice();
+  const sig = avail.join(',');
+  let changed = false;
+  let hasMd = false;
+  files.forEach(f => {
+    if (!f || !isMdFileName(f.name)) return;
+    hasMd = true;
+    const cur = mdEngineOf(f);
+    if (cur === 'auto' || avail.indexOf(cur) >= 0) return;
+    applyMdEngineChange(f, 'auto');
+    changed = true;
+  });
+  if (changed || (hasMd && _mdEngineAvailSig !== sig)) {
+    _mdEngineAvailSig = sig;
+    renderFileList();
+  } else {
+    _mdEngineAvailSig = sig;
+  }
+}
+
 function retryUpload(idx) {
   const f = printState.selectedFiles[idx];
   if (!f || f.uploading) return;
@@ -1368,6 +1489,8 @@ function uploadFile(idx) {
   // 带上当前选中的接单设备：Word/md 上传后要由某台设备下载+转 PDF 才能数页，
   // 优先让用户选的那台做（它才是订单的接管设备）；为空/离线时后端退回订单目标/任一在线接单设备
   fd.append('target_client_id', (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '');
+  // 2026-12：Markdown 上传时带上所选引擎（后端首轮分析即按该引擎进行；后续切换仍可重分析）
+  if (isMdFileName(f.name)) fd.append('md_engine', mdEngineOf(f));
   // S2-08：带上当前保留期选择（提交时还会以最终选择再定稿一次）
   fd.append('retention_hours', String(printState.retentionHours || 0));
   xhr.upload.onprogress = (e) => {
@@ -1417,7 +1540,8 @@ function uploadFile(idx) {
     f.pageCount = pageCount;
     f.pageCountStatus = (!f.isImage) ? (pageCount > 0 ? 'confirmed' : 'analyzing') : '';
     if (!f.isImage) refreshSinglePage(fileIndexOf(f));
-    if (!f.isImage && pageCount <= 0) startPageCountPoll(f, fileId);
+    // .md 即使上传响应带回历史页数也要轮询一次：拿该引擎的 preview_ready / preview_pages
+    if (!f.isImage && (pageCount <= 0 || isMdFileName(f.name))) startPageCountPoll(f, fileId);
     renderFileList();
   };
   xhr.onerror = () => {
@@ -1456,44 +1580,74 @@ function stopUploadTimer(f) {
 function startPageCountPoll(f, fileId) {
   stopPageCountPoll(f);
   if (!f || !fileId) return;
+  // 引擎切换 / 重新上传时旧请求可能还在飞：用代次（generation）丢弃旧响应，避免旧引擎结果盖新状态
+  f._pollGen = (f._pollGen || 0) + 1;
+  const gen = f._pollGen;
+  const isMd = isMdFileName(f.name);
+  const pollEngine = isMd ? mdEngineOf(f) : '';
   let attempts = 0;
   /** 单轮：返回 true=本轮成功 / false=本轮失败（网络错误、非 2xx）→ 调度器退避 */
   const pollOnce = async () => {
-    if (!fileAlive(f) || f.fileId !== fileId) { stopPageCountPoll(f); return true; }
+    if (!fileAlive(f) || f.fileId !== fileId || f._pollGen !== gen) { stopPageCountPoll(f); return true; }
     try {
       // 每次轮询都带上当前选中的接单设备：由它做页数分析（用户中途换设备也能跟上）
       const prefer = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
-      const r = await api('/api/file_page/' + fileId + (prefer ? '?target_client_id=' + encodeURIComponent(prefer) : ''));
-      // await 期间文件可能被删除 / 被重新上传（fileId 变了）→ 丢弃本次结果
-      if (!fileAlive(f) || f.fileId !== fileId) { stopPageCountPoll(f); return true; }
+      const qs = [];
+      if (prefer) qs.push('target_client_id=' + encodeURIComponent(prefer));
+      // 2026-12：Markdown 按所选引擎分析/取预览就绪状态（auto 也显式带，后端按 auto 单槽）
+      if (isMd) qs.push('md_engine=' + encodeURIComponent(pollEngine));
+      const r = await api('/api/file_page/' + fileId + (qs.length ? '?' + qs.join('&') : ''));
+      // await 期间文件可能被删除 / 被重新上传（fileId 变了）/ 切换了引擎（代次变了）→ 丢弃本次结果
+      if (!fileAlive(f) || f.fileId !== fileId || f._pollGen !== gen) { stopPageCountPoll(f); return true; }
       if (r.status === 200 && r.data && r.data.success) {
         const pc = r.data.page_count || 0;
         const verified = !!r.data.verified;
+        if (isMd) {
+          // 2026-12：Markdown 渲染预览就绪 / 页数（按引擎）写回文件状态，并刷新已打开的预览弹层
+          const wasReady = f.previewReady === true;
+          const wasPages = Number(f.previewPages) || 0;
+          f.previewReady = r.data.preview_ready === true;
+          f.previewPages = Number(r.data.preview_pages) || 0;
+          if (wasReady !== f.previewReady || wasPages !== f.previewPages) {
+            if (typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
+          }
+        }
         if (pc > 0 && verified) {
+          const sameConfirmed = (f.pageCountStatus === 'confirmed' && f.pageCount === pc);
           f.pageCount = pc;
           f.pageCountStatus = 'confirmed';
-          if (pc === 1) {
-            f.duplex = 'off';
-            f.rangeLines = [{ value: '', error: '' }];
-            f.pageRange = '';
+          if (!sameConfirmed) {
+            if (pc === 1) {
+              f.duplex = 'off';
+              f.rangeLines = [{ value: '', error: '' }];
+              f.pageRange = '';
+            }
+            // smooth：输入行/警告原地收起（过渡动画），摘要淡入，延时重绘
+            normalizeAndValidateRangeLines(fileIndexOf(f), true);
+            // 提交后才返回的页数 → 同步进提交结果快照：成功弹窗里的「复制价格」
+            // 取的就是它（否则页数永远停在提交时刻的估算值，价格无效）
+            applyPageCountToOrder(fileId, pc);
           }
-          // smooth：输入行/警告原地收起（过渡动画），摘要淡入，延时重绘
-          normalizeAndValidateRangeLines(fileIndexOf(f), true);
-          // 提交后才返回的页数 → 同步进提交结果快照：成功弹窗里的「复制价格」
-          // 取的就是它（否则页数永远停在提交时刻的估算值，价格无效）
-          applyPageCountToOrder(fileId, pc);
-          stopPageCountPoll(f);
+          // .md 必须等到 preview_ready（渲染图回传）再停轮询：页数确认后继续轮询拿到预览状态
+          const previewDone = (!isMd) || f.previewReady === true;
+          if (previewDone) {
+            stopPageCountPoll(f);
+            return true;
+          }
+          attempts++;
+          if (attempts >= MAX_POLL_ATTEMPTS) stopPageCountPoll(f);
           return true;
         }
-        // v4.4：doc/docx 需要本地打印工具分析页数 → 离线时才提示黄色警告（2026-11-15 起表格 xls/xlsx 同列）；
+        // v4.4：doc/docx 需要本地打印工具分析页数 → 离线时才提示黄色警告（2026-11-15 起表格 xls/xlsx、2026-12 md 同列）；
         // PDF 等后端可直接数页的类型保持「等待中」，后端未返回时正常等待即可
         const fext = (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '';
-        const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+        const needLocal = isMd || fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
           || fext === 'wps' || fext === 'et' || fext === 'rtf';
         f.pageCountStatus = (r.data.printer_online || !needLocal) ? 'analyzing' : 'offline';
         attempts++;
         if (attempts >= MAX_POLL_ATTEMPTS) stopPageCountPoll(f);
         renderFileList();
+        if (isMd && typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
         return true;
       }
       return false;
@@ -2648,6 +2802,8 @@ function doSubmit(skipPageValidation) {
       page_range: (f.pageCount === 1) ? '' : (range || f.pageRange || ''),
       duplex: (f.isImage || f.pageCount === 1 || f.singlePage) ? 'off' : (f.duplex || 'on'),
       image_orientation: f.isImage ? (f.imageOrientation || 'auto') : 'auto',
+      // 2026-12：Markdown 转换引擎（仅 .md 有意义；非 .md 传空串，后端白名单归一）
+      md_engine: isMdFileName(f.name) ? mdEngineOf(f) : '',
       // 「封面单独打印」：勾选且校验通过才传（空串 = 关闭）；单面/单页时按契约不落该值。
       // 「排除末尾空白页」：始终 0/1 显式传，旧后端忽略未知键，不影响老客户端。
       simplex_pages: (f.simplexEnabled && !simplexDisabledFor(f) && f.simplexPages) ? f.simplexPages : '',
@@ -3169,7 +3325,10 @@ function onCopyDetailPrice() {
 /* ================= 文件预览（与小程序同口径，零后端依赖）=================
    一律用内存里的 File 对象（f.file，选择文件时保留），不向服务器取：
      · 图片            → 遮罩层内 <img>（objectURL，关闭时 revoke）
-     · txt / csv / md  → FileReader / File.text() 读文本 → 遮罩层内等宽 <pre>
+     · txt / csv       → FileReader / File.text() 读文本 → 遮罩层内等宽 <pre>
+     · md（2026-12）   → 「排版效果 / 源码」两态：排版效果走 /api/file_preview 多页渲染图
+                         （设备在线且已上传即可用，不需要本机 File 副本）；源码走本地读文本；
+                         设备离线/未上传自动提示并展示源码
      · PDF / Word/Excel→ WebView 无原生渲染能力（需原生桥或打包 pdf.js），提示改用系统应用打开
    大文件保护与小程序一致：文本类超过 PREVIEW_MAX_BYTES 不读；预览最多 PREVIEW_MAX_CHARS 字符。 */
 const PREVIEW_TEXT_EXTS = ['txt', 'csv', 'md'];
@@ -3178,6 +3337,10 @@ const PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const PREVIEW_MAX_CHARS = 20000;
 
 let _previewObjectUrl = '';
+// Markdown 预览弹层状态（2026-12）
+let _previewFileRef = null;     // 当前预览的文件对象（printState.selectedFiles 里的那一份）
+let _previewMdMode = '';        // 'render' | 'source'（仅 md）
+let _previewMdReadSeq = 0;      // 源码异步读取序号：切 tab/关弹层后丢弃迟到的回调
 
 function readFileText(file, onDone, onFail) {
   if (typeof file.text === 'function') {
@@ -3190,9 +3353,206 @@ function readFileText(file, onDone, onFail) {
   reader.readAsText(file);
 }
 
+/** 当前 md 文件的预览图 URL（engine 只在 wkhtmltopdf/browser/pandoc 时加；auto/空不加）。 */
+function mdPreviewEngineParam(f) {
+  const e = mdEngineOf(f);
+  return MD_PREVIEW_ENGINES.indexOf(e) >= 0 ? e : '';
+}
+
+function mdPreviewPageUrl(f, page, size) {
+  const fid = encodeURIComponent(String((f && f.fileId) || ''));
+  let url = BASE_URL + '/api/file_preview/' + fid +
+    '?token=' + encodeURIComponent(String((typeof state !== 'undefined' && state.token) || '')) +
+    '&page=' + (Number(page) > 0 ? Math.floor(Number(page)) : 1) +
+    '&size=' + (size || 'p') +
+    '&fmt=' + ((typeof previewFmt === 'string' && previewFmt) ? previewFmt : 'webp');
+  const eng = mdPreviewEngineParam(f);
+  if (eng) url += '&engine=' + encodeURIComponent(eng);
+  return url;
+}
+
+/** md 排版效果可预览的页数（上限 MD_PREVIEW_RENDER_CAP：本地工具只回传前 12 页缩略图）。 */
+function mdPreviewTotalPages(f) {
+  let n = Number(f && f.previewPages) || 0;
+  if (!(n > 0)) n = Number(f && f.pageCount) || 0;
+  if (!(n > 0)) n = 1;
+  return Math.min(n, MD_PREVIEW_RENDER_CAP);
+}
+
+function hidePreviewMdBar() {
+  const bar = document.getElementById('previewMdBar');
+  if (bar) bar.style.display = 'none';
+}
+
+function renderPreviewMdBar(f, canRender, mode) {
+  const bar = document.getElementById('previewMdBar');
+  if (bar) bar.style.display = '';
+  const tabR = document.getElementById('previewMdTabRender');
+  const tabS = document.getElementById('previewMdTabSource');
+  if (tabR) {
+    tabR.classList.toggle('is-active', mode === 'render');
+    tabR.classList.toggle('is-disabled', !canRender);
+  }
+  if (tabS) tabS.classList.toggle('is-active', mode === 'source');
+  const tip = document.getElementById('previewMdOfflineTip');
+  if (tip) {
+    tip.textContent = '本地打印工具离线，暂以源码预览';
+    tip.style.display = canRender ? 'none' : '';
+  }
+}
+
+/** 本地读取源码（保留 2MB 上限 / 20000 字符截断保护）。 */
+function loadMdSourcePreview(f, seq) {
+  const body = document.getElementById('previewBody');
+  const tip = document.getElementById('previewTruncated');
+  if (!f || !f.file) {
+    if (body) body.innerHTML = '<pre class="preview-text">（本机没有该文件副本，无法查看源码）</pre>';
+    if (tip) tip.style.display = 'none';
+    return;
+  }
+  if ((Number(f.size) || 0) > PREVIEW_MAX_BYTES) {
+    if (body) body.innerHTML = '<pre class="preview-text">（文件较大，暂不支持预览）</pre>';
+    if (tip) tip.style.display = 'none';
+    showToast('文件较大，暂不支持预览', 2500);
+    return;
+  }
+  readFileText(f.file, (text) => {
+    if (seq !== _previewMdReadSeq) return;
+    let truncated = false;
+    let bodyText = String(text || '');
+    if (bodyText.length > PREVIEW_MAX_CHARS) { bodyText = bodyText.slice(0, PREVIEW_MAX_CHARS); truncated = true; }
+    if (body) body.innerHTML = `<pre class="preview-text">${escHtml(bodyText || '（空文件）')}</pre>`;
+    if (tip) tip.style.display = truncated ? '' : 'none';
+  }, () => {
+    if (seq === _previewMdReadSeq) showToast('读取失败，无法预览');
+  });
+}
+
+/** 排版效果：previewReady 时渲染多页图（p 档）；未就绪显示 shimmer 骨架 + 文案。 */
+function renderMdPreviewBody(f) {
+  const body = document.getElementById('previewBody');
+  if (!body) return;
+  const tip = document.getElementById('previewTruncated');
+  if (tip) tip.style.display = 'none';
+  if (!f || f.previewReady !== true) {
+    body.innerHTML = `<view class="md-preview-pending">
+        <view class="md-preview-skeleton"><view class="myfile-preview-shimmer"></view></view>
+        <view class="md-preview-skeleton md-preview-skeleton-short"><view class="myfile-preview-shimmer"></view></view>
+        <text class="md-preview-pending-text">正在生成排版预览…</text>
+      </view>`;
+    return;
+  }
+  const total = mdPreviewTotalPages(f);
+  const pagesHtml = [];
+  for (let p = 1; p <= total; p += 1) {
+    pagesHtml.push(`<view class="md-preview-page" data-md-page="${p}" onclick="mdPreviewOpenFullscreen(${p})">
+        <view class="md-preview-skeleton"><view class="myfile-preview-shimmer"></view><text class="md-preview-skeleton-text">正在生成预览图…</text></view>
+        <img class="md-preview-img" src="${escHtml(mdPreviewPageUrl(f, p, 'p'))}" alt="第 ${p} 页" data-md-page="${p}"
+          onload="mdPreviewImgLoaded(this)" onerror="mdPreviewImgError(this)">
+      </view>`);
+  }
+  let html = '<view class="md-preview-list">' + pagesHtml.join('') + '</view>';
+  if ((Number(f.previewPages) || 0) > MD_PREVIEW_RENDER_CAP) {
+    html += `<text class="md-preview-more-tip">仅展示前 ${MD_PREVIEW_RENDER_CAP} 页，其余页数按总页数计费</text>`;
+  }
+  body.innerHTML = html;
+}
+
+function mdPreviewImgLoaded(img) {
+  const page = img && img.closest ? img.closest('.md-preview-page') : null;
+  if (page) page.classList.add('is-loaded');
+}
+
+function mdPreviewImgError(img) {
+  const page = img && img.closest ? img.closest('.md-preview-page') : null;
+  if (page) { page.classList.add('is-error'); page.classList.remove('is-loaded'); }
+}
+
+/** 点排版效果某页 → 复用全屏预览查看器（#pfvMask，z 档 1024px，多页可滑可缩放）。 */
+function mdPreviewOpenFullscreen(page) {
+  const f = _previewFileRef;
+  if (!f || !f.fileId) return;
+  const total = mdPreviewTotalPages(f);
+  const urls = [];
+  for (let p = 1; p <= total; p += 1) urls.push(mdPreviewPageUrl(f, p, 'z'));
+  const idx = Math.max(0, Math.min(total - 1, (Number(page) || 1) - 1));
+  if (typeof openLocalPreviewViewer === 'function') {
+    openLocalPreviewViewer(urls, idx, f.name || '排版效果');
+  }
+}
+
+/** 源文件读取后/切 tab：md 预览层与源码层切换。 */
+function setMdPreviewTab(mode) {
+  const f = _previewFileRef;
+  if (!f) return;
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (mode === 'render') {
+    if (!canRender) { showToast('本地打印工具离线，暂以源码预览', 2500); return; }
+    _previewMdMode = 'render';
+    _previewMdReadSeq += 1;
+    renderPreviewMdBar(f, canRender, 'render');
+    renderMdPreviewBody(f);
+    if (!f.previewReady && f.fileId && !f._poll) startPageCountPoll(f, f.fileId);
+    return;
+  }
+  _previewMdMode = 'source';
+  _previewMdReadSeq += 1;
+  renderPreviewMdBar(f, canRender, 'source');
+  loadMdSourcePreview(f, _previewMdReadSeq);
+}
+
+/** 轮询拿到新的 preview_ready/preview_pages、或设备离线时，刷新已打开的 md 预览层。 */
+function refreshMdPreviewIfOpen(f) {
+  if (!f || _previewFileRef !== f) return;
+  const mask = document.getElementById('previewMask');
+  if (!mask || mask.style.display === 'none') return;
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (_previewMdMode === 'render') {
+    if (!canRender) {
+      _previewMdMode = 'source';
+      _previewMdReadSeq += 1;
+      renderPreviewMdBar(f, false, 'source');
+      loadMdSourcePreview(f, _previewMdReadSeq);
+      return;
+    }
+    renderMdPreviewBody(f);
+  } else if (_previewMdMode === 'source') {
+    renderPreviewMdBar(f, canRender, 'source');
+  }
+}
+
+/** 打开 md 预览弹层：设备在线且已上传 → 默认「排版效果」；否则提示离线并自动展示「源码」。 */
+function openMdPreview(f) {
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (!canRender && !f.file) {
+    // 云端订单文件只有 fileId、本机无副本，且排版预览不可用
+    showToast(f.fileId ? '该文件来自云端订单，暂不支持预览' : '文件已失效，请重新选择', 2500);
+    return;
+  }
+  closePreviewBody();
+  _previewFileRef = f;
+  _previewMdMode = canRender ? 'render' : 'source';
+  _previewMdReadSeq += 1;
+  const title = document.getElementById('previewTitle');
+  if (title) title.textContent = f.name || '文件预览';
+  renderPreviewMdBar(f, canRender, _previewMdMode);
+  openModal('previewMask');
+  if (_previewMdMode === 'render') {
+    renderMdPreviewBody(f);
+    if (!f.previewReady && f.fileId && !f._poll) startPageCountPoll(f, f.fileId);
+  } else {
+    loadMdSourcePreview(f, _previewMdReadSeq);
+  }
+}
+
 function previewFile(idx) {
   const f = printState.selectedFiles[idx];
   if (!f) return;
+  // 2026-12：.md 走两态预览（排版效果需要 fileId；源码仍读本机 File；不要求非 md 的 file 前置）
+  if (isMdFileName(f.name)) {
+    openMdPreview(f);
+    return;
+  }
   if (!f.file) {
     // 重印恢复的云端订单文件只有 fileId、本机无副本（零后端依赖方案不取远程文件）
     showToast(f.fileId ? '该文件来自云端订单，暂不支持预览' : '文件已失效，请重新选择', 2500);
@@ -3222,6 +3582,7 @@ function previewFile(idx) {
 }
 
 function openPreview(name, bodyHtml) {
+  hidePreviewMdBar();
   const title = document.getElementById('previewTitle');
   const body = document.getElementById('previewBody');
   const tip = document.getElementById('previewTruncated');
@@ -3232,6 +3593,10 @@ function openPreview(name, bodyHtml) {
 }
 
 function closePreviewBody() {
+  _previewFileRef = null;
+  _previewMdMode = '';
+  _previewMdReadSeq += 1;
+  hidePreviewMdBar();
   if (_previewObjectUrl) {
     try { URL.revokeObjectURL(_previewObjectUrl); } catch (e) { /* 忽略 */ }
     _previewObjectUrl = '';
@@ -3317,6 +3682,7 @@ function setupPrintButtons() {
     else if (action === 'copies-plus') setCopies(idx, f.copies + 1);
     else if (action === 'duplex') setDuplex(idx, el.dataset.value);
     else if (action === 'ori') setOrientation(idx, el.dataset.value);
+    else if (action === 'md-engine') setMdEngine(idx, el.dataset.value);
     else if (action === 'open-range') openRangePicker(idx);
     else if (action === 'move-up') moveFileBlock(idx, 'up');
     else if (action === 'move-down') moveFileBlock(idx, 'down');

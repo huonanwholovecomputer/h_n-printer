@@ -1,3 +1,4 @@
+@import "../me/myfile-detail.wxss";
 /** Apple-style Index Page Styles **/
 
 /* ── Root & Container ── */
@@ -930,6 +931,39 @@
   font-weight: 600;
 }
 
+/* ── Markdown 转换引擎（仅 .md 卡片显示；与图片「方向」同一套 img-ori-toggle 分段控件体系）──
+   4 档 → 滑块宽 25%，位移 0 / 100% / 200% / 300%。
+   ⚠ 卡片净增高度必须与 index.js 的 MD_ENGINE_ROW_RPX = 66 一致（两种形态都是 +66rpx）：
+      · 页数≠1（range/mode/toggle 行在后）：copies 行原本就有 10rpx 下间距，
+        引擎行自身 56rpx + margin-bottom 10rpx = 66rpx；
+      · 整份 1 页（引擎行是 .file-controls 最后一个子元素）：.control-row:last-child
+        把引擎行下间距归 0，但 copies 行从「末行」变成非末行多出 10rpx → 56+10=66rpx。
+      两处都不许另加/另删 margin，否则 word-single 与其它类型高度会各差 10rpx。 */
+.control-row.md-eng-row {
+  height: 56rpx;
+  box-sizing: border-box;
+}
+.md-eng-toggle {
+  height: 56rpx;
+}
+.md-eng-slider {
+  width: calc(25% - 3rpx);
+}
+.md-eng-slider.md-slider-wkhtmltopdf {
+  transform: translateX(100%);
+}
+.md-eng-slider.md-slider-browser {
+  transform: translateX(200%);
+}
+.md-eng-slider.md-slider-pandoc {
+  transform: translateX(300%);
+}
+/* 置灰档位：设备未安装该引擎（点击 toast「当前设备未安装该引擎」；auto 恒可用） */
+.md-eng-opt.opt-disabled {
+  color: var(--text-quaternary);
+  opacity: 0.45;
+}
+
 /* ── Add File Button ── */
 .add-file-btn {
   width: 375rpx;   /* 50% 屏幕宽度（750rpx 设计稿），显式固定避免微信 button 默认宽度限制导致宽度不一 */
@@ -1787,6 +1821,19 @@
 .theme-dark .duplex-toggle {
   background-color: rgba(255, 255, 255, 0.08);
 }
+.theme-dark .md-eng-toggle {
+  background-color: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 0 0 1rpx rgba(255, 255, 255, 0.07);
+}
+.theme-dark .md-eng-opt {
+  color: var(--text-secondary);
+}
+.theme-dark .md-eng-opt.opt-active {
+  color: #fff;
+}
+.theme-dark .md-eng-opt.opt-disabled {
+  color: var(--gray3);
+}
 .theme-dark .progress-track {
   background-color: rgba(255, 255, 255, 0.10);
 }
@@ -1996,6 +2043,150 @@
   font-size: 20rpx;
   color: var(--text-tertiary);
   text-align: center;
+}
+
+/* ── Markdown 预览层：排版效果 / 源码 两态 + 多页渲染图 + shimmer 骨架 ──
+   全屏层 .pv-* 样式来自 @import "../me/myfile-detail.wxss"（与「我」页共用一份）。 */
+.preview-md-tabs {
+  display: flex;
+  gap: 8rpx;
+  margin-top: 14rpx;
+  padding: 4rpx;
+  box-sizing: border-box;
+  border-radius: 14rpx;
+  background-color: rgba(60, 60, 67, 0.08);
+}
+.preview-md-tab {
+  flex: 1;
+  height: 52rpx;
+  line-height: 52rpx;
+  text-align: center;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-radius: 10rpx;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.preview-md-tab.active {
+  color: #fff;
+  font-weight: 600;
+  background: linear-gradient(180deg,
+    rgba(0, 122, 255, 0.88) 0%,
+    rgba(0, 105, 220, 0.94) 100%);
+  box-shadow:
+    0 2rpx 8rpx rgba(0, 122, 255, 0.25),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.35);
+}
+.preview-md-hint {
+  margin-top: 12rpx;
+  font-size: 21rpx;
+  line-height: 1.4;
+  color: #FF9500;
+}
+.md-preview-stage {
+  flex: 1;
+  min-height: 0;
+  margin-top: 16rpx;
+  position: relative;
+}
+.md-preview-wrap {
+  position: relative;
+  width: 100%;
+}
+.md-preview-swiper {
+  width: 100%;
+  height: 56vh;
+  border-radius: 12rpx;
+  background: rgba(120, 120, 128, 0.10);
+}
+.md-preview-img {
+  display: block;
+  width: 100%;
+  height: 56vh;
+  border-radius: 12rpx;
+  background: rgba(120, 120, 128, 0.10);
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.md-preview-img-loaded {
+  opacity: 1;
+}
+.md-preview-shot-skeleton {
+  width: 100%;
+  height: 56vh;
+  box-sizing: border-box;
+  border-radius: 12rpx;
+  background: rgba(120, 120, 128, 0.10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.md-preview-skeleton {
+  width: 100%;
+  height: 56vh;
+  box-sizing: border-box;
+  border-radius: 12rpx;
+  background: rgba(120, 120, 128, 0.10);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.md-preview-skeleton-bar {
+  width: 52%;
+  height: 16rpx;
+  margin-top: 18rpx;
+  border-radius: 8rpx;
+  background: linear-gradient(90deg,
+    rgba(120, 120, 128, 0.14) 25%,
+    rgba(120, 120, 128, 0.32) 37%,
+    rgba(120, 120, 128, 0.14) 63%);
+  background-size: 400% 100%;
+  animation: mdPreviewShimmer 1.25s ease-in-out infinite;
+}
+.md-preview-skeleton-bar.short {
+  width: 32%;
+}
+.md-preview-skeleton-tip {
+  margin-top: 22rpx;
+  font-size: 20rpx;
+  color: var(--text-tertiary);
+}
+@keyframes mdPreviewShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+.md-preview-pager {
+  position: absolute;
+  right: 12rpx;
+  bottom: 12rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  font-size: 19rpx;
+  line-height: 1.6;
+  color: #FFFFFF;
+  background: rgba(0, 0, 0, 0.45);
+}
+.md-preview-fallback {
+  width: 100%;
+  height: 56vh;
+  border-radius: 12rpx;
+  background: rgba(120, 120, 128, 0.10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22rpx;
+  color: var(--text-tertiary);
+}
+.theme-dark .preview-md-tabs {
+  background-color: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 0 0 1rpx rgba(255, 255, 255, 0.07);
+}
+.theme-dark .md-preview-skeleton,
+.theme-dark .md-preview-shot-skeleton,
+.theme-dark .md-preview-swiper,
+.theme-dark .md-preview-fallback {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 /* ==================== 文件保留与隐私（S2-08 / 2026-10-26 改为一次性告知） ==================== */

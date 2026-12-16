@@ -1941,6 +1941,8 @@ async function loadClaimingDevices() {
       deviceChosenByUser = false;   // 重置出来的仍是自动选择
     }
     renderDeviceList();
+    // 2026-12：选中的接单设备变了 / 设备可用 Markdown 引擎刷新了 → 回退不可用引擎并重绘卡片
+    if (typeof reconcileMdEnginesForDevice === 'function') reconcileMdEnginesForDevice();
     return true;   // S1-09：给轮询调度器一个成功信号
   } catch (e) {
     /* 静默失败，保留上次列表 */
@@ -2155,6 +2157,8 @@ document.addEventListener('click', function (e) {
     deviceChosenByUser = true;
     selectedDeviceId = item.dataset.id;
     renderDeviceList();
+    // 2026-12：切换接单设备后，当前 md 引擎在新设备不可用 → 自动回退 auto 并重新分析
+    if (typeof reconcileMdEnginesForDevice === 'function') reconcileMdEnginesForDevice();
   }
 });
 

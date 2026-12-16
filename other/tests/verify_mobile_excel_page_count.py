@@ -114,8 +114,9 @@ check("APP PAGE_COUNT_LOCAL_TYPE_LABELS 有表格文案",
       "xls: '表格', xlsx: '表格'" in ap)
 check("小程序页数轮询的 needLocal 含表格（设备离线要提示而不是无限等待）",
       "const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in mp)
-check("APP 页数轮询的 needLocal 含表格",
-      "const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in ap)
+_nd_app = ("const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in ap
+           or "const needLocal = isMd || fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'" in ap)
+check("APP 页数轮询的 needLocal 含表格", _nd_app)
 
 # ============================================================
 # B. 行为（真 Flask + 真 SQLite）

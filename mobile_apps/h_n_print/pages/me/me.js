@@ -91,6 +91,13 @@ function _normalizeOrderRow(order) {
       f.sizeDisplay = f.size ? (f.size / 1024).toFixed(1) + ' KB' : ''
       const name = (f.original_name || f.file_name || '').toLowerCase()
       f.isExcel = name.endsWith('.xls') || name.endsWith('.xlsx')
+      // 2026-12：Markdown 引擎标签（非空且非 auto 才展示；文案与订单详情/我的文件一致）
+      const _mdRaw = String(f.md_engine == null ? '' : f.md_engine).trim().toLowerCase()
+      const _mdName = /\.(md|markdown|mdown|mkd)$/.test(name)
+      f.mdEngine = (_mdName && (_mdRaw === 'wkhtmltopdf' || _mdRaw === 'browser' || _mdRaw === 'pandoc')) ? _mdRaw : ''
+      f.mdEngineText = f.mdEngine
+        ? ('引擎：' + (f.mdEngine === 'browser' ? '浏览器' : (f.mdEngine === 'pandoc' ? 'Pandoc' : 'wkhtml')))
+        : ''
       _enrichFileStat(f)
     })
     order.isExcel = order.files.length > 0 && order.files.every(f => f.isExcel)
@@ -1680,7 +1687,7 @@ Component({
       return '📄'
     },
 
-    _decorateMyFile(f) {
+    _decorateMyFile(f, forcedEngine) {
       const hours = Number(f.retention_hours) || 0
       const retentionText = f.retention_label || (hours < 0
         ? '打印完成后立即删除'
@@ -1688,9 +1695,19 @@ Component({
       const expireText = f.auto_delete_at ? ('将于 ' + f.auto_delete_at + ' 自动删除') : retentionText
       const previewPath = String(f.preview_url || '')
       const token = (wx.getStorageSync('token') || '')
+      // 2026-12：Markdown 预览按引擎隔离 —— 订单详情用 order_files.md_engine（forcedEngine），
+      // 我的文件用 file.md_engine；仅 wkhtmltopdf / browser / pandoc 拼 &engine=，auto/空保持旧路径
+      const _mdIsMd = /\.(md|markdown|mdown|mkd)$/.test(String(f.original_name || '').toLowerCase())
+      const _mdRawOwn = String(f.md_engine == null ? '' : f.md_engine).trim().toLowerCase()
+      const _mdRaw = (forcedEngine !== undefined && forcedEngine !== null)
+        ? String(forcedEngine).trim().toLowerCase()
+        : _mdRawOwn
+      const mdEngine = (_mdIsMd && (_mdRaw === 'wkhtmltopdf' || _mdRaw === 'browser' || _mdRaw === 'pandoc'))
+        ? _mdRaw : ''
       const previewUrl = (f.has_preview !== false && previewPath)
         ? (CONFIG.BASE_URL + previewPath + (previewPath.indexOf('?') >= 0 ? '&' : '?') +
-           'token=' + encodeURIComponent(token))
+           'token=' + encodeURIComponent(token) +
+           (mdEngine ? '&engine=' + encodeURIComponent(mdEngine) : ''))
         : ''
       const pages = Number(f.page_count) || 0
       // 2026-11-13 用户要求 1/2/3：多页预览 + 加载骨架 + 点开全屏。
@@ -1701,13 +1718,20 @@ Component({
         sizeText: this._fmtFileSize(f.size),
         retentionText: retentionText,
         expireText: expireText,
+        mdEngine: mdEngine,
+        engineLabel: mdEngine
+          ? (mdEngine === 'browser' ? '浏览器' : (mdEngine === 'pandoc' ? 'Pandoc' : 'wkhtml'))
+          : '',
+        engineText: mdEngine
+          ? ('引擎：' + (mdEngine === 'browser' ? '浏览器' : (mdEngine === 'pandoc' ? 'Pandoc' : 'wkhtml')))
+          : '',
         previewUrl: previewUrl,
         previewPages: previewPages,
         // 2026-11-19：默认要 WebP（体积只有 JPEG 的六成）；<image> 加载失败会
         // 由 onMyFilePreviewError 整块退回 JPEG 重建 URL —— 见那里的事故说明。
         previewFmt: 'webp',
         previewShots: previewUrl
-          ? [this._myFilePreviewShot(this._myFilePreviewUrl(f.file_id, 1, 'p', 'webp'), 1, true)]
+          ? [this._myFilePreviewShot(this._myFilePreviewUrl(f.file_id, 1, 'p', 'webp', mdEngine), 1, true)]
           : [],
         previewIndex: 0,
         previewLoading: !!previewUrl,
@@ -1727,11 +1751,16 @@ Component({
     // （<image> 带不了 Bearer 头，所以 token 走 query）
     // 2026-11-19 分层尺寸 + 格式协商：size t=320（列表）/ p=640（预览）/ z=1024（全屏放大）；
     // fmt webp 同尺寸比 JPEG 小 34~39%，服务端编不出来会自动回落 JPEG（响应体自证格式）。
-    _myFilePreviewUrl(fileId, page, size, fmt) {
+    _myFilePreviewUrl(fileId, page, size, fmt, engine) {
       const token = (wx.getStorageSync('token') || '')
-      return CONFIG.BASE_URL + '/api/file_preview/' + encodeURIComponent(fileId) +
+      let url = CONFIG.BASE_URL + '/api/file_preview/' + encodeURIComponent(fileId) +
         '?token=' + encodeURIComponent(token) + '&page=' + (Number(page) || 1) +
         '&size=' + (size || 'p') + '&fmt=' + (fmt || 'webp')
+      const _eng = String(engine == null ? '' : engine).trim().toLowerCase()
+      if (_eng === 'wkhtmltopdf' || _eng === 'browser' || _eng === 'pandoc') {
+        url += '&engine=' + encodeURIComponent(_eng)
+      }
+      return url
     },
 
     _myFilePreviewShot(url, page, ready) {
@@ -1740,7 +1769,7 @@ Component({
 
     // 只让当前页 ±1 页真的发请求：一份 12 页的 PDF 不该一展开就拉 12 张图
     // fmt 由调用方给（默认 webp）：加载失败会整块退回 jpeg 重建这批 URL。
-    _myFilePreviewShots(fileId, total, index, keepLoaded, fmt) {
+    _myFilePreviewShots(fileId, total, index, keepLoaded, fmt, engine) {
       const n = Math.max(1, Math.min(PREVIEW_MAX_PAGES, Number(total) || 1))
       const cur = Number(index) || 0
       const old = {}
@@ -1750,7 +1779,7 @@ Component({
         const prev = old[p]
         shots.push({
           page: p,
-          url: this._myFilePreviewUrl(fileId, p, 'p', fmt || 'webp'),
+          url: this._myFilePreviewUrl(fileId, p, 'p', fmt || 'webp', engine),
           ready: prev ? !!prev.ready : Math.abs(p - 1 - cur) <= 1,
           loaded: prev ? !!prev.loaded : false,
           failed: prev ? !!prev.failed : false,
@@ -1780,9 +1809,10 @@ Component({
       const pages = Math.max(0, Number(item.preview_pages) || 0)
       const total = pages > 0 ? Math.min(pages, PREVIEW_MAX_PAGES) : 1
       const fmt = item.previewFmt || 'webp'
+      const engine = item.mdEngine || ''
       apply({
         previewFmt: fmt,
-        previewShots: this._myFilePreviewShots(fileId, total, 0, item.previewShots, fmt),
+        previewShots: this._myFilePreviewShots(fileId, total, 0, item.previewShots, fmt, engine),
         previewIndex: 0,
         previewLoading: true,
         previewFailed: false,
@@ -1795,7 +1825,8 @@ Component({
       if (this._previewInfoCache[fileId]) return
       request({
         url: CONFIG.BASE_URL + '/api/file_preview/' + encodeURIComponent(fileId) +
-          '/info?token=' + encodeURIComponent(wx.getStorageSync('token') || ''),
+          '/info?token=' + encodeURIComponent(wx.getStorageSync('token') || '') +
+          (engine ? '&engine=' + encodeURIComponent(engine) : ''),
         method: 'GET',
         success: (res) => {
           const d = (res && res.data) || {}
@@ -1807,7 +1838,7 @@ Component({
           if (cur === n) return
           apply({
             previewShots: this._myFilePreviewShots(fileId, n, 0, item.previewShots,
-              item.previewFmt || 'webp'),
+              item.previewFmt || 'webp', engine),
             previewPages: n,
           })
         },
@@ -1859,7 +1890,8 @@ Component({
       // 列表与详情弹窗用 p 档（640）就够 —— 省下来的都是手机流量。
       const fmt = item.previewFmt || 'webp'
       const pages = shots.map((s) => Number(s.page) || 1)
-      const urls = pages.map((p) => this._myFilePreviewUrl(item.file_id, p, 'z', fmt))
+      const engine = item.mdEngine || ''
+      const urls = pages.map((p) => this._myFilePreviewUrl(item.file_id, p, 'z', fmt, engine))
       const idx = Math.max(0, Math.min(urls.length - 1, Number(ds.index) || 0))
       // 自绘全屏层（双击放大 / 双指捏合 / 左右滑翻页）——不再用 wx.previewImage：
       // 原生预览层的双击放大随微信版本/机型而变，用户 2026-11-13 明确要求双击放大。
@@ -1870,6 +1902,7 @@ Component({
         'pv.fileId': item.file_id,
         'pv.pages': pages,
         'pv.fmt': fmt,
+        'pv.engine': engine,
       })
     },
 
@@ -1886,7 +1919,7 @@ Component({
       // 直接记 failed 会让「真机不认 WebP」的机型在大图上也白屏。
       const pv = this.data.pv || {}
       if (pv.fmt !== 'jpeg' && pv.fileId && (pv.pages || []).length) {
-        const urls = pv.pages.map((p) => this._myFilePreviewUrl(pv.fileId, p, 'z', 'jpeg'))
+        const urls = pv.pages.map((p) => this._myFilePreviewUrl(pv.fileId, p, 'z', 'jpeg', pv.engine || ''))
         const idx = Math.max(0, Math.min(urls.length - 1, Number(pv.index) || 0))
         this.setData({
           'pv.urls': urls,
@@ -1942,6 +1975,13 @@ Component({
       const o = opt || {}
       const name = file.original_name || file.file_name || '未知文件'
       const orderNumber = o.orderNumber || file.order_number || ''
+      const _mdRaw = String(file.md_engine == null ? '' : file.md_engine).trim().toLowerCase()
+      const _isMdName = /\.(md|markdown|mdown|mkd)$/.test(String(name || '').toLowerCase())
+      const _mdEngine = (_isMdName && (_mdRaw === 'wkhtmltopdf' || _mdRaw === 'browser' || _mdRaw === 'pandoc'))
+        ? _mdRaw : ''
+      const engineText = _mdEngine
+        ? ('引擎：' + (_mdEngine === 'browser' ? '浏览器' : (_mdEngine === 'pandoc' ? 'Pandoc' : 'wkhtml')))
+        : ''
       const copies = Number(file.copies) || 1
       const pages = Number(file.page_count) || 0
       const eff = Number(file.effective_pages) || pages
@@ -1980,6 +2020,7 @@ Component({
         local_only: true,
         original_name: name,
         typeIcon: this._myFileTypeIcon(name),
+        engineText: engineText,
         localNote: note,
         localRows: rows,
         localShots: shots,
@@ -2085,7 +2126,10 @@ Component({
         success: (res) => {
           const d = (res && res.data) || {}
           if (res.statusCode === 200 && d.success && d.file) {
-            const item = this._decorateMyFile(d.file)
+            // 订单详情预览 URL 的 engine 用 order_files.md_engine（不是文件最近一次分析用的引擎）
+            const _rfName = rowFile ? String(rowFile.file_name || rowFile.original_name || '').toLowerCase() : ''
+            const _rfMd = /\.(md|markdown|mdown|mkd)$/.test(_rfName)
+            const item = this._decorateMyFile(d.file, (_rfMd && rowFile) ? (rowFile.md_engine || '') : undefined)
             this.setData({ fileDetail: item, fileDetailLoading: false })
             this._prepareMyFilePreview(item, (patch) => this._patchFileDetail(() => patch))
           } else if (rowFile) {
@@ -2270,7 +2314,7 @@ Component({
           ))
           return {
             previewFmt: 'jpeg',
-            previewShots: this._myFilePreviewShots(fileId, prev.length || 1, 0, prev, 'jpeg'),
+            previewShots: this._myFilePreviewShots(fileId, prev.length || 1, 0, prev, 'jpeg', f.mdEngine || ''),
             previewLoading: true,
             previewFailed: false,
           }

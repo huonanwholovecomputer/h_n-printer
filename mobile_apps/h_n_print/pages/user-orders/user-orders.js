@@ -89,6 +89,13 @@ function _normalizeOrderRow(order) {
       f.sizeDisplay = f.size ? (f.size / 1024).toFixed(1) + ' KB' : ''
       const name = (f.original_name || f.file_name || '').toLowerCase()
       f.isExcel = name.endsWith('.xls') || name.endsWith('.xlsx')
+      // 2026-12：Markdown 引擎标签（md_engine 非空且非 auto 时展示）
+      const _mdRaw = String(f.md_engine == null ? '' : f.md_engine).trim().toLowerCase()
+      const _mdName = /\.(md|markdown|mdown|mkd)$/.test(name)
+      f.mdEngine = (_mdName && (_mdRaw === 'wkhtmltopdf' || _mdRaw === 'browser' || _mdRaw === 'pandoc')) ? _mdRaw : ''
+      f.mdEngineText = f.mdEngine
+        ? ('引擎：' + (f.mdEngine === 'browser' ? '浏览器' : (f.mdEngine === 'pandoc' ? 'Pandoc' : 'wkhtml')))
+        : ''
       _enrichFileStat(f)
     })
     order.isExcel = order.files.length > 0 && order.files.every(f => f.isExcel)
@@ -851,7 +858,14 @@ Component({
         success: (res) => {
           const data = res.data || {}
           if (res.statusCode === 200 && data.success && data.file) {
-            const detail = fileDetailCard.decorate(data.file, { baseUrl: CONFIG.BASE_URL, token })
+            // 订单详情预览 URL 的 engine 用 order_files.md_engine（不是文件最近一次分析引擎）
+            const _rfName = rowFile ? String(rowFile.file_name || rowFile.original_name || '').toLowerCase() : ''
+            const _rfMd = /\.(md|markdown|mdown|mkd)$/.test(_rfName)
+            const detail = fileDetailCard.decorate(data.file, {
+              baseUrl: CONFIG.BASE_URL,
+              token: token,
+              mdEngine: (_rfMd && rowFile) ? (rowFile.md_engine || '') : undefined,
+            })
             this.setData({ fileDetail: detail, fileDetailLoading: false })
             this._prepareFilePreview(detail)
             return
@@ -876,13 +890,14 @@ Component({
       const fid = String(item.file_id)
       if (item.has_preview === false) return
       const asked = this._fileDetailInfoAsked || (this._fileDetailInfoAsked = {})
-      if (asked[fid]) return
-      asked[fid] = true
+      const engine = item.mdEngine || ''
+      if (asked[fid + '|' + engine]) return
+      asked[fid + '|' + engine] = true
       const token = wx.getStorageSync('token')
       if (!token) return
       request({
         url: CONFIG.BASE_URL + '/api/file_preview/' + encodeURIComponent(fid) +
-          '/info?token=' + encodeURIComponent(token),
+          '/info?token=' + encodeURIComponent(token) + (engine ? '&engine=' + encodeURIComponent(engine) : ''),
         method: 'GET',
         timeout: 20000, // 首张要现渲染（Word/Excel 1~2s），12s 默认超时留足余量
         success: (res) => {
@@ -892,7 +907,7 @@ Component({
           if (!cur || cur.local_only || String(cur.file_id) !== fid) return
           const pages = Math.max(1, Number(data.pages) || 1)
           const built = fileDetailCard.shots(CONFIG.BASE_URL, token, fid, pages,
-            cur.previewIndex || 0, cur.previewShots, cur.previewFmt || 'webp')
+            cur.previewIndex || 0, cur.previewShots, cur.previewFmt || 'webp', cur.mdEngine || '')
           this.setData({
             'fileDetail.previewShots': built.shots,
             'fileDetail.previewIndex': built.index,
@@ -910,7 +925,7 @@ Component({
       const index = Number(e && e.detail && e.detail.current) || 0
       const keep = detail.previewShots || []
       const built = fileDetailCard.shots(CONFIG.BASE_URL, wx.getStorageSync('token'),
-        detail.file_id, keep.length || 1, index, keep, detail.previewFmt || 'webp')
+        detail.file_id, keep.length || 1, index, keep, detail.previewFmt || 'webp', detail.mdEngine || '')
       this.setData({
         'fileDetail.previewIndex': built.index,
         'fileDetail.previewShots': built.shots,
@@ -940,7 +955,7 @@ Component({
       if ((detail.previewFmt || 'webp') !== 'jpeg') {
         const n = (detail.previewShots || []).length || 1
         const built = fileDetailCard.shots(CONFIG.BASE_URL, wx.getStorageSync('token'),
-          detail.file_id, n, 0, [], 'jpeg')
+          detail.file_id, n, 0, [], 'jpeg', detail.mdEngine || '')
         this.setData({
           'fileDetail.previewFmt': 'jpeg',
           'fileDetail.previewShots': built.shots,
@@ -969,14 +984,16 @@ Component({
       const fmt = detail.previewFmt || 'webp'
       const token = wx.getStorageSync('token') || ''
       const pages = shots.map(s => Number(s.page) || 1)
+      const engine = detail.mdEngine || ''
       const urls = pages.map(p => fileDetailCard.previewUrl(
-        CONFIG.BASE_URL, detail.file_id, p, token, 'z', fmt))
+        CONFIG.BASE_URL, detail.file_id, p, token, 'z', fmt, engine))
       // 自绘全屏层（双击放大 / 双指捏合 / 左右滑翻页），与「我」页同一套
       pvCore().open(this, urls, base)
       this.setData({
         'pv.fileId': detail.file_id,
         'pv.pages': pages,
         'pv.fmt': fmt,
+        'pv.engine': engine,
       })
     },
 
@@ -994,7 +1011,7 @@ Component({
       if (pv.fmt !== 'jpeg' && pv.fileId && (pv.pages || []).length) {
         const token = wx.getStorageSync('token') || ''
         const urls = pv.pages.map(p => fileDetailCard.previewUrl(
-          CONFIG.BASE_URL, pv.fileId, p, token, 'z', 'jpeg'))
+          CONFIG.BASE_URL, pv.fileId, p, token, 'z', 'jpeg', pv.engine || ''))
         const idx = Math.max(0, Math.min(urls.length - 1, Number(pv.index) || 0))
         this.setData({
           'pv.urls': urls,

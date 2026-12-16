@@ -309,6 +309,7 @@
                 <text wx:if="{{f.page_range}}" class="detail-file-range">范围: {{f.page_range}}</text>
                 <text wx:if="{{f.simplex_pages}}" class="detail-file-range">单面页: {{f.simplex_pages}}</text>
                 <text wx:if="{{f.blank_tail_exclude && f.page_count > 1}}" class="detail-file-range">已排除末尾空白页</text>
+                <text wx:if="{{f.mdEngineText}}" class="detail-file-engine">{{f.mdEngineText}}</text>
                 <text wx:if="{{(f.status === 'rejected' || f.status === 'failed') && f.reject_reason}}" class="file-reject-reason">{{f.reject_reason}}</text>
               </view>
             </view>
@@ -924,6 +925,7 @@
         <view wx:if="{{f.localShots.length > 1}}" class="myfile-preview-pager">{{f.localPreviewIndex + 1}} / {{f.localShots.length}}</view>
       </view>
       <view class="myfile-local-tip">{{f.localNote}}</view>
+      <view wx:if="{{f.engineText}}" class="myfile-engine-tag">{{f.engineText}}</view>
       <view wx:for="{{f.localRows}}" wx:for-item="row" wx:key="k" class="myfile-kv">
         <text class="myfile-k">{{row.k}}</text>
         <text class="myfile-v">{{row.v}}</text>
@@ -961,6 +963,7 @@
         <text class="myfile-preview-tip">{{f.previewTip}}</text>
       </view>
     </view>
+    <view wx:if="{{f.engineText}}" class="myfile-engine-tag">{{f.engineText}}</view>
     <view class="myfile-kv">
       <text class="myfile-k">上传时间</text>
       <text class="myfile-v">{{f.createdAtText}}</text>

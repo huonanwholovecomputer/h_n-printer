@@ -1,4 +1,5 @@
 <!-- Apple-style Index Page — 提交打印 -->
+<import src="../me/preview-viewer.wxml" />
 <page-meta root-background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-top="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-bottom="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#98989D' : '#8E8E93'}};--tab-text-active:{{isDarkMode ? '#409CFF' : '#007AFF'}}"></page-meta>
 <navigation-bar title="提交打印" back="{{false}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 
@@ -207,10 +208,26 @@
                 </view>
               </view>
 
+              <!-- Markdown 转换引擎（仅 .md 文件显示；4 档 = 自动/wkhtml/浏览器/Pandoc，与图片「方向」同一套 img-ori-toggle 分段控件）
+                   按当前接单设备上报的 md_engines 置灰不支持的档位（auto 永远可用；无设备/未上报 ⇒ 只有 auto）。
+                   行高 56rpx + 下间距 10rpx 必须与 index.js 的 MD_ENGINE_ROW_RPX = 66 一致。 -->
+              <view wx:if="{{item.isMd}}" class="control-row md-eng-row">
+                <text class="control-label">引擎</text>
+                <view class="img-ori-toggle md-eng-toggle" data-seg="md" data-index="{{index}}"
+                      bindtouchstart="onSegTouchStart" bindtouchmove="onSegTouchMove" bindtouchend="onSegTouchEnd" bindtouchcancel="onSegTouchEnd">
+                  <view class="img-ori-slider md-eng-slider {{item.mdEngine === 'wkhtmltopdf' ? 'md-slider-wkhtmltopdf' : (item.mdEngine === 'browser' ? 'md-slider-browser' : (item.mdEngine === 'pandoc' ? 'md-slider-pandoc' : ''))}} {{segDrag['md-' + index] >= 0 ? 'dragging' : ''}}"
+                        style="{{segDrag['md-' + index] >= 0 ? ('transform: translateX(' + segDrag['md-' + index] + '%);') : ''}}"></view>
+                  <view class="img-ori-opt md-eng-opt {{item.mdEngine === 'auto' ? 'opt-active' : ''}} {{!mdEngineAvail.auto ? 'opt-disabled' : ''}}" bindtap="onFileMdEngine" data-index="{{index}}" data-value="auto">自动</view>
+                  <view class="img-ori-opt md-eng-opt {{item.mdEngine === 'wkhtmltopdf' ? 'opt-active' : ''}} {{!mdEngineAvail.wkhtmltopdf ? 'opt-disabled' : ''}}" bindtap="onFileMdEngine" data-index="{{index}}" data-value="wkhtmltopdf">wkhtml</view>
+                  <view class="img-ori-opt md-eng-opt {{item.mdEngine === 'browser' ? 'opt-active' : ''}} {{!mdEngineAvail.browser ? 'opt-disabled' : ''}}" bindtap="onFileMdEngine" data-index="{{index}}" data-value="browser">浏览器</view>
+                  <view class="img-ori-opt md-eng-opt {{item.mdEngine === 'pandoc' ? 'opt-active' : ''}} {{!mdEngineAvail.pandoc ? 'opt-disabled' : ''}}" bindtap="onFileMdEngine" data-index="{{index}}" data-value="pandoc">Pandoc</view>
+                </view>
+              </view>
+
               <!-- 图片方向（仅图片显示：自动/横向/竖向，对应本地工具三模式渲染） -->
               <view wx:if="{{item.isImage}}" class="control-row">
                 <text class="control-label">方向</text>
-                <view class="img-ori-toggle" data-seg="ori" data-index="{{index}}"
+                <view class="img-ori-toggle ori-toggle" data-seg="ori" data-index="{{index}}"
                       bindtouchstart="onSegTouchStart" bindtouchmove="onSegTouchMove" bindtouchend="onSegTouchEnd" bindtouchcancel="onSegTouchEnd">
                   <view class="img-ori-slider {{item.imageOrientation === 'landscape' ? 'slider-landscape' : ''}} {{item.imageOrientation === 'portrait' ? 'slider-portrait' : ''}} {{segDrag['ori-' + index] >= 0 ? 'dragging' : ''}}"
                         style="{{segDrag['ori-' + index] >= 0 ? ('transform: translateX(' + segDrag['ori-' + index] + '%);') : ''}}"></view>
@@ -621,17 +638,52 @@
   </view>
 </view>
 
-<!-- 文件预览（文本类：txt/csv/md 本地读取后自绘；图片/PDF/Word/Excel 走微信原生能力，不经过本层） -->
+<!-- 文件预览（txt/csv：本地读取文本自绘；.md：顶部「排版效果 / 源码」两态；
+     图片/PDF/Word/Excel 走微信原生能力，不经过本层） -->
 <view wx:if="{{showPreview}}" class="preview-mask {{isDarkMode ? 'theme-dark' : ''}}" bindtap="onClosePreview">
   <view class="preview-sheet" catchtap="noop">
     <view class="preview-header">
       <text class="preview-title">{{previewName}}</text>
       <view class="preview-close" bindtap="onClosePreview" hover-class="tap-active">✕</view>
     </view>
-    <scroll-view class="preview-body" scroll-y>
-      <text class="preview-text" user-select="true">{{previewText}}</text>
-    </scroll-view>
-    <text wx:if="{{previewTruncated}}" class="preview-truncated">文件较大，仅预览前面部分内容</text>
+    <!-- .md 两态切换：排版效果（本地打印工具按引擎转出的多页渲染图）/ 源码（本机文本） -->
+    <view wx:if="{{previewIsMd}}" class="preview-md-tabs">
+      <view class="preview-md-tab {{previewMode === 'render' ? 'active' : ''}}" catchtap="onPreviewMdMode" data-mode="render">排版效果</view>
+      <view class="preview-md-tab {{previewMode === 'source' ? 'active' : ''}}" catchtap="onPreviewMdMode" data-mode="source">源码</view>
+    </view>
+    <!-- 接单设备离线或文件未上传 → 顶部提示并自动展示源码 -->
+    <view wx:if="{{previewIsMd && previewOfflineHint}}" class="preview-md-hint">{{previewOfflineHint}}</view>
+    <block wx:if="{{!previewIsMd || previewMode === 'source'}}">
+      <scroll-view class="preview-body" scroll-y>
+        <text class="preview-text" user-select="true">{{previewText}}</text>
+      </scroll-view>
+      <text wx:if="{{previewTruncated}}" class="preview-truncated">文件较大，仅预览前面部分内容</text>
+    </block>
+    <view wx:elif="{{previewMode === 'render'}}" class="md-preview-stage">
+      <view wx:if="{{previewMdFailed}}" class="md-preview-fallback">预览图暂不可用，可稍后重试</view>
+      <view wx:elif="{{previewMdReady && previewMdShots.length}}" class="md-preview-wrap">
+        <swiper class="md-preview-swiper" bindchange="onPreviewMdSwiperChange">
+          <swiper-item wx:for="{{previewMdShots}}" wx:for-item="shot" wx:key="page">
+            <image wx:if="{{shot.ready}}"
+                   class="md-preview-img {{shot.loaded ? 'md-preview-img-loaded' : ''}}"
+                   src="{{shot.url}}" mode="aspectFit" webp="{{previewMdFmt !== 'jpeg'}}"
+                   bindload="onPreviewMdImageLoad" binderror="onPreviewMdImageError"
+                   bindtap="onOpenMdPreviewFull" data-page="{{shot.page}}" data-index="{{index}}" />
+            <view wx:else class="md-preview-shot-skeleton">
+              <view class="md-preview-skeleton-bar"></view>
+            </view>
+          </swiper-item>
+        </swiper>
+        <view wx:if="{{previewMdShots.length > 1}}" class="md-preview-pager">{{previewMdIndex + 1}} / {{previewMdShots.length}} · 点击看大图</view>
+      </view>
+      <!-- 正在分析/渲染：shimmer 骨架 + 「正在生成排版预览…」，轮询回 preview_ready 后自动切真图 -->
+      <view wx:else class="md-preview-skeleton">
+        <view class="md-preview-skeleton-bar"></view>
+        <view class="md-preview-skeleton-bar short"></view>
+        <view class="md-preview-skeleton-bar"></view>
+        <text class="md-preview-skeleton-tip">正在生成排版预览…</text>
+      </view>
+    </view>
   </view>
 </view>
 
@@ -805,12 +857,15 @@
   </view>
 </view>
 
+<!-- .md 排版效果全屏放大层（与「我」页同一份模板/同一套 preview_viewer.js 手势） -->
+<template is="previewViewer" data="{{pv: pv}}" />
+
 <!-- 安卓物理返回键守卫（唯一实现见 utils/back_guard.js）：隐形 page-container。
      有弹层在就 show=true ⇒ 用户按返回只关容器、不动页面；beforeleave 里收掉最上层弹层再重新挂上。
      show 表达式与 index.js 的 BACK_LAYERS 必须同步（verify_mp_back_guard.py 核对）。
      容器透明 + pointer-events:none + z-index=1，压在 .modal-mask(1000) 之下，不挡任何点击。 -->
 <page-container
-  show="{{!backGuardHold && (showPreview || showSuccessModal || showAccessDeniedModal || showScheduleDayPicker || showScheduleTimePicker || showScheduleCountdownPicker || showRangePicker || showPageCountWarning || showUnsupportedSkipModal || showPrivacyNotice || privacySheetVisible || deviceOrderVisible)}}"
+  show="{{!backGuardHold && (pv.visible || showPreview || showSuccessModal || showAccessDeniedModal || showScheduleDayPicker || showScheduleTimePicker || showScheduleCountdownPicker || showRangePicker || showPageCountWarning || showUnsupportedSkipModal || showPrivacyNotice || privacySheetVisible || deviceOrderVisible)}}"
   duration="0"
   z-index="1"
   overlay="{{false}}"

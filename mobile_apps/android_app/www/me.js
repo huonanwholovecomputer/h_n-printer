@@ -1103,6 +1103,10 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
     // 没有 file_id 的空串行 = 本地打单（云端本来就没有这份文件），点了走「本地面板」，
     // 展示这行的份数/张数/单双面/状态 —— 参数都在 order_files 里，别再弹「已清理」。
     const rowFid = f.file_id ? String(f.file_id) : '';
+    // 2026-12：Markdown 引擎标签（空/auto 不显示）
+    const _mdRaw = String(f.md_engine || '').trim().toLowerCase();
+    const _mdLabel = _mdRaw === 'wkhtmltopdf' ? 'wkhtml'
+      : (_mdRaw === 'browser' ? '浏览器' : (_mdRaw === 'pandoc' ? 'Pandoc' : ''));
     fileRows += `
       <view class="detail-file-row detail-file-row-tap" data-order-file="${esc(rowFid)}"
             data-order-oid="${esc(String(o.id == null ? '' : o.id))}" data-order-findex="${fi}">
@@ -1120,6 +1124,7 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
           ${f.page_range ? `<text class="detail-file-range">范围: ${esc(f.page_range)}</text>` : ''}
           ${f.simplex_pages ? `<text class="detail-file-range">单面页: ${esc(f.simplex_pages)}</text>` : ''}
           ${(Number(f.blank_tail_exclude) === 1 && Number(f.page_count) > 1) ? `<text class="detail-file-range">已排除末尾空白页</text>` : ''}
+          ${_mdLabel ? `<text class="detail-file-range">引擎：${esc(_mdLabel)}</text>` : ''}
           ${(f.status === 'rejected' || f.status === 'failed') && f.reject_reason ? `<text class="file-reject-reason">${esc(f.reject_reason)}</text>` : ''}
           <text class="detail-file-open-tip">详情 ›</text>
         </view>
@@ -3373,18 +3378,26 @@ function decorateMyFile(f) {
     : (hours > 0
       ? ('保留 ' + (hours >= 24 && hours % 24 === 0 ? (hours / 24) + ' 天' : hours + ' 小时'))
       : '不自动删除'));
+  // 2026-12：Markdown 引擎（最近一次分析/渲染用的引擎；空/auto 不带 engine 参数也不显示标签）
+  const rawMdEngine = String(f.md_engine || '').trim().toLowerCase();
+  const mdEngineLabelMap = { wkhtmltopdf: 'wkhtml', browser: '浏览器', pandoc: 'Pandoc' };
+  const mdEngineParam = mdEngineLabelMap[rawMdEngine] ? rawMdEngine : '';
+  const mdEngineLabel = mdEngineLabelMap[rawMdEngine] || '';
   // 预览图：<img> 带不了 Authorization 头 ⇒ 用后端支持的 ?token=（与小程序同一拼法）
   const previewPath = String(f.preview_url || '');
-  const previewUrl = (f.has_preview !== false && previewPath)
+  let previewUrl = (f.has_preview !== false && previewPath)
     ? (BASE_URL + previewPath + (previewPath.indexOf('?') >= 0 ? '&' : '?') +
        'token=' + encodeURIComponent(state.token || ''))
     : '';
+  if (previewUrl && mdEngineParam) previewUrl += '&engine=' + encodeURIComponent(mdEngineParam);
   const pages = Number(f.page_count) || 0;
   return Object.assign({}, f, {
     sizeText: fmtMyFileSize(f.size),
     expireText: f.auto_delete_at ? ('将于 ' + f.auto_delete_at + ' 自动删除') : retentionText,
     retentionText: retentionText,
     previewUrl: previewUrl,
+    mdEngineParam: mdEngineParam,
+    mdEngineLabel: mdEngineLabel,
     previewFailed: false,
     // 2026-11-13：后端已能渲染 Office（soffice 转 PDF 取第 1 页），提示语同步改口径
     previewTip: f.has_preview === false
@@ -3496,6 +3509,7 @@ function renderMyFiles(onlyFile) {
       '" data-page="' + cur + '" data-pages="' + pages + '">' + preview +
       myfileKv('上传时间', f.createdAtText) +
       myfileKv('文件大小', f.sizeText) +
+      (f.mdEngineLabel ? myfileKv('引擎', f.mdEngineLabel) : '') +
       (pagesText ? myfileKv('页数', pagesText) : '') +
       myfileKv('所属订单', f.orderText) +
       myfileKv('保留期', f.expireText) +
@@ -3524,7 +3538,8 @@ function renderMyFiles(onlyFile) {
       '<view class="myfile-head">' +
         '<view class="myfile-main">' +
           '<text class="myfile-name">' + escHtml(f.original_name || '未命名文件') + '</text>' +
-          '<text class="myfile-meta">' + escHtml(f.sizeText + ' · ' + f.expireText) + '</text>' +
+          '<text class="myfile-meta">' + escHtml(f.sizeText + ' · ' + f.expireText +
+            (f.mdEngineLabel ? ' · 引擎：' + f.mdEngineLabel : '')) + '</text>' +
         '</view>' + action +
         '<text class="myfile-caret' + (open ? ' myfile-caret-open' : '') + '">▾</text>' +
       '</view>' + detail + '</view>';
@@ -3601,9 +3616,11 @@ function previewShotUrl(f, page, size) {
 function previewFileOf(fileId) {
   const id = String(fileId == null ? '' : fileId);
   if (!id) return null;
+  // 2026-12：订单文件详情弹窗打开时优先用弹窗里那份（订单的 md_engine 可能不同于「我的文件」）
+  const d = meState.fileDetailFile;
+  if (d && String(d.file_id) === id && String(meState.fileDetailId || '') === id) return d;
   const hit = (meState.myFiles || []).find(x => String(x.file_id) === id);
   if (hit) return hit;
-  const d = meState.fileDetailFile;
   if (d && String(d.file_id) === id) return d;
   return null;
 }
@@ -3665,6 +3682,7 @@ function applyPreviewHost(host, pages, page) {
 function refreshPreviewHosts(fileId, force) {
   const f = previewFileOf(fileId);
   if (!f) return;
+  const myHit = (meState.myFiles || []).find(x => String(x.file_id) === String(fileId)) || null;
   const st = previewStateOf(fileId);
   const pages = previewPagesOf(f, st);
   const hosts = previewHostsOf(fileId);
@@ -3673,7 +3691,8 @@ function refreshPreviewHosts(fileId, force) {
       // 弹窗里挂的是 /api/file_detail 那份对象，列表里挂的是 /api/my_files 那份，
       // 重建时必须各自用自己那份（否则弹窗会被列表项覆盖，页数等字段对不上）
       const inModal = !!(hosts[i].closest && hosts[i].closest('#myFileDetailBody'));
-      hosts[i].outerHTML = renderMyFiles(inModal && meState.fileDetailFile ? meState.fileDetailFile : f);
+      hosts[i].outerHTML = renderMyFiles(inModal && meState.fileDetailFile
+        ? meState.fileDetailFile : (myHit || f));
     }
   }
   const after = previewHostsOf(fileId);
@@ -3696,13 +3715,20 @@ function syncMyFilePreviews() {
 
 /* 页数核对（lead 2026-11-13 口径）：不看 preview_pages 给了多少，展开就无条件问一次 /info。
    同一文件本页生命周期只问一次；失败 / 415 保持乐观渲染，不弹错（预览图是锦上添花）。 */
-function ensurePreviewPages(fileId) {
-  const f = previewFileOf(fileId);
+function ensurePreviewPages(fileId, fileObj) {
+  const f = fileObj || previewFileOf(fileId);
   if (!f || !f.previewUrl) return;
   const st = previewStateOf(fileId);
-  if (st.infoAsked) return;
+  // 2026-12：md 预览按引擎隔离（订单详情用 order_files.md_engine、我的文件用 file.md_engine）；
+  // 同一文件不同引擎页数可能不同 → engine 变了要重新核对一次 /info
+  const eng = String((f && f.mdEngineParam) || '');
+  if (st.infoAsked && (st.infoEngine || '') === eng) return;
   st.infoAsked = true;
-  api('/api/file_preview/' + encodeURIComponent(String(fileId)) + '/info').then((r) => {
+  st.infoEngine = eng;
+  const infoPath = '/api/file_preview/' + encodeURIComponent(String(fileId)) + '/info' +
+    (eng ? '?engine=' + encodeURIComponent(eng) : '');
+  api(infoPath).then((r) => {
+    if ((st.infoEngine || '') !== eng) return;   // 期间换了引擎 → 丢弃旧响应
     const d = (r && r.data) || {};
     if (!(r && r.status === 200) || !d.success) { st.infoFailed = true; return; }
     const real = Math.floor(Number(d.pages) || 0);
@@ -3796,6 +3822,9 @@ function localFilePanelHTML(rowFile, reason, opt) {
   const pages = Number(f.page_count) || 0;
   const eff = Number(f.effective_pages) || pages;
   const sheets = Number(f.total_sheets) || 0;
+  const _mdEngRaw = String(f.md_engine || '').trim().toLowerCase();
+  const _mdEngLabel = _mdEngRaw === 'wkhtmltopdf' ? 'wkhtml'
+    : (_mdEngRaw === 'browser' ? '浏览器' : (_mdEngRaw === 'pandoc' ? 'Pandoc' : ''));
   const orderNumber = String(o.orderNumber || f.order_number || '');
   const thumbPages = Math.max(0, Math.min(6, Number(o.pages) || 0));
   let rows = myfileKv('份数 / 页数', f.pagesLine || (copies + ' 份 × ' + eff + ' 页'));
@@ -3803,6 +3832,7 @@ function localFilePanelHTML(rowFile, reason, opt) {
   rows += myfileKv('单双面', f.duplex === 'on' ? '双面' : '单面');
   if (f.page_range) rows += myfileKv('页码范围', f.page_range);
   if (f.simplex_pages) rows += myfileKv('单面页', f.simplex_pages);
+  if (_mdEngLabel) rows += myfileKv('引擎', _mdEngLabel);
   // 1 页（含所有图片）没有末尾空白页可排除，历史单里也照样不显示这一行
   if (Number(f.blank_tail_exclude) === 1 && pages > 1) rows += myfileKv('末尾空白页', '已排除');
   if (f.status) rows += myfileKv('打印状态', (LOCAL_FILE_STATUS_TEXT[f.status] || ORDER_STATUS_MAP[f.status] || f.status));
@@ -3888,7 +3918,7 @@ function openOrderFileDetail(fileId, rowFile, orderNumber) {
     if (seq !== myFileDetailSeq) return;          // 连点两个文件时只认最后一次
     const d = (r && r.data) || {};
     meState.fileDetailLoading = false;
-    const got = (d.success && d.file) ? decorateMyFile(d.file) : null;
+    let got = (d.success && d.file) ? decorateMyFile(d.file) : null;
     if (!(r && r.status === 200) || !got) {
       meState.fileDetailFile = null;
       // 403/404：文件过了保留期或被删。这单的参数还查得到 —— 退到本地面板并说明原因，
@@ -3902,13 +3932,20 @@ function openOrderFileDetail(fileId, rowFile, orderNumber) {
       return;
     }
     if (got.file_id == null) got.file_id = id;
+    // 2026-12：订单详情里的 .md 预览 URL / 引擎标签以 order_files.md_engine 为准
+    // （「我的文件」才用文件最近一次分析/渲染用的引擎）
+    if (rowFile && Object.prototype.hasOwnProperty.call(rowFile, 'md_engine')) {
+      got.md_engine = rowFile.md_engine || '';
+      got = decorateMyFile(got);
+      if (got.file_id == null) got.file_id = id;
+    }
     meState.fileDetailFile = got;
     const b2 = document.getElementById('myFileDetailBody');
     if (b2) b2.innerHTML = renderMyFiles(got);
     const hosts = previewHostsOf(got.file_id);
     const pages = previewPagesOf(got, previewStateOf(got.file_id));
     for (let i = 0; i < hosts.length; i += 1) applyPreviewHost(hosts[i], pages, 1);
-    ensurePreviewPages(got.file_id);
+    ensurePreviewPages(got.file_id, got);
   }).catch(() => {
     if (seq !== myFileDetailSeq) return;
     meState.fileDetailLoading = false;
