@@ -16,7 +16,7 @@ internal static class UiRenderCommand
 {
     public static async Task<int> RunAsync(string outputPath, bool dark = false, bool runPreview = true)
     {
-        var repositoryRoot = EngineGateway.FindRepositoryRoot() ?? Directory.GetCurrentDirectory();
+        var repositoryRoot = Directory.GetCurrentDirectory();
         var fullPath = Path.IsPathRooted(outputPath)
             ? outputPath
             : Path.GetFullPath(Path.Combine(repositoryRoot, outputPath));

@@ -1,38 +1,33 @@
-using System.Diagnostics;
-using System.IO;
 using Hn.Engine.Client;
 using Hn.Raster;
 
 namespace Hn.Desktop.Engine;
 
 /// <summary>
-/// 界面侧唯一引擎入口：解析仓库根、按 <c>HN_PYTHON</c>/<c>HN_ENGINE_EXE</c> 组装
-/// <see cref="EngineClientOptions"/>，再调 <see cref="EngineClient"/>（只读 op，无打印路径）。
+/// 界面侧唯一引擎入口（P1-01b 起完全进程内）：7 个只读 op 全部由 C# 实现，不再 spawn Python。
 ///
-/// 引擎缺失/崩溃/超时全部以 <see cref="EngineException"/> 抛出，由 UI 映射成中文人话；
-/// 本类不重试、不挂起、不写盘。
+///   · ping / plan.duplex / sheets.count / price.calc / stack.inspect / queue.inspect → <see cref="InProcessEngine"/>；
+///   · pdf.inspect → <see cref="PdfInspectService"/>（原生 pdfium.dll）；
+///   · <see cref="CreateForMissingEngineForTest"/> 保留为"后端不可用"故障注入（自检 #12），不代表真实依赖。
+///
+/// 本类不写盘、不打印、不重试；解耦后仍沿用 Engine.Client 契约 DTO（P1-05 再迁 Hn.Contracts 并移出发布依赖）。
 /// </summary>
 public sealed class EngineGateway : IDisposable
 {
-    /// <summary>可执行文件覆盖：给「引擎缺失模拟」用，不影响正常启动。</summary>
-    public const string EngineExecutableEnv = "HN_ENGINE_EXE";
-
-    /// <summary>仓库根覆盖（发布版 exe 不在仓库里时用；env.ps1 会设）。</summary>
-    public const string RepositoryRootEnv = "HN_REPO_ROOT";
-
-    private readonly EngineClient _client;
     private readonly PdfInspectService _inspectService = new();
+    private readonly string? _faultCode;
+    private readonly string? _faultMessage;
 
-    public EngineGateway(EngineClient client, string? repositoryRoot)
+    private EngineGateway(string? faultCode = null, string? faultMessage = null)
     {
-        _client = client ?? throw new ArgumentNullException(nameof(client));
-        RepositoryRoot = repositoryRoot;
+        _faultCode = faultCode;
+        _faultMessage = faultMessage;
     }
 
     /// <summary>累计缓存命中（≤ 请求条数；界面日志/自检用）。</summary>
     public int InspectCacheHits => _inspectService.CacheHits;
 
-    /// <summary>累计缓存未命中（真正发往引擎的条数）。</summary>
+    /// <summary>累计缓存未命中。</summary>
     public int InspectCacheMisses => _inspectService.CacheMisses;
 
     /// <summary>当前缓存条目数。</summary>
@@ -41,163 +36,99 @@ public sealed class EngineGateway : IDisposable
     /// <summary>清空页数缓存（文件批量替换/诊断用）。</summary>
     public void ClearInspectCache() => _inspectService.ClearCache();
 
-    /// <summary>找到的仓库根（含 <c>local_print_tool/engine_cli.py</c>）；找不到为 null。</summary>
-    public string? RepositoryRoot { get; }
+    /// <summary>进程内引擎（C#）工厂。保留签名以免调用方改动；不再解析 Python/仓库根。</summary>
+    public static EngineGateway CreateDefault() => new();
 
-    /// <summary>实际启动用的可执行文件。</summary>
-    public string EngineExecutable => _executableDisplay;
+    /// <summary>故障注入：模拟"引擎后端不可用"（自检 #12 验证 UI 人话错误不崩不挂死）。</summary>
+    public static EngineGateway CreateForMissingEngineForTest() =>
+        new(EngineErrorCode.EngineNotFound, "模拟：进程内引擎后端不可用（自检 #12）");
 
-    private string _executableDisplay = string.Empty;
-
-    /// <summary>默认网关：仓库根往上找引擎脚本；解释器 HN_PYTHON（env.ps1 会设），可用 HN_ENGINE_EXE 覆盖。</summary>
-    public static EngineGateway CreateDefault()
+    private void ThrowIfFault()
     {
-        var root = FindRepositoryRoot();
-        var overrideExecutable = Environment.GetEnvironmentVariable(EngineExecutableEnv);
-        var executable = string.IsNullOrWhiteSpace(overrideExecutable)
-            ? EngineClientOptions.ResolvePythonExecutable()
-            : overrideExecutable.Trim();
-
-        var options = new EngineClientOptions
+        if (_faultCode is not null)
         {
-            FileName = executable,
-            WorkingDirectory = root ?? AppContext.BaseDirectory,
-            RequestTimeout = TimeSpan.FromSeconds(10),
-        };
-        options.Arguments.Add("-m");
-        options.Arguments.Add("local_print_tool.engine_cli");
-
-        if (root is null)
-        {
-            // 探测失败 ⇒ 不 spawn python（否则会变成 ModuleNotFoundError → ENGINE_DIED，误导排障）。
-            // 报 ENGINE_NOT_FOUND + 可操作提示；界面仍然可用。
-            options.UnavailableReason =
-                "找不到引擎仓库根（需要包含 local_print_tool/engine_cli.py）："
-                + "把本程序放在仓库根旁边，或把环境变量 HN_REPO_ROOT 指向仓库根。";
+            throw new EngineException(_faultCode, _faultMessage ?? _faultCode);
         }
-
-        return new EngineGateway(new EngineClient(options), root)
-        {
-            _executableDisplay = executable,
-        };
     }
 
-    /// <summary>
-    /// 构造参数版「引擎缺失模拟」：可执行文件指向一个不存在的路径（不修改代码/配置）。
-    /// 第一次调用会走到 ENGINE_NOT_FOUND，用于验证 UI 的人话错误与不挂死。
-    /// </summary>
-    public static EngineGateway CreateForMissingEngineForTest()
+    private Task<T> RunSync<T>(Func<T> action, CancellationToken cancellationToken)
     {
-        var missing = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
-            "hn-selftest-missing-engine-" + Guid.NewGuid().ToString("N") + ".exe");
-        var root = FindRepositoryRoot();
-        var options = new EngineClientOptions
+        try
         {
-            FileName = missing,
-            WorkingDirectory = root ?? AppContext.BaseDirectory,
-            RequestTimeout = TimeSpan.FromSeconds(5),
-        };
-        options.Arguments.Add("-m");
-        options.Arguments.Add("local_print_tool.engine_cli");
-
-        return new EngineGateway(new EngineClient(options), root)
-        {
-            _executableDisplay = missing,
-        };
-    }
-
-    /// <summary>
-    /// 找仓库根（含 <c>local_print_tool/engine_cli.py</c>）：
-    /// 先认 <c>HN_REPO_ROOT</c>（必须真含引擎脚本，否则忽略），再从起点逐级向上。
-    /// </summary>
-    public static string? FindRepositoryRoot(string? startDirectory = null)
-    {
-        var fromEnvironment = Environment.GetEnvironmentVariable(RepositoryRootEnv);
-        if (!string.IsNullOrWhiteSpace(fromEnvironment) && HasEngineScript(fromEnvironment))
-        {
-            return Path.GetFullPath(fromEnvironment.Trim());
+            ThrowIfFault();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(action());
         }
-
-        foreach (var start in new[] { startDirectory ?? AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        catch (OperationCanceledException)
         {
-            var directory = string.IsNullOrWhiteSpace(start) ? null : new DirectoryInfo(start);
-            while (directory is not null)
-            {
-                if (HasEngineScript(directory.FullName))
-                {
-                    return directory.FullName;
-                }
-
-                directory = directory.Parent;
-            }
+            return Task.FromCanceled<T>(cancellationToken);
         }
-
-        return null;
+        catch (Exception exception)
+        {
+            return Task.FromException<T>(exception);
+        }
     }
 
-    private static bool HasEngineScript(string repositoryRoot) =>
-        File.Exists(Path.Combine(repositoryRoot, "local_print_tool", "engine_cli.py"));
+    /// <summary><c>ping</c> 握手（进程内能力自述）。</summary>
+    public Task<EnginePingResult> PingAsync(CancellationToken cancellationToken = default) =>
+        RunSync(InProcessEngine.Ping, cancellationToken);
 
-    /// <summary><c>ping</c> 握手（只读）。</summary>
-    public async Task<EnginePingResult> PingAsync(CancellationToken cancellationToken = default)
-    {
-        return await _client.PingAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary><c>plan.duplex</c> 两趟页序规划（只读；页序的唯一来源）。</summary>
-    public async Task<PlanDuplexResult> PlanAsync(
-        PlanDuplexRequest request,
-        CancellationToken cancellationToken = default)
+    /// <summary><c>plan.duplex</c> 两趟页序规划（只读；页序唯一来源 Hn.Core.ManualDuplexPlanner）。</summary>
+    public Task<PlanDuplexResult> PlanAsync(PlanDuplexRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return await _client.PlanDuplexAsync(request, cancellationToken).ConfigureAwait(false);
+        return RunSync(() => InProcessEngine.PlanDuplex(request), cancellationToken);
     }
 
-    /// <summary>
-    /// <c>stack.inspect</c> 只读攒批账本（还欠第 2 趟的那一叠纸）。
-    /// <paramref name="storeRoot"/> 为空用引擎默认目录；自检/测试可喂临时根。
-    /// </summary>
-    public async Task<StackInspectResult> InspectStackAsync(
-        string? storeRoot = null,
-        CancellationToken cancellationToken = default)
+    /// <summary><c>sheets.count</c> 纸张/计费单元计数（Hn.Core.ManualDuplexPlanner.ChargeUnits）。</summary>
+    public Task<SheetsCountResult> CountSheetsAsync(SheetsCountRequest request, CancellationToken cancellationToken = default)
     {
-        var request = string.IsNullOrWhiteSpace(storeRoot)
-            ? null
-            : new StackInspectRequest { StoreRoot = storeRoot };
-        return await _client.InspectStackAsync(request, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(request);
+        return RunSync(() => InProcessEngine.CountSheets(request), cancellationToken);
     }
 
-    /// <summary>
-    /// <c>queue.inspect</c> 只读本机打印队列（落盘快照）。
-    /// <paramref name="configPath"/> 为空用引擎默认配置路径；自检/测试可喂临时文件。
-    /// </summary>
-    public async Task<QueueInspectResult> InspectQueueAsync(
-        string? configPath = null,
-        CancellationToken cancellationToken = default)
+    /// <summary><c>price.calc</c> 计价（Hn.Core.Pricing.PrintPriceCalculator 唯一真相）。</summary>
+    public Task<PriceResult> CalcPriceAsync(PriceRequest request, CancellationToken cancellationToken = default)
     {
-        var request = string.IsNullOrWhiteSpace(configPath)
-            ? null
-            : new QueueInspectRequest { ConfigPath = configPath };
-        return await _client.InspectQueueAsync(request, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(request);
+        return RunSync(() => InProcessEngine.CalcPrice(request), cancellationToken);
     }
 
     /// <summary>
-    /// <c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败）。
-    /// 命中缓存的不再发引擎；返回顺序与入参**严格一致**（缓存与未命中按位拼回）。
+    /// <c>stack.inspect</c> 只读攒批账本（<c>stack.json</c> 快照）。
+    /// <paramref name="storeRoot"/> 为空用默认 %APPDATA%\HN打印工具\duplex_stack；自检/测试可喂临时根。
+    /// </summary>
+    public Task<StackInspectResult> InspectStackAsync(string? storeRoot = null, CancellationToken cancellationToken = default)
+    {
+        var effectiveRoot = string.IsNullOrWhiteSpace(storeRoot) ? null : storeRoot;
+        return RunSync(() => InProcessEngine.InspectStack(effectiveRoot), cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>queue.inspect</c> 只读本机打印队列（print_config.json 的 print_queue 快照）。
+    /// <paramref name="configPath"/> 为空用默认 %APPDATA%\HN打印工具\print_config.json；自检/测试可喂临时文件。
+    /// </summary>
+    public Task<QueueInspectResult> InspectQueueAsync(string? configPath = null, CancellationToken cancellationToken = default)
+    {
+        var effectivePath = string.IsNullOrWhiteSpace(configPath) ? null : configPath;
+        return RunSync(() => InProcessEngine.InspectQueue(effectivePath), cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>pdf.inspect</c> 只读检视一批 PDF 的页数与横向页（逐文件独立成败；原生 pdfium.dll 进程内）。
+    /// 返回顺序与入参严格一致；缓存/LRU/超时/错误码在 PdfInspectService 内。
     /// </summary>
     public async Task<PdfInspectResult> InspectPdfAsync(
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(paths);
+        ThrowIfFault();
         if (paths.Count == 0)
         {
             return new PdfInspectResult();
         }
 
-        // P1-01a：pdf.inspect 已进程内化（Hn.Raster.PdfInspectService + 原生 pdfium.dll），
-        // 不再 spawn Python；缓存/LRU/超时/错误码全部在服务内，逐条结果同序返回。
         PdfInspectBatchResult batch;
         try
         {
@@ -224,5 +155,8 @@ public sealed class EngineGateway : IDisposable
         };
     }
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        // 进程内引擎无子进程/非托管句柄需要释放；保留 IDisposable 以兼容 using 调用方。
+    }
 }

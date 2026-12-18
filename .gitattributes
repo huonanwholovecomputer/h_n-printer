@@ -1,0 +1,2 @@
+# PDF 夹具/样本按二进制处理：禁止 autocrlf 改写字节（xref 偏移必须逐字节稳定）。
+*.pdf binary
