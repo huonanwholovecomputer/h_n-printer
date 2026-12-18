@@ -17,21 +17,41 @@ public class ManualDuplexControllerTests
         public bool BlockWait { get; set; }
         public string? FailJobOnFirstPage { get; set; }
         public string FailCode { get; set; } = PrintErrorCodes.PrinterUnhealthyMarker;
-        public List<string> Log { get; } = new();
+        private readonly object _logLock = new();
+        private readonly List<string> _log = new();
+        public IReadOnlyList<string> Log
+        {
+            get
+            {
+                lock (_logLock)
+                {
+                    return _log.ToList();
+                }
+            }
+        }
+
+        private void AddLog(string entry)
+        {
+            lock (_logLock)
+            {
+                _log.Add(entry);
+            }
+        }
+
         public TaskCompletionSource WaitStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _pagesInJob;
 
         public void BeginJob(PrintJobSpec job)
         {
             _pagesInJob = 0;
-            Log.Add("BeginJob:" + job.JobName);
+            AddLog("BeginJob:" + job.JobName);
         }
 
-        public void BeginChunk(PrintChunkPlan chunk, PrintJobSpec job) => Log.Add($"BeginChunk:{job.JobName}:{chunk.Index}");
+        public void BeginChunk(PrintChunkPlan chunk, PrintJobSpec job) => AddLog($"BeginChunk:{job.JobName}:{chunk.Index}");
 
         public void PrintPage(PrintPageCommand page, PrintJobSpec job)
         {
-            Log.Add($"PrintPage:{job.JobName}:{page.GlobalSideIndex}");
+            AddLog($"PrintPage:{job.JobName}:{page.GlobalSideIndex}");
             if (job.JobName == FailJobOnFirstPage && _pagesInJob == 0)
             {
                 throw new PrintBackendException(FailCode, "模拟故障", _pagesInJob, 1);
@@ -40,11 +60,11 @@ public class ManualDuplexControllerTests
             _pagesInJob++;
         }
 
-        public void EndChunk(PrintChunkPlan chunk, PrintJobSpec job) => Log.Add($"EndChunk:{job.JobName}:{chunk.Index}");
+        public void EndChunk(PrintChunkPlan chunk, PrintJobSpec job) => AddLog($"EndChunk:{job.JobName}:{chunk.Index}");
 
         public DrainResult WaitChunkDrained(PrintChunkPlan chunk, PrintJobSpec job, CancellationToken cancellationToken)
         {
-            Log.Add("WaitDrained:" + job.JobName);
+            AddLog("WaitDrained:" + job.JobName);
             WaitStarted.TrySetResult();
             if (BlockWait)
             {
@@ -57,9 +77,9 @@ public class ManualDuplexControllerTests
             return DrainResult.DrainedNow();
         }
 
-        public void EndJob(PrintJobSpec job) => Log.Add("EndJob:" + job.JobName);
+        public void EndJob(PrintJobSpec job) => AddLog("EndJob:" + job.JobName);
 
-        public void AbortJob(PrintJobSpec job, string reason) => Log.Add($"AbortJob:{job.JobName}:{reason}");
+        public void AbortJob(PrintJobSpec job, string reason) => AddLog($"AbortJob:{job.JobName}:{reason}");
 
         public void Dispose() { }
     }
