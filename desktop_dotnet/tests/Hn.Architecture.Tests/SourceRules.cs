@@ -34,6 +34,7 @@ public static class SourceRules
 
             var isDesktop = rel.StartsWith("src/Hn.Desktop/", StringComparison.Ordinal);
             var isEngine = rel.StartsWith("src/Hn.Engine.Client/", StringComparison.Ordinal);
+            var isDocumentsExternal = rel.StartsWith("src/Hn.Documents/External/", StringComparison.Ordinal);
             var isBackend = rel.StartsWith("src/Hn.Backend/", StringComparison.Ordinal);
             var text = File.ReadAllText(path);
             var code = StripLineComments(text);
@@ -54,11 +55,11 @@ public static class SourceRules
                 violations.Add($"[{rel}] 自检代码必须在独立宿主 tests/Hn.SelfTestHost，不得进入发布程序集");
             }
 
-            // P1-05：仅 Python 对照客户端 Hn.Engine.Client 允许启动子进程；Desktop（含 Engine/Diagnostics）已进程内化。
-            var spawnAllowed = isEngine;
+            // P1-05：产品路径（Desktop 等）已进程内化；仅 Python 对照客户端与文档转换对外部工具目录（P1-03）允许子进程。
+            var spawnAllowed = isEngine || isDocumentsExternal;
             if (!spawnAllowed && !isBackend && MutableProcessStartInfo.IsMatch(code))
             {
-                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（只允许 Python 对照客户端 Hn.Engine.Client）");
+                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（只允许 Hn.Engine.Client 与 Hn.Documents/External）");
             }
 
             if (!spawnAllowed && EngineCliReference.IsMatch(code))

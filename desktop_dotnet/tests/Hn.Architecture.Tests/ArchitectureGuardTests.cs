@@ -155,6 +155,7 @@ public class ArchitectureGuardTests
             ("src/Hn.Desktop.ViewModels/Bad.cs", "using System.Windows;\nclass Bad { }"),
             ("src/Hn.Desktop/Engine/Bad.cs", "class Bad { void F() { var p = new System.Diagnostics.ProcessStartInfo(); } }"),
             ("src/Hn.Desktop/Diagnostics/Bad.cs", "class Bad { void F() { var p = new System.Diagnostics.ProcessStartInfo(); } }"),
+            ("src/Hn.Documents/Generation/Bad.cs", "class Bad { void F() { var p = new System.Diagnostics.ProcessStartInfo(); } }"),
             ("src/Hn.Desktop/SelfTest/SelfTestRunner.cs", "class X { }"),
             ("src/Hn.Printing/Bad.cs", "class Bad { const string P = \"local_print_tool/engine_cli.py\"; }"),
         };
@@ -179,6 +180,9 @@ public class ArchitectureGuardTests
             var allowed = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Engine.Client", "EngineClient.cs");
             Directory.CreateDirectory(Path.GetDirectoryName(allowed)!);
             File.WriteAllText(allowed, "using System.Diagnostics;\nclass G { void F() { var p = new ProcessStartInfo(\"python\", \"local_print_tool/engine_cli.py\"); } }");
+            var allowedDocuments = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Documents", "External", "ExternalProcess.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(allowedDocuments)!);
+            File.WriteAllText(allowedDocuments, "using System.Diagnostics;\nclass E { void F() { var p = new ProcessStartInfo(\"wkhtmltopdf\"); } }");
 
             var violations = SourceRules.EvaluateSources(temp);
             Assert.Contains(violations, v => v.Contains("src/Hn.Core/Bad.cs"));
@@ -186,6 +190,8 @@ public class ArchitectureGuardTests
             Assert.Contains(violations, v => v.Contains("SelfTestRunner.cs") && v.Contains("独立宿主"));
             Assert.Contains(violations, v => v.Contains("src/Hn.Printing/Bad.cs") && v.Contains("engine_cli.py"));
             Assert.Contains(violations, v => v.Contains("Diagnostics/Bad.cs"));
+            Assert.Contains(violations, v => v.Contains("Hn.Documents/Generation/Bad.cs"));
+            Assert.DoesNotContain(violations, v => v.Contains("Hn.Documents/External/ExternalProcess.cs"));
             Assert.DoesNotContain(violations, v => v.Contains("Hn.Engine.Client/EngineClient.cs"));
             Assert.Contains(violations, v => v.Contains("Engine/Bad.cs"));
         }

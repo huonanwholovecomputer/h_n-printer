@@ -1,0 +1,367 @@
+using System.Diagnostics;
+using Hn.Documents.External;
+
+namespace Hn.Documents.Tests;
+
+public class ExternalConverterTests
+{
+    private sealed class FakeRunner : IExternalProcessRunner
+    {
+        public List<ExternalProcessSpec> Specs { get; } = new();
+        public Func<ExternalProcessSpec, CancellationToken, Task<ExternalProcessResult>>? Handler { get; set; }
+
+        public async Task<ExternalProcessResult> RunAsync(ExternalProcessSpec spec, CancellationToken cancellationToken = default)
+        {
+            Specs.Add(spec);
+            if (Handler is not null)
+            {
+                return await Handler(spec, cancellationToken);
+            }
+
+            return new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false);
+        }
+    }
+
+    private static string ArgAfter(ExternalProcessSpec spec, string flag)
+    {
+        var index = spec.Arguments.ToList().IndexOf(flag);
+        Assert.True(index >= 0 && index + 1 < spec.Arguments.Count, $"缺少参数 {flag}");
+        return spec.Arguments[index + 1];
+    }
+
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(1024 * 1024, 60)]
+    [InlineData(13 * 1024 * 1024, 65)]
+    [InlineData(100 * 1024 * 1024, 500)]
+    [InlineData(500 * 1024 * 1024, 600)]
+    public void LibreOffice_timeout_scales_with_file_size(long bytes, int expectedSeconds)
+    {
+        Assert.Equal(expectedSeconds, LibreOfficeConverter.ComputeTimeoutSeconds(bytes));
+    }
+
+    [Fact]
+    public async Task LibreOffice_success_uses_isolated_workdir_and_moves_expected_pdf()
+    {
+        using var temp = new TempDirectory();
+        var input = temp.Combine("报告 2026.docx");
+        File.WriteAllBytes(input, new byte[] { 1, 2, 3 });
+        var output = Path.Combine(temp.Combine("out"), "final.pdf");
+        var runner = new FakeRunner();
+        string? workDir = null;
+        runner.Handler = (spec, _) =>
+        {
+            workDir = ArgAfter(spec, "--outdir");
+            Assert.True(Directory.Exists(workDir));
+            Assert.Contains(input, spec.Arguments);
+            var generated = Path.Combine(workDir!, "报告 2026.pdf");
+            File.WriteAllText(generated, "%PDF-fake");
+            return Task.FromResult(new ExternalProcessResult(true, 0, "ok", string.Empty, false, false, false));
+        };
+        var result = await LibreOfficeConverter.ConvertAsync(input, output, runner, @"C:\fake\soffice.exe");
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(Path.GetFullPath(output), result.OutputPath);
+        Assert.Equal("%PDF-fake", File.ReadAllText(output));
+        var spec = Assert.Single(runner.Specs);
+        Assert.Equal(@"C:\fake\soffice.exe", spec.FileName);
+        Assert.Equal(new[] { "--headless", "--convert-to", "pdf", "--outdir" }, spec.Arguments.Take(4));
+        Assert.Equal(60_000, spec.TimeoutMs);
+        Assert.False(Directory.Exists(workDir));
+    }
+
+    [Fact]
+    public async Task LibreOffice_failure_timeout_not_started_missing_output_and_cancel_are_readable_and_cleanup()
+    {
+        using var temp = new TempDirectory();
+        var input = temp.Combine("doc.docx");
+        File.WriteAllText(input, "dummy");
+        var output = temp.Combine("out.pdf");
+        File.WriteAllText(output, "old-output");
+        var capturedDirs = new List<string>();
+
+        var failureRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                capturedDirs.Add(ArgAfter(spec, "--outdir"));
+                return Task.FromResult(new ExternalProcessResult(
+                    true, 2, string.Empty, new string('E', 400) + "TAIL", false, false, false));
+            },
+        };
+        var failed = await LibreOfficeConverter.ConvertAsync(input, output, failureRunner, "fake.exe");
+        Assert.False(failed.Ok);
+        Assert.Equal("CONVERT_FAILED", failed.Code);
+        Assert.Contains("rc=2", failed.Error);
+        Assert.EndsWith("TAIL", failed.Error);
+        Assert.Equal("old-output", File.ReadAllText(output));
+        Assert.All(capturedDirs, dir => Assert.False(Directory.Exists(dir)));
+
+        var timeoutRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                capturedDirs.Add(ArgAfter(spec, "--outdir"));
+                return Task.FromResult(new ExternalProcessResult(true, -1, string.Empty, string.Empty, true, false, true));
+            },
+        };
+        var timedOut = await LibreOfficeConverter.ConvertAsync(input, output, timeoutRunner, "fake.exe");
+        Assert.False(timedOut.Ok);
+        Assert.Equal("TIMEOUT", timedOut.Code);
+        Assert.Contains("LibreOffice 转换超时（60 秒）", timedOut.Error);
+        Assert.Equal("old-output", File.ReadAllText(output));
+
+        var notStartedRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                capturedDirs.Add(ArgAfter(spec, "--outdir"));
+                return Task.FromResult(new ExternalProcessResult(false, -1, string.Empty, string.Empty, false, false, false, "not found"));
+            },
+        };
+        var notStarted = await LibreOfficeConverter.ConvertAsync(input, output, notStartedRunner, @"Z:\missing\soffice.exe");
+        Assert.Equal("TOOL_NOT_FOUND", notStarted.Code);
+        Assert.Contains(@"Z:\missing\soffice.exe", notStarted.Error);
+
+        var missingOutputRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                capturedDirs.Add(ArgAfter(spec, "--outdir"));
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var missing = await LibreOfficeConverter.ConvertAsync(input, output, missingOutputRunner, "fake.exe");
+        Assert.Equal("CONVERT_FAILED", missing.Code);
+        Assert.Contains("未生成预期的 PDF", missing.Error);
+        Assert.Equal("old-output", File.ReadAllText(output));
+
+        var cancelRunner = new FakeRunner
+        {
+            Handler = (_, _) => Task.FromResult(new ExternalProcessResult(true, -1, string.Empty, string.Empty, false, true, true)),
+        };
+        var cancelled = await LibreOfficeConverter.ConvertAsync(input, output, cancelRunner, "fake.exe");
+        Assert.Equal("CANCELLED", cancelled.Code);
+        Assert.Equal("old-output", File.ReadAllText(output));
+        Assert.All(capturedDirs, dir => Assert.False(Directory.Exists(dir)));
+        Assert.Equal(4, capturedDirs.Count);
+    }
+
+    [Fact]
+    public async Task LibreOffice_same_basename_conversions_use_distinct_workdirs()
+    {
+        using var temp = new TempDirectory();
+        var in1 = temp.Combine("a");
+        var in2 = temp.Combine("b");
+        Directory.CreateDirectory(in1);
+        Directory.CreateDirectory(in2);
+        var file1 = Path.Combine(in1, "same.docx");
+        var file2 = Path.Combine(in2, "same.docx");
+        File.WriteAllText(file1, "one");
+        File.WriteAllText(file2, "two");
+        var runner = new FakeRunner
+        {
+            Handler = async (spec, _) =>
+            {
+                var outdir = ArgAfter(spec, "--outdir");
+                await Task.Delay(30);
+                var input = spec.Arguments[^1];
+                File.WriteAllText(Path.Combine(outdir, "same.pdf"), "from:" + input);
+                return new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false);
+            },
+        };
+        var out1 = temp.Combine("o1.pdf");
+        var out2 = temp.Combine("o2.pdf");
+        var results = await Task.WhenAll(
+            LibreOfficeConverter.ConvertAsync(file1, out1, runner, "fake.exe"),
+            LibreOfficeConverter.ConvertAsync(file2, out2, runner, "fake.exe"));
+        Assert.All(results, r => Assert.True(r.Ok, r.Error));
+        Assert.Equal("from:" + file1, File.ReadAllText(out1));
+        Assert.Equal("from:" + file2, File.ReadAllText(out2));
+        var dirs = runner.Specs.Select(s => ArgAfter(s, "--outdir")).ToList();
+        Assert.Equal(2, dirs.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(dirs, dir => Assert.False(Directory.Exists(dir)));
+    }
+
+    [Fact]
+    public async Task Wkhtmltopdf_success_runs_security_pipeline_and_uses_safe_flags()
+    {
+        using var temp = new TempDirectory();
+        var baseDir = temp.Combine("md");
+        Directory.CreateDirectory(baseDir);
+        var png = new byte[] { 4, 5, 6 };
+        File.WriteAllBytes(Path.Combine(baseDir, "pic.png"), png);
+        var output = Path.Combine(temp.Combine("pdf"), "out.pdf");
+        var runner = new FakeRunner();
+        string? htmlSeen = null;
+        string? workDir = null;
+        runner.Handler = (spec, _) =>
+        {
+            var args = spec.Arguments;
+            var tempHtml = args[^2];
+            var tempOut = args[^1];
+            workDir = Path.GetDirectoryName(tempHtml);
+            htmlSeen = File.ReadAllText(tempHtml);
+            File.WriteAllText(tempOut, "%PDF-wk-fake");
+            return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+        };
+        var html = "<h1>标题</h1><img src=\"pic.png\"><img src=\"https://remote.invalid/x.png\">"
+                   + "<a href=\"https://keep.invalid/link\">保留</a><script>no</script>";
+        var unsafeResult = await WkhtmltopdfConverter.ConvertHtmlAsync(html, output, baseDir, runner, "wk.exe");
+        Assert.False(unsafeResult.Ok);
+        Assert.Equal("UNSAFE_CONTENT", unsafeResult.Code);
+        Assert.Empty(runner.Specs);
+        Assert.False(File.Exists(output));
+
+        html = "<h1>标题</h1><img src=\"pic.png\"><img src=\"https://remote.invalid/x.png\">"
+               + "<a href=\"https://keep.invalid/link\">保留</a>";
+        var result = await WkhtmltopdfConverter.ConvertHtmlAsync(html, output, baseDir, runner, "wk.exe");
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, result.RemovedRemoteRefs);
+        Assert.Equal("%PDF-wk-fake", File.ReadAllText(output));
+        Assert.NotNull(htmlSeen);
+        Assert.Contains("data:image/png;base64," + Convert.ToBase64String(png), htmlSeen);
+        Assert.Contains("https://keep.invalid/link", htmlSeen);
+        Assert.DoesNotContain("remote.invalid", htmlSeen);
+        var spec = Assert.Single(runner.Specs);
+        Assert.Equal("wk.exe", spec.FileName);
+        Assert.Equal(
+            new[]
+            {
+                "--page-size", "A4", "--encoding", "UTF-8", "--disable-javascript", "--no-outline",
+                "--margin-top", "12mm", "--margin-bottom", "12mm", "--margin-left", "12mm", "--margin-right", "12mm",
+            },
+            spec.Arguments.Take(14));
+        Assert.DoesNotContain(spec.Arguments, a => a.Contains("local-file-access", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(spec.Arguments, a => a.Contains("javascript-delay", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(90_000, spec.TimeoutMs);
+        Assert.False(Directory.Exists(workDir));
+    }
+
+    [Fact]
+    public async Task Wkhtmltopdf_local_image_failure_never_invokes_tool()
+    {
+        using var temp = new TempDirectory();
+        var runner = new FakeRunner();
+        var result = await WkhtmltopdfConverter.ConvertHtmlAsync(
+            "<img src=\"../outside.png\">", temp.Combine("out.pdf"), temp.Path, runner, "wk.exe");
+        Assert.False(result.Ok);
+        Assert.Equal("LOCAL_IMAGE", result.Code);
+        Assert.Contains("目录之外", result.Error);
+        Assert.Empty(runner.Specs);
+    }
+
+    [Fact]
+    public async Task Wkhtmltopdf_failure_timeout_not_started_missing_output_cleanup_and_preserve_existing()
+    {
+        using var temp = new TempDirectory();
+        var output = temp.Combine("out.pdf");
+        File.WriteAllText(output, "existing");
+        var dirs = new List<string>();
+        var failure = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                dirs.Add(Path.GetDirectoryName(spec.Arguments[^2])!);
+                return Task.FromResult(new ExternalProcessResult(true, 3, string.Empty, new string('X', 350) + "THE-END", false, false, false));
+            },
+        };
+        var failed = await WkhtmltopdfConverter.ConvertHtmlAsync("<p>x</p>", output, temp.Path, failure, "wk.exe");
+        Assert.Equal("CONVERT_FAILED", failed.Code);
+        Assert.Contains("rc=3", failed.Error);
+        Assert.EndsWith("THE-END", failed.Error);
+        Assert.Equal("existing", File.ReadAllText(output));
+
+        var timeout = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                dirs.Add(Path.GetDirectoryName(spec.Arguments[^2])!);
+                return Task.FromResult(new ExternalProcessResult(true, -1, string.Empty, string.Empty, true, false, true));
+            },
+        };
+        var timedOut = await WkhtmltopdfConverter.ConvertHtmlAsync("<p>x</p>", output, temp.Path, timeout, "wk.exe");
+        Assert.Equal("TIMEOUT", timedOut.Code);
+        Assert.Contains("wkhtmltopdf 转换超时（90 秒）", timedOut.Error);
+        Assert.Equal("existing", File.ReadAllText(output));
+
+        var notStarted = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                dirs.Add(Path.GetDirectoryName(spec.Arguments[^2])!);
+                return Task.FromResult(new ExternalProcessResult(false, -1, string.Empty, string.Empty, false, false, false, "missing"));
+            },
+        };
+        var missingExe = await WkhtmltopdfConverter.ConvertHtmlAsync("<p>x</p>", output, temp.Path, notStarted, "wk.exe");
+        Assert.Equal("TOOL_NOT_FOUND", missingExe.Code);
+        Assert.Contains("wk.exe", missingExe.Error);
+
+        var noOutput = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                dirs.Add(Path.GetDirectoryName(spec.Arguments[^2])!);
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var missing = await WkhtmltopdfConverter.ConvertHtmlAsync("<p>x</p>", output, temp.Path, noOutput, "wk.exe");
+        Assert.Equal("CONVERT_FAILED", missing.Code);
+        Assert.Contains("未生成 PDF", missing.Error);
+        Assert.Equal("existing", File.ReadAllText(output));
+        Assert.Equal(4, dirs.Count);
+        Assert.All(dirs, dir => Assert.False(Directory.Exists(dir)));
+    }
+
+    [Fact]
+    public void Tool_locator_checks_explicit_path_and_injected_path_dirs()
+    {
+        using var temp = new TempDirectory();
+        var fake = temp.Combine("wkhtmltopdf.exe");
+        File.WriteAllText(fake, "fake");
+        Assert.Equal(Path.GetFullPath(fake), ExternalToolLocator.FindWkhtmltopdf(fake));
+        Assert.Null(ExternalToolLocator.FindWkhtmltopdf(temp.Combine("missing.exe")));
+
+        var other = temp.Combine("other");
+        Directory.CreateDirectory(other);
+        var soffice = Path.Combine(other, "soffice.exe");
+        File.WriteAllText(soffice, "fake");
+        Assert.Equal(Path.GetFullPath(soffice), ExternalToolLocator.FindOnPath("soffice.exe", new[] { temp.Path, other }));
+        Assert.Null(ExternalToolLocator.FindOnPath("nothing-here.exe", new[] { other }));
+        Assert.Null(ExternalToolLocator.FindOnPath("   ", new[] { other }));
+    }
+
+    [Fact]
+    public async Task System_runner_reports_start_failure_stdout_and_timeout_kill_tree()
+    {
+        var runner = new SystemExternalProcessRunner();
+        var missing = await runner.RunAsync(new ExternalProcessSpec(
+            Path.Combine(Path.GetTempPath(), "hn-no-such-tool-" + Guid.NewGuid().ToString("N") + ".exe"),
+            Array.Empty<string>(),
+            TimeoutMs: 5000));
+        Assert.False(missing.Started);
+        Assert.False(string.IsNullOrWhiteSpace(missing.StartError));
+
+        var (shell, echoArgs, hangArgs) = OperatingSystem.IsWindows()
+            ? ("cmd.exe", new[] { "/d", "/c", "echo", "hn-ok" }, new[] { "/d", "/c", "ping", "-n", "8", "127.0.0.1" })
+            : ("/bin/sh", new[] { "-c", "echo hn-ok" }, new[] { "-c", "sleep 8" });
+        var echo = await runner.RunAsync(new ExternalProcessSpec(shell, echoArgs, TimeoutMs: 10_000));
+        Assert.True(echo.Started, echo.StartError);
+        Assert.Equal(0, echo.ExitCode);
+        Assert.Contains("hn-ok", echo.StdOut);
+        Assert.False(echo.TimedOut);
+
+        var watch = Stopwatch.StartNew();
+        var timeout = await runner.RunAsync(new ExternalProcessSpec(shell, hangArgs, TimeoutMs: 400));
+        watch.Stop();
+        Assert.True(timeout.Started);
+        Assert.True(timeout.TimedOut, $"预期超时，实际 ExitCode={timeout.ExitCode} StdErr={timeout.StdErr}");
+        Assert.True(timeout.KilledTree);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"超时回收耗时过长：{watch.Elapsed}");
+
+        using var cts = new CancellationTokenSource(400);
+        var cancelled = await runner.RunAsync(new ExternalProcessSpec(shell, hangArgs, TimeoutMs: 10_000), cts.Token);
+        Assert.True(cancelled.Cancelled);
+        Assert.False(cancelled.TimedOut);
+        Assert.True(cancelled.KilledTree);
+    }
+}
