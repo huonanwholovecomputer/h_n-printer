@@ -15,4 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Printing\Hn.Printing.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="Fixtures\*.pdf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

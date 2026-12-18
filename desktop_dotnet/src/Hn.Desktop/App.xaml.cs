@@ -33,6 +33,12 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--dry-run-shadow"))
+        {
+            Environment.Exit(RunDryRunShadow(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run"))
         {
             Environment.Exit(RunDryRun(args));
@@ -220,6 +226,67 @@ public partial class App : Application
         catch (Exception exception)
         {
             Console.WriteLine("DRYRUN FAILED " + UiErrorText.Describe(exception));
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// <c>--dry-run-shadow &lt;输出目录&gt; &lt;pdf&gt; [--pages 1-3] [--dpi 100] [--copies 1] [--first odd|even]
+    /// [--no-reverse] [--no-rotate] [--mode manual|auto|simplex]</c>：录单影子全链路（不打印、不出纸）。
+    /// </summary>
+    private static int RunDryRunShadow(IReadOnlyList<string> args)
+    {
+        TryUseUtf8Console();
+        var flagIndex = -1;
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (string.Equals(args[i], "--dry-run-shadow", StringComparison.OrdinalIgnoreCase))
+            {
+                flagIndex = i;
+                break;
+            }
+        }
+
+        if (flagIndex < 0 || args.Count < flagIndex + 3)
+        {
+            Console.WriteLine(
+                "用法：--dry-run-shadow <输出目录> <pdf> [--pages 1-3] [--dpi 100] [--copies 1] "
+                + "[--first odd|even] [--no-reverse] [--no-rotate] [--mode manual|auto|simplex]");
+            return 2;
+        }
+
+        var outputDirectory = args[flagIndex + 1];
+        var pdfPath = args[flagIndex + 2];
+        var pageRange = ArgumentValue(args, "--pages") ?? string.Empty;
+        var dpi = ParseDouble(ArgumentValue(args, "--dpi"), 100);
+        var copies = (int)ParseDouble(ArgumentValue(args, "--copies"), 1);
+        var first = ArgumentValue(args, "--first") ?? "odd";
+        var reverseSecond = !HasArgument(args, "--no-reverse");
+        var secondRotate180 = !HasArgument(args, "--no-rotate");
+        var mode = ArgumentValue(args, "--mode") ?? "manual";
+        try
+        {
+            var manifest = ShadowRunCommand.Execute(
+                pdfPath,
+                outputDirectory,
+                pageRange,
+                Math.Max(1, copies),
+                first,
+                reverseSecond,
+                secondRotate180,
+                dpi,
+                mode);
+            Console.WriteLine(
+                $"SHADOWDRYRUN OK sheets={manifest.SheetCount} slots={manifest.Slots.Count} "
+                + $"rendered={manifest.RenderedFiles} uniquePages={manifest.UniquePagesRendered} "
+                + $"dpi={manifest.Dpi:0.###} mode={manifest.Mode} first={manifest.First} "
+                + $"events={manifest.Events.Count} printAttempted={manifest.PrintAttempted} "
+                + $"out={Path.GetFullPath(outputDirectory)}");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine("SHADOWDRYRUN FAILED " + UiErrorText.Describe(exception));
             return 1;
         }
     }
