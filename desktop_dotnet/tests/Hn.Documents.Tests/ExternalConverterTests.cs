@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Text;
 using Hn.Documents.External;
 
 namespace Hn.Documents.Tests;
@@ -532,6 +533,133 @@ public class ExternalConverterTests
         Assert.NotEqual(Path.GetFullPath(input), conversionInput);
         Assert.StartsWith("_hn_noref_", Path.GetFileName(conversionInput));
         Assert.False(File.Exists(conversionInput));
+        Assert.Equal(sourceBytes, File.ReadAllBytes(input));
+    }
+
+    [Fact]
+    public void Docx_font_repairer_fixes_broken_family_names_only_in_temp_copy()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.Combine("fonts.docx");
+        using (var zip = ZipFile.Open(source, ZipArchiveMode.Create))
+        {
+            AddEntry(zip, "word/document.xml",
+                "<w:document><w:body>"
+                + "<w:rFonts w:ascii=\"黑体;黑体\" w:hAnsi=\"宋体；黑体\" w:eastAsia=\"微软雅黑\" w:cs=\"Arial;Arial\"/>"
+                + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"宋体;宋体\"/>"
+                + "<w:rFonts w:ascii=\";黑体\" w:cs=\" ;; \"/>"
+                + "</w:body></w:document>");
+            AddEntry(zip, "word/styles.xml", "<w:styles><w:rFonts w:eastAsia=\"仿宋；宋体\"/></w:styles>");
+            AddEntry(zip, "custom.xml", "<w:rFonts w:ascii=\"黑体;黑体\"/>");
+            var image = zip.CreateEntry("word/media/image1.png");
+            using (var stream = image.Open())
+            {
+                stream.Write(new byte[] { 5, 6, 7 });
+            }
+        }
+
+        var sourceBytes = File.ReadAllBytes(source);
+        var result = DocxFontNameRepairer.Repair(source);
+        Assert.True(result.CreatedTemp);
+        Assert.Equal(6, result.FixedCount);
+        Assert.NotEqual(Path.GetFullPath(source), result.Path);
+        Assert.StartsWith("_hn_fontfix_", Path.GetFileName(result.Path));
+        try
+        {
+            using var zip = ZipFile.OpenRead(result.Path);
+            string Text(string name)
+            {
+                using var reader = new StreamReader(zip.GetEntry(name)!.Open(), Encoding.UTF8);
+                return reader.ReadToEnd();
+            }
+
+            var document = Text("word/document.xml");
+            Assert.Contains("w:ascii=\"黑体\"", document);
+            Assert.Contains("w:hAnsi=\"宋体\"", document);
+            Assert.Contains("w:cs=\"Arial\"", document);
+            Assert.Contains("w:eastAsia=\"微软雅黑\"", document);
+            Assert.Contains("w:ascii=\"Calibri\" w:hAnsi=\"宋体\"", document);
+            Assert.Contains("w:ascii=\"黑体\" w:cs=\" ;; \"", document);
+            Assert.Contains("w:eastAsia=\"仿宋\"", Text("word/styles.xml"));
+            Assert.Contains("黑体;黑体", Text("custom.xml"));
+            using var imageStream = zip.GetEntry("word/media/image1.png")!.Open();
+            using var memory = new MemoryStream();
+            imageStream.CopyTo(memory);
+            Assert.Equal(new byte[] { 5, 6, 7 }, memory.ToArray());
+        }
+        finally
+        {
+            File.Delete(result.Path);
+        }
+
+        Assert.Equal(sourceBytes, File.ReadAllBytes(source));
+    }
+
+    [Fact]
+    public void Docx_font_repairer_returns_original_when_clean_and_rejects_bad_zip()
+    {
+        using var temp = new TempDirectory();
+        var clean = CreateDocx(temp.Combine("clean-fonts.docx"), withExternal: false);
+        var result = DocxFontNameRepairer.Repair(clean);
+        Assert.False(result.CreatedTemp);
+        Assert.Equal(0, result.FixedCount);
+        Assert.Equal(Path.GetFullPath(clean), result.Path);
+        var bad = temp.Combine("bad-fonts.docx");
+        File.WriteAllText(bad, "not zip");
+        var ex = Assert.Throws<DocumentConversionException>(() => DocxFontNameRepairer.Repair(bad));
+        Assert.Equal("DOCX_INVALID", ex.Code);
+        Assert.Equal("DOCX_INVALID", Assert.Throws<DocumentConversionException>(() =>
+            DocxFontNameRepairer.Repair(temp.Combine("missing-fonts.docx"))).Code);
+        Assert.True(DocxFontNameRepairer.IsBrokenFamilyName("宋体；黑体"));
+        Assert.False(DocxFontNameRepairer.IsBrokenFamilyName("微软雅黑"));
+        Assert.Equal("宋体", DocxFontNameRepairer.PrimaryFamilyName(" ； 宋体 ； 黑体"));
+    }
+
+    [Fact]
+    public async Task LibreOffice_chains_external_ref_strip_and_font_repair_with_cleanup()
+    {
+        using var temp = new TempDirectory();
+        var input = temp.Combine("combined.docx");
+        using (var zip = ZipFile.Open(input, ZipArchiveMode.Create))
+        {
+            AddEntry(zip, "word/document.xml",
+                "<w:document><w:body><w:rFonts w:ascii=\"黑体;黑体\"/>"
+                + "<a:blip r:link=\"rId9\"/><w:t>正文</w:t></w:body></w:document>");
+            AddEntry(zip, "word/_rels/document.xml.rels",
+                "<Relationships><Relationship Id=\"rId9\" Type=\"image\" Target=\"https://evil.invalid/x\" TargetMode=\"External\"/></Relationships>");
+        }
+
+        var sourceBytes = File.ReadAllBytes(input);
+        var norefBefore = Directory.GetFiles(Path.GetTempPath(), "_hn_noref_*.docx").Length;
+        var output = temp.Combine("combined.pdf");
+        string? conversionInput = null;
+        var runner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                conversionInput = spec.Arguments[^1];
+                using (var zip = ZipFile.OpenRead(conversionInput))
+                {
+                    using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open(), Encoding.UTF8);
+                    var document = reader.ReadToEnd();
+                    Assert.Contains("w:ascii=\"黑体\"", document);
+                    Assert.DoesNotContain("r:link=\"rId9\"", document);
+                    using var relsReader = new StreamReader(zip.GetEntry("word/_rels/document.xml.rels")!.Open(), Encoding.UTF8);
+                    Assert.DoesNotContain("TargetMode", relsReader.ReadToEnd());
+                }
+
+                var outdir = ArgAfter(spec, "--outdir");
+                File.WriteAllText(Path.Combine(outdir, Path.GetFileNameWithoutExtension(conversionInput) + ".pdf"), "%PDF-chain");
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var result = await LibreOfficeConverter.ConvertAsync(input, output, runner, "fake.exe");
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("%PDF-chain", File.ReadAllText(output));
+        Assert.NotNull(conversionInput);
+        Assert.StartsWith("_hn_fontfix_", Path.GetFileName(conversionInput));
+        Assert.False(File.Exists(conversionInput));
+        Assert.Equal(norefBefore, Directory.GetFiles(Path.GetTempPath(), "_hn_noref_*.docx").Length);
         Assert.Equal(sourceBytes, File.ReadAllBytes(input));
     }
 

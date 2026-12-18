@@ -76,6 +76,33 @@ public static class LibreOfficeConverter
                 {
                     return Fail("DOCX_INVALID", exception.Message, outputPdfPath, stopwatch, exception);
                 }
+
+                // ② 字体名列表修复：在①副本上继续修，中间副本立即删除；修复失败按当前副本继续（加固不拦打印）。
+                try
+                {
+                    var repair = DocxFontNameRepairer.Repair(conversionInput);
+                    if (repair.CreatedTemp)
+                    {
+                        var previous = strippedTemp;
+                        strippedTemp = repair.Path;
+                        conversionInput = repair.Path;
+                        if (previous is not null)
+                        {
+                            try
+                            {
+                                if (File.Exists(previous)) File.Delete(previous);
+                            }
+                            catch (Exception)
+                            {
+                                // 中间副本清理失败不影响转换
+                            }
+                        }
+                    }
+                }
+                catch (DocumentConversionException)
+                {
+                    // 与 Python _prepare_office_src 同口径：字体修复是加固，失败不拦打印
+                }
             }
 
             var spec = new ExternalProcessSpec(
