@@ -233,6 +233,46 @@ public class PrintPipelineTests
         Assert.Equal(1, backend.AbortCount);
     }
 
+    [Theory]
+    [InlineData("打印机离线", 0)]
+    [InlineData("卡纸", 39)]
+    [InlineData("缺纸", 19)]
+    public void Record_only_fault_simulation_offline_jam_paper_maps_to_health_hard_stop_partial_accounting_and_no_retry(
+        string fault, int pagesBeforeFailure)
+    {
+        var printAttempts = 0;
+        var backend = new ScriptedBackend((evt, _) =>
+        {
+            if (!evt.StartsWith("PrintPage:", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            printAttempts++;
+            if (printAttempts == pagesBeforeFailure + 1)
+            {
+                throw new PrintBackendException(
+                    PrintErrorCodes.PrinterUnhealthyMarker,
+                    "模拟故障：" + fault,
+                    pagesEmitted: pagesBeforeFailure,
+                    chunksStarted: 1);
+            }
+        });
+        var ex = Assert.Throws<PrintBackendException>(() =>
+            ChunkedPrintOrchestrator.Execute(backend, Job(), MakeSides(100)));
+        Assert.Contains(fault, ex.Message);
+        Assert.Equal(PrintErrorCodes.PrinterUnhealthyMarker, ex.Code);
+        Assert.True(ex.IsHardStop);
+        Assert.Equal(pagesBeforeFailure, ex.PagesEmitted);
+        Assert.Equal(pagesBeforeFailure > 0, ex.PartialOutput);
+        Assert.Equal(pagesBeforeFailure + 1, printAttempts);
+        Assert.Equal(1, backend.AbortCount);
+        Assert.Equal(PrintErrorCodes.PrinterUnhealthyMarker, backend.AbortReason);
+        Assert.DoesNotContain(backend.Log, e => e.StartsWith("WaitDrained", StringComparison.Ordinal));
+        Assert.DoesNotContain(backend.Log, e => e.StartsWith("BeginChunk:1", StringComparison.Ordinal));
+        Assert.DoesNotContain(backend.Log, e => e == "EndJob");
+    }
+
     [Fact]
     public void Partial_failure_after_chunk_end_keeps_partial_code_and_stops_next_chunk()
     {
