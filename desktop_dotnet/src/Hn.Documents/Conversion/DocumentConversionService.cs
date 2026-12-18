@@ -123,7 +123,8 @@ public static class DocumentConversionService
 
             if (OfficeExtensions.Contains(ext))
             {
-                var result = await LibreOfficeConverter.ConvertAsync(inputFull, outputFull, runner, opt.LibreOfficePath, cancellationToken).ConfigureAwait(false);
+                var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
+                var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure);
             }
 

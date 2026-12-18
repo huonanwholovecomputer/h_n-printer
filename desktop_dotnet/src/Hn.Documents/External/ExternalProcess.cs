@@ -152,4 +152,5 @@ public sealed record ExternalConversionResult(
     string? Code = null,
     Exception? Failure = null,
     long ElapsedMs = 0,
-    int RemovedRemoteRefs = 0);
+    int RemovedRemoteRefs = 0,
+    string? Engine = null);
