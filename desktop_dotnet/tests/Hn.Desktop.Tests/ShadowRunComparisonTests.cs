@@ -220,4 +220,33 @@ public class ShadowRunComparisonTests
         Assert.False(manifest.PrintAttempted);
         Assert.Equal("record-only", manifest.Backend);
     }
+
+    [Fact]
+    public async Task Shadow_and_dry_run_reject_2001_page_document_with_TOO_MANY_PAGES()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hn-shadow-2001-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var pdf = Path.Combine(root, "many-2001.pdf");
+            File.WriteAllBytes(pdf, PdfFixtures.BuildMinimalPdf(2001, new[] { 1000 }));
+            using var gateway = EngineGateway.CreateDefault();
+            var dryEx = await Assert.ThrowsAsync<InvalidOperationException>(() => DryRunCommand.ExecuteAsync(
+                gateway, pdf, Path.Combine(root, "dry"), pageRange: "1,1000,2001", copies: 1,
+                first: "odd", reverseSecond: true, secondRotate180: true, dpi: 72));
+            Assert.Contains("TOO_MANY_PAGES", dryEx.Message);
+            Assert.Contains("2001", dryEx.Message);
+            var shadowEx = Assert.Throws<InvalidOperationException>(() => ShadowRunCommand.Execute(
+                pdf, Path.Combine(root, "shadow"), pageRange: "1,1000,2001", copies: 1,
+                first: "odd", reverseSecond: true, secondRotate180: true, dpi: 72, modeText: "manual"));
+            Assert.Contains("TOO_MANY_PAGES", shadowEx.Message);
+            Assert.Contains("2001", shadowEx.Message);
+            Assert.False(File.Exists(Path.Combine(root, "dry", "manifest.json")));
+            Assert.False(File.Exists(Path.Combine(root, "shadow", "manifest.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
