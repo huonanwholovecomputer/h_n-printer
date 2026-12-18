@@ -1,0 +1,13 @@
+#!/bin/sh
+# 本地 pre-push 门禁（P0-06，可选）：只在 C# 分支 refactor/csharp-desktop 触发。
+# Python master / 其它分支的推送直接放行 —— 两条线独立维护（ADR D5），互不干扰。
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+if [ "$branch" != "refactor/csharp-desktop" ]; then
+    exit 0
+fi
+if ! command -v pwsh >/dev/null 2>&1; then
+    echo "[pre-push] 找不到 pwsh，跳过 C# parity（仅本机可选门禁，不阻断推送）" >&2
+    exit 0
+fi
+echo "[pre-push] refactor/csharp-desktop：运行 desktop_dotnet/tools/parity.ps1 ..." >&2
+exec pwsh -NoLogo -NoProfile -File desktop_dotnet/tools/parity.ps1
