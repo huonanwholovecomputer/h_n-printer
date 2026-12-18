@@ -1618,7 +1618,8 @@ public partial class AgentWindow : Window
             Title = "选择要添加的文件",
             Multiselect = true,
             CheckFileExists = true,
-            Filter = "支持的文件|*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.txt;*.md;*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"
+            Filter = "支持的文件|*.pdf;*.doc;*.docx;*.wps;*.rtf;*.xls;*.xlsx;*.et;*.csv;"
+                     + "*.txt;*.md;*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"
                      + "|所有文件|*.*",
         };
         if (dialog.ShowDialog(this) != true || dialog.FileNames.Length == 0)
