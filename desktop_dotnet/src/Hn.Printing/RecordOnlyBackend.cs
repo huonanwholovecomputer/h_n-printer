@@ -117,7 +117,7 @@ public sealed class RecordOnlyBackend : IPrintBackend
         }
 
         Add(PrintRecordKind.PrintPage, page.ChunkIndex, page.TotalChunks, page.Side,
-            detail: $"sideInChunk={page.SideIndexInChunk};globalSide={page.GlobalSideIndex};format={page.BitmapFormat};bpp={page.BitsPerPixel};stride={page.Stride};pixels={(page.PixelBytes?.Length ?? 0)}");
+            detail: $"sideInChunk={page.SideIndexInChunk};globalSide={page.GlobalSideIndex};format={page.BitmapFormat};bpp={page.BitsPerPixel};stride={page.Stride};pixels={(page.PixelBytes?.Length ?? 0)};native={(page.PixelPointer != IntPtr.Zero)};draw={page.DrawWidth}x{page.DrawHeight}");
     }
 
     public void EndChunk(PrintChunkPlan chunk, PrintJobSpec job)

@@ -20,6 +20,7 @@ public sealed unsafe class PdfiumBgraSurface : IDisposable
     public int BufferBytes => Stride * Height;
     public ReadOnlySpan<byte> Pixels => new(_buffer, Stride * Height);
     public byte* BufferPointer => _buffer;
+    public IntPtr BufferAddress => (IntPtr)_buffer;
 
     public PdfiumBgraSurface(int width, int height)
     {

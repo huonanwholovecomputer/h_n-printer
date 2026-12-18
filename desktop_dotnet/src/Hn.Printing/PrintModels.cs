@@ -64,8 +64,13 @@ public sealed record PrintPageCommand
     public PrintSide Side { get; init; } = new();
     public PrintBitmapFormat BitmapFormat { get; init; } = PrintBitmapFormat.Gray8;
     public byte[]? PixelBytes { get; init; }
+    /// <summary>非托管像素缓冲（P1-02b 原生渲染帧）；仅在 PrintPage 调用期间有效，后端不得保留。</summary>
+    public IntPtr PixelPointer { get; init; }
     public int Stride { get; init; }
     public int BitsPerPixel { get; init; } = 8;
+    /// <summary>页面在设备物理像素上的绘制矩形（plan_page_raster draw_*）；0 = 与源位图同尺寸。</summary>
+    public int DrawWidth { get; init; }
+    public int DrawHeight { get; init; }
 }
 
 /// <summary>一块（一个 StartDoc/EndDoc）：[StartSide, EndSide) 面序号区间。</summary>

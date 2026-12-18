@@ -1,0 +1,200 @@
+using System.Runtime.InteropServices;
+using Hn.Raster;
+
+namespace Hn.Printing;
+
+/// <summary>真实打印渲染参数（设备原生 DPI/可打印区；P1-02b）。</summary>
+public sealed record PrintRasterSettings
+{
+    public double Dpi { get; init; } = 600;
+    public int PrintableWidth { get; init; } = 4960;
+    public int PrintableHeight { get; init; } = 7015;
+    public bool MonochromeDevice { get; init; } = true;
+    public bool LandscapeFill { get; init; } = true;
+    public int DpiCap { get; init; }
+    public int PixelLimit { get; init; }
+    public string ScaleMode { get; init; } = RasterPlanner.ScaleFit;
+    public double ScalePercent { get; init; } = RasterPlanner.ScalePercentDefault;
+}
+
+/// <summary>
+/// 原生 PDF 页 → 可直接送 GDI DC 的打印帧（P1-02b 完整连接）：
+///   · 规划：RasterPlanner.PlanPageDraw（设备 DPI 1:1、fit/actual/percent、横页 90°、dpiCap/pixelLimit）；
+///   · 黑白机：按对象判定选硬阈值/抖动，渲染到原生 8bit 灰度表面后直接量化到非托管 1bit（不分配托管大数组）；
+///   · 彩色机：原生 BGRA 表面（白底不透明）；
+///   · 旋转：横页 90° 与手动第 2 趟 180° 合并后由 PDFium 直接渲染到最终方向（不生成 PNG 中间文件）；
+///   · 每帧 Dispose 立即释放非托管缓冲，不跨页持有 pix/Dib；本类只缓存页尺寸，不缓存位图。
+/// </summary>
+public sealed class RasterFrameSource : IDisposable
+{
+    private readonly PdfiumGrayDocument _document;
+    private readonly PrintRasterSettings _settings;
+    private readonly Dictionary<int, (float WidthPoints, float HeightPoints)> _pageSizes = new();
+    private bool _disposed;
+
+    public RasterFrameSource(string pdfPath, PrintRasterSettings? settings = null)
+    {
+        if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+        {
+            throw new FileNotFoundException($"PDF 不存在：{pdfPath}", pdfPath);
+        }
+
+        _settings = settings ?? new PrintRasterSettings();
+        RasterGeometry.ValidateDpi(_settings.Dpi);
+        if (_settings.PrintableWidth <= 0 || _settings.PrintableHeight <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(settings), "可打印区宽高必须为正");
+        }
+
+        if (_settings.DpiCap < 0 || _settings.PixelLimit < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(settings), "dpiCap/pixelLimit 不得为负");
+        }
+
+        _document = new PdfiumGrayDocument(pdfPath);
+    }
+
+    public int PageCount => _document.PageCount;
+
+    /// <summary>渲染一面；空白占位页返回 null（不测覆盖率、不出位图）。返回帧由调用方在 PrintPage 后 Dispose。</summary>
+    public RenderedPrintFrame? Render(PrintSide side)
+    {
+        ArgumentNullException.ThrowIfNull(side);
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(RasterFrameSource));
+        }
+
+        if (side.BlankPlaceholder)
+        {
+            return null;
+        }
+
+        var pageNumber = side.PageNumber!.Value;
+        if (pageNumber < 1 || pageNumber > _document.PageCount)
+        {
+            throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"页码 {pageNumber} 超出 1..{_document.PageCount}");
+        }
+
+        var pageIndex = pageNumber - 1;
+        if (!_pageSizes.TryGetValue(pageIndex, out var size))
+        {
+            if (!_document.TryGetPageSize(pageIndex, out var w, out var h))
+            {
+                throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"读取第 {pageNumber} 页尺寸失败");
+            }
+
+            size = (w, h);
+            _pageSizes[pageIndex] = size;
+        }
+
+        var plan = RasterPlanner.PlanPageDraw(
+            size.WidthPoints,
+            size.HeightPoints,
+            _settings.Dpi,
+            _settings.Dpi,
+            _settings.PrintableWidth,
+            _settings.PrintableHeight,
+            _settings.LandscapeFill,
+            _settings.DpiCap,
+            _settings.PixelLimit,
+            _settings.ScaleMode,
+            _settings.ScalePercent);
+        var rotation = (plan.Angle + (int)side.Rotation) % 360;
+        if (side.Rotation is PrintRotation.Rotate90 or PrintRotation.Rotate270)
+        {
+            throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"槽位旋转只支持 0/180（横页 90° 由规划器处理），收到 {side.Rotation}");
+        }
+
+        if (_settings.MonochromeDevice)
+        {
+            return RenderMonochrome(pageIndex, plan, rotation);
+        }
+
+        return RenderColor(pageIndex, plan, rotation);
+    }
+
+    private RenderedPrintFrame RenderMonochrome(int pageIndex, PageDrawPlan plan, int rotation)
+    {
+        var summary = _document.InspectObjects(pageIndex);
+        var needsDither = RasterPlanner.PageNeedsDither(
+            summary.ImageCount > 0,
+            summary.NonBlackText,
+            summary.NonBlackFill,
+            summary.NonBlackStroke,
+            summary.ShadingCount > 0);
+        var choice = RasterPlanner.ChooseColorMode(true, needsDither);
+        using var gray = new PdfiumGraySurface(plan.RenderWidth, plan.RenderHeight);
+        _document.RenderPage(pageIndex, gray, rotation);
+        var monoStride = PdfiumGraySurface.Mono1Stride(plan.RenderWidth);
+        var bytes = (long)monoStride * plan.RenderHeight;
+        if (bytes > int.MaxValue)
+        {
+            throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"1bit 页面缓冲过大：{bytes} 字节");
+        }
+
+        var buffer = Marshal.AllocHGlobal((int)bytes);
+        try
+        {
+            if (choice == MonochromeRenderChoice.GrayDitherMono1)
+            {
+                gray.QuantizeDitherToMono1(buffer, monoStride, 128);
+            }
+            else
+            {
+                gray.QuantizeHardToMono1(buffer, monoStride, PdfiumGraySurface.MonoThreshold);
+            }
+        }
+        catch
+        {
+            Marshal.FreeHGlobal(buffer);
+            throw;
+        }
+
+        return new RenderedPrintFrame(
+            buffer,
+            plan.RenderWidth,
+            plan.RenderHeight,
+            monoStride,
+            1,
+            PrintBitmapFormat.Mono1,
+            plan.DrawWidth,
+            plan.DrawHeight,
+            () => Marshal.FreeHGlobal(buffer));
+    }
+
+    private RenderedPrintFrame RenderColor(int pageIndex, PageDrawPlan plan, int rotation)
+    {
+        var surface = new PdfiumBgraSurface(plan.RenderWidth, plan.RenderHeight);
+        try
+        {
+            _document.RenderPage(pageIndex, surface, rotation);
+            return new RenderedPrintFrame(
+                surface.BufferAddress,
+                plan.RenderWidth,
+                plan.RenderHeight,
+                surface.Stride,
+                32,
+                PrintBitmapFormat.Bgra32,
+                plan.DrawWidth,
+                plan.DrawHeight,
+                surface.Dispose);
+        }
+        catch
+        {
+            surface.Dispose();
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _document.Dispose();
+    }
+}

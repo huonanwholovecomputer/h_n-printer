@@ -47,6 +47,22 @@ public sealed class PdfiumGrayDocument : IDisposable
         return sw.ElapsedMilliseconds;
     }
 
+    /// <summary>彩色/BGRA 表面渲染（彩色机路径；同样每页即开即关）。</summary>
+    public long RenderPage(int zeroBasedIndex, PdfiumBgraSurface surface, int rotationDegrees = 0)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        if (rotationDegrees is not (0 or 90 or 180 or 270))
+        {
+            throw new ArgumentOutOfRangeException(nameof(rotationDegrees), "旋转只允许 0/90/180/270");
+        }
+
+        using var page = PdfiumPageHandle.Load(_document, zeroBasedIndex);
+        var sw = Stopwatch.StartNew();
+        surface.Render(page.Handle, rotationDegrees);
+        sw.Stop();
+        return sw.ElapsedMilliseconds;
+    }
+
     public bool TryGetPageSize(int zeroBasedIndex, out float width, out float height) =>
         _document.TryGetPageSize(zeroBasedIndex, out width, out height);
 
@@ -190,6 +206,7 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
     }
 
     public byte* BufferPointer => _buffer;
+    public IntPtr BufferAddress => (IntPtr)_buffer;
 
     public long[] Histogram() => HistogramCore(0, 0, Width, Height);
 
@@ -245,111 +262,166 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
         return (int)Math.Clamp(Math.Round(ink * 1000.0 / (255.0 * total), MidpointRounding.ToEven), 0, 1000);
     }
 
-    public long CountHardThresholdBlack(int threshold = MonoThreshold) => CountBlackRegion(threshold, 0, 0, Width, Height, false, new Span<byte>(), false).BlackCount;
+    public long CountHardThresholdBlack(int threshold = MonoThreshold) => CountBlackRegion(threshold, 0, 0, Width, Height, null, 0, false).BlackCount;
 
-    public long CountDitheredBlack(int threshold = 128) => CountBlackRegion(threshold, 0, 0, Width, Height, false, new Span<byte>(), true).BlackCount;
+    public long CountDitheredBlack(int threshold = 128) => CountBlackRegion(threshold, 0, 0, Width, Height, null, 0, true).BlackCount;
 
     public static int Mono1Stride(int width) => ((width + 31) / 32) * 4;
 
     /// <summary>硬阈值：gray&lt;136 判黑；打包 1bit（MSB first，1=白 0=黑，行按 4 字节对齐）。返回黑像素数。</summary>
-    public long QuantizeHardToMono1(Span<byte> destination, int threshold = MonoThreshold) =>
-        CountBlackRegion(threshold, 0, 0, Width, Height, true, destination, false).BlackCount;
-
-    /// <summary>Floyd–Steinberg（与 Python PIL convert("1") 同算法方向），打包 1bit。返回黑像素数。</summary>
-    public long QuantizeDitherToMono1(Span<byte> destination, int threshold = 128) =>
-        CountBlackRegion(threshold, 0, 0, Width, Height, true, destination, true).BlackCount;
-
-    private (long BlackCount, int? LastRowStepGap) CountBlackRegion(
-        int threshold, int left, int top, int right, int bottom, bool quantize, Span<byte> destination, bool dither)
+    public long QuantizeHardToMono1(Span<byte> destination, int threshold = MonoThreshold)
     {
-        long black = 0;
-        var monoStride = Mono1Stride(Width);
-        if (quantize && destination.Length < monoStride * Height)
+        var stride = Mono1Stride(Width);
+        if (destination.Length < stride * Height)
         {
-            throw new ArgumentException($"1bit 目标缓冲太小：需要 {monoStride * Height} 字节", nameof(destination));
+            throw new ArgumentException($"1bit 目标缓冲太小：需要 {stride * Height} 字节", nameof(destination));
         }
 
-        fixed (byte* destPtr = destination)
+        fixed (byte* output = destination)
         {
-            var output = quantize ? destPtr : null;
-            if (quantize && output is not null)
-            {
-                NativeMemory.Fill(output, (nuint)destination.Length, 0xFF);
-            }
+            return CountBlackRegion(threshold, 0, 0, Width, Height, output, stride, false).BlackCount;
+        }
+    }
 
-            if (!dither)
+    /// <summary>Floyd–Steinberg（与 Python PIL convert("1") 同算法方向），打包 1bit。返回黑像素数。</summary>
+    public long QuantizeDitherToMono1(Span<byte> destination, int threshold = 128)
+    {
+        var stride = Mono1Stride(Width);
+        if (destination.Length < stride * Height)
+        {
+            throw new ArgumentException($"1bit 目标缓冲太小：需要 {stride * Height} 字节", nameof(destination));
+        }
+
+        fixed (byte* output = destination)
+        {
+            return CountBlackRegion(threshold, 0, 0, Width, Height, output, stride, true).BlackCount;
+        }
+    }
+
+    /// <summary>直接量化到非托管 1bit 缓冲（真实打印路径，不分配托管大数组）；返回黑像素数。</summary>
+    public unsafe long QuantizeHardToMono1(byte* destination, int destinationStride, int threshold = MonoThreshold) =>
+        CountBlackRegionChecked(threshold, destination, destinationStride, false).BlackCount;
+
+    /// <summary>抖动直接量化到非托管 1bit 缓冲；返回黑像素数。</summary>
+    public unsafe long QuantizeDitherToMono1(byte* destination, int destinationStride, int threshold = 128) =>
+        CountBlackRegionChecked(threshold, destination, destinationStride, true).BlackCount;
+
+    public long QuantizeHardToMono1(IntPtr destination, int destinationStride, int threshold = MonoThreshold)
+    {
+        unsafe
+        {
+            return QuantizeHardToMono1((byte*)destination, destinationStride, threshold);
+        }
+    }
+
+    public long QuantizeDitherToMono1(IntPtr destination, int destinationStride, int threshold = 128)
+    {
+        unsafe
+        {
+            return QuantizeDitherToMono1((byte*)destination, destinationStride, threshold);
+        }
+    }
+
+    private unsafe (long BlackCount, int? LastRowStepGap) CountBlackRegionChecked(int threshold, byte* destination, int destinationStride, bool dither)
+    {
+        if (destination == null)
+        {
+            throw new ArgumentNullException(nameof(destination));
+        }
+
+        var required = Mono1Stride(Width);
+        if (destinationStride < required)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destinationStride), $"1bit 行距至少 {required} 字节，收到 {destinationStride}");
+        }
+
+        return CountBlackRegion(threshold, 0, 0, Width, Height, destination, destinationStride, dither);
+    }
+
+    private unsafe (long BlackCount, int? LastRowStepGap) CountBlackRegion(
+        int threshold, int left, int top, int right, int bottom, byte* output, int outputStride, bool dither)
+    {
+        long black = 0;
+        if (output is not null)
+        {
+            for (var row = 0; row < Height; row++)
             {
-                for (var y = 0; y < Height; y++)
+                NativeMemory.Fill(output + (long)row * outputStride, (nuint)outputStride, 0xFF);
+            }
+        }
+
+        if (!dither)
+        {
+            for (var y = 0; y < Height; y++)
+            {
+                var row = _buffer + (long)y * Stride;
+                for (var x = 0; x < Width; x++)
                 {
-                    var row = _buffer + (long)y * Stride;
-                    for (var x = 0; x < Width; x++)
+                    var isBlack = row[x] < threshold;
+                    if (isBlack) black++;
+                    if (output is not null)
                     {
-                        var isBlack = row[x] < threshold;
-                        if (isBlack) black++;
-                        if (output is not null)
-                        {
-                            var byteIndex = (long)y * monoStride + (x >> 3);
-                            var mask = (byte)(0x80 >> (x & 7));
-                            if (isBlack) output[byteIndex] &= (byte)~mask;
-                            else output[byteIndex] |= mask;
-                        }
+                        var byteIndex = (long)y * outputStride + (x >> 3);
+                        var mask = (byte)(0x80 >> (x & 7));
+                        if (isBlack) output[byteIndex] &= (byte)~mask;
+                        else output[byteIndex] |= mask;
                     }
                 }
-
-                return (black, null);
             }
 
-            // 流式 Floyd–Steinberg：仅两行 int 误差缓冲（2×width×4B，非整页 int 副本）。
-            var curr = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
-            var next = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
-            try
+            return (black, null);
+        }
+
+        // 流式 Floyd–Steinberg：仅两行 int 误差缓冲（2×width×4B，非整页 int 副本）。
+        var curr = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
+        var next = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
+        try
+        {
+            NativeMemory.Clear(next, (nuint)((long)Width * sizeof(int)));
+            for (var y = 0; y < Height; y++)
             {
+                var row = _buffer + (long)y * Stride;
+                for (var x = 0; x < Width; x++)
+                {
+                    curr[x] = row[x] + next[x];
+                }
+
                 NativeMemory.Clear(next, (nuint)((long)Width * sizeof(int)));
-                for (var y = 0; y < Height; y++)
+                for (var x = 0; x < Width; x++)
                 {
-                    var row = _buffer + (long)y * Stride;
-                    for (var x = 0; x < Width; x++)
+                    var old = curr[x];
+                    var newValue = old < threshold ? 0 : 255;
+                    var isBlack = newValue == 0;
+                    if (isBlack) black++;
+                    if (output is not null)
                     {
-                        curr[x] = row[x] + next[x];
+                        var byteIndex = (long)y * outputStride + (x >> 3);
+                        var mask = (byte)(0x80 >> (x & 7));
+                        if (isBlack) output[byteIndex] &= (byte)~mask;
+                        else output[byteIndex] |= mask;
                     }
 
-                    NativeMemory.Clear(next, (nuint)((long)Width * sizeof(int)));
-                    for (var x = 0; x < Width; x++)
+                    var error = old - newValue;
+                    if (x + 1 < Width)
                     {
-                        var old = curr[x];
-                        var newValue = old < threshold ? 0 : 255;
-                        var isBlack = newValue == 0;
-                        if (isBlack) black++;
-                        if (output is not null)
-                        {
-                            var byteIndex = (long)y * monoStride + (x >> 3);
-                            var mask = (byte)(0x80 >> (x & 7));
-                            if (isBlack) output[byteIndex] &= (byte)~mask;
-                            else output[byteIndex] |= mask;
-                        }
+                        curr[x + 1] += error * 7 / 16;
+                    }
 
-                        var error = old - newValue;
-                        if (x + 1 < Width)
-                        {
-                            curr[x + 1] += error * 7 / 16;
-                        }
-
-                        if (y + 1 < Height)
-                        {
-                            if (x > 0) next[x - 1] += error * 3 / 16;
-                            next[x] += error * 5 / 16;
-                            if (x + 1 < Width) next[x + 1] += error * 1 / 16;
-                        }
+                    if (y + 1 < Height)
+                    {
+                        if (x > 0) next[x - 1] += error * 3 / 16;
+                        next[x] += error * 5 / 16;
+                        if (x + 1 < Width) next[x + 1] += error * 1 / 16;
                     }
                 }
+            }
 
-                return (black, null);
-            }
-            finally
-            {
-                NativeMemory.Free(curr);
-                NativeMemory.Free(next);
-            }
+            return (black, null);
+        }
+        finally
+        {
+            NativeMemory.Free(curr);
+            NativeMemory.Free(next);
         }
     }
 

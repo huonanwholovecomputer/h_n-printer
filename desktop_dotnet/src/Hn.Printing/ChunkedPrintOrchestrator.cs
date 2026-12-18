@@ -15,6 +15,20 @@ public static class ChunkedPrintOrchestrator
         IReadOnlyList<PrintSide> sides,
         CancellationToken cancellationToken = default)
     {
+        return Execute(backend, job, sides, frameProvider: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// 带逐面帧提供器（真实渲染路径）：非空页在送纸前由 <paramref name="frameProvider"/> 现场渲染一帧，
+    /// 立即交给后端绘制并在返回后 Dispose（不跨页持有位图）；空白占位页不调用渲染器。
+    /// </summary>
+    public static PrintJobRunResult Execute(
+        IPrintBackend backend,
+        PrintJobSpec job,
+        IReadOnlyList<PrintSide> sides,
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(sides);
@@ -49,20 +63,40 @@ public static class ChunkedPrintOrchestrator
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var side = sides[sideIndex];
-                        var command = new PrintPageCommand
+                        RenderedPrintFrame? frame = null;
+                        try
                         {
-                            ChunkIndex = chunk.Index,
-                            TotalChunks = chunk.TotalChunks,
-                            SideIndexInChunk = sideIndex - chunk.StartSide,
-                            GlobalSideIndex = sideIndex,
-                            Side = side,
-                            BitmapFormat = side.Monochrome ? PrintBitmapFormat.Mono1 : PrintBitmapFormat.Gray8,
-                            PixelBytes = null,
-                            Stride = 0,
-                            BitsPerPixel = side.Monochrome ? 1 : 8,
-                        };
-                        backend.PrintPage(command, job);
-                        pagesSent++;
+                            if (frameProvider is not null && !side.BlankPlaceholder)
+                            {
+                                frame = frameProvider(side);
+                                if (frame is null || frame.IsDisposed)
+                                {
+                                    throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"第 {side.PageNumber} 页未生成有效渲染帧");
+                                }
+                            }
+
+                            var command = new PrintPageCommand
+                            {
+                                ChunkIndex = chunk.Index,
+                                TotalChunks = chunk.TotalChunks,
+                                SideIndexInChunk = sideIndex - chunk.StartSide,
+                                GlobalSideIndex = sideIndex,
+                                Side = frame is null ? side : side with { PixelWidth = frame.Width, PixelHeight = frame.Height },
+                                BitmapFormat = frame?.Format ?? (side.Monochrome ? PrintBitmapFormat.Mono1 : PrintBitmapFormat.Gray8),
+                                PixelBytes = null,
+                                PixelPointer = frame?.PixelPointer ?? IntPtr.Zero,
+                                Stride = frame?.Stride ?? 0,
+                                BitsPerPixel = frame?.BitsPerPixel ?? (side.Monochrome ? 1 : 8),
+                                DrawWidth = frame?.DrawWidth ?? side.PixelWidth,
+                                DrawHeight = frame?.DrawHeight ?? side.PixelHeight,
+                            };
+                            backend.PrintPage(command, job);
+                            pagesSent++;
+                        }
+                        finally
+                        {
+                            frame?.Dispose();
+                        }
                     }
 
                     backend.EndChunk(chunk, job);

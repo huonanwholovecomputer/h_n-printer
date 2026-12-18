@@ -134,14 +134,24 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         if (!page.Side.BlankPlaceholder)
         {
             var bits = page.PixelBytes;
-            if (bits is null || bits.Length == 0 || page.Side.PixelWidth <= 0 || page.Side.PixelHeight <= 0)
+            if ((page.PixelPointer == IntPtr.Zero && (bits is null || bits.Length == 0))
+                || page.Side.PixelWidth <= 0 || page.Side.PixelHeight <= 0)
             {
                 GdiNative.EndPage(_hdc);
                 throw new PrintBackendException(PrintErrorCodes.RenderFailed, "WinGdi: 页面缺少位图数据", _pagesEmittedThisJob, _chunksStarted);
             }
 
             var stride = page.Stride > 0 ? page.Stride : ComputeStride(page.Side.PixelWidth, page.BitmapFormat);
-            var handle = GCHandle.Alloc(bits, GCHandleType.Pinned);
+            var pinned = default(GCHandle);
+            var bitsPointer = page.PixelPointer;
+            if (bitsPointer == IntPtr.Zero)
+            {
+                pinned = GCHandle.Alloc(bits, GCHandleType.Pinned);
+                bitsPointer = pinned.AddrOfPinnedObject();
+            }
+
+            var drawWidth = page.DrawWidth > 0 ? page.DrawWidth : page.Side.PixelWidth;
+            var drawHeight = page.DrawHeight > 0 ? page.DrawHeight : page.Side.PixelHeight;
             var info = BuildBitmapInfo(page.Side.PixelWidth, page.Side.PixelHeight, page.BitmapFormat);
             try
             {
@@ -149,13 +159,13 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
                     _hdc,
                     0,
                     0,
-                    page.Side.PixelWidth,
-                    page.Side.PixelHeight,
+                    drawWidth,
+                    drawHeight,
                     0,
                     0,
                     page.Side.PixelWidth,
                     page.Side.PixelHeight,
-                    handle.AddrOfPinnedObject(),
+                    bitsPointer,
                     info,
                     GdiNative.DIB_RGB_COLORS,
                     GdiNative.SRCCOPY);
@@ -167,7 +177,11 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             }
             finally
             {
-                handle.Free();
+                if (pinned.IsAllocated)
+                {
+                    pinned.Free();
+                }
+
                 Marshal.FreeHGlobal(info);
             }
         }
