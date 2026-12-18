@@ -1,4 +1,3 @@
-using System.Text;
 using Hn.Documents.External;
 using Hn.Documents.Generation;
 
@@ -164,19 +163,9 @@ public static class DocumentConversionService
         string text;
         try
         {
-            // UTF-8 严格校验 + BOM 自动识别（UTF-8/UTF-16/UTF-32）；坏字节明确报错，不静默乱码。
-            using var reader = new StreamReader(inputFull, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
-            text = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DecoderFallbackException exception)
-        {
-            return new DocumentConversionResult(
-                false,
-                "文本文件不是有效的 UTF-8/UTF-16/UTF-32 编码（C# 版暂未支持 GBK/GB18030 自动回退）",
-                outputFull,
-                "text",
-                "TEXT_DECODE_FAILED",
-                exception);
+            // BOM（UTF-16/32/UTF-8）→ 无 BOM UTF-16 嗅探 → UTF-8 → GBK → Latin-1 兜底；换行归一化（对齐 Python _read_text_auto）。
+            cancellationToken.ThrowIfCancellationRequested();
+            text = TextFileDecoder.ReadTextAuto(inputFull);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

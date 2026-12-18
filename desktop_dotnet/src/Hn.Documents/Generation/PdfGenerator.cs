@@ -113,8 +113,7 @@ public static class PdfGenerator
                 return PdfGenerationResult.Fail($"CSV 文件不存在：{csvPath}");
             }
 
-            using var reader = new StreamReader(csvPath, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
-            csvText = reader.ReadToEnd();
+            csvText = TextFileDecoder.ReadTextAuto(csvPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
                                        or NotSupportedException or SecurityException)

@@ -58,18 +58,23 @@ public class DocumentConversionServiceTests
     }
 
     [Fact]
-    public async Task Text_bad_encoding_is_reported_without_output()
+    public async Task Text_gbk_is_auto_decoded_and_unknown_bytes_fall_back_to_latin1()
     {
         using var temp = new TempDirectory();
-        var bad = temp.Combine("gbk.txt");
-        File.WriteAllBytes(bad, new byte[] { 0xC4, 0xE3, 0xBA, 0xC3, 0xFF }); // 非 UTF-8 序列
-        var output = temp.Combine("bad.pdf");
-        var result = await DocumentConversionService.ConvertFileAsync(bad, output);
-        Assert.False(result.Ok);
-        Assert.Equal("TEXT_DECODE_FAILED", result.Code);
+        var gbk = temp.Combine("gbk.txt");
+        File.WriteAllBytes(gbk, new byte[] { 0xC4, 0xE3, 0xBA, 0xC3 }); // GBK「你好」
+        var output = temp.Combine("gbk.pdf");
+        var result = await DocumentConversionService.ConvertFileAsync(gbk, output);
+        Assert.True(result.Ok, result.Error);
         Assert.Equal("text", result.Engine);
-        Assert.Contains("GBK", result.Error);
-        Assert.False(File.Exists(output));
+        Assert.Contains("你好", string.Concat(PdfTestUtil.Read(output).PageTexts));
+
+        var fallback = temp.Combine("fallback.txt");
+        File.WriteAllBytes(fallback, new byte[] { 0xFF, 0xFF });
+        var fallbackOut = temp.Combine("fallback.pdf");
+        var fallbackResult = await DocumentConversionService.ConvertFileAsync(fallback, fallbackOut);
+        Assert.True(fallbackResult.Ok, fallbackResult.Error);
+        Assert.True(File.Exists(fallbackOut));
     }
 
     private static string LocateImageFixtures()
