@@ -262,3 +262,5 @@ desktop_dotnet/**/publish/
 desktop_dotnet/**/*.user
 desktop_dotnet/**/*.binlog
 desktop_dotnet/.vs/
+# 渲染/截图产物（--render*/--selftest 生成的对照图，只作现场证据，不入库；2026-12-18 P0-01）
+desktop_dotnet/artifacts/
