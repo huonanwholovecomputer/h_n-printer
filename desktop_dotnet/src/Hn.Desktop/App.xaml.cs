@@ -33,6 +33,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--convert-doc"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(DocumentConvertCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));
