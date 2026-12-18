@@ -3,4 +3,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Documents</RootNamespace>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- P1-03：纯 C# PDF 字体结构检查（Token 层，仅读 Resources/字体字典）。 -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <!-- P1-03：纯 C# 中文 PDF 生成（自定义 IFontResolver 嵌入 TrueType 子集）。 -->
+    <PackageReference Include="PDFsharp" Version="6.2.0" />
+    <!-- PDFsharp 6.2.0 传递引用 Pkcs 8.0.1 有 NU1902/NU1903 已知漏洞，显式提升到 10.0.16 修订版。 -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+  </ItemGroup>
 </Project>
