@@ -37,6 +37,7 @@ public sealed class ManualDuplexPrintController : IDisposable
     private readonly IPrintBackend _backend;
     private readonly ManualDuplexSession _session;
     private readonly ManualDuplexJobPlan _plan;
+    private readonly IManualDuplexOutcomeSink? _outcomeSink;
     private CancellationTokenSource? _outputWaitCts;
     private Task<DrainResult?>? _outputWaitTask;
     private PrintJobRunResult? _pass1Result;
@@ -46,7 +47,11 @@ public sealed class ManualDuplexPrintController : IDisposable
     private bool _pass1OutputWaitInterrupted;
     private bool _disposed;
 
-    public ManualDuplexPrintController(IPrintBackend backend, ManualDuplexSession session, ManualDuplexJobPlan plan)
+    public ManualDuplexPrintController(
+        IPrintBackend backend,
+        ManualDuplexSession session,
+        ManualDuplexJobPlan plan,
+        IManualDuplexOutcomeSink? outcomeSink = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _session = session ?? throw new ArgumentNullException(nameof(session));
@@ -55,6 +60,8 @@ public sealed class ManualDuplexPrintController : IDisposable
         {
             throw new ArgumentException("两趟作业都必须提供", nameof(plan));
         }
+
+        _outcomeSink = outcomeSink;
     }
 
     public ManualDuplexSession Session => _session;
@@ -84,9 +91,10 @@ public sealed class ManualDuplexPrintController : IDisposable
         {
             _pass1Result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass1.Job, _plan.Pass1.Sides, cancellationToken);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             _session.Finish();
+            NotifyOutcome(ManualDuplexOutcomeKind.Pass1Failed, null, exception);
             throw;
         }
 
@@ -126,6 +134,7 @@ public sealed class ManualDuplexPrintController : IDisposable
         _skipped = true;
         CancelOutputWait();
         _session.Skip();
+        NotifyOutcome(ManualDuplexOutcomeKind.Skipped, null, null);
     }
 
     /// <summary>操作员点击并立即执行第 2 趟的便捷入口；Continue 失败时返回 null（不发第 2 趟）。</summary>
@@ -152,12 +161,31 @@ public sealed class ManualDuplexPrintController : IDisposable
         {
             var result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass2.Job, _plan.Pass2.Sides, cancellationToken);
             _session.Finish();
+            NotifyOutcome(ManualDuplexOutcomeKind.Completed, result, null);
             return result;
+        }
+        catch (Exception exception)
+        {
+            _session.Finish();
+            NotifyOutcome(ManualDuplexOutcomeKind.Pass2Failed, null, exception);
+            throw;
+        }
+    }
+
+    private void NotifyOutcome(ManualDuplexOutcomeKind kind, PrintJobRunResult? pass2Result, Exception? exception)
+    {
+        if (_outcomeSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _outcomeSink.OnOutcome(new ManualDuplexOutcomeEvent(kind, _plan, _pass1Result, pass2Result, exception));
         }
         catch (Exception)
         {
-            _session.Finish();
-            throw;
+            // 观察者（台账/日志）失败不得中断已发生的打印流程或覆盖原始打印异常。
         }
     }
 

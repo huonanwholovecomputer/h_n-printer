@@ -1,0 +1,87 @@
+using Hn.Persistence;
+
+namespace Hn.Printing.ManualDuplex;
+
+/// <summary>
+/// 手动双面控制器 → 半成品补救台账的适配器（P1-02e，硬规矩 13）：
+///   · 跳过 / 第 1 趟失败 / 第 2 趟失败 → 调记录工厂构造 <see cref="DuplexRemedyRecord"/>，追加到 <see cref="DuplexRemedyLedger"/>，
+///     并触发 jobStalled(id, reason) 回调（不是 job_finished(false)，失败计数不加）；
+///   · 第 2 趟失败且异常为部分出纸（<see cref="PrintBackendException.PartialOutput"/>）→ stage=pass2_partial；
+///     其余补救 → stage=pass1_done；last_error 记录异常可读消息；
+///   · 两趟都成功（Completed）→ 不写台账、不触发 job_stalled；
+///   · 记录工厂收到完整事件（含两趟计划/结果/原始异常/部分出纸判定），负责填 printer/items/file_plans/pdf 等；
+///     返回 null 表示调用方决定无需补救；
+///   · 控制器捕获观察者异常，确保台账写入失败不吞/不覆盖原始打印异常。
+/// </summary>
+public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
+{
+    private readonly DuplexRemedyLedger _ledger;
+    private readonly Func<ManualDuplexOutcomeEvent, DuplexRemedyRecord?> _recordFactory;
+    private readonly Action<string, string>? _jobStalled;
+
+    public DuplexRemedyOutcomeSink(
+        DuplexRemedyLedger ledger,
+        Func<ManualDuplexOutcomeEvent, DuplexRemedyRecord?> recordFactory,
+        Action<string, string>? jobStalled = null)
+    {
+        _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
+        _recordFactory = recordFactory ?? throw new ArgumentNullException(nameof(recordFactory));
+        _jobStalled = jobStalled;
+    }
+
+    public DuplexRemedyRecord? LastRecord { get; private set; }
+    public string? LastRecordId => LastRecord?.Id;
+    public ManualDuplexOutcomeKind? LastOutcome { get; private set; }
+    public int CompletedCount { get; private set; }
+    public int StalledCount { get; private set; }
+
+    public void OnOutcome(ManualDuplexOutcomeEvent outcome)
+    {
+        if (outcome is null)
+        {
+            return;
+        }
+
+        LastOutcome = outcome.Kind;
+        if (outcome.Kind == ManualDuplexOutcomeKind.Completed)
+        {
+            CompletedCount++;
+            return;
+        }
+
+        var record = _recordFactory(outcome);
+        if (record is null)
+        {
+            return;
+        }
+
+        record.State = DuplexRemedyLedger.StatePending;
+        if (outcome.Kind == ManualDuplexOutcomeKind.Pass2Failed)
+        {
+            var partial = outcome.Exception is PrintBackendException { PartialOutput: true };
+            record.Stage = partial ? DuplexRemedyLedger.StagePass2Partial : DuplexRemedyLedger.StagePass1Done;
+            if (outcome.Exception is not null)
+            {
+                record.LastError = outcome.Exception.Message;
+            }
+        }
+        else
+        {
+            record.Stage = DuplexRemedyLedger.StagePass1Done;
+            if (outcome.Kind == ManualDuplexOutcomeKind.Pass1Failed && outcome.Exception is not null)
+            {
+                record.LastError = outcome.Exception.Message;
+            }
+        }
+
+        var saved = _ledger.Add(record);
+        if (saved is null)
+        {
+            return;
+        }
+
+        LastRecord = saved;
+        StalledCount++;
+        _jobStalled?.Invoke(saved.Id, saved.Reason);
+    }
+}
