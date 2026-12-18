@@ -227,6 +227,57 @@ public class RasterFrameSourceTests
         return (long)width * height - whiteInPixels;
     }
 
+    [Fact]
+    public void Hundred_pages_600dpi_releases_every_frame_and_keeps_managed_heap_flat()
+    {
+        var settings = new PrintRasterSettings
+        {
+            Dpi = 600,
+            PrintableWidth = 4960,
+            PrintableHeight = 7015,
+            MonochromeDevice = true,
+        };
+        using var source = new RasterFrameSource(Fixture("hundred_pages.pdf"), settings);
+        Assert.Equal(100, source.PageCount);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var baseline = GC.GetTotalMemory(true);
+        var maxManaged = baseline;
+        for (var page = 1; page <= 100; page++)
+        {
+            var frame = source.Render(new PrintSide { PageNumber = page, SheetIndex = (page - 1) / 2, Label = "hundred_pages.pdf" });
+            Assert.NotNull(frame);
+            using (frame)
+            {
+                Assert.Equal(PrintBitmapFormat.Mono1, frame!.Format);
+                Assert.Equal(1, frame.BitsPerPixel);
+                Assert.Equal(PdfiumGraySurface.Mono1Stride(frame.Width), frame.Stride);
+                Assert.InRange(frame.Width, 1, 4960);
+                Assert.InRange(frame.Height, 1, 7015);
+                Assert.NotEqual(IntPtr.Zero, frame.PixelPointer);
+                if (page == 1 || page == 100)
+                {
+                    _ = Marshal.ReadByte(frame.PixelPointer);
+                }
+            }
+
+            Assert.True(frame!.IsDisposed);
+            Assert.Equal(IntPtr.Zero, frame.PixelPointer);
+            if (page % 10 == 0)
+            {
+                maxManaged = Math.Max(maxManaged, GC.GetTotalMemory(false));
+            }
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var end = GC.GetTotalMemory(true);
+        Assert.True(end - baseline < 8L * 1024 * 1024, $"100 页后托管堆增长 {end - baseline} 字节");
+        Assert.True(maxManaged - baseline < 16L * 1024 * 1024, $"过程中托管堆峰值增长 {maxManaged - baseline} 字节");
+    }
+
     private sealed class CapturingBackend : IPrintBackend
     {
         public string Name => "capturing";
