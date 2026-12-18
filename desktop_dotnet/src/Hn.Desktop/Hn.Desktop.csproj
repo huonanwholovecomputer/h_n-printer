@@ -8,6 +8,11 @@
     <ProjectReference Include="..\Hn.Agent.Client\Hn.Agent.Client.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 独立自检宿主 tests/Hn.SelfTestHost 需要读取 Desktop 的内部窗口/状态（P0-03 拆离）。 -->
+    <InternalsVisibleTo Include="Hn.SelfTestHost" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>

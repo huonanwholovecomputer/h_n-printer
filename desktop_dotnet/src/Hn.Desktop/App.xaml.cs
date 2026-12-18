@@ -4,14 +4,13 @@ using System.Windows;
 using System.Windows.Threading;
 using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
-using Hn.Desktop.SelfTest;
 
 namespace Hn.Desktop;
 
 /// <summary>
 /// 应用入口：
 ///   · 默认：显示一屏主窗口（无打印能力，只有引擎页序预演/页数读取）；
-///   · <c>--selftest</c>：无头跑断言，exit code 判死（0 全过 / 1 任何一条失败）；
+///   · 自检已拆离到独立宿主 <c>tests/Hn.SelfTestHost</c>（P0-03），正式发布程序集不再捆绑 SelfTestRunner；
 ///   · <c>--engine-probe</c>：只 ping 引擎并打印人话结果（引擎缺失模拟用；可控失败也 exit 0）；
 ///   · <c>--render &lt;png&gt;</c>：真文件/真引擎把主窗口渲染成 PNG（夜间证据留档，不依赖屏幕）。
 /// </summary>
@@ -21,12 +20,6 @@ public partial class App : Application
     {
         base.OnStartup(e);
         var args = e.Args ?? Array.Empty<string>();
-
-        if (HasArgument(args, "--selftest"))
-        {
-            RunSelfTest();
-            return;
-        }
 
         if (HasArgument(args, "--engine-probe"))
         {
@@ -145,44 +138,6 @@ public partial class App : Application
             catch (Exception exception)
             {
                 Console.WriteLine("RENDER FAIL " + exception);
-                exitCode = 1;
-            }
-            finally
-            {
-                frame.Continue = false;
-            }
-        }));
-
-        Dispatcher.PushFrame(frame);
-        try
-        {
-            Console.Out.Flush();
-        }
-        catch (Exception)
-        {
-            // 无控制台宿主时忽略
-        }
-
-        Environment.Exit(exitCode);
-    }
-
-    private void RunSelfTest()
-    {
-        ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        TryUseUtf8Console();
-
-        // 无头：不 Show 窗口，但要让 WPF 消息循环继续泵，好让 await 的引擎调用回来。
-        var frame = new DispatcherFrame();
-        var exitCode = 1;
-        Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
-        {
-            try
-            {
-                exitCode = await SelfTestRunner.RunAsync().ConfigureAwait(true);
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine("SELFTEST FAIL 未捕获异常: " + exception);
                 exitCode = 1;
             }
             finally
@@ -334,7 +289,7 @@ public partial class App : Application
     private static void TryUseUtf8Console()
     {
         // WinExe 从管道/终端继承的 stdout 不一定算「控制台」，Console.OutputEncoding 可能不生效，
-        // 所以直接给标准输出挂一个 UTF-8 writer（--selftest 的 PASS 文本要能原样读出来）。
+        // 所以直接给标准输出挂一个 UTF-8 writer（诊断命令的中文输出要能原样读出来）。
         try
         {
             var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))

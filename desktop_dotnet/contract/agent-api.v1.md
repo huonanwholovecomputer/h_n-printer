@@ -4,7 +4,7 @@
 > 本文件只描述**C# 操作端实际消费的那部分**，不是 Python 侧完整 op 表（完整表见
 > `docs/智能助手控制接口.md` 与 `agent_ops._OPS`）。
 > 验收：`dotnet test --filter "FullyQualifiedName~Agent"`、
-> `python other/tests/verify_agent_ops_fixture.py`、`--selftest`、`--agent-probe`。
+> `python other/tests/verify_agent_ops_fixture.py`、独立自检宿主 `Hn.SelfTestHost`、`--agent-probe`。
 
 ## 1. 定位（先说红线）
 
@@ -125,11 +125,11 @@ cd D:\hn-desktop-cs
 python other\tools\gen_agent_ops_fixture.py --check
 python other\tests\verify_agent_ops_fixture.py
 dotnet test desktop_dotnet\Hn.Desktop.sln --filter "FullyQualifiedName~Agent"
-dotnet run --project desktop_dotnet\src\Hn.Desktop -- --selftest
+dotnet run --project desktop_dotnet\tests\Hn.SelfTestHost   # 无头自检 30/30（P0-03 起独立宿主）
 dotnet run --project desktop_dotnet\src\Hn.Desktop -- --agent-probe   # 需要主程序在跑
 ```
 
-- `--selftest` 用假 HTTP：断言 op/params、错误码人话、busy 禁用、写前确认、失败回滚显示；
+- `Hn.SelfTestHost` 用假 HTTP：断言 op/params、错误码人话、busy 禁用、写前确认、失败回滚显示；
   **不连真程序、不出纸**。
 - `--agent-probe` 是唯一会连真程序的命令（只读 `status` + `tabs.list`，失败也 exit 0）。
 - 变异自证：改坏 `agent_ops.py` 的 `_OPS` 一个键 → `verify_agent_ops_fixture.py` 必红；

@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Hn.Engine.Client;
 
-namespace Hn.Desktop.SelfTest;
+namespace Hn.Desktop.Diagnostics;
 
 /// <summary>
 /// 现场生成 <c>pdf.inspect</c> 的测试样本（1 / 7 / 31 页，31 页含 2 页横向；加密；200 字节垃圾）。

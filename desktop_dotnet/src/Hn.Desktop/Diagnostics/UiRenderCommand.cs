@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Hn.Desktop.Engine;
-using Hn.Desktop.SelfTest;
 using Hn.Desktop.Themes;
 
 namespace Hn.Desktop.Diagnostics;
