@@ -1,0 +1,2763 @@
+{
+  "kind": "duplex_stack_oracle",
+  "version": 2,
+  "from_dict_cases": [
+    {
+      "name": "bad_fields",
+      "input": {
+        "rotate": "yes",
+        "first": "sideways",
+        "reverse_second": null,
+        "entries": [
+          {
+            "seq": "x",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  "1",
+                  "坏"
+                ]
+              },
+              {
+                "pages": []
+              }
+            ],
+            "pass1_pages": [
+              "2",
+              null
+            ],
+            "tasks": "不是列表"
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 0,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 0,
+            "original_sheet_count": 0,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [],
+            "pass1_pages": [
+              2,
+              null
+            ],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_entries_bad_rotate",
+      "input": {
+        "rotate": "yes",
+        "reverse_second": "x"
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": null,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": []
+      }
+    },
+    {
+      "name": "rotate_null_with_entry",
+      "input": {
+        "entries": [
+          {
+            "seq": 1,
+            "rotate": null,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 1,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 0,
+            "original_sheet_count": 0,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "capacity_lower_clamp",
+      "input": {
+        "capacity": 0,
+        "warn_after_sec": 1
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 10,
+        "warn_after_sec": 60,
+        "rotate": null,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": []
+      }
+    },
+    {
+      "name": "capacity_upper_clamp",
+      "input": {
+        "capacity": 9999,
+        "warn_after_sec": 1000000000
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 400,
+        "warn_after_sec": 86400,
+        "rotate": null,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": []
+      }
+    },
+    {
+      "name": "capacity_bad",
+      "input": {
+        "capacity": "坏",
+        "warn_after_sec": null
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": null,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": []
+      }
+    },
+    {
+      "name": "taken_invalid_and_dups",
+      "input": {
+        "entries": [
+          {
+            "seq": 1,
+            "sheet_count": 2,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "label": "B",
+                "pages": [
+                  3,
+                  4
+                ]
+              }
+            ],
+            "taken_plans": [
+              0,
+              0,
+              "x",
+              1.5,
+              true,
+              null,
+              99
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": true,
+        "taint_reason": "第 1 单的「已取走」标记有 5 个非法/越界项（已丢弃，请人工核对进纸盒里的纸）",
+        "present_sheet_count": 1,
+        "original_sheet_count": 2,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ],
+                "duplex": true
+              },
+              {
+                "label": "B",
+                "pages": [
+                  3,
+                  4
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "taken_not_list",
+      "input": {
+        "entries": [
+          {
+            "seq": 3,
+            "sheet_count": 1,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1
+                ]
+              }
+            ],
+            "taken_plans": {
+              "x": 1
+            }
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": true,
+        "taint_reason": "第 3 单的「已取走」标记有 1 个非法/越界项（已丢弃，请人工核对进纸盒里的纸）",
+        "present_sheet_count": 1,
+        "original_sheet_count": 1,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 3,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 1,
+            "original_sheet_count": 1,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "taken_oob",
+      "input": {
+        "entries": [
+          {
+            "seq": 4,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1
+                ]
+              },
+              {
+                "label": "B",
+                "pages": [
+                  2
+                ]
+              }
+            ],
+            "taken_plans": [
+              0,
+              99
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": true,
+        "taint_reason": "第 4 单的「已取走」标记有 1 个非法/越界项（已丢弃，请人工核对进纸盒里的纸）",
+        "present_sheet_count": 1,
+        "original_sheet_count": 2,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 4,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1
+                ],
+                "duplex": true
+              },
+              {
+                "label": "B",
+                "pages": [
+                  2
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "v1_missing_taken_original",
+      "input": {
+        "entries": [
+          {
+            "seq": 5,
+            "sheet_count": 2,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 2,
+        "original_sheet_count": 2,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 5,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "negative_original",
+      "input": {
+        "entries": [
+          {
+            "seq": 6,
+            "sheet_count": 2,
+            "original_sheet_count": -5,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 2,
+        "original_sheet_count": 2,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 6,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass2_inflight_valid",
+      "input": {
+        "batch_id": "batch_oracle_1",
+        "pass2_inflight": {
+          "stage": "pass2_inflight",
+          "batch_id": "batch_oracle_1",
+          "at": "2026-01-02 03:04:05",
+          "ts": 1700000000.5
+        },
+        "entries": [
+          {
+            "seq": 1,
+            "sheet_count": 1,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "batch_oracle_1",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 1,
+        "original_sheet_count": 1,
+        "pass2_inflight": {
+          "stage": "pass2_inflight",
+          "batch_id": "batch_oracle_1",
+          "at": "2026-01-02 03:04:05",
+          "ts": 1700000000.5
+        },
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 1,
+            "original_sheet_count": 1,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass2_inflight_bad_stage",
+      "input": {
+        "pass2_inflight": {
+          "stage": "other",
+          "batch_id": "x",
+          "at": "y",
+          "ts": "z"
+        },
+        "entries": [
+          {
+            "seq": 1,
+            "sheet_count": 1,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 1,
+        "original_sheet_count": 1,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 1,
+            "original_sheet_count": 1,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "first_even_and_rotate",
+      "input": {
+        "first": "even",
+        "rotate": false,
+        "reverse_second": false,
+        "printer": "占位打印机",
+        "capacity": 42,
+        "warn_after_sec": 600,
+        "entries": [
+          {
+            "seq": 1,
+            "sheet_count": 3,
+            "first": "even",
+            "rotate": 0,
+            "file_plans": [
+              {
+                "label": "单面S",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [
+              1,
+              2,
+              3
+            ],
+            "pass2_pages": [
+              3,
+              2,
+              1
+            ],
+            "tasks": [
+              {
+                "task_id": 101,
+                "copies": 1
+              }
+            ],
+            "job_keys": [
+              [
+                101,
+                "占位文件.pdf"
+              ]
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "占位打印机",
+        "capacity": 42,
+        "warn_after_sec": 600,
+        "rotate": false,
+        "first": "even",
+        "reverse_second": false,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 3,
+        "original_sheet_count": 3,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_printing",
+            "rotate": false,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面S",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [
+              1,
+              2,
+              3
+            ],
+            "pass2_pages": [
+              3,
+              2,
+              1
+            ],
+            "tasks": [
+              {
+                "task_id": 101,
+                "copies": 1
+              }
+            ],
+            "job_keys": [
+              [
+                101,
+                "占位文件.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "even",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "rotate_one_and_first_bad",
+      "input": {
+        "rotate": 1,
+        "first": "even",
+        "entries": [
+          {
+            "seq": 1,
+            "rotate": 1
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "even",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 0,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 0,
+            "original_sheet_count": 0,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "tainted_truthy_string",
+      "input": {
+        "tainted": "false",
+        "taint_reason": "旧原因",
+        "entries": [
+          {
+            "seq": 1,
+            "sheet_count": 1,
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 2,
+        "batch_id": "",
+        "created_at": "",
+        "printer": "",
+        "capacity": 90,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": true,
+        "taint_reason": "旧原因",
+        "present_sheet_count": 1,
+        "original_sheet_count": 1,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "",
+            "tab_key": "",
+            "order_id": 0,
+            "order_number": "",
+            "page_count": 0,
+            "sheet_count": 1,
+            "original_sheet_count": 1,
+            "state": "pass1_printing",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "A",
+                "pages": [
+                  1,
+                  2
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [],
+            "job_keys": [],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      }
+    }
+  ],
+  "plan_cases": [
+    {
+      "name": "mixed_odd_reverse",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_1",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "占位打印机",
+        "capacity": 30,
+        "warn_after_sec": 600,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 5,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "双面B",
+                "pages": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 6,
+        "first_pass": [
+          [
+            "单面A",
+            1
+          ],
+          [
+            "单面A",
+            2
+          ],
+          [
+            "单面A",
+            3
+          ],
+          [
+            "双面B",
+            4
+          ],
+          [
+            "双面B",
+            6
+          ],
+          [
+            "双面B",
+            8
+          ]
+        ],
+        "second_pass": [
+          [
+            "双面B",
+            null
+          ],
+          [
+            "双面B",
+            7
+          ],
+          [
+            "双面B",
+            5
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ]
+        ],
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "total_sheets": 6,
+        "taken_sheet_count": 0,
+        "remaining": 24,
+        "entry_present": [
+          3,
+          3
+        ],
+        "entry_original": [
+          3,
+          3
+        ],
+        "entry_taken": [
+          0,
+          0
+        ],
+        "active_entries": 2,
+        "reconcile_second_pass_empty": false
+      }
+    },
+    {
+      "name": "mixed_even_reverse",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_1",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "占位打印机",
+        "capacity": 30,
+        "warn_after_sec": 600,
+        "rotate": true,
+        "first": "even",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 5,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "双面B",
+                "pages": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 6,
+        "first_pass": [
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "双面B",
+            5
+          ],
+          [
+            "双面B",
+            7
+          ],
+          [
+            "双面B",
+            null
+          ]
+        ],
+        "second_pass": [
+          [
+            "双面B",
+            8
+          ],
+          [
+            "双面B",
+            6
+          ],
+          [
+            "双面B",
+            4
+          ],
+          [
+            "单面A",
+            3
+          ],
+          [
+            "单面A",
+            2
+          ],
+          [
+            "单面A",
+            1
+          ]
+        ],
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "total_sheets": 6,
+        "taken_sheet_count": 0,
+        "remaining": 24,
+        "entry_present": [
+          3,
+          3
+        ],
+        "entry_original": [
+          3,
+          3
+        ],
+        "entry_taken": [
+          0,
+          0
+        ],
+        "active_entries": 2,
+        "reconcile_second_pass_empty": false
+      }
+    },
+    {
+      "name": "mixed_odd_forward",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_1",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "占位打印机",
+        "capacity": 30,
+        "warn_after_sec": 600,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": false,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 5,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "双面B",
+                "pages": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 6,
+        "first_pass": [
+          [
+            "单面A",
+            1
+          ],
+          [
+            "单面A",
+            2
+          ],
+          [
+            "单面A",
+            3
+          ],
+          [
+            "双面B",
+            4
+          ],
+          [
+            "双面B",
+            6
+          ],
+          [
+            "双面B",
+            8
+          ]
+        ],
+        "second_pass": [
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "双面B",
+            5
+          ],
+          [
+            "双面B",
+            7
+          ],
+          [
+            "双面B",
+            null
+          ]
+        ],
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "total_sheets": 6,
+        "taken_sheet_count": 0,
+        "remaining": 24,
+        "entry_present": [
+          3,
+          3
+        ],
+        "entry_original": [
+          3,
+          3
+        ],
+        "entry_taken": [
+          0,
+          0
+        ],
+        "active_entries": 2,
+        "reconcile_second_pass_empty": false
+      }
+    },
+    {
+      "name": "mixed_even_forward",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_1",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "占位打印机",
+        "capacity": 30,
+        "warn_after_sec": 600,
+        "rotate": true,
+        "first": "even",
+        "reverse_second": false,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 5,
+            "sheet_count": 3,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "双面B",
+                "pages": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 6,
+        "first_pass": [
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "单面A",
+            null
+          ],
+          [
+            "双面B",
+            5
+          ],
+          [
+            "双面B",
+            7
+          ],
+          [
+            "双面B",
+            null
+          ]
+        ],
+        "second_pass": [
+          [
+            "单面A",
+            1
+          ],
+          [
+            "单面A",
+            2
+          ],
+          [
+            "单面A",
+            3
+          ],
+          [
+            "双面B",
+            4
+          ],
+          [
+            "双面B",
+            6
+          ],
+          [
+            "双面B",
+            8
+          ]
+        ],
+        "present_sheet_count": 6,
+        "original_sheet_count": 6,
+        "total_sheets": 6,
+        "taken_sheet_count": 0,
+        "remaining": 24,
+        "entry_present": [
+          3,
+          3
+        ],
+        "entry_original": [
+          3,
+          3
+        ],
+        "entry_taken": [
+          0,
+          0
+        ],
+        "active_entries": 2,
+        "reconcile_second_pass_empty": false
+      }
+    },
+    {
+      "name": "taken_and_failed",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_2",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "",
+        "capacity": 30,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 4,
+        "original_sheet_count": 7,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 0,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": [
+              0
+            ]
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 3,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_failed",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "失败B",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          },
+          {
+            "seq": 3,
+            "title": "单3",
+            "tab_key": "tab3",
+            "order_id": 30,
+            "order_number": "TEST-0003",
+            "page_count": 4,
+            "sheet_count": 2,
+            "original_sheet_count": 2,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "双面C",
+                "pages": [
+                  1,
+                  2,
+                  3,
+                  4
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1003,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1003,
+                "占位文件3.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": []
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 2,
+        "first_pass": [
+          [
+            "双面C",
+            7
+          ],
+          [
+            "双面C",
+            9
+          ]
+        ],
+        "second_pass": [
+          [
+            "双面C",
+            10
+          ],
+          [
+            "双面C",
+            8
+          ]
+        ],
+        "present_sheet_count": 4,
+        "original_sheet_count": 7,
+        "total_sheets": 4,
+        "taken_sheet_count": 3,
+        "remaining": 26,
+        "entry_present": [
+          0,
+          2,
+          2
+        ],
+        "entry_original": [
+          3,
+          2,
+          2
+        ],
+        "entry_taken": [
+          1,
+          0,
+          0
+        ],
+        "active_entries": 2,
+        "reconcile_second_pass_empty": false
+      }
+    },
+    {
+      "name": "all_taken",
+      "input": {
+        "version": 2,
+        "batch_id": "batch_oracle_3",
+        "created_at": "2023-11-15 06:13:20",
+        "printer": "",
+        "capacity": 30,
+        "warn_after_sec": 1800,
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "tainted": false,
+        "taint_reason": "",
+        "present_sheet_count": 0,
+        "original_sheet_count": 4,
+        "pass2_inflight": {},
+        "entries": [
+          {
+            "seq": 1,
+            "title": "单1",
+            "tab_key": "tab1",
+            "order_id": 10,
+            "order_number": "TEST-0001",
+            "page_count": 3,
+            "sheet_count": 0,
+            "original_sheet_count": 3,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单面A",
+                "pages": [
+                  1,
+                  2,
+                  3
+                ],
+                "duplex": false
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1001,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1001,
+                "占位文件1.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": [
+              0
+            ]
+          },
+          {
+            "seq": 2,
+            "title": "单2",
+            "tab_key": "tab2",
+            "order_id": 20,
+            "order_number": "TEST-0002",
+            "page_count": 1,
+            "sheet_count": 0,
+            "original_sheet_count": 1,
+            "state": "pass1_done",
+            "rotate": true,
+            "created_at": "",
+            "pdf": "",
+            "paper": "",
+            "file_plans": [
+              {
+                "label": "单张B",
+                "pages": [
+                  1
+                ],
+                "duplex": true
+              }
+            ],
+            "pass1_pages": [],
+            "pass2_pages": [],
+            "tasks": [
+              {
+                "task_id": 1002,
+                "copies": 1,
+                "duplex": "on",
+                "page_range": ""
+              }
+            ],
+            "job_keys": [
+              [
+                1002,
+                "占位文件2.pdf"
+              ]
+            ],
+            "note": "",
+            "first": "odd",
+            "taken_plans": [
+              0
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "sheet_count": 0,
+        "first_pass": [],
+        "second_pass": [],
+        "present_sheet_count": 0,
+        "original_sheet_count": 4,
+        "total_sheets": 0,
+        "taken_sheet_count": 4,
+        "remaining": 30,
+        "entry_present": [
+          0,
+          0
+        ],
+        "entry_original": [
+          3,
+          1
+        ],
+        "entry_taken": [
+          1,
+          1
+        ],
+        "active_entries": 0,
+        "reconcile_second_pass_empty": true
+      }
+    }
+  ],
+  "entry_cases": [
+    {
+      "name": "mixed_odd",
+      "entry": {
+        "seq": 1,
+        "sheet_count": 6,
+        "first": "odd",
+        "file_plans": [
+          {
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false
+          },
+          {
+            "label": "双面D",
+            "pages": [
+              4,
+              5,
+              6,
+              7
+            ],
+            "duplex": true
+          },
+          {
+            "label": "单张C",
+            "pages": [
+              8
+            ],
+            "duplex": true
+          }
+        ],
+        "next_unknown": {
+          "keep": true
+        }
+      },
+      "expected": {
+        "second_pages": [
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            7,
+            5
+          ],
+          [
+            null
+          ]
+        ],
+        "blank_second": [
+          true,
+          false,
+          true
+        ],
+        "second_text": [
+          "空白（无背面内容）",
+          "第 7、5 页",
+          "空白（无背面内容）"
+        ],
+        "second_plan_second_pass": [
+          null,
+          7,
+          5,
+          null,
+          null,
+          null
+        ],
+        "second_plan_sheet_count": 6,
+        "ui_lines": [
+          {
+            "index": 0,
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false,
+            "sheets": 3,
+            "second": "空白（无背面内容）",
+            "blank_second": true,
+            "taken": false
+          },
+          {
+            "index": 1,
+            "label": "双面D",
+            "pages": [
+              4,
+              5,
+              6,
+              7
+            ],
+            "file_pages": [
+              4,
+              5,
+              6,
+              7
+            ],
+            "duplex": true,
+            "sheets": 2,
+            "second": "第 7、5 页",
+            "blank_second": false,
+            "taken": false
+          },
+          {
+            "index": 2,
+            "label": "单张C",
+            "pages": [
+              8
+            ],
+            "file_pages": [
+              8
+            ],
+            "duplex": true,
+            "sheets": 1,
+            "second": "空白（无背面内容）",
+            "blank_second": true,
+            "taken": false
+          }
+        ],
+        "toggles": [
+          {
+            "index": 0,
+            "ok": true,
+            "reason": "",
+            "taken_plans": [
+              0
+            ],
+            "sheet_count": 3,
+            "original_sheet_value": 6,
+            "present_sheet_value": 3,
+            "taken_count": 1
+          },
+          {
+            "index": 1,
+            "ok": false,
+            "reason": "「双面D」不能这样取走：这一份第 2 趟还要打印（第 7、5 页）—— 取走它会让整叠第 2 趟错位串页。 只能整叠放弃，或把这些纸放回进纸盒。",
+            "taken_plans": [],
+            "sheet_count": 6,
+            "original_sheet_value": 6,
+            "present_sheet_value": 6,
+            "taken_count": 0
+          },
+          {
+            "index": 2,
+            "ok": true,
+            "reason": "",
+            "taken_plans": [
+              2
+            ],
+            "sheet_count": 5,
+            "original_sheet_value": 6,
+            "present_sheet_value": 5,
+            "taken_count": 1
+          },
+          {
+            "index": 99,
+            "ok": false,
+            "reason": "没有第 99 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 6,
+            "original_sheet_value": 6,
+            "present_sheet_value": 6,
+            "taken_count": 0
+          },
+          {
+            "index": -1,
+            "ok": false,
+            "reason": "没有第 -1 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 6,
+            "original_sheet_value": 6,
+            "present_sheet_value": 6,
+            "taken_count": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "even_simplex",
+      "entry": {
+        "seq": 2,
+        "sheet_count": 3,
+        "first": "even",
+        "file_plans": [
+          {
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false
+          }
+        ]
+      },
+      "expected": {
+        "second_pages": [
+          [
+            3,
+            2,
+            1
+          ]
+        ],
+        "blank_second": [
+          false
+        ],
+        "second_text": [
+          "第 3、2、1 页"
+        ],
+        "second_plan_second_pass": [
+          3,
+          2,
+          1
+        ],
+        "second_plan_sheet_count": 3,
+        "ui_lines": [
+          {
+            "index": 0,
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false,
+            "sheets": 3,
+            "second": "第 3、2、1 页",
+            "blank_second": false,
+            "taken": false
+          }
+        ],
+        "toggles": [
+          {
+            "index": 0,
+            "ok": false,
+            "reason": "「单面S」不能这样取走：这一份第 2 趟还要打印（第 3、2、1 页）—— 取走它会让整叠第 2 趟错位串页。 只能整叠放弃，或把这些纸放回进纸盒。",
+            "taken_plans": [],
+            "sheet_count": 3,
+            "original_sheet_value": 3,
+            "present_sheet_value": 3,
+            "taken_count": 0
+          },
+          {
+            "index": 99,
+            "ok": false,
+            "reason": "没有第 99 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 3,
+            "original_sheet_value": 3,
+            "present_sheet_value": 3,
+            "taken_count": 0
+          },
+          {
+            "index": -1,
+            "ok": false,
+            "reason": "没有第 -1 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 3,
+            "original_sheet_value": 3,
+            "present_sheet_value": 3,
+            "taken_count": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "odd_simplex",
+      "entry": {
+        "seq": 3,
+        "sheet_count": 3,
+        "first": "odd",
+        "file_plans": [
+          {
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false
+          }
+        ]
+      },
+      "expected": {
+        "second_pages": [
+          [
+            null,
+            null,
+            null
+          ]
+        ],
+        "blank_second": [
+          true
+        ],
+        "second_text": [
+          "空白（无背面内容）"
+        ],
+        "second_plan_second_pass": [
+          null,
+          null,
+          null
+        ],
+        "second_plan_sheet_count": 3,
+        "ui_lines": [
+          {
+            "index": 0,
+            "label": "单面S",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false,
+            "sheets": 3,
+            "second": "空白（无背面内容）",
+            "blank_second": true,
+            "taken": false
+          }
+        ],
+        "toggles": [
+          {
+            "index": 0,
+            "ok": true,
+            "reason": "",
+            "taken_plans": [
+              0
+            ],
+            "sheet_count": 0,
+            "original_sheet_value": 3,
+            "present_sheet_value": 0,
+            "taken_count": 1
+          },
+          {
+            "index": 99,
+            "ok": false,
+            "reason": "没有第 99 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 3,
+            "original_sheet_value": 3,
+            "present_sheet_value": 3,
+            "taken_count": 0
+          },
+          {
+            "index": -1,
+            "ok": false,
+            "reason": "没有第 -1 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 3,
+            "original_sheet_value": 3,
+            "present_sheet_value": 3,
+            "taken_count": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "blank_tail_dual",
+      "entry": {
+        "seq": 4,
+        "sheet_count": 2,
+        "first": "odd",
+        "file_plans": [
+          {
+            "label": "末张空白",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": true
+          }
+        ]
+      },
+      "expected": {
+        "second_pages": [
+          [
+            null,
+            2
+          ]
+        ],
+        "blank_second": [
+          false
+        ],
+        "second_text": [
+          "第 2 页（含 1 个空白占位）"
+        ],
+        "second_plan_second_pass": [
+          null,
+          2
+        ],
+        "second_plan_sheet_count": 2,
+        "ui_lines": [
+          {
+            "index": 0,
+            "label": "末张空白",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": true,
+            "sheets": 2,
+            "second": "第 2 页（含 1 个空白占位）",
+            "blank_second": false,
+            "taken": false
+          }
+        ],
+        "toggles": [
+          {
+            "index": 0,
+            "ok": false,
+            "reason": "「末张空白」不能这样取走：这一份第 2 趟还要打印（第 2 页（含 1 个空白占位））—— 取走它会让整叠第 2 趟错位串页。 只能整叠放弃，或把这些纸放回进纸盒。",
+            "taken_plans": [],
+            "sheet_count": 2,
+            "original_sheet_value": 2,
+            "present_sheet_value": 2,
+            "taken_count": 0
+          },
+          {
+            "index": 99,
+            "ok": false,
+            "reason": "没有第 99 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 2,
+            "original_sheet_value": 2,
+            "present_sheet_value": 2,
+            "taken_count": 0
+          },
+          {
+            "index": -1,
+            "ok": false,
+            "reason": "没有第 -1 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 2,
+            "original_sheet_value": 2,
+            "present_sheet_value": 2,
+            "taken_count": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "own_pages",
+      "entry": {
+        "seq": 5,
+        "sheet_count": 6,
+        "file_plans": [
+          {
+            "label": "合法",
+            "pages": [
+              4,
+              5,
+              6
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false
+          },
+          {
+            "label": "错位",
+            "pages": [
+              7,
+              8,
+              9
+            ],
+            "file_pages": [
+              1,
+              2
+            ],
+            "duplex": false
+          }
+        ]
+      },
+      "expected": {
+        "second_pages": [
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null
+          ]
+        ],
+        "blank_second": [
+          true,
+          true
+        ],
+        "second_text": [
+          "空白（无背面内容）",
+          "空白（无背面内容）"
+        ],
+        "second_plan_second_pass": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "second_plan_sheet_count": 6,
+        "ui_lines": [
+          {
+            "index": 0,
+            "label": "合法",
+            "pages": [
+              4,
+              5,
+              6
+            ],
+            "file_pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": false,
+            "sheets": 3,
+            "second": "空白（无背面内容）",
+            "blank_second": true,
+            "taken": false
+          },
+          {
+            "index": 1,
+            "label": "错位",
+            "pages": [
+              7,
+              8,
+              9
+            ],
+            "file_pages": [
+              7,
+              8,
+              9
+            ],
+            "duplex": false,
+            "sheets": 3,
+            "second": "空白（无背面内容）",
+            "blank_second": true,
+            "taken": false
+          }
+        ],
+        "toggles": [
+          {
+            "index": 0,
+            "ok": true,
+            "reason": "",
+            "taken_plans": [
+              0
+            ],
+            "sheet_count": 3,
+            "original_sheet_value": 6,
+            "present_sheet_value": 3,
+            "taken_count": 1
+          },
+          {
+            "index": 1,
+            "ok": true,
+            "reason": "",
+            "taken_plans": [
+              1
+            ],
+            "sheet_count": 3,
+            "original_sheet_value": 6,
+            "present_sheet_value": 3,
+            "taken_count": 1
+          },
+          {
+            "index": 99,
+            "ok": false,
+            "reason": "没有第 99 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 6,
+            "original_sheet_value": 6,
+            "present_sheet_value": 6,
+            "taken_count": 0
+          },
+          {
+            "index": -1,
+            "ok": false,
+            "reason": "没有第 -1 个文件计划，无法标记取走",
+            "taken_plans": [],
+            "sheet_count": 6,
+            "original_sheet_value": 6,
+            "present_sheet_value": 6,
+            "taken_count": 0
+          }
+        ]
+      }
+    }
+  ]
+}
