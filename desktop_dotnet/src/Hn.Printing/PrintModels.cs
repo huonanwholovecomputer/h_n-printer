@@ -26,7 +26,10 @@ public sealed record PrintJobSpec
     public string JobName { get; init; } = "HN print job";
     public string PrinterName { get; init; } = string.Empty;
     public string Duplex { get; init; } = "off";
+    /// <summary>自动双面驱动装订方向：空/long-edge=长边翻转(DMDUP_VERTICAL)，short-edge=短边翻转(DMDUP_HORIZONTAL)。</summary>
+    public string DuplexMode { get; init; } = string.Empty;
     public int Copies { get; init; } = 1;
+    public bool Monochrome { get; init; } = true;
 
     /// <summary>是否允许按大作业分块（手动双面/攒批第 1 趟/校准/虚拟打印机必须 false）。</summary>
     public bool SplitAllowed { get; init; } = true;

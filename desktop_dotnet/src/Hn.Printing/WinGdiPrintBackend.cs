@@ -20,6 +20,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
     public const string BackendSwitchValue = "win-gdi";
 
     private IntPtr _hdc;
+    private IntPtr _devModePtr;
     private bool _jobActive;
     private bool _chunkActive;
     private PrintJobSpec? _job;
@@ -58,7 +59,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         _job = job;
         _pagesEmittedThisJob = 0;
         _chunksStarted = 0;
-        _hdc = GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+        _hdc = CreateConfiguredDc(job);
         if (_hdc == IntPtr.Zero)
         {
             throw Fail(PrintErrorCodes.PrintFailed, "CreateDC(WINSPOOL) 失败");
@@ -284,6 +285,62 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         {
             GdiNative.DeleteDC(_hdc);
             _hdc = IntPtr.Zero;
+        }
+
+        if (_devModePtr != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_devModePtr);
+            _devModePtr = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>读取驱动默认 DEVMODE（只读 DM_OUT_BUFFER）→ 纯函数写入双面/份数/颜色 → CreateDC；查询失败回退默认 DEVMODE。</summary>
+    private IntPtr CreateConfiguredDc(PrintJobSpec job)
+    {
+        if (!WinSpoolNative.OpenPrinter(job.PrinterName, out var hPrinter, IntPtr.Zero))
+        {
+            return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+        }
+
+        try
+        {
+            var size = WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, IntPtr.Zero, IntPtr.Zero, 0);
+            if (size < Marshal.SizeOf<DevModeW>())
+            {
+                return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+            }
+
+            var devMode = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, devMode, IntPtr.Zero, DevModeConstants.DM_OUT_BUFFER) < 0)
+                {
+                    Marshal.FreeHGlobal(devMode);
+                    return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+                }
+
+                var dm = Marshal.PtrToStructure<DevModeW>(devMode);
+                dm = DevModePlanner.Apply(dm, job.Duplex == "on", job.DuplexMode, job.Copies, job.Monochrome);
+                Marshal.StructureToPtr(dm, devMode, false);
+                var hdc = GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, devMode);
+                if (hdc == IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(devMode);
+                    return IntPtr.Zero;
+                }
+
+                _devModePtr = devMode;
+                return hdc;
+            }
+            catch
+            {
+                Marshal.FreeHGlobal(devMode);
+                throw;
+            }
+        }
+        finally
+        {
+            WinSpoolNative.ClosePrinter(hPrinter);
         }
     }
 
