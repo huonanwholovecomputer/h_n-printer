@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Hn.Raster.Tests;
 
@@ -211,5 +212,41 @@ public class PdfiumGrayRendererTests
         var paddingPerRow = stride * 8 - width;
         var whiteInPixels = whiteBits - (long)paddingPerRow * height;
         return (long)width * height - whiteInPixels;
+    }
+
+    [Fact]
+    public void Unmanaged_pointer_quantization_matches_span_path_for_hard_and_dither()
+    {
+        using var doc = new PdfiumGrayDocument(Fixture("gray_table.pdf"));
+        using var surface = new PdfiumGraySurface(4960, 7015);
+        doc.RenderPage(0, surface);
+        var stride = PdfiumGraySurface.Mono1Stride(surface.Width);
+        var bytes = stride * surface.Height;
+        var heap = Marshal.AllocHGlobal(bytes);
+        try
+        {
+            var hardCount = surface.QuantizeHardToMono1(heap, stride);
+            Assert.Equal(surface.CountHardThresholdBlack(), hardCount);
+            var managedHard = new byte[bytes];
+            Assert.Equal(hardCount, surface.QuantizeHardToMono1(managedHard));
+            var unmanagedHard = new byte[bytes];
+            Marshal.Copy(heap, unmanagedHard, 0, bytes);
+            Assert.Equal(managedHard, unmanagedHard);
+
+            var ditherCount = surface.QuantizeDitherToMono1(heap, stride);
+            Assert.Equal(surface.CountDitheredBlack(), ditherCount);
+            var managedDither = new byte[bytes];
+            Assert.Equal(ditherCount, surface.QuantizeDitherToMono1(managedDither));
+            var unmanagedDither = new byte[bytes];
+            Marshal.Copy(heap, unmanagedDither, 0, bytes);
+            Assert.Equal(managedDither, unmanagedDither);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(heap);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => surface.QuantizeHardToMono1(heap, stride - 1));
+        Assert.Throws<ArgumentNullException>(() => surface.QuantizeHardToMono1(IntPtr.Zero, stride));
     }
 }
