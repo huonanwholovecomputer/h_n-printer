@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- 3 页夹具：595/597/598pt × 842pt，含一块填充矩形（2050 字节，纯合成，无敏感内容）。 -->
     <None Include="Fixtures\*.pdf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

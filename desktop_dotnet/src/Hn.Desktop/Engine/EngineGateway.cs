@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using Hn.Engine.Client;
+using Hn.Raster;
 
 namespace Hn.Desktop.Engine;
 
@@ -20,7 +21,7 @@ public sealed class EngineGateway : IDisposable
     public const string RepositoryRootEnv = "HN_REPO_ROOT";
 
     private readonly EngineClient _client;
-    private readonly PdfInspectCache _inspectCache = new();
+    private readonly PdfInspectService _inspectService = new();
 
     public EngineGateway(EngineClient client, string? repositoryRoot)
     {
@@ -29,16 +30,16 @@ public sealed class EngineGateway : IDisposable
     }
 
     /// <summary>累计缓存命中（≤ 请求条数；界面日志/自检用）。</summary>
-    public int InspectCacheHits => _inspectCache.Hits;
+    public int InspectCacheHits => _inspectService.CacheHits;
 
     /// <summary>累计缓存未命中（真正发往引擎的条数）。</summary>
-    public int InspectCacheMisses => _inspectCache.Misses;
+    public int InspectCacheMisses => _inspectService.CacheMisses;
 
     /// <summary>当前缓存条目数。</summary>
-    public int InspectCacheCount => _inspectCache.Count;
+    public int InspectCacheCount => _inspectService.CacheCount;
 
     /// <summary>清空页数缓存（文件批量替换/诊断用）。</summary>
-    public void ClearInspectCache() => _inspectCache.Clear();
+    public void ClearInspectCache() => _inspectService.ClearCache();
 
     /// <summary>找到的仓库根（含 <c>local_print_tool/engine_cli.py</c>）；找不到为 null。</summary>
     public string? RepositoryRoot { get; }
@@ -195,49 +196,32 @@ public sealed class EngineGateway : IDisposable
             return new PdfInspectResult();
         }
 
-        var results = new PdfInspectItem?[paths.Count];
-        var misses = new List<int>();
-        for (var i = 0; i < paths.Count; i++)
+        // P1-01a：pdf.inspect 已进程内化（Hn.Raster.PdfInspectService + 原生 pdfium.dll），
+        // 不再 spawn Python；缓存/LRU/超时/错误码全部在服务内，逐条结果同序返回。
+        PdfInspectBatchResult batch;
+        try
         {
-            if (_inspectCache.TryGet(paths[i], out var cached))
-            {
-                results[i] = cached;
-            }
-            else
-            {
-                misses.Add(i);
-            }
+            batch = await _inspectService.InspectAsync(paths, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EngineException(EngineErrorCode.BadRequest, exception.Message, null, null, exception);
         }
 
-        if (misses.Count > 0)
+        return new PdfInspectResult
         {
-            var missPaths = misses.Select(index => paths[index]).ToList();
-            var fresh = await _client.InspectPdfAsync(missPaths, cancellationToken).ConfigureAwait(false);
-            for (var k = 0; k < misses.Count; k++)
+            Items = batch.Items.Select(item => new PdfInspectItem
             {
-                var slot = misses[k];
-                if (k < fresh.Items.Count)
-                {
-                    results[slot] = fresh.Items[k];
-                    _inspectCache.Put(paths[slot], fresh.Items[k]);
-                }
-                else
-                {
-                    // 契约保证同序同数；真出现偏差也不静默丢文件（逐条可见）。
-                    results[slot] = new PdfInspectItem
-                    {
-                        Path = paths[slot],
-                        Error = new PdfInspectItemError
-                        {
-                            Code = "ERROR",
-                            Message = "引擎返回条目数与请求不一致（契约 v1 异常）",
-                        },
-                    };
-                }
-            }
-        }
-
-        return new PdfInspectResult { Items = results.Select(item => item!).ToList() };
+                Path = item.Path,
+                Pages = item.Pages,
+                LandscapePages = item.LandscapePages is null ? new List<int>() : new List<int>(item.LandscapePages),
+                Encrypted = item.Encrypted,
+                ElapsedMs = item.ElapsedMs,
+                Error = item.Error is null
+                    ? null
+                    : new PdfInspectItemError { Code = item.Error.Code, Message = item.Error.Message },
+            }).ToList(),
+        };
     }
 
     public void Dispose() => _client.Dispose();
