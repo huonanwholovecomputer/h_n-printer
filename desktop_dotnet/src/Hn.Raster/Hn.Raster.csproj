@@ -8,7 +8,7 @@
     边界：只做「PDF 页 → PNG」，不含打印/转换/分块；打印物理路径仍只在 Python 引擎里。
   -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Raster</RootNamespace>
     <AssemblyName>Hn.Raster</AssemblyName>
   </PropertyGroup>

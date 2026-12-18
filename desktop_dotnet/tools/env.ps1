@@ -1,10 +1,11 @@
-﻿# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
+# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
 #
 # 用法（每个新 shell / 每个 agent 第一步）：
 #   . D:\hn-desktop-cs\desktop_dotnet\tools\env.ps1
 #
 # 为什么要有这个文件：
 #   1) .NET SDK 是用户级安装（D:\dotnet-sdk），不在系统 PATH 上 —— 不用管理员、不动全局 PATH。
+#      目标 SDK = .NET 10 LTS（global.json 固定 10.0.405，2026-12-18 升级；8.0.428 仅作基线回退保留）。
 #   2) 本机 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 指向 127.0.0.1:7890；代理没跑时 dotnet restore
 #      会「Failed to connect ... over proxy」。直连 nuget.org 实测 200，所以这里一律清代理。
 #   3) Python 统一走 3.12（WindowsApps 别名与 311 桩混用会静默 exit 127），并强制 UTF-8。
