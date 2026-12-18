@@ -128,10 +128,10 @@ public static class ArchitectureRules
                     }
                 }
 
-                // 过渡期边界：只有 Desktop 可以引用 Engine.Client（其它产品项目一律不行）。
-                if (p.Name != Desktop && p.ProjectReferences.Contains(EngineClient))
+                // P1-05 后产品路径不再引用 Python 引擎客户端：Desktop 与其它产品项目一律不行（仅测试/对照可引）。
+                if (p.ProjectReferences.Contains(EngineClient))
                 {
-                    Violation(p, $"只有 Desktop 可在过渡期引用 {EngineClient}，{p.Name} 越界");
+                    Violation(p, $"产品项目 {p.Name} 不得引用 {EngineClient}（P1-05：仅测试/对照允许）");
                 }
 
                 // 除 ViewModels/Desktop 以外的产品项目不得反向引用 Desktop/ViewModels。

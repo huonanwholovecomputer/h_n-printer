@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 契约 DTO/异常已迁 Hn.Contracts（P1-05）；本工程仅保留 Python 对照子进程客户端。 -->
+    <ProjectReference Include="..\Hn.Contracts\Hn.Contracts.csproj" />
+  </ItemGroup>
+
 </Project>

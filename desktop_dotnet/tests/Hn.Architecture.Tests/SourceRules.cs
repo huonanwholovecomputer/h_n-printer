@@ -34,8 +34,6 @@ public static class SourceRules
 
             var isDesktop = rel.StartsWith("src/Hn.Desktop/", StringComparison.Ordinal);
             var isEngine = rel.StartsWith("src/Hn.Engine.Client/", StringComparison.Ordinal);
-            var isEngineFolder = rel.StartsWith("src/Hn.Desktop/Engine/", StringComparison.Ordinal);
-            var isDiagnosticsFolder = rel.StartsWith("src/Hn.Desktop/Diagnostics/", StringComparison.Ordinal);
             var isBackend = rel.StartsWith("src/Hn.Backend/", StringComparison.Ordinal);
             var text = File.ReadAllText(path);
             var code = StripLineComments(text);
@@ -56,11 +54,11 @@ public static class SourceRules
                 violations.Add($"[{rel}] 自检代码必须在独立宿主 tests/Hn.SelfTestHost，不得进入发布程序集");
             }
 
-            // Diagnostics 仅在过渡期做引擎对照/截图取证（路线图 §2 允许诊断/对照引用 Engine.Client）。
-            var spawnAllowed = isEngine || isEngineFolder || isDiagnosticsFolder;
+            // P1-05：仅 Python 对照客户端 Hn.Engine.Client 允许启动子进程；Desktop（含 Engine/Diagnostics）已进程内化。
+            var spawnAllowed = isEngine;
             if (!spawnAllowed && !isBackend && MutableProcessStartInfo.IsMatch(code))
             {
-                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（Python 引擎只能待在 Engine.Client / 过渡适配层）");
+                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（只允许 Python 对照客户端 Hn.Engine.Client）");
             }
 
             if (!spawnAllowed && EngineCliReference.IsMatch(code))

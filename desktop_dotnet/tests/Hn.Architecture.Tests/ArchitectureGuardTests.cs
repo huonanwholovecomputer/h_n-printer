@@ -58,7 +58,7 @@ public class ArchitectureGuardTests
             list.Add(name switch
             {
                 "Hn.Desktop" => Prod("Hn.Desktop", "net10.0-windows", useWpf: true,
-                    refs: new[] { "Hn.Core", "Hn.Desktop.ViewModels", "Hn.Engine.Client" }),
+                    refs: new[] { "Hn.Core", "Hn.Desktop.ViewModels", "Hn.Contracts" }),
                 "Hn.Backend" => Prod("Hn.Backend", refs: new[] { "Hn.Contracts" }),
                 "Hn.Desktop.ViewModels" => Prod("Hn.Desktop.ViewModels", refs: new[] { "Hn.Core" }),
                 _ => Prod(name),
@@ -106,6 +106,16 @@ public class ArchitectureGuardTests
     }
 
     [Fact]
+    public void Mutation_desktop_referencing_engine_client_is_red_after_p1_05()
+    {
+        var set = ValidSyntheticSet();
+        var idx = set.FindIndex(p => p.Name == "Hn.Desktop");
+        set[idx] = set[idx] with { ProjectReferences = new[] { "Hn.Core", "Hn.Engine.Client" } };
+        var violations = ArchitectureRules.EvaluateProjects(set);
+        Assert.Contains(violations, v => v.Contains("Hn.Desktop") && v.Contains("Hn.Engine.Client") && v.Contains("P1-05"));
+    }
+
+    [Fact]
     public void Mutation_backend_referencing_desktop_is_red()
     {
         var set = ValidSyntheticSet();
@@ -144,6 +154,7 @@ public class ArchitectureGuardTests
             ("src/Hn.Core/Bad.cs", "using System.IO;\nclass Bad { }"),
             ("src/Hn.Desktop.ViewModels/Bad.cs", "using System.Windows;\nclass Bad { }"),
             ("src/Hn.Desktop/Engine/Bad.cs", "class Bad { void F() { var p = new System.Diagnostics.ProcessStartInfo(); } }"),
+            ("src/Hn.Desktop/Diagnostics/Bad.cs", "class Bad { void F() { var p = new System.Diagnostics.ProcessStartInfo(); } }"),
             ("src/Hn.Desktop/SelfTest/SelfTestRunner.cs", "class X { }"),
             ("src/Hn.Printing/Bad.cs", "class Bad { const string P = \"local_print_tool/engine_cli.py\"; }"),
         };
@@ -164,8 +175,8 @@ public class ArchitectureGuardTests
                 File.WriteAllText(file, content);
             }
 
-            // 额外放一个合法 Engine 文件（允许 ProcessStartInfo + engine_cli 引用）。
-            var allowed = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Desktop", "Engine", "EngineGateway.cs");
+            // 仅 Python 对照客户端 Hn.Engine.Client 允许 ProcessStartInfo + engine_cli 引用。
+            var allowed = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Engine.Client", "EngineClient.cs");
             Directory.CreateDirectory(Path.GetDirectoryName(allowed)!);
             File.WriteAllText(allowed, "using System.Diagnostics;\nclass G { void F() { var p = new ProcessStartInfo(\"python\", \"local_print_tool/engine_cli.py\"); } }");
 
@@ -174,8 +185,9 @@ public class ArchitectureGuardTests
             Assert.Contains(violations, v => v.Contains("src/Hn.Desktop.ViewModels/Bad.cs") && v.Contains("WPF"));
             Assert.Contains(violations, v => v.Contains("SelfTestRunner.cs") && v.Contains("独立宿主"));
             Assert.Contains(violations, v => v.Contains("src/Hn.Printing/Bad.cs") && v.Contains("engine_cli.py"));
-            Assert.DoesNotContain(violations, v => v.Contains("Engine/EngineGateway.cs"));
-            Assert.DoesNotContain(violations, v => v.Contains("Engine/Bad.cs"));
+            Assert.Contains(violations, v => v.Contains("Diagnostics/Bad.cs"));
+            Assert.DoesNotContain(violations, v => v.Contains("Hn.Engine.Client/EngineClient.cs"));
+            Assert.Contains(violations, v => v.Contains("Engine/Bad.cs"));
         }
         finally
         {
