@@ -1,0 +1,88 @@
+namespace Hn.Printing;
+
+public enum PrintRotation
+{
+    None = 0,
+    Rotate90 = 90,
+    Rotate180 = 180,
+    Rotate270 = 270,
+}
+
+public enum PrintBitmapFormat
+{
+    /// <summary>8bpp 灰度（逐字节灰度，0=黑 255=白）。</summary>
+    Gray8 = 1,
+
+    /// <summary>1bpp 单色（MSB first，1=白 0=黑；与 GDI BI_RGB 1bpp 调色板配套）。</summary>
+    Mono1 = 2,
+
+    /// <summary>32bpp BGRA（GDI BI_RGB 32bpp）。</summary>
+    Bgra32 = 3,
+}
+
+/// <summary>一次打印作业（可含多个分块；每块一个 StartDoc/EndDoc）。</summary>
+public sealed record PrintJobSpec
+{
+    public string JobName { get; init; } = "HN print job";
+    public string PrinterName { get; init; } = string.Empty;
+    public string Duplex { get; init; } = "off";
+    public int Copies { get; init; } = 1;
+
+    /// <summary>是否允许按大作业分块（手动双面/攒批第 1 趟/校准/虚拟打印机必须 false）。</summary>
+    public bool SplitAllowed { get; init; } = true;
+    public int ChunkSides { get; init; } = 40;
+    public int ChunkThreshold { get; init; } = 60;
+    public int ChunkPauseMs { get; init; } = 400;
+    public int DrainTimeoutSeconds { get; init; } = 180;
+}
+
+/// <summary>逐面描述（由页序计划 + 渲染策略生成；不含像素缓冲本身）。</summary>
+public sealed record PrintSide
+{
+    /// <summary>1-based 源页码；null = 空白占位页（仍要送纸/占槽）。</summary>
+    public int? PageNumber { get; init; }
+    public int SheetIndex { get; init; }
+    public int Pass { get; init; } = 1;
+    public PrintRotation Rotation { get; init; } = PrintRotation.None;
+    public string Label { get; init; } = string.Empty;
+    public bool Monochrome { get; init; }
+    public bool NeedsDither { get; init; }
+    public bool BlankPlaceholder => PageNumber is null;
+    public int PixelWidth { get; init; }
+    public int PixelHeight { get; init; }
+    public double Dpi { get; init; } = 600;
+    public int? CoverageMilli { get; init; }
+}
+
+/// <summary>写给后端的一页（含已渲染位图数据；record-only 只记元数据不保留像素）。</summary>
+public sealed record PrintPageCommand
+{
+    public int ChunkIndex { get; init; }
+    public int TotalChunks { get; init; }
+    public int SideIndexInChunk { get; init; }
+    public int GlobalSideIndex { get; init; }
+    public PrintSide Side { get; init; } = new();
+    public PrintBitmapFormat BitmapFormat { get; init; } = PrintBitmapFormat.Gray8;
+    public byte[]? PixelBytes { get; init; }
+    public int Stride { get; init; }
+    public int BitsPerPixel { get; init; } = 8;
+}
+
+/// <summary>一块（一个 StartDoc/EndDoc）：[StartSide, EndSide) 面序号区间。</summary>
+public readonly record struct PrintChunkPlan(int Index, int TotalChunks, int StartSide, int EndSide)
+{
+    public int Sides => EndSide - StartSide;
+}
+
+/// <summary>块间排空等待结果（语义对齐 Python wait_print_queue_drained：timeout/unknown fail-open，stopped 才收手）。</summary>
+public sealed record DrainResult(bool Drained, bool Timeout, bool Unknown, bool Stopped, TimeSpan Elapsed)
+{
+    public static DrainResult DrainedNow() => new(true, false, false, false, TimeSpan.Zero);
+}
+
+/// <summary>一次作业执行结果（记录每块排空结果，供影子/日志证据）。</summary>
+public sealed record PrintJobRunResult(
+    int TotalSides,
+    int PagesSent,
+    IReadOnlyList<PrintChunkPlan> Chunks,
+    IReadOnlyList<DrainResult> Drains);

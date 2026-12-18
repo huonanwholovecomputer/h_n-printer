@@ -2,5 +2,10 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Printing</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
+  </ItemGroup>
 </Project>
