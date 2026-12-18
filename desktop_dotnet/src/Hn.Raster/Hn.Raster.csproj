@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Hn.Raster —— PDF 页面光栅化（PDFium via Docnet.Core）。
+    Hn.Raster —— PDF 页面光栅化（直接 P/Invoke 原生 pdfium.dll；P1-02b 起不再使用 Docnet 托管封装）。
     D2-2b 起解冻包集：本仓库第二个（也是最后一个）NuGet 依赖，**只加在本项目**。
     许可证：Docnet.Core 2.6.0 = MIT；包内原生 pdfium.dll = BSD-3-Clause（含 Apache-2.0 第三方区块），
     无 AGPL/GPL、无商业授权要求（证据见 docs/overnight_cs/spike-findings.md §①）。
@@ -15,7 +15,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Docnet.Core" Version="2.6.0" />
+    <!-- 仅作为原生 pdfium.dll 的获取渠道：排除 Docnet.Core 的全部托管资产，产品只携带 pdfium.dll。 -->
+    <PackageReference Include="Docnet.Core" Version="2.6.0" ExcludeAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="$(PkgDocnet_Core)\runtimes\win-x64\native\pdfium.dll" Link="pdfium.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

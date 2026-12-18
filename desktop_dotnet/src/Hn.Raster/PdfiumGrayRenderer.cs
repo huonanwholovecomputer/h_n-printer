@@ -54,7 +54,14 @@ public sealed class PdfiumGrayDocument : IDisposable
     public PageObjectSummary InspectObjects(int zeroBasedIndex)
     {
         using var page = PdfiumPageHandle.Load(_document, zeroBasedIndex);
-        var handle = page.Handle;
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            return InspectObjectsCore(page.Handle);
+        }
+    }
+
+    private static PageObjectSummary InspectObjectsCore(IntPtr handle)
+    {
         var count = PdfiumNative.FPDFPage_CountObjects(handle);
         int text = 0, path = 0, image = 0, shading = 0, form = 0, hairline = 0;
         var nonBlackText = false;
@@ -153,7 +160,10 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
         Height = height;
         Stride = (width + 3) & ~3; // 4 字节对齐
         _buffer = (byte*)NativeMemory.Alloc((nuint)((long)Stride * height));
-        _bitmap = PdfiumNative.FPDFBitmap_CreateEx(width, height, FpdfBitmapGray, (IntPtr)_buffer, Stride);
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            _bitmap = PdfiumNative.FPDFBitmap_CreateEx(width, height, FpdfBitmapGray, (IntPtr)_buffer, Stride);
+        }
         if (_bitmap == IntPtr.Zero)
         {
             NativeMemory.Free(_buffer);
@@ -171,9 +181,12 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
             throw new ObjectDisposedException(nameof(PdfiumGraySurface));
         }
 
-        NativeMemory.Fill(_buffer, (nuint)Stride * (nuint)Height, 0xFF); // 先铺白（空白占位/透明边缘）
-        // PDFium 原始 API 的 rotate 是 90° 的倍数（0/1/2/3），不是角度；换算后 1=90°、2=180°、3=270°。
-        PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, FpdfAnnot);
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            NativeMemory.Fill(_buffer, (nuint)Stride * (nuint)Height, 0xFF); // 先铺白（空白占位/透明边缘）
+            // PDFium 原始 API 的 rotate 是 90° 的倍数（0/1/2/3），不是角度；换算后 1=90°、2=180°、3=270°。
+            PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, FpdfAnnot);
+        }
     }
 
     public byte* BufferPointer => _buffer;
@@ -351,10 +364,13 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
 
     public void Dispose()
     {
-        if (_bitmap != IntPtr.Zero)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            PdfiumNative.FPDFBitmap_Destroy(_bitmap);
-            _bitmap = IntPtr.Zero;
+            if (_bitmap != IntPtr.Zero)
+            {
+                PdfiumNative.FPDFBitmap_Destroy(_bitmap);
+                _bitmap = IntPtr.Zero;
+            }
         }
 
         if (_buffer != null)

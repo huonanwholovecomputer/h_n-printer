@@ -1,7 +1,4 @@
 using System.Diagnostics;
-using Docnet.Core;
-using Docnet.Core.Converters;
-using Docnet.Core.Models;
 
 namespace Hn.Raster;
 
@@ -18,10 +15,10 @@ public sealed record RasterPageInfo(
     long PngBytes);
 
 /// <summary>
-/// PDF 页 → PNG 的光栅化器（PDFium via Docnet.Core）。
+/// PDF 页 → PNG 的光栅化器（P1-02b：直接 P/Invoke 原生 pdfium.dll；已移除 Docnet 托管封装）。
 ///
-/// **硬规矩 4 的落实方式**：一次只渲染一页，像素缓冲在 <c>using</c> 内即用即弃；
-/// 本类不缓存、不持有任何 <c>byte[]</c>/位图，循环渲染 100 页时峰值 ≈ 1 页（300dpi A4 = 34.8 MB），
+/// **硬规矩 4 的落实方式**：一次只渲染一页到非托管 BGRA 表面，方法返回前销毁位图/DIB；
+/// 本类不缓存、不持有任何位图，循环渲染 100 页时峰值 ≈ 1 页（300dpi A4 = 34.8 MB），
 /// 不是 3.5 GB。需要连续多页时用 <see cref="RenderPagesToDirectory"/>（内部逐页调用）。
 ///
 /// 只做渲染，不打印、不转换、不分块；不出现任何打印 API（验收脚本的 grep 守卫盯着这一点）。
@@ -34,14 +31,14 @@ public static class PdfRasterizer
         EnsurePdfExists(pdfPath);
         try
         {
-            using var document = DocLib.Instance.GetDocReader(pdfPath, new PageDimensions(1.0));
-            return document.GetPageCount();
+            using var document = PdfiumHandle.Open(pdfPath);
+            return document.PageCount;
         }
-        catch (PdfRasterException)
+        catch (PdfiumOpenException exception)
         {
-            throw;
+            throw new PdfRasterException("PDF_UNREADABLE", $"打不开 PDF：{exception.Message}", exception);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (Exception exception) when (exception is not OutOfMemoryException and not PdfRasterException)
         {
             throw new PdfRasterException("PDF_UNREADABLE", $"打不开 PDF：{exception.Message}", exception);
         }
@@ -50,6 +47,7 @@ public static class PdfRasterizer
     /// <summary>
     /// 渲染一页到 PNG（1-based 页码）；返回像素尺寸/耗时，不保留缓冲。
     /// <paramref name="rotate180"/> 用于手动双面第 2 趟的旋转（<c>rotate_second</c>）。
+    /// 像素尺寸口径 = <see cref="RasterGeometry.PixelSize"/>（floor(pt×dpi/72)），与 PDFium 原生一致。
     /// </summary>
     public static RasterPageInfo RenderPageToPng(
         string pdfPath,
@@ -65,56 +63,50 @@ public static class PdfRasterizer
         }
 
         RasterGeometry.ValidateDpi(dpi);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+        var fullOutput = Path.GetFullPath(outputPath);
+        var directory = Path.GetDirectoryName(fullOutput);
         if (!string.IsNullOrWhiteSpace(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        var scale = dpi / 72.0;   // Docnet 的单参 PageDimensions 是 px/pt，不是 DPI
         var stopwatch = Stopwatch.StartNew();
         int width;
         int height;
         long rawBytes;
         int pageCount;
-
         try
         {
-            using var document = DocLib.Instance.GetDocReader(pdfPath, new PageDimensions(scale));
-            pageCount = document.GetPageCount();
+            using var document = PdfiumHandle.Open(pdfPath);
+            pageCount = document.PageCount;
             if (pageNumber < 1 || pageNumber > pageCount)
             {
-                throw new PdfRasterException(
-                    "PAGE_OUT_OF_RANGE",
-                    $"页码 {pageNumber} 超出 1..{pageCount}");
+                throw new PdfRasterException("PAGE_OUT_OF_RANGE", $"页码 {pageNumber} 超出 1..{pageCount}");
             }
 
-            // 关键：这一页的 image 只活在这个 using 里；出块即被回收（不持有 pix/img/Dib）。
-            using var page = document.GetPageReader(pageNumber - 1);
-            width = page.GetPageWidth();
-            height = page.GetPageHeight();
-            var image = page.GetImage(new NaiveTransparencyRemover(255, 255, 255));
-            rawBytes = image.LongLength;
-            try
+            if (!document.TryGetPageSize(pageNumber - 1, out var widthPoints, out var heightPoints))
             {
-                if (rotate180)
-                {
-                    RasterTransforms.Rotate180(image, width, height);
-                }
+                throw new PdfRasterException("PDF_UNREADABLE", $"读取第 {pageNumber} 页尺寸失败");
+            }
 
-                PngWriter.WriteBgraAsPng(outputPath, image, width, height);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                throw new PdfRasterException(
-                    "OUTPUT_WRITE_FAILED",
-                    $"PNG 写盘失败：{exception.Message}",
-                    exception);
-            }
+            (width, height) = RasterGeometry.PixelSize(widthPoints, heightPoints, dpi);
+            rawBytes = (long)width * height * 4;
+            using var page = PdfiumPageHandle.Load(document, pageNumber - 1);
+            using var surface = new PdfiumBgraSurface(width, height);
+            surface.Render(page.Handle, rotate180 ? 180 : 0);
+            PngWriter.WriteBgraAsPng(fullOutput, surface.Pixels, width, height);
         }
         catch (PdfRasterException)
         {
             throw;
+        }
+        catch (PdfiumOpenException exception)
+        {
+            throw new PdfRasterException("PDF_UNREADABLE", $"渲染失败：{exception.Message}", exception);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PdfRasterException("OUTPUT_WRITE_FAILED", $"PNG 写盘失败：{exception.Message}", exception);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -122,7 +114,16 @@ public static class PdfRasterizer
         }
 
         stopwatch.Stop();
-        var pngBytes = new FileInfo(outputPath).Length;
+        long pngBytes;
+        try
+        {
+            pngBytes = new FileInfo(fullOutput).Length;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PdfRasterException("OUTPUT_WRITE_FAILED", $"PNG 写盘失败：{exception.Message}", exception);
+        }
+
         return new RasterPageInfo(
             pdfPath,
             pageNumber,

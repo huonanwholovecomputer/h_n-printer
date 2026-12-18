@@ -129,7 +129,11 @@ internal sealed class PdfiumPageHandle : IDisposable
             throw new PdfiumOpenException(PdfiumError.Page, $"页码越界 {zeroBasedIndex}");
         }
 
-        var page = PdfiumNative.FPDF_LoadPage(document.DocumentHandle, zeroBasedIndex);
+        IntPtr page;
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            page = PdfiumNative.FPDF_LoadPage(document.DocumentHandle, zeroBasedIndex);
+        }
         if (page == IntPtr.Zero)
         {
             throw new PdfiumOpenException((PdfiumError)PdfiumNative.FPDF_GetLastError(), $"LoadPage({zeroBasedIndex})");
@@ -140,10 +144,13 @@ internal sealed class PdfiumPageHandle : IDisposable
 
     public void Dispose()
     {
-        if (_page != IntPtr.Zero)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            PdfiumNative.FPDF_ClosePage(_page);
-            _page = IntPtr.Zero;
+            if (_page != IntPtr.Zero)
+            {
+                PdfiumNative.FPDF_ClosePage(_page);
+                _page = IntPtr.Zero;
+            }
         }
     }
 }
@@ -151,6 +158,7 @@ internal sealed class PdfiumPageHandle : IDisposable
 internal static class PdfiumRuntime
 {
     private static int _initialized;
+    internal static readonly object SyncRoot = new();
 
     public static void EnsureInitialized()
     {
@@ -177,6 +185,14 @@ internal sealed class PdfiumHandle : IDisposable
     }
 
     public static PdfiumHandle Open(string path)
+    {
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            return OpenCore(path);
+        }
+    }
+
+    private static PdfiumHandle OpenCore(string path)
     {
         PdfiumRuntime.EnsureInitialized();
         var fileInfo = new FileInfo(path);
@@ -235,7 +251,12 @@ internal sealed class PdfiumHandle : IDisposable
 
     public bool TryGetPageSize(int zeroBasedIndex, out float width, out float height)
     {
-        var ok = PdfiumNative.FPDF_GetPageSizeByIndexF(_document, zeroBasedIndex, out var size);
+        int ok;
+        PdfiumSizeF size;
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            ok = PdfiumNative.FPDF_GetPageSizeByIndexF(_document, zeroBasedIndex, out size);
+        }
         width = size.Width;
         height = size.Height;
         return ok != 0;
@@ -245,10 +266,13 @@ internal sealed class PdfiumHandle : IDisposable
 
     public void Dispose()
     {
-        if (_document != IntPtr.Zero)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            PdfiumNative.FPDF_CloseDocument(_document);
-            _document = IntPtr.Zero;
+            if (_document != IntPtr.Zero)
+            {
+                PdfiumNative.FPDF_CloseDocument(_document);
+                _document = IntPtr.Zero;
+            }
         }
 
         if (_bytes != IntPtr.Zero)

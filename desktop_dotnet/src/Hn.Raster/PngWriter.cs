@@ -11,7 +11,7 @@ internal static class PngWriter
 {
     private static readonly uint[] CrcTable = BuildCrcTable();
 
-    public static void WriteBgraAsPng(string path, byte[] bgra, int width, int height)
+    public static void WriteBgraAsPng(string path, ReadOnlySpan<byte> bgra, int width, int height)
     {
         if (bgra.Length < (long)width * height * 4)
         {
