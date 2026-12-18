@@ -137,4 +137,54 @@ public class ShadowRunComparisonTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Shadow_matches_dry_run_on_generated_1_7_31_page_fixtures()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var root = Path.Combine(Path.GetTempPath(), "hn-shadow-counts-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var gateway = EngineGateway.CreateDefault();
+            foreach (var (label, path, expectedPages) in new[]
+                     {
+                         ("one", fixtures.OnePagePath, 1),
+                         ("seven", fixtures.SevenPagePath, 7),
+                         ("thirtyone", fixtures.ThirtyOnePagePath, 31),
+                     })
+            {
+                var dry = await DryRunCommand.ExecuteAsync(
+                    gateway, path, Path.Combine(root, label + "-dry"), pageRange: "", copies: 2,
+                    first: "even", reverseSecond: true, secondRotate180: false, dpi: 50);
+                var shadow = ShadowRunCommand.Execute(
+                    path, Path.Combine(root, label + "-shadow"), pageRange: "", copies: 2,
+                    first: "even", reverseSecond: true, secondRotate180: false, dpi: 50, modeText: "manual");
+                Assert.Equal(expectedPages, dry.PageCount);
+                Assert.Equal(expectedPages, shadow.PageCount);
+                Assert.Equal(dry.Copies, shadow.Copies);
+                Assert.Equal(dry.First, shadow.First);
+                Assert.Equal(dry.ReverseSecond, shadow.ReverseSecond);
+                Assert.Equal(dry.SheetCount, shadow.SheetCount);
+                Assert.Equal(dry.BlankSlotsFirst, shadow.BlankSlotsFirst);
+                Assert.Equal(dry.BlankSlotsSecond, shadow.BlankSlotsSecond);
+                Assert.Equal(dry.RenderedFiles, shadow.RenderedFiles);
+                Assert.Equal(dry.Notes, shadow.Notes);
+                Assert.False(shadow.PrintAttempted);
+                Assert.Equal(
+                    dry.Slots.Select(s => (s.Pass, s.Index, s.Sheet, s.Page, s.Rotated, s.PixelWidth, s.PixelHeight)).ToArray(),
+                    shadow.Slots.Select(s => (s.Pass, s.Index, s.Sheet, s.Page, s.Rotated, s.PixelWidth, s.PixelHeight)).ToArray());
+                Assert.NotEmpty(shadow.Slots);
+                if (expectedPages == 1)
+                {
+                    // 1 页夹具同样必须与 dry-run 的槽位/空白策略逐项一致（硬闸门由 CapabilityResolver 单测覆盖）。
+                    Assert.Equal(dry.Slots.Count, shadow.Slots.Count);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
