@@ -187,4 +187,37 @@ public class ShadowRunComparisonTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void Shadow_auto_duplex_100_pages_splits_chunks_drains_between_and_keeps_page_order()
+    {
+        var fixture = Fixture("hundred_pages.pdf");
+        var manifest = RecordOnlyShadowRunner.Run(new ShadowRunOptions
+        {
+            PdfPath = fixture,
+            Copies = 1,
+            Dpi = 36,
+            Mode = ShadowPrintMode.AutoDuplex,
+            ChunkSides = 40,
+            ChunkThreshold = 60,
+            DrainTimeoutSeconds = 5,
+        });
+        Assert.Equal(100, manifest.PageCount);
+        Assert.Equal(100, manifest.Slots.Count);
+        Assert.Equal(Enumerable.Range(1, 100).Cast<int?>(), manifest.Slots.Select(s => s.Page));
+        Assert.Equal(3, manifest.Chunks.Count);
+        Assert.Equal((0, 40), (manifest.Chunks[0].StartSide, manifest.Chunks[0].EndSide));
+        Assert.Equal((40, 80), (manifest.Chunks[1].StartSide, manifest.Chunks[1].EndSide));
+        Assert.Equal((80, 100), (manifest.Chunks[2].StartSide, manifest.Chunks[2].EndSide));
+        Assert.Equal(2, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.WaitDrained));
+        Assert.Equal(100, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.PrintPage));
+        Assert.Equal(3, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.BeginChunk));
+        Assert.Equal(3, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.EndChunk));
+        Assert.Equal(1, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.BeginJob));
+        Assert.Equal(1, manifest.Events.Count(e => e.Kind == Hn.Printing.PrintRecordKind.EndJob));
+        Assert.Equal(100, manifest.UniquePagesRendered);
+        Assert.Equal(100, manifest.RenderedFiles);
+        Assert.False(manifest.PrintAttempted);
+        Assert.Equal("record-only", manifest.Backend);
+    }
 }

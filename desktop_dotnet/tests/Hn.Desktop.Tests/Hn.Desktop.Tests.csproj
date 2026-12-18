@@ -21,5 +21,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures\mixed_sizes.pdf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Hn.Raster.Tests\Fixtures\hundred_pages.pdf" Link="Fixtures\hundred_pages.pdf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
