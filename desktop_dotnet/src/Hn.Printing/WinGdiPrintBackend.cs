@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using Hn.Printing.Capabilities;
 using Hn.Printing.Win32;
 
 namespace Hn.Printing;
@@ -76,6 +77,20 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         if (_chunkActive)
         {
             throw new PrintBackendException(PrintErrorCodes.InvalidState, "WinGdi: 上一块尚未 EndChunk");
+        }
+
+        // P1-02c 健康硬闸门：卡纸/缺纸/门未关等阻断位在 StartDoc 之前拦截，不降级、不继续后续块。
+        if (!CapabilityResolver.IsVirtualPrinter(job.PrinterName))
+        {
+            var status = WinPrinterProbe.QueryStatus(job.PrinterName);
+            if (!status.Ok)
+            {
+                throw new PrintBackendException(
+                    PrintErrorCodes.PrinterUnhealthyMarker,
+                    "打印机状态阻断：" + string.Join("；", status.Blocking),
+                    _pagesEmittedThisJob,
+                    _chunksStarted);
+            }
         }
 
         var namePtr = Marshal.StringToHGlobalUni($"{job.JobName} [{chunk.Index + 1}/{chunk.TotalChunks}]");
