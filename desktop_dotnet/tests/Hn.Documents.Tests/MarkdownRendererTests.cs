@@ -1,0 +1,172 @@
+using Hn.Documents.External;
+using Hn.Documents.Html;
+
+namespace Hn.Documents.Tests;
+
+public class MarkdownRendererTests
+{
+    [Fact]
+    public void Render_headings_paragraphs_inline_and_escapes_raw_html()
+    {
+        var md = "# 标题 <script>alert(1)</script>\n\n"
+                 + "段落 **粗体** *斜体* `a<b>c` [链接](https://example.invalid/a?x=1&y=2 \"标题\") "
+                 + "![图片](img.png) <https://example.invalid/auto> \\*不是斜体\\*";
+        var html = MarkdownRenderer.Render(md);
+        Assert.Contains("<h1>标题 &lt;script&gt;alert(1)&lt;/script&gt;</h1>", html);
+        Assert.Contains("<strong>粗体</strong>", html);
+        Assert.Contains("<em>斜体</em>", html);
+        Assert.Contains("<code>a&lt;b&gt;c</code>", html);
+        Assert.Contains("<a href=\"https://example.invalid/a?x=1&amp;y=2\" title=\"标题\">链接</a>", html);
+        Assert.Contains("<img src=\"img.png\" alt=\"图片\" />", html);
+        Assert.Contains("<a href=\"https://example.invalid/auto\">https://example.invalid/auto</a>", html);
+        Assert.Contains("*不是斜体*", html);
+        Assert.DoesNotContain("<script>", html);
+        Assert.Contains("<title>测试</title>", MarkdownRenderer.Render("x", "测试"));
+        Assert.Contains("@page { size: A4; margin: 12mm; }", html);
+    }
+
+    [Fact]
+    public void Render_underscore_emphasis_and_escaped_pipes_in_tables()
+    {
+        var md = "| 名称 | 数值 | 备注 |\n"
+                 + "|:---|:---:|---:|\n"
+                 + "| **甲** | `12` | a\\|b |\n"
+                 + "| 乙 | 34 |\n\n"
+                 + "前 __粗__ 后 _斜_ snake_case_name";
+        var html = MarkdownRenderer.Render(md);
+        Assert.Contains("<table>", html);
+        Assert.Contains("<th align=\"left\">名称</th>", html);
+        Assert.Contains("<th align=\"center\">数值</th>", html);
+        Assert.Contains("<th align=\"right\">备注</th>", html);
+        Assert.Contains("<td align=\"left\"><strong>甲</strong></td>", html);
+        Assert.Contains("<td align=\"center\"><code>12</code></td>", html);
+        Assert.Contains("<td align=\"right\">a|b</td>", html);
+        Assert.Contains("<td align=\"right\"></td>", html);
+        Assert.Contains("<strong>粗</strong>", html);
+        Assert.Contains("<em>斜</em>", html);
+        Assert.Contains("snake_case_name", html);
+    }
+
+    [Fact]
+    public void Render_fenced_code_quotes_lists_and_rules()
+    {
+        var md = "```csharp\nConsole.WriteLine(\"<tag>\");\nvar x = 1;\n```\n\n"
+                 + "> 引用一\n> **引用二**\n\n"
+                 + "- 甲\n- 乙\n  续行\n\n"
+                 + "1. 一\n2. 二\n\n"
+                 + "---\n\n"
+                 + "~~~\nunclosed <b>\n";
+        var html = MarkdownRenderer.Render(md);
+        Assert.Contains("<pre><code class=\"language-csharp\">Console.WriteLine(&quot;&lt;tag&gt;&quot;);\nvar x = 1;</code></pre>", html);
+        Assert.Contains("<blockquote>", html);
+        Assert.Contains("<strong>引用二</strong>", html);
+        Assert.Contains("<ul>", html);
+        Assert.Contains("<li>甲</li>", html);
+        Assert.Contains("<li>乙 续行</li>", html);
+        Assert.Contains("<ol>", html);
+        Assert.Contains("<li>二</li>", html);
+        Assert.Contains("<hr />", html);
+        Assert.Contains("<pre><code>unclosed &lt;b&gt;</code></pre>", html);
+    }
+
+    [Fact]
+    public void Render_soft_and_hard_line_breaks()
+    {
+        var html = MarkdownRenderer.Render("第一行\n第二行  \n第三行");
+        Assert.Contains("<p>第一行\n第二行<br />\n第三行</p>", html);
+    }
+
+    [Theory]
+    [InlineData("$$x^2$$")]
+    [InlineData("前 \\[a+b\\] 后")]
+    [InlineData("\\(c\\)")]
+    [InlineData("价格 $x+1$ 元")]
+    public void Contains_math_matches_python_delimiters(string md)
+    {
+        Assert.True(MarkdownRenderer.ContainsMath(md));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("价格 100 元，转义 \\$5 无公式")]
+    [InlineData("单个 $ 不闭合")]
+    public void Contains_math_ignores_plain_or_escaped_dollar(string? md)
+    {
+        Assert.False(MarkdownRenderer.ContainsMath(md));
+    }
+
+    private sealed class CaptureRunner : IExternalProcessRunner
+    {
+        public List<ExternalProcessSpec> Specs { get; } = new();
+        public string? Html { get; private set; }
+        public bool WriteValidPdf { get; set; } = true;
+
+        public Task<ExternalProcessResult> RunAsync(ExternalProcessSpec spec, CancellationToken cancellationToken = default)
+        {
+            Specs.Add(spec);
+            Html = File.ReadAllText(spec.Arguments[^2]);
+            if (WriteValidPdf)
+            {
+                File.WriteAllText(spec.Arguments[^1], "%PDF-markdown-fake");
+            }
+
+            return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+        }
+    }
+
+    [Fact]
+    public async Task Markdown_to_pdf_renders_tables_images_and_remote_strip_via_wkhtmltopdf_pipeline()
+    {
+        using var temp = new TempDirectory();
+        var baseDir = temp.Combine("md");
+        Directory.CreateDirectory(baseDir);
+        var png = new byte[] { 1, 2, 3 };
+        File.WriteAllBytes(Path.Combine(baseDir, "pic.png"), png);
+        var output = temp.Combine("out.pdf");
+        var runner = new CaptureRunner();
+        var md = "# 标题\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+                 + "![本地](pic.png)\n\n![远程](https://remote.invalid/x.png)";
+        var result = await MarkdownToPdfConverter.ConvertAsync(md, output, baseDir, runner, "wk.exe");
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, result.RemovedRemoteRefs);
+        Assert.Equal("%PDF-markdown-fake", File.ReadAllText(output));
+        Assert.NotNull(runner.Html);
+        Assert.Contains("<h1>标题</h1>", runner.Html);
+        Assert.Contains("<table>", runner.Html);
+        Assert.Contains("data:image/png;base64," + Convert.ToBase64String(png), runner.Html);
+        Assert.DoesNotContain("remote.invalid", runner.Html);
+        var spec = Assert.Single(runner.Specs);
+        Assert.Contains("--disable-javascript", spec.Arguments);
+        Assert.DoesNotContain(spec.Arguments, a => a.Contains("local-file-access", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Markdown_math_and_file_protocol_are_rejected_before_tool_invocation()
+    {
+        using var temp = new TempDirectory();
+        var output = temp.Combine("out.pdf");
+        var runner = new CaptureRunner();
+        var math = await MarkdownToPdfConverter.ConvertAsync("公式 $x+1$ 与 $$y$$", output, temp.Path, runner, "wk.exe");
+        Assert.False(math.Ok);
+        Assert.Equal("MARKDOWN_MATH_UNSUPPORTED", math.Code);
+        Assert.Contains("KaTeX", math.Error);
+        Assert.Empty(runner.Specs);
+        Assert.False(File.Exists(output));
+
+        var fileImage = await MarkdownToPdfConverter.ConvertAsync("![x](file:///C:/Windows/win.ini)", output, temp.Path, runner, "wk.exe");
+        Assert.False(fileImage.Ok);
+        Assert.Equal("UNSAFE_CONTENT", fileImage.Code);
+        Assert.Empty(runner.Specs);
+
+        var missing = await MarkdownToPdfConverter.ConvertFileAsync(temp.Combine("missing.md"), output, runner, "wk.exe");
+        Assert.False(missing.Ok);
+        Assert.Equal("DOCUMENT_NOT_FOUND", missing.Code);
+
+        var mdPath = temp.Combine("doc.md");
+        File.WriteAllText(mdPath, "# 文件\n\n正文");
+        var fileResult = await MarkdownToPdfConverter.ConvertFileAsync(mdPath, output, runner, "wk.exe");
+        Assert.True(fileResult.Ok, fileResult.Error);
+        Assert.Contains("<h1>文件</h1>", runner.Html);
+    }
+}
