@@ -73,9 +73,17 @@ check("采购明细把未纳入结算的行标出来（不静默吞钱）",
       "var orphan = !_expMemberSet[e.payer];" in src and "未纳入结算" in src
       and "其中：已删除成员垫付" in src)
 
-check("delMonth 连带删除该月的实际转账",
-      "if (t.month !== key) return true;" in src and "droppedTransfers++;" in src
-      and "含 ' + droppedTransfers + ' 笔实际转账" in src)
+check("delMonth 连带删除该月的实际转账 / 结算区间 / 冻结快照 / 废纸值",
+      "STORE.records.transfers = (STORE.records.transfers || []).filter(function (t) { return t.month !== key; });" in src
+      and "if (STORE.config.periods) delete STORE.config.periods[key];" in src
+      and "if (STORE.config.waste_paper) delete STORE.config.waste_paper[key];" in src
+      and "if (STORE.records.settled) delete STORE.records.settled[key];" in src)
+
+# v7.43（2026-12-17）：只配过结算区间（0 条流水）的月份在下拉里删不掉（现场 2026年7月）
+pb = src[src.index("function periodBadgeHTML(key) {"):src.index("function openPeriodEditor(mk) {")]
+check("月份栏并排提供「删除本月」入口，走同一个 delMonth（不再只藏在历史页）",
+      "delMonth(\\'' + esc(key) + '\\')" in pb and "🗑 删除本月" in pb
+      and "function delMonth(key) {" in src)
 
 check("趋势图两处「收益」都走 _orderMoney（与 KPI 同源，分 → 元）",
       src.count("revenue += _orderMoney(o, true).record / 100;") == 2
@@ -296,6 +304,82 @@ const sum = (o, ids) => ids.reduce((s, id) => s + (o[id] || 0), 0);
     sb.allMonthKeys().join(',')]);
   results.push(['F8 toast 如实告知删掉了多少笔转账',
     typeof sb.__toast === 'string' && sb.__toast.indexOf('1 笔实际转账') >= 0, String(sb.__toast)]);
+}
+
+/* ── v7.43：只靠结算区间撑着的月份也能删干净（2026-12-17 现场 2026年7月） ── */
+{
+  const sb = makeSandbox();
+  vm.runInContext(fnBody('delMonth'), sb);
+  sb.invalidateUsage = () => { sb.__invalidated = true; };
+  sb.confirmUnlockSettings = (fn) => fn();
+  sb.openConfirm = (msg) => ({ then: (cb) => { sb.__confirmMsg = msg; cb(true); return { catch() {} }; } });
+  sb.save = () => {}; sb.renderAll = () => {}; sb.toast = (m) => { sb.__toast = m; };
+  sb.currentKey = '2026-07';
+  sb.STORE = JUNE_STORE({
+    expenses: [{ id: 'e1', date: '2026-08-10', item: '7月区间内的采购', amount: 10, payer: 'ma' },
+               { id: 'e2', date: '2026-06-03', item: '别月', amount: 20, payer: 'ma' }],
+    income: [{ id: 'i1', date: '2026-07-20', memberId: 'ma', amount: 5 }],
+    transfers: [{ id: 't1', month: '2026-07', from: 'ma', to: 'mb', amount: 3 }],
+  });
+  sb.STORE.config.periods = { '2026-07': { start: '2026-07-01', end: '2026-08-23' }, '2026-09': { start: '2026-08-24', end: '2026-09-30' } };
+  sb.STORE.config.waste_paper = { '2026-07': { ma: 3 }, '2026-09': { ma: 1 } };
+  sb.STORE.notes['2026-07'] = '七月备注';
+  sb.STORE.records.settled = {};
+  const before = sb.allMonthKeys();
+  sb.delMonth('2026-07');
+  const T = sb.STORE, after = sb.allMonthKeys();
+  results.push(['v7.43 ★ 删除月份后下拉里不再有它（不是只清流水），当前月被删会自动跳走',
+    before.includes('2026-07') && !after.includes('2026-07') && sb.currentKey !== '2026-07',
+    before.join(',') + ' → ' + after.join(',')]);
+  results.push(['v7.43 跨月区间内（8/10）的采购按当前区间归 7 月，一起被删；别月不受影响',
+    T.records.expenses.length === 1 && T.records.expenses[0].id === 'e2',
+    T.records.expenses.map(x => x.id + '@' + x.date).join(',')]);
+  results.push(['v7.43 代收 / 实际转账 / 备注 / 废纸值 / 结算区间全部清掉，其他月份配置不动、用量缓存失效',
+    T.records.income.length === 0 && T.records.transfers.length === 0
+    && T.notes['2026-07'] === undefined && T.config.waste_paper['2026-07'] === undefined
+    && T.config.periods['2026-07'] === undefined
+    && T.config.periods['2026-09'].start === '2026-08-24' && T.config.waste_paper['2026-09'].ma === 1
+    && sb.__invalidated === true,
+    JSON.stringify({ p: T.config.periods, w: T.config.waste_paper, n: T.notes })]);
+  results.push(['v7.43 二次确认写明区间范围 / 按自然月归属 / 不动云端订单与打印记录',
+    typeof sb.__confirmMsg === 'string'
+    && sb.__confirmMsg.indexOf('自定义结算区间 2026-07-01 ~ 2026-08-23') >= 0
+    && sb.__confirmMsg.indexOf('按自然月归属') >= 0
+    && sb.__confirmMsg.indexOf('云端订单与打印记录不会删除') >= 0,
+    String(sb.__confirmMsg)]);
+}
+{
+  // 复现现场：2026-07 一条流水都没有，只在 config.periods 里
+  const sb = makeSandbox();
+  vm.runInContext(fnBody('delMonth'), sb);
+  sb.confirmUnlockSettings = (fn) => fn();
+  sb.openConfirm = () => ({ then: (cb) => { cb(true); return { catch() {} }; } });
+  sb.save = () => {}; sb.renderAll = () => {}; sb.toast = () => {};
+  sb.currentKey = '2026-12';
+  sb.STORE = JUNE_STORE({});
+  sb.STORE.config.periods = { '2026-07': { start: '2026-07-01', end: '2026-08-23' } };
+  const before = sb.allMonthKeys().includes('2026-07');
+  sb.delMonth('2026-07');
+  const after = sb.allMonthKeys().includes('2026-07');
+  results.push(['v7.43 ★ 只有结算区间撑着的月份（0 流水）删完立刻消失（现场 2026年7月的复现）',
+    before && !after && Object.keys(sb.STORE.config.periods).length === 0,
+    'before=' + before + ' after=' + after]);
+}
+{
+  // 已结清冻结：删除被拦下（先重新开启），不弹密码/不弹确认/不动数据
+  const sb = makeSandbox();
+  vm.runInContext(fnBody('delMonth'), sb);
+  sb.confirmUnlockSettings = () => { sb.__asked = true; };
+  sb.openConfirm = () => { sb.__opened = true; return { then: (cb) => { cb(true); return { catch() {} }; } }; };
+  sb.save = () => {}; sb.renderAll = () => {}; sb.toast = (m) => { sb.__toast = m; };
+  sb.STORE = JUNE_STORE({ expenses: [{ id: 'e1', date: '2026-09-03', item: '纸', amount: 10, payer: 'ma' }] });
+  sb.STORE.records.settled = { '2026-09': { snapshot: { result: {} } } };
+  sb.STORE.config.periods = { '2026-09': { start: '2026-08-24', end: '2026-10-06' } };
+  sb.delMonth('2026-09');
+  results.push(['v7.43 已结清冻结的月份：直接拦下（不弹密码/不弹确认/不动数据）',
+    !sb.__asked && !sb.__opened && typeof sb.__toast === 'string' && sb.__toast.indexOf('重新开启') >= 0
+    && sb.STORE.records.expenses.length === 1 && !!sb.STORE.records.settled['2026-09'],
+    String(sb.__toast)]);
 }
 
 /* ── F7：趋势图「收益」与 KPI 同源 ───────────────────────────── */

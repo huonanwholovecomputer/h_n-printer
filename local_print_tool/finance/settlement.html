@@ -1494,7 +1494,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.42';
+var APP_VER = 'v7.44';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -6403,12 +6403,24 @@ function _memberFilteredOrders(orders) {
 function _cloudFilteredOrders() {
   var orders = _memberFilteredOrders();
   if (_scopeSources) orders = orders.filter(function (o) {
-    var s = o.source || 'wechat';
-    // v7.3：external 是第四个来源，必须留在白名单里（否则「外部监视」一筛就永远命中不到自己）
-    if (s !== 'wechat' && s !== 'app' && s !== 'local' && s !== 'external') s = 'wechat';
-    return !!_scopeSources[s];
+    return !!_scopeSources[_orderSourceKeyOf(o)];
   });
   return orders;
+}
+/* 订单来源归一：缺省按小程序（与后端口径一致）；外部监视是第四种来源，不能漏。
+   v7.44：抽成唯一出口 —— 云端数据的来源筛选与覆盖率页的月度/周度筛选共用这一份判据。 */
+function _orderSourceKeyOf(o) {
+  var s = (o && o.source) || 'wechat';
+  // v7.3：external 是第四个来源，必须留在白名单里（否则「外部监视」一筛就永远命中不到自己）
+  if (s !== 'wechat' && s !== 'app' && s !== 'local' && s !== 'external') s = 'wechat';
+  return s;
+}
+/* 订单是否落在当前全局口径（成员多选 + 来源多选）里。覆盖率页对原始订单复算时也走这里，
+   保证「筛选成员/来源」与云端数据页的订单口径完全一致。 */
+function _orderMatchesScope(o) {
+  if (_scopeMembers && !_scopeMembers[_orderMemberKey(o)]) return false;
+  if (_scopeSources && !_scopeSources[_orderSourceKeyOf(o)]) return false;
+  return true;
 }
 /* 当前订单列表：成员/来源过滤后再按状态筛选（与 renderCloud 原逻辑一致），最后叠加搜索词 */
 function _currentOrderList() {
@@ -8399,6 +8411,7 @@ function _countByStatus(orders) {
    取数失败只影响「按用量分摊 / 折旧」两项，页面其余照常 —— 并明确标注"未取到用量"，
    绝不把失败当成 0 页（那会静默把口径退回均摊且折旧变 0，账看着对、其实错）。 */
 var _usageCache = {};      // 'YYYY-MM' -> usage
+var _usageRawOrders = {};  // 'YYYY-MM' -> 该月取数拿到的原始订单（只给覆盖率页的成员/来源筛选复算用，不进快照）
 var _usageLoading = {};    // 'YYYY-MM' -> true
 var _usageFailed = {};     // 'YYYY-MM' -> true
 var _usageWaiters = {};    // 'YYYY-MM' -> [cb]
@@ -8590,7 +8603,10 @@ function _usageFromOrders(orders) {
     });
     /* v7.42：逐单 / 逐文件的覆盖率明细 —— 「覆盖率与耗材」页的「订单 → 覆盖率」表与结清快照共用。
        只记正常用量（与上面 eqSum 同一批 sent 子文件）；纯展示旁路，算不动就跳过，绝不影响页数/金额。
-       字段短：p=页数 · m=采集页 · x=估算页 · e=等效页 · f=逐文件 { n,p,m,e,x }。 */
+       字段短：p=页数 · m=采集页 · x=估算页 · e=等效页 · f=逐文件 { n,p,m,e,x }。
+       v7.44：另记 mk（成员归组 key）/ src（来源）/ pid（打印机 id），供已结清快照按成员/来源筛选时
+       从快照本身重算（不读冻结后的线上新订单，冻结数字不变）。 */
+    var _covEntry = null;
     try {
       var _covF = [], _covM = 0, _covX = 0;
       (o.files || []).forEach(function (f) {
@@ -8601,10 +8617,12 @@ function _usageFromOrders(orders) {
                      m: fe.measured, e: Math.round(fe.equiv * 100) / 100, x: fe.estimated });
       });
       if (_covF.length) {
-        u.covOrders.push({ no: String(o.order_number || o.order_id || ''),
-                           d: _fmtDate(o.created_at), at: String(o.created_at || ''),
-                           mid: mid, p: pages, m: _covM, x: _covX,
-                           e: Math.round(eqSum * 100) / 100, st: ost, f: _covF });
+        _covEntry = { no: String(o.order_number || o.order_id || ''),
+                      d: _fmtDate(o.created_at), at: String(o.created_at || ''),
+                      mid: mid, mk: mk, src: _orderSourceKeyOf(o), pid: '',
+                      p: pages, m: _covM, x: _covX,
+                      e: Math.round(eqSum * 100) / 100, st: ost, f: _covF };
+        u.covOrders.push(_covEntry);
       }
     } catch (eCov) { /* 展示旁路：绝不因此让整月统计崩掉 */ }
     if (eqSum > 0) {
@@ -8631,6 +8649,7 @@ function _usageFromOrders(orders) {
     }
     var bound = printerForOrder(o);
     var p = bound;
+    if (_covEntry) _covEntry.pid = p ? String(p.id) : '';
     if (!p) { u.unmatchedPrinterPages += pages; return; }
     u.pagesByPrinter[p.id] = (u.pagesByPrinter[p.id] || 0) + pages;
     /* v7.10：逐机逐日页数 —— 硒鼓按「所属打印机」摊销时的唯一用量来源 */
@@ -8863,6 +8882,8 @@ function ensureUsage(key, cb) {
         }
         u.fetchedAt = new Date().toTimeString().substring(0, 8);
         _usageCache[key] = u;
+        /* v7.44：原始订单同批留住（不落盘、不进快照）—— 覆盖率页按成员/来源筛选时用它复算同一套用量口径 */
+        _usageRawOrders[key] = data.data.orders || [];
       } else { _usageFailed[key] = true; }
       _flushUsageWaiters(key);
     })
@@ -8890,9 +8911,10 @@ function invalidateUsage(key) {
   _amortKick = {};   // 在飞的补取回调可能永远不会回来（结果被作废）⇒ 清掉单飞标记，允许重新取
   if (key) {
     delete _usageCache[key]; delete _usageFailed[key];
+    delete _usageRawOrders[key];
     /* 区间缓存 / 累计读数是跨月的聚合，没法按单月精确失效 ⇒ 一律清掉（下次用到时重取） */
     _rangeOrdersCache = {}; _cumCache = {};
-  } else { _usageCache = {}; _usageFailed = {}; _rangeOrdersCache = {}; _cumCache = {}; }
+  } else { _usageCache = {}; _usageFailed = {}; _usageRawOrders = {}; _rangeOrdersCache = {}; _cumCache = {}; }
 }
 /* ── v7.9：长期耗材摊销的月份范围 / 就绪状态 / 取数 ──
    一笔 bought-in-October 的 A4纸要摊销到「之后每个月」，所以某结算月要看的是
@@ -9046,12 +9068,18 @@ function _usageSummaryForSnapshot(u) {
   });
   /* v7.39：打印时段也要冻住 —— 结清之后重新进页面没有 usage 缓存，逐单开打时刻只在这里
      只剩得下（每单约 90 字节，一个月几十单也就几 KB）。字段与 _printSessionOf 一一对应。 */
-  /* v7.42：逐单/逐文件的覆盖率也要冻住 —— 结清后重新进页面没有 usage 缓存，只剩快照里这一份。 */
-  if (Array.isArray(u.covOrders) && u.covOrders.length) {
-    out.covOrders = u.covOrders.map(function (o) {
-      return { no: o.no, d: o.d, at: o.at, mid: o.mid, p: o.p, m: o.m, x: o.x, e: o.e, st: o.st,
-               f: (o.f || []).map(function (x) { return { n: x.n, p: x.p, m: x.m, e: x.e, x: x.x }; }) };
-    });
+  /* v7.42：逐单/逐文件的覆盖率也要冻住 —— 结清后重新进页面没有 usage 缓存，只剩快照里这一份。
+     v7.44：连成员归组 key / 来源 / 打印机 id 一起冻住，已结清月按成员/来源筛选也只用快照里的数；
+     covFilterable=1 是「这份快照带筛选元数据」的标记（旧快照没有，筛选时明确提示不支持）。 */
+  if (Array.isArray(u.covOrders)) {
+    out.covFilterable = 1;
+    if (u.covOrders.length) {
+      out.covOrders = u.covOrders.map(function (o) {
+        return { no: o.no, d: o.d, at: o.at, mid: o.mid, mk: o.mk, src: o.src, pid: o.pid || '',
+                 p: o.p, m: o.m, x: o.x, e: o.e, st: o.st,
+                 f: (o.f || []).map(function (x) { return { n: x.n, p: x.p, m: x.m, e: x.e, x: x.x }; }) };
+      });
+    }
   }
   if (Array.isArray(u.sessions) && u.sessions.length) {
     out.sessions = u.sessions.map(function (s) {
@@ -9160,6 +9188,10 @@ function periodBadgeHTML(key) {
     + esc(rg.start.slice(5) + ' ~ ' + rg.end.slice(5)) + (rg.custom ? '' : ' · 自然月') + '</span>';
   if (frozen) h += ' <span class="tag y" title="本月已结清冻结，区间随快照定稿">🔒 已冻结</span>';
   else h += ' <button class="btn ghost sm" onclick="openPeriodEditor(\'' + esc(key) + '\')" title="改这个月的起止日（要与相邻月份首尾相接）">✏️ 改区间</button>';
+  /* v7.43：月份下拉里的选项由「流水 / 转账 / 结算区间 / 结清快照 / 当前月」共同撑起 ——
+     只在历史页删流水会把「只配过区间」的月份永远留在下拉里。删除入口就摆在月份栏这里，
+     和「改区间」并排，删的是同一个「月」的全部记账与配置（订单/打印机台账不动）。 */
+  h += ' <button class="btn ghost sm" onclick="delMonth(\'' + esc(key) + '\')" title="删除这个月的收支记账数据、结算区间与冻结快照（不影响云端订单与打印记录）">🗑 删除本月</button>';
   h += '</div></div>';
   return h;
 }
@@ -9782,20 +9814,30 @@ function _ptlFoldSum(m, r) {
    （原来是 .filter-bar + align-items:center，标签行被 24px 高的 tag 顶得高低不一）。
    现在月份下拉与结算区间同高（.pb-row 40px）、右侧动作带一个空 label 跟控件行齐、
    摘要挪到底部虚线行（与 .scope-summary 同一个样式）。 */
-function _viewMonthBar(selectId, key, summary) {
+function _viewMonthBar(selectId, key, summary, scopeIdp) {
   var rg = periodRangeOf(key);
   var h = '<div class="scope-bar view-bar" id="' + selectId + '-bar"><div class="scope-row">';
   h += '<div class="f-item"><label>📅 结算月份</label>'
     + '<div style="display:flex;align-items:center;min-height:40px">' + monthSelectHTML(selectId, key) + '</div></div>';
   h += periodBadgeHTML(key);
+  /* v7.44：覆盖率页像「云端数据」口径栏一样可选成员与来源（共用 _scopeMembers/_scopeSources）。
+     idp 用 '-c' 与云端页（''）/ 打印机折旧页（'-p'）区分，避免浮层 id 撞车。 */
+  if (scopeIdp) {
+    h += _renderScopeDD('members', scopeIdp);
+    if (FINANCE_MODE !== 'local') h += _renderScopeDD('sources', scopeIdp);
+  }
   h += '<div class="f-item" style="margin-left:auto;text-align:right"><label>&nbsp;</label>'
     + '<div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;min-height:40px;flex-wrap:wrap">'
     + '<button type="button" class="btn" id="' + selectId + '-refresh" onclick="refreshViewUsage()" '
     + 'title="清掉本月用量缓存重新取一次（订单刚改过 / 上次取数失败时用）">🔄 重新统计</button>'
     + '</div></div>';
   h += '</div>';
-  h += '<div class="scope-summary">📌 当前口径：<b>' + esc(rg.start + ' ~ ' + rg.end) + '</b>'
-    + (summary ? ' · <span id="' + selectId + '-sum" title="与下面明细同一份数据">' + summary + '</span>' : '')
+  h += '<div class="scope-summary">📌 当前口径：<b>' + esc(rg.start + ' ~ ' + rg.end) + '</b>';
+  if (scopeIdp) {
+    h += '<span>·</span><span>' + esc(_scopeMembersLabel()) + '</span>'
+      + '<span>·</span><span>' + esc(_scopeSourcesLabel()) + '</span>';
+  }
+  h += (summary ? ' · <span id="' + selectId + '-sum" title="与下面明细同一份数据">' + summary + '</span>' : '')
     + '</div>';
   h += '</div>';
   return h;
@@ -10012,8 +10054,11 @@ function coverageStatsSectionHTML(r, m) {
   var estEquiv = 0;
   Object.keys(eqDay).forEach(function (d) { estEquiv += Math.max(0, +eqDay[d] || 0); });
   if (!pages) {
-    h += '<div style="color:var(--muted);font-size:.85rem">本月还没有可统计覆盖率的打印（'
-      + (u ? '订单里没有采集到墨量数据' : '用量还没取到') + '）。老客户端打印的页不会补采，按 5% 估算出现在摊销里。</div></div>';
+    h += '<div style="color:var(--muted);font-size:.85rem">'
+      + ((_scopeMembers || _scopeSources)
+          ? '当前筛选下没有可统计覆盖率的打印（所选成员 / 来源在结算区间内没有送印的页）。'
+          : ('本月还没有可统计覆盖率的打印（' + (u ? '订单里没有采集到墨量数据' : '用量还没取到') + '）。老客户端打印的页不会补采，按 5% 估算出现在摊销里。'))
+      + '</div></div>';
     return h;
   }
   var avg = _covPct(equiv, pages);
@@ -10153,11 +10198,12 @@ function _isoWeekRange(offsetWeeks) {
   var fmt = function (d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   return { start: fmt(monday), end: fmt(sunday), key: _isoWeekKeyOf(monday), monday: monday };
 }
-/* 本周（或指定 ISO 周）统计：与月报同一套判据，只是把订单按日期窗口筛一遍。 */
+/* 本周（或指定 ISO 周）统计：与月报同一套判据，只是把订单按日期窗口筛一遍。
+   v7.44：同时服从全局口径的成员/来源筛选（与「云端数据」页共用 _orderMatchesScope）。 */
 function _coverageWeekAgg(range) {
   var agg = { pages: 0, sheets: 0, equiv: 0, est: 0, wearEquiv: 0, orders: 0,
               byPrinter: {}, byMember: {} };
-  var orders = (_cloudData && _cloudData.orders) || [];
+  var orders = ((_cloudData && _cloudData.orders) || []).filter(_orderMatchesScope);
   var start = range.start, end = range.end;
   (orders || []).forEach(function (o) {
     var day = _fmtDate(o.created_at);
@@ -10265,6 +10311,57 @@ function exportCoverageWeek() {
   toast(done ? '✅ 周报已复制到剪贴板，并已下载 Markdown 文件。' : '✅ 周报已下载 Markdown 文件。', 'success');
 }
 
+/* v7.44：覆盖率页的「成员 / 来源」筛选 —— 用该月取数时留存的原始订单，按与云端数据页
+   完全相同的 _orderMatchesScope 过滤后，仍交给 _usageFromOrders 现算（不另写一套聚合），
+   所以页数/等效页/均覆盖率/逐单逐文件明细与未筛选时永远同源、守恒。
+   无筛选时原样返回 baseU（零回归）；有筛选但该月原始订单还没取到（加载中/失败）返回 null，
+   由 renderCoverage 明确显示「统计中 / 取不到」而不是拿全月数或 0 冒充筛选结果。
+   已结清冻结的月份：只从冻结快照自己的 covOrders（v7.44 起带 mk/src/pid）里筛，绝不读冻结后
+   改过的线上订单；旧快照没带这些字段时返回 undefined，页面提示「旧快照不支持筛选」。 */
+function _coverageUsageFromFrozen(key, su) {
+  var u = _usageEmpty(key);
+  u.fetchedAt = (su && su.fetchedAt) || '';
+  var rows = [];
+  ((su && su.covOrders) || []).forEach(function (o) {
+    if (_scopeMembers && !_scopeMembers[o.mk || '']) return;
+    if (_scopeSources && !_scopeSources[o.src || 'wechat']) return;
+    rows.push(o);
+    var op = Math.max(0, Math.round(+o.p || 0));
+    var oe = Math.max(0, +o.e || 0);
+    var ox = Math.max(0, +o.x || 0);
+    u.pages += op; u.equivPages += oe; u.orders += 1; u.files += (o.f || []).length;
+    if (o.d) {
+      u.pagesByDay[o.d] = (u.pagesByDay[o.d] || 0) + op;
+      u.equivByDay[o.d] = (u.equivByDay[o.d] || 0) + oe;
+      u.equivEstimatedByDay[o.d] = (u.equivEstimatedByDay[o.d] || 0) + ox;
+    }
+    if (o.mid) {
+      u.pagesByMember[o.mid] = (u.pagesByMember[o.mid] || 0) + op;
+      u.equivByMember[o.mid] = (u.equivByMember[o.mid] || 0) + oe;
+    } else u.unattributedPages += op;
+    if (o.pid) {
+      u.pagesByPrinter[o.pid] = (u.pagesByPrinter[o.pid] || 0) + op;
+      u.equivByPrinter[o.pid] = (u.equivByPrinter[o.pid] || 0) + oe;
+    } else u.unmatchedPrinterPages += op;
+  });
+  u.covOrders = rows;
+  return u;
+}
+function _coverageUsageFor(key, baseU) {
+  if (!_scopeMembers && !_scopeSources) return baseU || null;
+  if (isMonthSettled(key)) {
+    /* 冻结快照优先：旧快照没有可筛选的元数据 ⇒ undefined（不是 null，别和「取数中」混了） */
+    if (!baseU || baseU.covFilterable !== 1) return undefined;
+    return _coverageUsageFromFrozen(key, baseU);
+  }
+  var raw = _usageRawOrders[key];
+  if (!raw) return null;
+  var u = _usageFromOrders(raw.filter(_orderMatchesScope));
+  u.month = key;
+  u.fetchedAt = (baseU && baseU.fetchedAt) || '';
+  return u;
+}
+
 /* ── 「覆盖率与耗材」标签页 ─────────────────────────────────────────────── */
 function renderCoverage() {
   var el = $('#tab-coverage');
@@ -10274,7 +10371,7 @@ function renderCoverage() {
   var m = monthFromRecords(currentKey);
 
   if (!getMembers().length) {
-    el.innerHTML = _viewMonthBar('coverage-month', currentKey, '') + _viewMembersHintHTML('覆盖率与耗材');
+    el.innerHTML = _viewMonthBar('coverage-month', currentKey, '', '-c') + _viewMembersHintHTML('覆盖率与耗材');
     return;
   }
   if (usageStateOfMonth(currentKey) === 'idle') {
@@ -10298,16 +10395,41 @@ function renderCoverage() {
   }
 
   var r = calcMonthWithUsage(currentKey);
-  var u = r.usage || usageOfMonth(currentKey) || null;
+  var rawU = r.usage || usageOfMonth(currentKey) || null;
+  var filterActive = !!(_scopeMembers || _scopeSources);
+  var u = _coverageUsageFor(currentKey, rawU);
+  var ustate = usageStateOfMonth(currentKey);
+  var filterUnsupported = filterActive && u === undefined;
+  var filterMissing = filterActive && !filterUnsupported && !u;
   var pages = Math.max(0, Math.round(+((u && u.pages) || 0)));
   var equiv = Math.max(0, +((u && u.equivPages) || 0));
   var summary = '';
-  if (usageStateOfMonth(currentKey) === 'loading') summary = '统计中…';
-  else if (!pages) summary = '本月无覆盖率数据';
+  if (filterUnsupported) summary = '旧快照不支持筛选';
+  else if (filterMissing) summary = (ustate === 'loading') ? '筛选统计中…' : '筛选数据未取到';
+  else if (ustate === 'loading') summary = '统计中…';
+  else if (!pages) summary = filterActive ? '当前筛选无覆盖率数据' : '本月无覆盖率数据';
   else summary = '等效 ' + fmtInt(Math.round(equiv)) + ' 页 · 均覆盖率 ' + _covFmtPct(_covPct(equiv, pages));
 
-  var h = _viewMonthBar('coverage-month', currentKey, summary);
-  h += coverageStatsSectionHTML(r, m);
+  var h = _viewMonthBar('coverage-month', currentKey, summary, '-c');
+  if (filterUnsupported) {
+    h += '<div class="section" id="coverageStatsSection"><h2>📊 覆盖率与耗材</h2>'
+      + '<div style="color:var(--orange);font-size:.85rem">🔒 本月已结清冻结，但这份结清快照是旧版本生成的'
+      + '（没有保存每单的成员键 / 来源），无法按成员或来源筛选。请到「收支清算」页先「重新开启」并重新结清一次，再回来筛选。</div></div>';
+    el.innerHTML = h;
+    return;
+  }
+  if (filterMissing) {
+    h += '<div class="section" id="coverageStatsSection"><h2>📊 覆盖率与耗材</h2>'
+      + '<div style="color:var(--muted);font-size:.85rem">'
+      + (ustate === 'loading'
+          ? '<span class="loading-spin"></span> 当前筛选统计中…'
+          : '⚠️ 当前筛选需要本月订单明细，但这次没取到。请点上方「🔄 重新统计」重试。')
+      + '</div></div>';
+    el.innerHTML = h;
+    return;
+  }
+  var rView = (u !== rawU) ? Object.assign({}, r, { usage: u }) : r;
+  h += coverageStatsSectionHTML(rView, m);
   if (pages) h += _coverageByOrderHTML(u);      /* v7.42：每一单 / 每一份文件的覆盖率 */
   if (pages) h += _coverageDailyHTML(u);
   el.innerHTML = h;
@@ -13148,25 +13270,67 @@ function confirmUnlockSettings(fn) {
   if (unlocked.settings) { fn(); return; }
   requestPassword('settings', '设置').then(function (ok) { if (ok) fn(); });
 }
+/* v7.43：把「一个结算月」删干净 —— 不只是流水。
+   allMonthKeys() 的月份来源有 5 个：采购/代收/评分的流水、实际转账、config.periods、
+   records.settled、当前月。旧 delMonth 只删流水 + 转账 + 备注 ⇒ 只配过结算区间（或冻结过）
+   的月份在下拉里永远删不掉；历史页又只列有流水/备注的月份 ⇒ 连删除入口都看不到
+   （2026-12-17 用户截图：2026年7月 唯一来源是 periods['2026-07']=07-01~08-23，0 条流水）。
+   现在统一清：采购/代收/评分/实际转账、备注、config.periods[key]、config.waste_paper[key]、
+   records.settled[key]。云端订单、打印用量、打印机台账属于别的账本，一律不动。
+   ⚠ 顺序不能反：流水归月走 periodOf(r.date)，必须先按**当前**区间筛完流水再删 periods[key]，
+     否则跨月区间（如 7 月区间盖住 8 月上旬）里的流水会改归自然月而漏删。 */
 function delMonth(key) {
+  if (!isMonthKey(key)) return;
+  /* 已结清冻结 ⇒ 整月只读：沿用「先重新开启」的口径，不让删除绕开冻结保护 */
+  if (isMonthSettled(key)) {
+    toast('🔒 ' + labelOf(key) + ' 已结清冻结（只读）：请先到「收支清算」页顶部点「重新开启」，再删除', 'error');
+    return;
+  }
   confirmUnlockSettings(function () {
-    openConfirm('确定删除「' + labelOf(key) + '」的所有采购 / 代收 / 评分数据，以及该月归属的实际转账（🔴-F8）？此操作不可恢复。', '删除').then(function (ok) {
+    var cntE = 0, cntI = 0, cntS = 0, cntT = 0;
+    (STORE.records.expenses || []).forEach(function (r) { if (periodOf(r.date) === key) cntE++; });
+    (STORE.records.income || []).forEach(function (r) { if (periodOf(r.date) === key) cntI++; });
+    (STORE.records.scores || []).forEach(function (r) { if (periodOf(r.date) === key) cntS++; });
+    (STORE.records.transfers || []).forEach(function (t) { if (t.month === key) cntT++; });
+    var rg = periodEntryOf(key);
+    var hasNote = !!((STORE.notes || {})[key]);
+    var hasWaste = !!(STORE.config.waste_paper && STORE.config.waste_paper[key]);
+    var parts = [];
+    if (cntE) parts.push('采购 ' + cntE + ' 条');
+    if (cntI) parts.push('代收 ' + cntI + ' 条');
+    if (cntS) parts.push('评分 ' + cntS + ' 条');
+    if (cntT) parts.push('实际转账 ' + cntT + ' 笔');
+    var msg = '确定删除「' + labelOf(key) + '」？';
+    msg += parts.length ? ('会删除本月：' + parts.join('、') + '。') : '本月没有采购 / 代收 / 评分 / 实际转账记录。';
+    var extras = [];
+    if (hasNote) extras.push('备注');
+    if (hasWaste) extras.push('废纸人工值');
+    if (rg) extras.push('自定义结算区间 ' + rg.start + ' ~ ' + rg.end + '（删除后这些日期按自然月归属）');
+    if (extras.length) msg += '同时清除：' + extras.join('、') + '。';
+    if (key === currentMonthKey()) msg += '本月是当前月份，删除后下拉入口仍保留（用于记新账）。';
+    msg += '云端订单与打印记录不会删除，打印机台账不受影响。此操作不可恢复。';
+    openConfirm(msg, '删除').then(function (ok) {
       if (!ok) return;
       ['expenses', 'income', 'scores'].forEach(function (k) { STORE.records[k] = STORE.records[k].filter(function (r) { return periodOf(r.date) !== key; }); });
       /* 🔴-F8：实际转账按「结算月份」归属（记录只存 month，没有 date）。漏删它这个月就
          永远删不掉：allMonthKeys 会继续收集到该月，残留转账还继续决定实际盈亏
          （成员觉得"删了还在"，对账也永远差这笔钱）。 */
-      var droppedTransfers = 0;
-      STORE.records.transfers = (STORE.records.transfers || []).filter(function (t) {
-        if (t.month !== key) return true;
-        droppedTransfers++;
-        return false;
-      });
-      delete STORE.notes[key];
+      STORE.records.transfers = (STORE.records.transfers || []).filter(function (t) { return t.month !== key; });
+      if (STORE.notes) delete STORE.notes[key];
+      /* 让月份「消失」的关键：allMonthKeys 还会从 periods / settled 收键 —— 不删这两项，
+         即使一条流水都没有，这个月也会一直留在下拉里（7 月就是这个情况）。 */
+      if (STORE.config.periods) delete STORE.config.periods[key];
+      if (STORE.config.waste_paper) delete STORE.config.waste_paper[key];
+      if (STORE.records.settled) delete STORE.records.settled[key];
+      /* 区间没了 / 废纸没了 ⇒ 用量取数范围与摊销的月份桶跟着变，旧缓存必须作废 */
+      if (typeof invalidateUsage === 'function') invalidateUsage();
       save();
       if (currentKey === key) currentKey = currentMonthKey();
       renderAll();
-      toast('已删除 ' + labelOf(key) + (droppedTransfers ? '（含 ' + droppedTransfers + ' 笔实际转账）' : ''), 'success');
+      var bits = [];
+      if (cntT) bits.push('含 ' + cntT + ' 笔实际转账');
+      if (rg) bits.push('含结算区间');
+      toast('已删除 ' + labelOf(key) + (bits.length ? '（' + bits.join('，') + '）' : ''), 'success');
     });
   });
 }
@@ -15764,6 +15928,22 @@ function renderAbout() {
     '里面是同一套列轨的 grid、展开只切 class）：旧写法把 8 个格子（含 colspan=2）塞进 9 列的表，' +
     'auto 布局会拿超长中文文件名重算列宽 —— 现场实测「订单号」列被挤窄 19px、右边所有列整体位移 21~90px，' +
     '看着就像「展开之后列变了」。现在展开/收起每一列零位移，文件名还带省略号（悬停看全名）。</p>' +
+    '<p style="margin-top:10px">v7.43：<b>🗑 删除本月 —— 只配过结算区间、没有流水的月份也能删掉了</b> —— ' +
+    '① 现场（12-17）：结算月份下拉里有一个「2026年7月」，可这个月一条记账都没有，历史页里也找不到它，' +
+    '更没地方删。根因：月份下拉会把「配置过结算区间 / 冻结过」的月份也列出来，' +
+    '而原来的删除只清采购 / 代收 / 评分 / 转账 / 备注 —— 7 月唯一的来源是它那条自定义区间（07-01 ~ 08-23），' +
+    '删完流水它照样留在下拉里。② 现在月份栏右侧「✏️ 改区间」旁边多了一个<b>「🗑 删除本月」</b>，' +
+    '历史页的「删除」也走同一个函数：一次清掉这个月的采购 / 代收 / 评分 / 实际转账 / 备注 / 废纸人工值 / ' +
+    '自定义结算区间 / 月结冻结快照（设置密码 + 确认框列出会删什么）。③ 自定义区间删掉后，它盖住的日期' +
+    '回归自然月；云端订单、打印记录、打印机台账不动。④ 已结清冻结的月份仍是只读：先「重新开启」再删。</p>' +
+    '<p style="margin-top:10px">v7.44：<b>📊 覆盖率与耗材页可以按成员、来源筛选了</b> —— ' +
+    '① 现场（12-17）：覆盖率与耗材页的月份栏只有月份 / 区间，想单独看某个成员或某个来源的覆盖率时没法筛；' +
+    '现在与「云端数据」页口径栏一致，多了<b>「👥 成员（可多选）」「🧩 来源（可多选）」</b>两个下拉（来源仅云端模式有），' +
+    '当前口径行同步写出所选成员 / 来源。② 概览四张卡、逐日明细、订单 → 覆盖率、本周卡与「导出本周 Markdown」' +
+    '全部服从同一筛选：用该月取数时留存的原始订单按同一套口径过滤后，仍交给 _usageFromOrders 现算，' +
+    '不另写一套聚合，所以筛选后的逐单合计与概览永远同一个数。③ 筛选只影响覆盖率页展示；' +
+    '结算金额、长期耗材摊销仍按全月口径，不受筛选影响。④ 原始订单没取到（加载中 / 失败）时明确提示「统计中 / 未取到」，' +
+    '不拿全月数字或 0 冒充筛选结果。</p>' +
     '</div>' +
     '</div>');
 }
