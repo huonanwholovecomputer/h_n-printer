@@ -100,6 +100,15 @@ public static class LibreOfficeConverter
                 return Fail("CONVERT_FAILED", $"LibreOffice 未生成预期的 PDF: {generated}", outputPdfPath, stopwatch);
             }
 
+            if (!PdfProductValidator.LooksLikePdf(generated))
+            {
+                return Fail(
+                    "CONVERT_FAILED",
+                    $"LibreOffice 产物无效（空文件或非 PDF），已丢弃: {generated}",
+                    outputPdfPath,
+                    stopwatch);
+            }
+
             try
             {
                 var outputDir = Path.GetDirectoryName(outputFull);

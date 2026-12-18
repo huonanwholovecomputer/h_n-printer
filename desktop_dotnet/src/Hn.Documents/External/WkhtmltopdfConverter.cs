@@ -124,6 +124,17 @@ public static class WkhtmltopdfConverter
                 return Fail("CONVERT_FAILED", $"wkhtmltopdf 未生成 PDF: {tempOutput}", outputPdfPath, 0, removedRemote, stopwatch);
             }
 
+            if (!PdfProductValidator.LooksLikePdf(tempOutput))
+            {
+                return Fail(
+                    "CONVERT_FAILED",
+                    $"wkhtmltopdf 产物无效（空文件或非 PDF），已丢弃: {tempOutput}",
+                    outputPdfPath,
+                    0,
+                    removedRemote,
+                    stopwatch);
+            }
+
             var outputFull = Path.GetFullPath(outputPdfPath);
             try
             {

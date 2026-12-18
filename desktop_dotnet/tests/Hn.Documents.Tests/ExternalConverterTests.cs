@@ -165,7 +165,7 @@ public class ExternalConverterTests
                 var outdir = ArgAfter(spec, "--outdir");
                 await Task.Delay(30);
                 var input = spec.Arguments[^1];
-                File.WriteAllText(Path.Combine(outdir, "same.pdf"), "from:" + input);
+                File.WriteAllText(Path.Combine(outdir, "same.pdf"), "%PDF-from:" + input);
                 return new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false);
             },
         };
@@ -175,8 +175,8 @@ public class ExternalConverterTests
             LibreOfficeConverter.ConvertAsync(file1, out1, runner, "fake.exe"),
             LibreOfficeConverter.ConvertAsync(file2, out2, runner, "fake.exe"));
         Assert.All(results, r => Assert.True(r.Ok, r.Error));
-        Assert.Equal("from:" + file1, File.ReadAllText(out1));
-        Assert.Equal("from:" + file2, File.ReadAllText(out2));
+        Assert.Equal("%PDF-from:" + file1, File.ReadAllText(out1));
+        Assert.Equal("%PDF-from:" + file2, File.ReadAllText(out2));
         var dirs = runner.Specs.Select(s => ArgAfter(s, "--outdir")).ToList();
         Assert.Equal(2, dirs.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.All(dirs, dir => Assert.False(Directory.Exists(dir)));
@@ -328,6 +328,67 @@ public class ExternalConverterTests
         Assert.Equal(Path.GetFullPath(soffice), ExternalToolLocator.FindOnPath("soffice.exe", new[] { temp.Path, other }));
         Assert.Null(ExternalToolLocator.FindOnPath("nothing-here.exe", new[] { other }));
         Assert.Null(ExternalToolLocator.FindOnPath("   ", new[] { other }));
+    }
+
+    [Fact]
+    public void Pdf_product_validator_checks_existence_nonempty_and_magic_header()
+    {
+        using var temp = new TempDirectory();
+        Assert.False(PdfProductValidator.LooksLikePdf(null));
+        Assert.False(PdfProductValidator.LooksLikePdf(temp.Combine("missing.pdf")));
+        var empty = temp.Combine("empty.pdf");
+        File.WriteAllBytes(empty, Array.Empty<byte>());
+        Assert.False(PdfProductValidator.LooksLikePdf(empty));
+        var text = temp.Combine("text.pdf");
+        File.WriteAllText(text, "not a pdf");
+        Assert.False(PdfProductValidator.LooksLikePdf(text));
+        var truncated = temp.Combine("truncated.pdf");
+        File.WriteAllBytes(truncated, new byte[] { (byte)'%', (byte)'P', (byte)'D' });
+        Assert.False(PdfProductValidator.LooksLikePdf(truncated));
+        var valid = temp.Combine("valid.pdf");
+        File.WriteAllBytes(valid, new byte[] { (byte)'%', (byte)'P', (byte)'D', (byte)'F', (byte)'-', (byte)'1' });
+        Assert.True(PdfProductValidator.LooksLikePdf(valid));
+        Assert.True(PdfProductValidator.HasExpectedExtension("a.PDF"));
+        Assert.False(PdfProductValidator.HasExpectedExtension("a.pdf.txt"));
+        Assert.False(PdfProductValidator.HasExpectedExtension(null));
+    }
+
+    [Fact]
+    public async Task Converters_reject_invalid_products_and_keep_existing_output()
+    {
+        using var temp = new TempDirectory();
+        var input = temp.Combine("bad.docx");
+        File.WriteAllText(input, "input");
+        var output = temp.Combine("out.pdf");
+        File.WriteAllText(output, "existing");
+        var loRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                var outdir = ArgAfter(spec, "--outdir");
+                File.WriteAllText(Path.Combine(outdir, "bad.pdf"), "not a pdf");
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var lo = await LibreOfficeConverter.ConvertAsync(input, output, loRunner, "fake.exe");
+        Assert.False(lo.Ok);
+        Assert.Equal("CONVERT_FAILED", lo.Code);
+        Assert.Contains("LibreOffice 产物无效（空文件或非 PDF）", lo.Error);
+        Assert.Equal("existing", File.ReadAllText(output));
+
+        var wkRunner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                File.WriteAllText(spec.Arguments[^1], string.Empty);
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var wk = await WkhtmltopdfConverter.ConvertHtmlAsync("<p>x</p>", output, temp.Path, wkRunner, "wk.exe");
+        Assert.False(wk.Ok);
+        Assert.Equal("CONVERT_FAILED", wk.Code);
+        Assert.Contains("wkhtmltopdf 产物无效（空文件或非 PDF）", wk.Error);
+        Assert.Equal("existing", File.ReadAllText(output));
     }
 
     [Fact]
