@@ -214,4 +214,80 @@ public class PrintQueueStoreTests
             Assert.Empty(Directory.GetFiles(temp.Dir, "*.tmp"));
         }
     }
+
+    private static JsonElement RawJob(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    [Fact]
+    public void Resume_view_blocks_remedy_pending_tasks_and_marks_batch_non_resumable()
+    {
+        using var temp = new TempConfig();
+        var jobs = new List<JsonElement>
+        {
+            Job("normal.pdf"),
+            RawJob("{\"display_name\":\"remedy.pdf\",\"file_path\":\"C:\\\\tmp\\\\r.pdf\",\"remedy_pending\":\"d-123\"}"),
+            RawJob("{\"display_name\":\"blank.pdf\",\"file_path\":\"C:\\\\tmp\\\\b.pdf\",\"remedy_pending\":\"   \"}"),
+            RawJob("{\"display_name\":\"zero.pdf\",\"file_path\":\"C:\\\\tmp\\\\z.pdf\",\"remedy_pending\":0}"),
+            RawJob("{\"display_name\":\"false.pdf\",\"file_path\":\"C:\\\\tmp\\\\f.pdf\",\"remedy_pending\":false}"),
+            RawJob("{\"display_name\":\"bool.pdf\",\"file_path\":\"C:\\\\tmp\\\\t.pdf\",\"remedy_pending\":true}"),
+            RawJob("{\"display_name\":\"array.pdf\",\"file_path\":\"C:\\\\tmp\\\\a.pdf\",\"remedy_pending\":[1]}"),
+        };
+        PrintQueueStore.Enqueue(temp.Path, new QueuedPrintBatch { Tab = "t", Created = 1, Jobs = jobs });
+        var before = File.ReadAllBytes(temp.Path);
+        var snapshot = PrintQueueStore.Read(temp.Path);
+        var view = Assert.Single(PrintQueueStore.BuildResumeView(snapshot));
+        Assert.False(view.CanResume);
+        Assert.Contains("补救未结", view.BlockedReason);
+        Assert.Equal(7, view.Jobs.Count);
+        Assert.True(view.Jobs[0].Resumable);
+        Assert.Null(view.Jobs[0].RemedyPending);
+        Assert.Equal("normal.pdf", view.Jobs[0].DisplayName);
+        Assert.False(view.Jobs[1].Resumable);
+        Assert.Equal("d-123", view.Jobs[1].RemedyPending);
+        Assert.Contains("remedy_pending=d-123", view.Jobs[1].BlockedReason);
+        Assert.True(view.Jobs[2].Resumable);
+        Assert.Null(view.Jobs[2].RemedyPending);
+        Assert.True(view.Jobs[3].Resumable);
+        Assert.True(view.Jobs[4].Resumable);
+        Assert.False(view.Jobs[5].Resumable);
+        Assert.Equal("true", view.Jobs[5].RemedyPending);
+        Assert.False(view.Jobs[6].Resumable);
+        Assert.Equal("[1]", view.Jobs[6].RemedyPending);
+        Assert.Equal(before, File.ReadAllBytes(temp.Path)); // 纯查询不改盘
+        Assert.Null(PrintQueueStore.RemedyPendingMarker(RawJob("{\"remedy_pending\":null}")));
+        Assert.Null(PrintQueueStore.RemedyPendingMarker(RawJob("{}")));
+        Assert.Null(PrintQueueStore.RemedyPendingMarker(RawJob("{\"remedy_pending\":\"\"}")));
+        Assert.Equal("{\"x\":1}", PrintQueueStore.RemedyPendingMarker(RawJob("{\"remedy_pending\":{\"x\":1}}")));
+    }
+
+    [Fact]
+    public void Resume_view_allows_only_batches_with_resume_true_and_all_tasks_clear()
+    {
+        using var temp = new TempConfig();
+        File.WriteAllText(temp.Path, """
+        {"print_queue":[
+          {"id":1,"tab":"ok","created":1,"resume":true,"jobs":[{"display_name":"a.pdf","file_path":"C:\\tmp\\a.pdf"}]},
+          {"id":2,"tab":"running","created":2,"resume":false,"jobs":[{"display_name":"b.pdf","file_path":"C:\\tmp\\b.pdf"}]},
+          {"id":3,"resume":true,"jobs":[{"display_name":"missing.pdf"}]},
+          {"id":4,"resume":true,"jobs":[{"display_name":"empty.pdf","file_path":"   ","remedy_pending":""}]}
+        ]}
+        """, Encoding.UTF8);
+        var view = PrintQueueStore.BuildResumeView(PrintQueueStore.Read(temp.Path));
+        Assert.Equal(4, view.Count);
+        Assert.True(view[0].CanResume);
+        Assert.Null(view[0].BlockedReason);
+        Assert.True(view[0].Jobs[0].Resumable);
+        Assert.False(view[1].CanResume);
+        Assert.Contains("resume=false", view[1].BlockedReason);
+        Assert.False(view[2].CanResume);
+        Assert.Contains("file_path", view[2].BlockedReason);
+        Assert.Equal("missing.pdf", view[2].Jobs[0].DisplayName);
+        Assert.False(view[3].CanResume);
+        Assert.Contains("file_path", view[3].BlockedReason);
+        Assert.True(view[3].Jobs[0].DisplayName == "empty.pdf");
+        Assert.Equal("missing.pdf", view[2].Jobs[0].DisplayName);
+
+        var corrupt = System.IO.Path.Combine(temp.Dir, "corrupt.json");
+        File.WriteAllText(corrupt, "{ bad", Encoding.UTF8);
+        Assert.Empty(PrintQueueStore.BuildResumeView(PrintQueueStore.Read(corrupt)));
+    }
 }

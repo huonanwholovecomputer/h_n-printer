@@ -42,6 +42,22 @@ public sealed record PrintQueueSnapshot(
     public int Count => Items.Count;
 }
 
+/// <summary>单个排队任务的续打可行性（硬规矩 13：remedy_pending 非空不得被重打入口/补打队列/退出放弃捡走）。</summary>
+public sealed record PrintQueueJobResumeState(
+    int Index,
+    string DisplayName,
+    string FilePath,
+    string? RemedyPending,
+    bool Resumable,
+    string? BlockedReason);
+
+/// <summary>一个等待批次的续打视图：CanResume=true 仅当 resume=true 且批次内所有任务都不受限；只读不落盘。</summary>
+public sealed record PrintQueueBatchResumeState(
+    QueuedPrintBatch Batch,
+    bool CanResume,
+    string? BlockedReason,
+    IReadOnlyList<PrintQueueJobResumeState> Jobs);
+
 /// <summary>
 /// 忙时排队落盘（P1-02e「忙不等于丢活」的持久化部分）：读写 print_config.json 的 print_queue，
 ///   · 读取沿用 Python _sanitize_print_queue（空 jobs 批次丢弃、坏条目跳过、resume 缺省 true、保留未知字段）；
@@ -164,6 +180,92 @@ public static class PrintQueueStore
     {
         var snapshot = Read(configPath);
         return snapshot.Items.Count == 0 ? 1 : snapshot.Items.Max(item => item.Id) + 1;
+    }
+
+    /// <summary>
+    /// 生成重启后/操作员点「继续队列」前的续打可行性视图（纯查询、不改盘、不自动发送）：
+    ///   · 批次 resume=false（运行中/非等待）→ 整批不可续打；
+    ///   · 任一任务 remedy_pending 非空（半成品补救未结）→ 该任务不可续打，整批 CanResume=false（防批处理把受限任务一起重打）；
+    ///   · 任一任务缺少/空白 file_path → 不可续打；
+    ///   · 只有 resume=true 且所有任务均可续打的批次才 CanResume=true；空批次（Load 已过滤）不会出现。
+    /// </summary>
+    public static IReadOnlyList<PrintQueueBatchResumeState> BuildResumeView(PrintQueueSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var result = new List<PrintQueueBatchResumeState>(snapshot.Items.Count);
+        foreach (var batch in snapshot.Items)
+        {
+            var jobs = new List<PrintQueueJobResumeState>(batch.Jobs.Count);
+            for (var index = 0; index < batch.Jobs.Count; index++)
+            {
+                var job = batch.Jobs[index];
+                var filePath = ReadJobString(job, "file_path");
+                var displayName = ReadJobString(job, "display_name");
+                if (string.IsNullOrWhiteSpace(displayName))
+                {
+                    displayName = string.IsNullOrWhiteSpace(filePath) ? "(未命名任务)" : Path.GetFileName(filePath);
+                }
+
+                var remedy = RemedyPendingMarker(job);
+                string? blocked = null;
+                if (remedy is not null)
+                {
+                    blocked = $"补救台账未结（remedy_pending={remedy}），必须先补打成功或作废，不能从队列重打";
+                }
+                else if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    blocked = "任务缺少 file_path，无法续打";
+                }
+
+                jobs.Add(new PrintQueueJobResumeState(index, displayName, filePath, remedy, blocked is null, blocked));
+            }
+
+            string? batchBlocked = null;
+            if (!batch.Resume)
+            {
+                batchBlocked = "批次 resume=false（当前运行中或非等待队列），不可续打";
+            }
+            else if (jobs.Count == 0)
+            {
+                batchBlocked = "批次没有可续打任务";
+            }
+            else if (jobs.Any(job => !job.Resumable))
+            {
+                batchBlocked = "批次内含受限任务（补救未结或缺少 file_path），整批不自动续打";
+            }
+
+            result.Add(new PrintQueueBatchResumeState(batch, batchBlocked is null, batchBlocked, jobs));
+        }
+
+        return result;
+    }
+
+    /// <summary>取任务上非空的 remedy_pending 标记；缺失/null/空串/空白/false/0 视为空。数字/对象/数组等非标量取原始 JSON。</summary>
+    public static string? RemedyPendingMarker(JsonElement job)
+    {
+        if (job.ValueKind != JsonValueKind.Object || !job.TryGetProperty("remedy_pending", out var marker))
+        {
+            return null;
+        }
+
+        return marker.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            JsonValueKind.String => string.IsNullOrWhiteSpace(marker.GetString()) ? null : marker.GetString(),
+            JsonValueKind.False => null,
+            JsonValueKind.Number when marker.TryGetInt64(out var number) && number == 0 => null,
+            _ => JsonNode.Parse(marker.GetRawText())?.ToJsonString() ?? marker.GetRawText(),
+        };
+    }
+
+    private static string ReadJobString(JsonElement job, string name)
+    {
+        if (job.ValueKind != JsonValueKind.Object || !job.TryGetProperty(name, out var value))
+        {
+            return string.Empty;
+        }
+
+        return value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : string.Empty;
     }
 
     /// <summary>写入 clean 的队列并保留 print_config.json 的其它字段（根损坏/非对象时抛 InvalidDataException）。</summary>
