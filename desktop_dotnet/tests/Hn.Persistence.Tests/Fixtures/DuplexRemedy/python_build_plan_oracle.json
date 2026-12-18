@@ -1,0 +1,1335 @@
+{
+  "source": "local_print_tool/duplex_remedy.py build_plan (Python 3.12)",
+  "kind": "duplex_remedy_build_plan_oracle",
+  "caseCount": 10,
+  "cases": [
+    {
+      "name": "odd_reverse_default",
+      "record": {
+        "version": 1,
+        "id": "case-odd_reverse_default",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 5,
+        "total_sides": 10,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "duplex": true,
+            "second_rotate": null
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              6,
+              7,
+              8
+            ],
+            "duplex": true,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 5,
+        "totalSides": 10,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 6,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 8,
+            "sheetIndex": 4,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "b.pdf",
+            "page": null,
+            "sheetIndex": 4,
+            "rotate": true
+          },
+          {
+            "label": "b.pdf",
+            "page": 7,
+            "sheetIndex": 3,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 2,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 4,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3,
+          5,
+          6,
+          8
+        ],
+        "secondPassPages": [
+          null,
+          7,
+          null,
+          4,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "even_no_reverse_no_rotate",
+      "record": {
+        "version": 1,
+        "id": "case-even_no_reverse_no_rotate",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "even",
+        "reverse_second": false,
+        "second_rotate_180": false,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3,
+              4
+            ],
+            "duplex": true,
+            "second_rotate": null
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              5,
+              6,
+              7
+            ],
+            "duplex": true,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 4,
+        "totalSides": 8,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 4,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 6,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": null,
+            "sheetIndex": 3,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 7,
+            "sheetIndex": 3,
+            "rotate": false
+          }
+        ],
+        "firstPassPages": [
+          2,
+          4,
+          6,
+          null
+        ],
+        "secondPassPages": [
+          1,
+          3,
+          5,
+          7
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          false,
+          false,
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "name": "per_file_mixed_rotate",
+      "record": {
+        "version": 1,
+        "id": "case-per_file_mixed_rotate",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": false,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": true,
+            "second_rotate": true
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              4,
+              5
+            ],
+            "duplex": true,
+            "second_rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "pages": [
+              6,
+              7,
+              8
+            ],
+            "duplex": false,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 6,
+        "totalSides": 12,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 4,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 6,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 7,
+            "sheetIndex": 4,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 8,
+            "sheetIndex": 5,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 5,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 4,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3,
+          4,
+          6,
+          7,
+          8
+        ],
+        "secondPassPages": [
+          null,
+          null,
+          null,
+          5,
+          null,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "fixed_rotate_true",
+      "record": {
+        "version": 1,
+        "id": "case-fixed_rotate_true",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "fixed",
+        "rotate": true,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": false,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": true,
+            "second_rotate": true
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              4,
+              5
+            ],
+            "duplex": true,
+            "second_rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "pages": [
+              6,
+              7,
+              8
+            ],
+            "duplex": false,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 6,
+        "totalSides": 12,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 4,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 6,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 7,
+            "sheetIndex": 4,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 8,
+            "sheetIndex": 5,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 5,
+            "rotate": true
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 4,
+            "rotate": true
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 3,
+            "rotate": true
+          },
+          {
+            "label": "b.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3,
+          4,
+          6,
+          7,
+          8
+        ],
+        "secondPassPages": [
+          null,
+          null,
+          null,
+          5,
+          null,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "fixed_rotate_false",
+      "record": {
+        "version": 1,
+        "id": "case-fixed_rotate_false",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "fixed",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3
+            ],
+            "duplex": true,
+            "second_rotate": true
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              4,
+              5
+            ],
+            "duplex": true,
+            "second_rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "pages": [
+              6,
+              7,
+              8
+            ],
+            "duplex": false,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 6,
+        "totalSides": 12,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 4,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 6,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 7,
+            "sheetIndex": 4,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": 8,
+            "sheetIndex": 5,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 5,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 4,
+            "rotate": false
+          },
+          {
+            "label": "c.pdf",
+            "page": null,
+            "sheetIndex": 3,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": false
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3,
+          4,
+          6,
+          7,
+          8
+        ],
+        "secondPassPages": [
+          null,
+          null,
+          null,
+          5,
+          null,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "name": "pass2_partial_same_plan",
+      "record": {
+        "version": 1,
+        "id": "case-pass2_partial_same_plan",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass2_partial",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3,
+              4
+            ],
+            "duplex": true,
+            "second_rotate": null
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              5
+            ],
+            "duplex": true,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 3,
+        "totalSides": 6,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "b.pdf",
+            "page": null,
+            "sheetIndex": 2,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 4,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3,
+          5
+        ],
+        "secondPassPages": [
+          null,
+          4,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "even_reverse_fixed_rotate",
+      "record": {
+        "version": 1,
+        "id": "case-even_reverse_fixed_rotate",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "fixed",
+        "rotate": true,
+        "first": "even",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "duplex": true,
+            "second_rotate": null
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              6
+            ],
+            "duplex": false,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 4,
+        "totalSides": 8,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 4,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 2,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": null,
+            "sheetIndex": 3,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "b.pdf",
+            "page": 6,
+            "sheetIndex": 3,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 5,
+            "sheetIndex": 2,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          2,
+          4,
+          null,
+          null
+        ],
+        "secondPassPages": [
+          6,
+          5,
+          3,
+          1
+        ],
+        "firstPassRotate": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          true,
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "duplex_odd_tail",
+      "record": {
+        "version": 1,
+        "id": "case-duplex_odd_tail",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "even",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1
+            ],
+            "duplex": true,
+            "second_rotate": null
+          },
+          {
+            "label": "b.pdf",
+            "pages": [
+              2,
+              3
+            ],
+            "duplex": true,
+            "second_rotate": false
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 2,
+        "totalSides": 4,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": null,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "b.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "b.pdf",
+            "page": 2,
+            "sheetIndex": 1,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          null,
+          3
+        ],
+        "secondPassPages": [
+          2,
+          1
+        ],
+        "firstPassRotate": [
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "name": "copies_one_ignored",
+      "record": {
+        "version": 1,
+        "id": "case-copies_one_ignored",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 99,
+        "total_sides": 198,
+        "file_plans": [
+          {
+            "label": "a.pdf",
+            "pages": [
+              1,
+              2,
+              3,
+              4
+            ],
+            "duplex": true,
+            "second_rotate": null
+          }
+        ],
+        "items": [
+          {
+            "idx": 0,
+            "tab_key": "t1",
+            "task_id": 1,
+            "order_id": 2,
+            "order_number": "HN20261218-0001",
+            "display_name": "a.pdf",
+            "file_path": "D:/x/a.pdf",
+            "copies": 3,
+            "duplex": "on",
+            "page_range": "",
+            "page_count": 4,
+            "owner_name": "",
+            "is_admin_print": false
+          }
+        ],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 2,
+        "totalSides": 4,
+        "firstPass": [
+          {
+            "label": "a.pdf",
+            "page": 1,
+            "sheetIndex": 0,
+            "rotate": false
+          },
+          {
+            "label": "a.pdf",
+            "page": 3,
+            "sheetIndex": 1,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "a.pdf",
+            "page": 4,
+            "sheetIndex": 1,
+            "rotate": true
+          },
+          {
+            "label": "a.pdf",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          1,
+          3
+        ],
+        "secondPassPages": [
+          4,
+          2
+        ],
+        "firstPassRotate": [
+          false,
+          false
+        ],
+        "secondPassRotate": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "name": "zero_negative_pages_filtered",
+      "record": {
+        "version": 1,
+        "id": "case-zero_negative_pages_filtered",
+        "created_at": "2026-12-18 10:00:00",
+        "updated_at": "2026-12-18 10:00:00",
+        "state": "pending",
+        "stage": "pass1_done",
+        "reason": "翻纸未确认/被跳过（第 1 趟已打出，第 2 趟未打）",
+        "printer": "Fake Print",
+        "paper": "A4",
+        "dpi": 0,
+        "scale_mode": "fit",
+        "scale_percent": 100,
+        "rotate_mode": "per_file",
+        "rotate": false,
+        "first": "odd",
+        "reverse_second": true,
+        "second_rotate_180": true,
+        "landscape_fill": true,
+        "tray_foreign": 0,
+        "sheet_count": 0,
+        "total_sides": 0,
+        "file_plans": [
+          {
+            "label": "文件",
+            "pages": [
+              0,
+              2,
+              -1,
+              3
+            ],
+            "duplex": true,
+            "second_rotate": null
+          }
+        ],
+        "items": [],
+        "pdf": "",
+        "attempts": 0,
+        "last_error": ""
+      },
+      "expected": {
+        "sheetCount": 1,
+        "totalSides": 2,
+        "firstPass": [
+          {
+            "label": "文件",
+            "page": 2,
+            "sheetIndex": 0,
+            "rotate": false
+          }
+        ],
+        "secondPass": [
+          {
+            "label": "文件",
+            "page": 3,
+            "sheetIndex": 0,
+            "rotate": true
+          }
+        ],
+        "firstPassPages": [
+          2
+        ],
+        "secondPassPages": [
+          3
+        ],
+        "firstPassRotate": [
+          false
+        ],
+        "secondPassRotate": [
+          true
+        ]
+      }
+    }
+  ]
+}

@@ -3,4 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Persistence</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+  </ItemGroup>
 </Project>
