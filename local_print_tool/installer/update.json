@@ -1,8 +1,8 @@
 {
-  "version": "4.9.0",
-  "md5": "a7812a5428c78bcf91e52788864c337c",
-  "sha256": "a8ad6c2182fed862de878842e51e206aa7d0ea64e3f33c80557170a398abfbed",
-  "notes": "v4.9.0：超过 60 面的超大单改成按每块 40 面分开送（一块的纸出完再送下一块），提交前先看打印机状态，卡纸/缺纸/门没关/本地端口离线就不往下发；新增「☁ 提交到云端设备…」，可以拖放文件、指定今天到后天的几点几分或倒计时，目标设备离线也排队、断网重启不重复下单；一台电脑挂两台打印机时双面能力按打印队列分开记。手机端：图片和 PDF 不再显示「合计价格 待定」，弱网一次传多个 Word 不再整批 60 秒超时。Windows 覆盖安装不丢配置。",
+  "version": "4.9.1",
+  "md5": "94677568dc92fef91d9e3b200d72cf9a",
+  "sha256": "824860297a7ff1ddb61309ae3a4da3cf793691854ba6a26ae801afcc3196c86f",
+  "notes": "v4.9.1：新增 WPS / ET / RTF 打印支持，本地也收 CSV；可设置每周暂停接单时段（暂停时订单排队，仍可只作转换），托盘可一键暂停/恢复；新增回车打开文件、Ctrl+= / Ctrl+- 改份数；结算页新增删除本月、覆盖率按成员/来源筛选及逐单/逐文件覆盖率；Markdown 按真实页数计价，手机端可选引擎并预览排版效果；修复检查更新报 403 和自动打印时订单卡在打印中的问题。Windows 覆盖安装不丢配置。",
   "sig_algo": "ed25519",
-  "sig": "26kH2ACLCVJigic/tEKLUXsGA0KLJ46FOtx0MD8yBkncYEbdM6un18+bGkIUPaZbFYVHalEjbJepE3qF94JLDA=="
+  "sig": "oAGCfwwNj2J5UUfJMtJBu8uy3MHJnCbBruv15GcI6lsXDgxvl1g9CUOH+9LPQQzx6w9JJ1Y+zp+Z9XLPiRCqAg=="
 }

@@ -1,8 +1,8 @@
 {
-  "version": "1.1.78",
-  "versionCode": 79,
-  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.78.apk",
-  "md5": "7978ff6474cb27902e914797afe9f41a",
-  "notes": "Markdown 支持按设备能力选择转换引擎（自动 / wkhtml / 浏览器 / Pandoc），按引擎真实统计页数并回传排版渲染图；下单前后均可查看最终排版效果；修复无公式 Markdown 在浏览器引擎下不产出 PDF 的问题。",
+  "version": "1.1.79",
+  "versionCode": 80,
+  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.79.apk",
+  "md5": "b2b5c01530a9f84c39afebae97171790",
+  "notes": "新增支持 WPS / ET / RTF 文档，目标设备暂停接单时会明确提示并可选择排队；Markdown 可按设备能力选择转换引擎（自动 / wkhtml / 浏览器 / Pandoc），按真实页数统计并回传排版效果，下单前后都能查看排版预览；修复无公式 Markdown 在浏览器引擎下不产出 PDF 的问题。",
   "force": false
 }
