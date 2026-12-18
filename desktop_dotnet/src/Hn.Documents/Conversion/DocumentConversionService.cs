@@ -1,0 +1,207 @@
+using System.Text;
+using Hn.Documents.External;
+using Hn.Documents.Generation;
+
+namespace Hn.Documents.Conversion;
+
+public sealed record DocumentConversionOptions
+{
+    /// <summary>图片方向 auto/landscape/portrait，透传 <see cref="ImageToPdfOptions.Orientation"/>。</summary>
+    public string ImageOrientation { get; init; } = "auto";
+
+    public PdfTextOptions? TextOptions { get; init; }
+
+    public PdfCsvOptions? CsvOptions { get; init; }
+
+    public string? LibreOfficePath { get; init; }
+
+    public string? WkhtmltopdfPath { get; init; }
+}
+
+/// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
+public sealed record DocumentConversionResult(
+    bool Ok,
+    string? Error,
+    string OutputPath,
+    string Engine,
+    string? Code = null,
+    Exception? Failure = null,
+    int PageCount = 0,
+    int RemovedRemoteRefs = 0);
+
+/// <summary>
+/// 文档转换门面（P1-03）：按扩展名路由到纯 C# 转换器或外部工具适配器，对齐 Python UniversalConverter.CONVERSION_MAP：
+///   · .txt/.csv → PdfGenerator（UTF-8/UTF-16/UTF-32 BOM 自动识别；GBK 暂不自动回退，明确报 TEXT_DECODE_FAILED）；
+///   · .png/.jpg/.jpeg/.bmp → ImagePdfConverter（EXIF 摆正、方向/等比居中）；
+///   · .md → MarkdownToPdfConverter（含公式明确 MARKDOWN_MATH_UNSUPPORTED）；
+///   · .doc/.docx/.xls/.xlsx/.ppt/.pptx → LibreOfficeConverter（当前唯一 Office 路径，.docx 先剥离外部引用）；
+///   · .html/.htm → 按 D-2 永久拒绝直接转换（HTML_FILE_REJECTED），只能经 Markdown 内部管线；
+///   · 其余（含 GIF/TIFF/WebP 图片，C# 版暂未实现）→ UNSUPPORTED_FORMAT。
+/// 注意：Office 的 Word/WPS COM out-of-proc、GIF/TIFF/WebP、xlsx_printer 专用排版仍属 P1-03 未完成项。
+/// </summary>
+public static class DocumentConversionService
+{
+    private static readonly HashSet<string> OfficeExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    };
+
+    private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".bmp",
+    };
+
+    private static readonly HashSet<string> HtmlExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".html", ".htm",
+    };
+
+    private static readonly HashSet<string> KnownUnsupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".gif", ".webp", ".tif", ".tiff",
+    };
+
+    public static async Task<DocumentConversionResult> ConvertFileAsync(
+        string inputPath,
+        string outputPdfPath,
+        DocumentConversionOptions? options = null,
+        IExternalProcessRunner? runner = null,
+        CancellationToken cancellationToken = default)
+    {
+        var opt = options ?? new DocumentConversionOptions();
+        if (!string.IsNullOrWhiteSpace(inputPath) && Directory.Exists(inputPath))
+        {
+            return Fail("BAD_INPUT", $"输入路径是目录而不是文件：{inputPath}", outputPdfPath, "none");
+        }
+
+        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+        {
+            return Fail("DOCUMENT_NOT_FOUND", $"要转换的文件不存在：{inputPath}", outputPdfPath, "none");
+        }
+
+        if (string.IsNullOrWhiteSpace(outputPdfPath))
+        {
+            return Fail("BAD_OUTPUT", "输出 PDF 路径不能为空", outputPdfPath, "none");
+        }
+
+        var inputFull = Path.GetFullPath(inputPath);
+        var outputFull = Path.GetFullPath(outputPdfPath);
+        if (string.Equals(inputFull, outputFull, StringComparison.OrdinalIgnoreCase))
+        {
+            return Fail("BAD_OUTPUT", "输出路径不能与输入文件相同", outputFull, "none");
+        }
+
+        var ext = Path.GetExtension(inputFull);
+        try
+        {
+            if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
+            {
+                return await ConvertTextAsync(inputFull, outputFull, opt, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (string.Equals(ext, ".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                var generated = PdfGenerator.CreateFromCsv(inputFull, outputFull, opt.CsvOptions);
+                return FromPdfGeneration(generated, outputFull, "csv");
+            }
+
+            if (SupportedImageExtensions.Contains(ext))
+            {
+                var converted = ImagePdfConverter.Convert(inputFull, outputFull, new ImageToPdfOptions
+                {
+                    Orientation = opt.ImageOrientation,
+                }, cancellationToken);
+                return converted.Ok
+                    ? new DocumentConversionResult(true, null, converted.OutputPath ?? outputFull, "image", PageCount: converted.PageCount)
+                    : new DocumentConversionResult(false, converted.Error, outputFull, "image", "CONVERT_FAILED", converted.Failure, 0);
+            }
+
+            if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = await MarkdownToPdfConverter.ConvertFileAsync(inputFull, outputFull, runner, opt.WkhtmltopdfPath, cancellationToken).ConfigureAwait(false);
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, 0, result.RemovedRemoteRefs);
+            }
+
+            if (OfficeExtensions.Contains(ext))
+            {
+                var result = await LibreOfficeConverter.ConvertAsync(inputFull, outputFull, runner, opt.LibreOfficePath, cancellationToken).ConfigureAwait(false);
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure);
+            }
+
+            if (HtmlExtensions.Contains(ext))
+            {
+                return Fail(
+                    "HTML_FILE_REJECTED",
+                    "按 D-2 决议永久拒绝直接转换 HTML 文件（.html/.htm）；请另存为 PDF/DOCX，或改传 Markdown (.md)。",
+                    outputFull,
+                    "none");
+            }
+
+            if (KnownUnsupportedImageExtensions.Contains(ext))
+            {
+                return Fail(
+                    "UNSUPPORTED_FORMAT",
+                    $"暂不支持图片格式 {ext}（当前 C# 版支持 PNG/JPEG/BMP；GIF/TIFF/WebP 待补）。",
+                    outputFull,
+                    "none");
+            }
+
+            var extText = string.IsNullOrEmpty(ext) ? "无扩展名" : ext;
+            return Fail("UNSUPPORTED_FORMAT", $"不支持的文件类型：{extText}", outputFull, "none");
+        }
+        catch (OperationCanceledException exception)
+        {
+            return new DocumentConversionResult(false, "转换已取消", outputFull, EngineForExtension(ext), "CANCELLED", exception);
+        }
+    }
+
+    private static async Task<DocumentConversionResult> ConvertTextAsync(
+        string inputFull,
+        string outputFull,
+        DocumentConversionOptions opt,
+        CancellationToken cancellationToken)
+    {
+        string text;
+        try
+        {
+            // UTF-8 严格校验 + BOM 自动识别（UTF-8/UTF-16/UTF-32）；坏字节明确报错，不静默乱码。
+            using var reader = new StreamReader(inputFull, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+            text = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DecoderFallbackException exception)
+        {
+            return new DocumentConversionResult(
+                false,
+                "文本文件不是有效的 UTF-8/UTF-16/UTF-32 编码（C# 版暂未支持 GBK/GB18030 自动回退）",
+                outputFull,
+                "text",
+                "TEXT_DECODE_FAILED",
+                exception);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new DocumentConversionResult(false, $"读取文本文件失败：{exception.Message}", outputFull, "text", "READ_FAILED", exception);
+        }
+
+        var generated = PdfGenerator.CreateFromText(text, outputFull, opt.TextOptions);
+        return FromPdfGeneration(generated, outputFull, "text");
+    }
+
+    private static DocumentConversionResult FromPdfGeneration(PdfGenerationResult generated, string outputFull, string engine) =>
+        generated.Ok
+            ? new DocumentConversionResult(true, null, generated.OutputPath ?? outputFull, engine, PageCount: generated.PageCount)
+            : new DocumentConversionResult(false, generated.Error, outputFull, engine, "CONVERT_FAILED", generated.Failure, 0);
+
+    private static string EngineForExtension(string ext)
+    {
+        if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase)) return "text";
+        if (string.Equals(ext, ".csv", StringComparison.OrdinalIgnoreCase)) return "csv";
+        if (SupportedImageExtensions.Contains(ext)) return "image";
+        if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase)) return "markdown";
+        if (OfficeExtensions.Contains(ext)) return "libreoffice";
+        return "none";
+    }
+
+    private static DocumentConversionResult Fail(string code, string error, string? outputPath, string engine) =>
+        new(false, error, outputPath ?? string.Empty, engine, code);
+}
