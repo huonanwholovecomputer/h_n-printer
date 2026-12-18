@@ -1,14 +1,11 @@
-using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Text.Json;
-using Hn.Engine.Client;
 
 namespace Hn.Desktop.Diagnostics;
 
 /// <summary>
-/// 现场生成 <c>pdf.inspect</c> 的测试样本（1 / 7 / 31 页，31 页含 2 页横向；加密；200 字节垃圾）。
-/// 用 <c>HN_PYTHON</c> 指向的同一个 Python 子进程调 PyMuPDF 生成 —— C# 侧**不引任何 PDF 库**。
+/// 纯 C# 生成 <c>pdf.inspect</c> 自检样本（1 / 7 / 31 页，31 页第 3、4 页横向；加密；200 字节垃圾）。
+/// P1-05：不再启动 Python / PyMuPDF；页面用最小的合法 PDF 1.4 手写，加密样本为内嵌测试夹具，损坏样本为垃圾字节。
 /// 生成目录在 <c>%TEMP%</c>，Dispose 时删除。
 /// </summary>
 internal sealed class PdfFixtures : IDisposable
@@ -30,15 +27,10 @@ internal sealed class PdfFixtures : IDisposable
     }
 
     public string DirectoryPath { get; }
-
     public string OnePagePath { get; }
-
     public string SevenPagePath { get; }
-
     public string ThirtyOnePagePath { get; }
-
     public string EncryptedPath { get; }
-
     public string CorruptPath { get; }
 
     public static PdfFixtures Create()
@@ -50,60 +42,25 @@ internal sealed class PdfFixtures : IDisposable
 
         try
         {
-            var python = EngineClientOptions.ResolvePythonExecutable();
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = python,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = new UTF8Encoding(false),
-                StandardErrorEncoding = new UTF8Encoding(false),
-            };
-            startInfo.ArgumentList.Add("-c");
-            startInfo.ArgumentList.Add(PythonScript);
-            startInfo.Environment["HN_FIXTURE_DIR"] = directoryPath;
-            startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
+            var one = Path.Combine(directoryPath, "one.pdf");
+            var seven = Path.Combine(directoryPath, "seven.pdf");
+            var thirtyOne = Path.Combine(directoryPath, "thirtyone.pdf");
+            File.WriteAllBytes(one, BuildMinimalPdf(1, Array.Empty<int>()));
+            File.WriteAllBytes(seven, BuildMinimalPdf(7, Array.Empty<int>()));
+            File.WriteAllBytes(thirtyOne, BuildMinimalPdf(31, new[] { 3, 4 }));
 
-            using var process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("无法启动 Python 生成 PDF 样本");
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit(60_000))
+            var encrypted = Path.Combine(directoryPath, "encrypted.pdf");
+            using (var asset = typeof(PdfFixtures).Assembly.GetManifestResourceStream("Hn.Desktop.Diagnostics.encrypted.pdf")
+                               ?? throw new InvalidOperationException("缺少内嵌加密 PDF 夹具资产"))
+            using (var output = File.Create(encrypted))
             {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // 已经退出/无权杀：忽略
-                }
-
-                throw new InvalidOperationException("生成 PDF 样本超时（60s）");
+                asset.CopyTo(output);
             }
 
-            if (process.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"生成 PDF 样本失败（exit {process.ExitCode}）：{stderr.Trim()}");
-            }
+            var corrupt = Path.Combine(directoryPath, "corrupt.pdf");
+            File.WriteAllBytes(corrupt, BuildCorruptBytes(200));
 
-            using var document = JsonDocument.Parse(stdout.Trim());
-            var root = document.RootElement;
-
-            string Read(string key) =>
-                root.GetProperty(key).GetString()
-                ?? throw new InvalidOperationException($"PDF 样本缺少路径：{key}");
-
-            return new PdfFixtures(
-                directoryPath,
-                Read("one"),
-                Read("seven"),
-                Read("thirtyone"),
-                Read("encrypted"),
-                Read("corrupt"));
+            return new PdfFixtures(directoryPath, one, seven, thirtyOne, encrypted, corrupt);
         }
         catch (Exception)
         {
@@ -129,53 +86,82 @@ internal sealed class PdfFixtures : IDisposable
         }
     }
 
-    private const string PythonScript = """
-import json
-import os
+    private static byte[] BuildCorruptBytes(int size)
+    {
+        var bytes = new byte[size];
+        var seed = Encoding.ASCII.GetBytes("%PDF-1.4 not a real pdf document with broken xref ");
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = seed[i % seed.Length];
+        }
 
-import pymupdf
+        return bytes;
+    }
 
-directory = os.environ["HN_FIXTURE_DIR"]
-os.makedirs(directory, exist_ok=True)
+    /// <summary>
+    /// 最小 PDF 1.4：Catalog + Pages + Helvetica + 每页一个内容流（BT ... Tj ET）。
+    /// 页尺寸纵向 595×842、横向 842×595；横向页号（1-based）由<paramref name="landscapePages"/>指定。
+    /// </summary>
+    internal static byte[] BuildMinimalPdf(int pageCount, IReadOnlyCollection<int> landscapePages)
+    {
+        if (pageCount < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageCount));
+        }
 
+        var landscape = new HashSet<int>(landscapePages);
+        var objects = new List<byte[]>();
+        // obj 1 Catalog
+        objects.Add(Encoding.ASCII.GetBytes("<< /Type /Catalog /Pages 2 0 R >>"));
+        // obj 2 Pages（先占位，页对象编号确定后填 Kids）
+        var kids = new StringBuilder();
+        for (var i = 0; i < pageCount; i++)
+        {
+            kids.Append(4 + i * 2).Append(" 0 R ");
+        }
 
-def make(name, page_count, landscape=()):
-    document = pymupdf.open()
-    for page_number in range(1, page_count + 1):
-        if page_number in landscape:
-            page = document.new_page(width=842, height=595)
-        else:
-            page = document.new_page(width=595, height=842)
-        page.insert_text((72, 72), "page %d" % page_number, fontsize=12)
-    path = os.path.join(directory, name)
-    document.save(path)
-    document.close()
-    return path
+        objects.Add(Encoding.ASCII.GetBytes($"<< /Type /Pages /Count {pageCount} /Kids [ {kids.ToString().Trim()} ] >>"));
+        // obj 3 字体
+        objects.Add(Encoding.ASCII.GetBytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
 
+        for (var i = 0; i < pageCount; i++)
+        {
+            var pageNumber = i + 1;
+            var pageObject = 4 + i * 2;
+            var contentObject = pageObject + 1;
+            var (width, height) = landscape.Contains(pageNumber) ? (842, 595) : (595, 842);
+            objects.Add(Encoding.ASCII.GetBytes(
+                $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] " +
+                $"/Resources << /Font << /F1 3 0 R >> >> /Contents {contentObject} 0 R >>"));
+            var stream = Encoding.ASCII.GetBytes($"BT /F1 12 Tf 72 750 Td (page {pageNumber}) Tj ET");
+            var content = new List<byte>();
+            content.AddRange(Encoding.ASCII.GetBytes($"<< /Length {stream.Length} >>\nstream\n"));
+            content.AddRange(stream);
+            content.AddRange(Encoding.ASCII.GetBytes("\nendstream"));
+            objects.Add(content.ToArray());
+        }
 
-result = {
-    "one": make("one.pdf", 1),
-    "seven": make("seven.pdf", 7),
-    "thirtyone": make("thirtyone.pdf", 31, (3, 4)),
-}
+        using var buffer = new MemoryStream();
+        void WriteAscii(string text) => buffer.Write(Encoding.ASCII.GetBytes(text));
+        WriteAscii("%PDF-1.4\n");
+        var offsets = new List<long> { 0 };
+        for (var i = 0; i < objects.Count; i++)
+        {
+            offsets.Add(buffer.Position);
+            WriteAscii($"{i + 1} 0 obj\n");
+            buffer.Write(objects[i]);
+            WriteAscii("\nendobj\n");
+        }
 
-document = pymupdf.open()
-document.new_page(width=595, height=842)
-encrypted = os.path.join(directory, "encrypted.pdf")
-document.save(
-    encrypted,
-    encryption=pymupdf.PDF_ENCRYPT_AES_128,
-    owner_pw="owner",
-    user_pw="user",
-)
-document.close()
-result["encrypted"] = encrypted
+        var xrefOffset = buffer.Position;
+        WriteAscii($"xref\n0 {objects.Count + 1}\n");
+        WriteAscii("0000000000 65535 f \n");
+        for (var i = 1; i <= objects.Count; i++)
+        {
+            WriteAscii($"{offsets[i]:D10} 00000 n \n");
+        }
 
-corrupt = os.path.join(directory, "corrupt.pdf")
-with open(corrupt, "wb") as handle:
-    handle.write(b"%PDF-1.4\n" + b"x" * 191)
-result["corrupt"] = corrupt
-
-print(json.dumps(result))
-""";
+        WriteAscii($"trailer\n<< /Size {objects.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefOffset}\n%%EOF\n");
+        return buffer.ToArray();
+    }
 }

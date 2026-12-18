@@ -11,6 +11,12 @@
   <ItemGroup>
     <!-- 独立自检宿主 tests/Hn.SelfTestHost 需要读取 Desktop 的内部窗口/状态（P0-03 拆离）。 -->
     <InternalsVisibleTo Include="Hn.SelfTestHost" />
+    <InternalsVisibleTo Include="Hn.Desktop.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 自检/诊断夹具资产：加密样本（仅测试用，不含用户数据）；其它 PDF 现场由纯 C# 生成。 -->
+    <EmbeddedResource Include="Diagnostics\Assets\encrypted.pdf" LogicalName="Hn.Desktop.Diagnostics.encrypted.pdf" />
   </ItemGroup>
 
   <PropertyGroup>
