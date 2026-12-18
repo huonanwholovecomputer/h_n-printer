@@ -57,11 +57,30 @@ public static class LibreOfficeConverter
         var timeoutSeconds = ComputeTimeoutSeconds(new FileInfo(inputFull).Length);
         var workDir = Path.Combine(Path.GetTempPath(), "hn_lo_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workDir);
+        string? strippedTemp = null;
         try
         {
+            var conversionInput = inputFull;
+            if (string.Equals(Path.GetExtension(inputFull), ".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var strip = DocxExternalReferenceStripper.StripExternalReferences(inputFull);
+                    if (strip.CreatedTemp)
+                    {
+                        strippedTemp = strip.Path;
+                        conversionInput = strip.Path;
+                    }
+                }
+                catch (DocumentConversionException exception)
+                {
+                    return Fail("DOCX_INVALID", exception.Message, outputPdfPath, stopwatch, exception);
+                }
+            }
+
             var spec = new ExternalProcessSpec(
                 executable,
-                new[] { "--headless", "--convert-to", "pdf", "--outdir", workDir, inputFull },
+                new[] { "--headless", "--convert-to", "pdf", "--outdir", workDir, conversionInput },
                 TimeoutMs: timeoutSeconds * 1000);
             ExternalProcessResult result;
             try
@@ -93,7 +112,7 @@ public static class LibreOfficeConverter
                 return Fail("CONVERT_FAILED", $"LibreOffice 转换失败 (rc={result.ExitCode}): {TrimTail(result.StdErr, 300)}", outputPdfPath, stopwatch);
             }
 
-            var baseName = Path.GetFileNameWithoutExtension(inputFull);
+            var baseName = Path.GetFileNameWithoutExtension(conversionInput);
             var generated = Path.Combine(workDir, baseName + ".pdf");
             if (!File.Exists(generated))
             {
@@ -129,6 +148,18 @@ public static class LibreOfficeConverter
         }
         finally
         {
+            if (strippedTemp is not null)
+            {
+                try
+                {
+                    if (File.Exists(strippedTemp)) File.Delete(strippedTemp);
+                }
+                catch (Exception)
+                {
+                    // 脱敏副本清理失败不影响转换结论
+                }
+            }
+
             TryDeleteDirectory(workDir);
         }
     }

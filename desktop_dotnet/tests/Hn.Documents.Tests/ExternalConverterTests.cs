@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using Hn.Documents.External;
 
 namespace Hn.Documents.Tests;
@@ -44,7 +45,7 @@ public class ExternalConverterTests
     public async Task LibreOffice_success_uses_isolated_workdir_and_moves_expected_pdf()
     {
         using var temp = new TempDirectory();
-        var input = temp.Combine("报告 2026.docx");
+        var input = temp.Combine("报告 2026.doc");
         File.WriteAllBytes(input, new byte[] { 1, 2, 3 });
         var output = Path.Combine(temp.Combine("out"), "final.pdf");
         var runner = new FakeRunner();
@@ -73,7 +74,7 @@ public class ExternalConverterTests
     public async Task LibreOffice_failure_timeout_not_started_missing_output_and_cancel_are_readable_and_cleanup()
     {
         using var temp = new TempDirectory();
-        var input = temp.Combine("doc.docx");
+        var input = temp.Combine("doc.doc");
         File.WriteAllText(input, "dummy");
         var output = temp.Combine("out.pdf");
         File.WriteAllText(output, "old-output");
@@ -154,8 +155,8 @@ public class ExternalConverterTests
         var in2 = temp.Combine("b");
         Directory.CreateDirectory(in1);
         Directory.CreateDirectory(in2);
-        var file1 = Path.Combine(in1, "same.docx");
-        var file2 = Path.Combine(in2, "same.docx");
+        var file1 = Path.Combine(in1, "same.doc");
+        var file2 = Path.Combine(in2, "same.doc");
         File.WriteAllText(file1, "one");
         File.WriteAllText(file2, "two");
         var runner = new FakeRunner
@@ -357,7 +358,7 @@ public class ExternalConverterTests
     public async Task Converters_reject_invalid_products_and_keep_existing_output()
     {
         using var temp = new TempDirectory();
-        var input = temp.Combine("bad.docx");
+        var input = temp.Combine("bad.doc");
         File.WriteAllText(input, "input");
         var output = temp.Combine("out.pdf");
         File.WriteAllText(output, "existing");
@@ -389,6 +390,149 @@ public class ExternalConverterTests
         Assert.Equal("CONVERT_FAILED", wk.Code);
         Assert.Contains("wkhtmltopdf 产物无效（空文件或非 PDF）", wk.Error);
         Assert.Equal("existing", File.ReadAllText(output));
+    }
+
+    private static void AddEntry(ZipArchive zip, string name, string text)
+    {
+        var entry = zip.CreateEntry(name);
+        using var stream = entry.Open();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        stream.Write(bytes);
+    }
+
+    private static string CreateDocx(string path, bool withExternal)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        AddEntry(zip, "[Content_Types].xml", "<Types/>");
+        var document = "<w:document><w:body><a:blip r:embed=\"rId1\"/>"
+                       + (withExternal ? "<a:blip r:link=\"rId9\"/><w:instrText xml:space=\"preserve\"> INCLUDEPICTURE \"https://evil.invalid/x.png\" \\d </w:instrText>" : string.Empty)
+                       + "<w:instrText> PAGE </w:instrText><w:t>正文</w:t></w:body></w:document>";
+        AddEntry(zip, "word/document.xml", document);
+        var rels = "<Relationships><Relationship Id=\"rId1\" Type=\"image\" Target=\"media/image1.png\"/>"
+                   + (withExternal ? "<Relationship Id=\"rId9\" Type=\"image\" Target=\"https://evil.invalid/x.png\" TargetMode=\"External\"/>" : string.Empty)
+                   + "</Relationships>";
+        AddEntry(zip, "word/_rels/document.xml.rels", rels);
+        if (withExternal)
+        {
+            AddEntry(zip, "word/header1.xml", "<w:hdr><a:blip r:id=\"rId5\"/><w:t>H</w:t></w:hdr>");
+            AddEntry(zip, "word/_rels/header1.xml.rels", "<Relationships><Relationship Id=\"rId5\" Type=\"image\" Target=\"https://evil.invalid/h\" TargetMode=\"External\"/></Relationships>");
+        }
+
+        var image = zip.CreateEntry("word/media/image1.png");
+        using (var imageStream = image.Open())
+        {
+            imageStream.Write(new byte[] { 1, 2, 3, 4 });
+        }
+
+        AddEntry(zip, "docProps/app.xml", "<Properties/>");
+        return path;
+    }
+
+    [Fact]
+    public void Docx_stripper_removes_external_refs_and_fields_but_keeps_internal_and_source()
+    {
+        using var temp = new TempDirectory();
+        var source = CreateDocx(temp.Combine("source.docx"), withExternal: true);
+        var sourceBytes = File.ReadAllBytes(source);
+        var result = DocxExternalReferenceStripper.StripExternalReferences(source);
+        Assert.True(result.CreatedTemp);
+        Assert.Equal(3, result.Stripped);
+        Assert.NotEqual(Path.GetFullPath(source), result.Path);
+        Assert.True(File.Exists(result.Path));
+        try
+        {
+            using var zip = ZipFile.OpenRead(result.Path);
+            string Text(string name)
+            {
+                using var reader = new StreamReader(zip.GetEntry(name)!.Open(), System.Text.Encoding.UTF8);
+                return reader.ReadToEnd();
+            }
+
+            var document = Text("word/document.xml");
+            Assert.Contains("r:embed=\"rId1\"", document);
+            Assert.DoesNotContain("r:link=\"rId9\"", document);
+            Assert.DoesNotContain("INCLUDEPICTURE", document);
+            Assert.Contains("PAGE", document);
+            Assert.Contains("正文", document);
+            Assert.Contains("<w:instrText", document);
+            var rels = Text("word/_rels/document.xml.rels");
+            Assert.Contains("rId1", rels);
+            Assert.DoesNotContain("rId9", rels);
+            Assert.DoesNotContain("TargetMode", rels);
+            var headerRels = Text("word/_rels/header1.xml.rels");
+            Assert.DoesNotContain("TargetMode", headerRels);
+            Assert.DoesNotContain("rId5", headerRels);
+            var header = Text("word/header1.xml");
+            Assert.DoesNotContain("r:id=\"rId5\"", header);
+            Assert.Contains("<w:t>H</w:t>", header);
+            using var image = zip.GetEntry("word/media/image1.png")!.Open();
+            using var memory = new MemoryStream();
+            image.CopyTo(memory);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, memory.ToArray());
+            Assert.Equal("<Properties/>", Text("docProps/app.xml"));
+        }
+        finally
+        {
+            File.Delete(result.Path);
+        }
+
+        Assert.Equal(sourceBytes, File.ReadAllBytes(source));
+    }
+
+    [Fact]
+    public void Docx_stripper_returns_original_when_clean_and_rejects_bad_zip()
+    {
+        using var temp = new TempDirectory();
+        var clean = CreateDocx(temp.Combine("clean.docx"), withExternal: false);
+        var result = DocxExternalReferenceStripper.StripExternalReferences(clean);
+        Assert.False(result.CreatedTemp);
+        Assert.Equal(0, result.Stripped);
+        Assert.Equal(Path.GetFullPath(clean), result.Path);
+        var bad = temp.Combine("bad.docx");
+        File.WriteAllText(bad, "not a zip");
+        var ex = Assert.Throws<DocumentConversionException>(() =>
+            DocxExternalReferenceStripper.StripExternalReferences(bad));
+        Assert.Equal("DOCX_INVALID", ex.Code);
+        var missing = Assert.Throws<DocumentConversionException>(() =>
+            DocxExternalReferenceStripper.StripExternalReferences(temp.Combine("missing.docx")));
+        Assert.Equal("DOCX_INVALID", missing.Code);
+    }
+
+    [Fact]
+    public async Task LibreOffice_strips_docx_external_refs_in_temp_copy_and_cleans_it()
+    {
+        using var temp = new TempDirectory();
+        var input = CreateDocx(temp.Combine("linked.docx"), withExternal: true);
+        var sourceBytes = File.ReadAllBytes(input);
+        var output = temp.Combine("out.pdf");
+        string? conversionInput = null;
+        var runner = new FakeRunner
+        {
+            Handler = (spec, _) =>
+            {
+                conversionInput = spec.Arguments[^1];
+                var outdir = ArgAfter(spec, "--outdir");
+                using (var zip = ZipFile.OpenRead(conversionInput))
+                {
+                    using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open(), System.Text.Encoding.UTF8);
+                    var document = reader.ReadToEnd();
+                    Assert.DoesNotContain("TargetMode", document);
+                    Assert.DoesNotContain("r:link=\"rId9\"", document);
+                }
+
+                var baseName = Path.GetFileNameWithoutExtension(conversionInput);
+                File.WriteAllText(Path.Combine(outdir, baseName + ".pdf"), "%PDF-stripped");
+                return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
+            },
+        };
+        var result = await LibreOfficeConverter.ConvertAsync(input, output, runner, "fake.exe");
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("%PDF-stripped", File.ReadAllText(output));
+        Assert.NotNull(conversionInput);
+        Assert.NotEqual(Path.GetFullPath(input), conversionInput);
+        Assert.StartsWith("_hn_noref_", Path.GetFileName(conversionInput));
+        Assert.False(File.Exists(conversionInput));
+        Assert.Equal(sourceBytes, File.ReadAllBytes(input));
     }
 
     [Fact]
