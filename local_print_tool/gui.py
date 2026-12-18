@@ -21983,6 +21983,16 @@ class MainWindow(QMainWindow):
                 return i
         return None
 
+    def _cloud_com_allowed(self, job) -> bool:
+        """该云端任务是否允许走 Word/WPS COM（MainWindow 侧入口，与 PrintWorker 同口径）。
+
+        唯一判据是文件是否由管理员上传（`printer_config.cloud_word_com_allowed`）；
+        `_start_convert_worker` 会用目标标签页里的真实任务重新判定来源，所以
+        MainWindow 也必须有这个方法 —— 否则无障碍自动打印在启动转换时抛
+        AttributeError，而任务此时已被记为「已处理」，订单会永远卡在打印中。
+        """
+        return cloud_word_com_allowed(getattr(job, "uploader_is_admin", False))
+
     def _start_convert_worker(self, row: int, file_path: str, engine: str, tab_key: str = "",
                               from_cloud: bool = False, allow_cloud_com: bool = False):
         """启动后台 PDF 转换线程。先检查 MD5 缓存，命中则跳过转换。

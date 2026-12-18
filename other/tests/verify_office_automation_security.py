@@ -23,6 +23,7 @@ import re
 import shutil
 import sys
 import tempfile
+import ast
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace",
                               line_buffering=True)
@@ -342,6 +343,46 @@ check("★ H-1/H-2/H-3 共用的兜底：_start_convert_worker 内部按任务�
           "from_cloud = False",
           "allow_cloud_com = False",
       )))
+
+
+def _cloud_com_ownership(src):
+    """返回 (调用次数, 缺失清单)：每个 `self._cloud_com_allowed(...)` 调用点所在的类
+    必须自己定义（或从模块内基类继承）该方法。只查源码里有没有 `def` 会被
+    PrintWorker 上的同名方法骗过 —— 2026-12-17 HN20261217-0001 现场就是
+    MainWindow 调了它、方法却只在 PrintWorker 上，导致自动打印在标记已处理后崩溃。"""
+    tree = ast.parse(src)
+    methods = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            methods[node.name] = {
+                m.name for m in node.body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+    calls = 0
+    missing = []
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        allowed = set(methods.get(node.name, set()))
+        for base in node.bases:
+            if isinstance(base, ast.Name):
+                allowed |= methods.get(base.id, set())
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr == "_cloud_com_allowed"
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "self"):
+                calls += 1
+                if "_cloud_com_allowed" not in allowed:
+                    missing.append((node.name, sub.lineno))
+    return calls, missing
+
+
+_own_calls, _own_missing = _cloud_com_ownership(GUI_SRC)
+check("★ _cloud_com_allowed 在 MainWindow/PrintWorker 各自真实定义（调用方不再缺方法）",
+      _own_calls >= 9 and not _own_missing,
+      f"calls={_own_calls}, missing={_own_missing}")
 
 _retry_body = _func_block(GUI_SRC, "_schedule_convert_retry")
 check("★ H-1：自动重试转换显式传 from_cloud / allow_cloud_com",
