@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "updated": "2026-12-18",
+  "policy": "新增或升级任何 NuGet 包必须先登记本文件并通过 Hn.Architecture.Tests 的 DependencyLockTests；禁止 GPL/AGPL/SSPL/Commons Clause 等 copyleft 或带营收限制条款进入分发路径。",
+  "packages": [
+    {
+      "id": "Docnet.Core",
+      "version": "2.6.0",
+      "license": "MIT",
+      "native": "pdfium.dll (BSD-3-Clause)",
+      "scope": "Hn.Raster 过渡期 PDFium 封装；P1-00 Spike 后由直接 P/Invoke 原生 pdfium.dll 替代"
+    },
+    {
+      "id": "Microsoft.NET.Test.Sdk",
+      "version": "17.8.0",
+      "license": "MIT",
+      "scope": "测试（xUnit 宿主）"
+    },
+    {
+      "id": "xunit",
+      "version": "2.5.3",
+      "license": "Apache-2.0",
+      "scope": "测试"
+    },
+    {
+      "id": "xunit.runner.visualstudio",
+      "version": "2.5.3",
+      "license": "Apache-2.0",
+      "scope": "测试"
+    },
+    {
+      "id": "coverlet.collector",
+      "version": "6.0.0",
+      "license": "MIT",
+      "scope": "测试覆盖率收集"
+    }
+  ]
+}
