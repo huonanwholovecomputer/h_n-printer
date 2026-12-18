@@ -33,7 +33,7 @@ public class RealToolSmokeTests
     }
 
     [Fact]
-    public async Task Real_markdown_and_docx_convert_when_opt_in_enabled()
+    public async Task Real_markdown_docx_and_xlsx_convert_when_opt_in_enabled()
     {
         if (Environment.GetEnvironmentVariable("HN_REAL_DOC_TOOLS") != "1")
         {
@@ -90,6 +90,35 @@ public class RealToolSmokeTests
             Assert.Equal(1, doc.NumberOfPages);
             Assert.Contains("真实 LibreOffice 转换验证", text);
             Assert.Contains("第二段", text);
+        }
+
+        var xlsx = temp.Combine("real.xlsx");
+        using (var zip = ZipFile.Open(xlsx, ZipArchiveMode.Create))
+        {
+            void Add(string name, string xml)
+            {
+                var entry = zip.CreateEntry(name);
+                using var stream = entry.Open();
+                stream.Write(Encoding.UTF8.GetBytes(xml));
+            }
+
+            Add("[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
+            Add("_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+            Add("xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+            Add("xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+            Add("xl/worksheets/sheet1.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>项目</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>数量</t></is></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>甲</t></is></c><c r=\"B2\"><v>12</v></c></row></sheetData></worksheet>");
+        }
+
+        var xlsxPdf = temp.Combine("real_xlsx.pdf");
+        var xlsxResult = await DocumentConversionService.ConvertFileAsync(xlsx, xlsxPdf);
+        Assert.True(xlsxResult.Ok, xlsxResult.Error);
+        Assert.Equal("libreoffice", xlsxResult.Engine);
+        using (var doc = PdfDocument.Open(xlsxPdf))
+        {
+            var text = string.Concat(doc.GetPages().SelectMany(p => p.Letters).Select(l => l.Value));
+            Assert.True(doc.NumberOfPages >= 1);
+            Assert.Contains("项目", text);
+            Assert.Contains("甲", text);
         }
     }
 }
