@@ -68,6 +68,84 @@ internal static class PdfiumNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern float FPDF_GetPageHeightF(IntPtr page);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDF_LoadPage(IntPtr document, int pageIndex);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDF_ClosePage(IntPtr page);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFBitmap_CreateEx(int width, int height, int format, IntPtr firstScan, int stride);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDFBitmap_Destroy(IntPtr bitmap);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDFBitmap_FillRect(IntPtr bitmap, int left, int top, int width, int height, uint color);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFBitmap_GetBuffer(IntPtr bitmap);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFBitmap_GetStride(IntPtr bitmap);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDF_RenderPageBitmap(
+        IntPtr bitmap, IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPage_CountObjects(IntPtr page);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFPage_GetObject(IntPtr page, int index);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_GetType(IntPtr pageObj);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_GetFillColor(IntPtr pageObj, out uint r, out uint g, out uint b, out uint a);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_GetStrokeColor(IntPtr pageObj, out uint r, out uint g, out uint b, out uint a);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_GetStrokeWidth(IntPtr pageObj, out float width);
+}
+
+/// <summary>一页的 PDFium 句柄（必须 Dispose；不持有位图）。</summary>
+internal sealed class PdfiumPageHandle : IDisposable
+{
+    private IntPtr _page;
+
+    public IntPtr Handle => _page;
+
+    private PdfiumPageHandle(IntPtr page) => _page = page;
+
+    public static PdfiumPageHandle Load(PdfiumHandle document, int zeroBasedIndex)
+    {
+        if (zeroBasedIndex < 0 || zeroBasedIndex >= document.PageCount)
+        {
+            throw new PdfiumOpenException(PdfiumError.Page, $"页码越界 {zeroBasedIndex}");
+        }
+
+        var page = PdfiumNative.FPDF_LoadPage(document.DocumentHandle, zeroBasedIndex);
+        if (page == IntPtr.Zero)
+        {
+            throw new PdfiumOpenException((PdfiumError)PdfiumNative.FPDF_GetLastError(), $"LoadPage({zeroBasedIndex})");
+        }
+
+        return new PdfiumPageHandle(page);
+    }
+
+    public void Dispose()
+    {
+        if (_page != IntPtr.Zero)
+        {
+            PdfiumNative.FPDF_ClosePage(_page);
+            _page = IntPtr.Zero;
+        }
+    }
 }
 
 internal static class PdfiumRuntime
@@ -162,6 +240,8 @@ internal sealed class PdfiumHandle : IDisposable
         height = size.Height;
         return ok != 0;
     }
+
+    internal IntPtr DocumentHandle => _document;
 
     public void Dispose()
     {

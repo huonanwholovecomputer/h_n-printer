@@ -11,6 +11,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Raster</RootNamespace>
     <AssemblyName>Hn.Raster</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

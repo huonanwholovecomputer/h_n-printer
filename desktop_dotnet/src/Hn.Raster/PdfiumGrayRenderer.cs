@@ -1,0 +1,366 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace Hn.Raster;
+
+/// <summary>页对象摘要（FPDFPage_CountObjects/Obj_*）；列语义对齐 Python <c>pdf_printer._page_needs_dither</c>。</summary>
+public sealed record PageObjectSummary(
+    int Count,
+    int TextCount,
+    int PathCount,
+    int ImageCount,
+    int ShadingCount,
+    int FormCount,
+    int HairlineZeroWidthStrokes,
+    bool NonBlackText,
+    bool NonBlackFill,
+    bool NonBlackStroke,
+    bool NeedsDither);
+
+/// <summary>
+/// 原生 pdfium.dll 文档（P1-02b）：可重复逐页渲染，ClosePage 每页即释放，不持页面句柄。
+/// </summary>
+public sealed class PdfiumGrayDocument : IDisposable
+{
+    private readonly PdfiumHandle _document;
+
+    public int PageCount => _document.PageCount;
+
+    public PdfiumGrayDocument(string path)
+    {
+        _document = PdfiumHandle.Open(path);
+    }
+
+    /// <summary>把第 zeroBasedIndex 页渲染到复用灰度表面；返回渲染毫秒。rotationDegrees 仅接受 0/90/180/270。</summary>
+    public long RenderPage(int zeroBasedIndex, PdfiumGraySurface surface, int rotationDegrees = 0)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        if (rotationDegrees is not (0 or 90 or 180 or 270))
+        {
+            throw new ArgumentOutOfRangeException(nameof(rotationDegrees), "旋转只允许 0/90/180/270");
+        }
+
+        using var page = PdfiumPageHandle.Load(_document, zeroBasedIndex);
+        var sw = Stopwatch.StartNew();
+        surface.Render(page.Handle, rotationDegrees);
+        sw.Stop();
+        return sw.ElapsedMilliseconds;
+    }
+
+    public bool TryGetPageSize(int zeroBasedIndex, out float width, out float height) =>
+        _document.TryGetPageSize(zeroBasedIndex, out width, out height);
+
+    /// <summary>原生对象扫描（不渲染）：图片/非黑文字/非黑填充或描边/Shading ⇒ 整页应抖动。</summary>
+    public PageObjectSummary InspectObjects(int zeroBasedIndex)
+    {
+        using var page = PdfiumPageHandle.Load(_document, zeroBasedIndex);
+        var handle = page.Handle;
+        var count = PdfiumNative.FPDFPage_CountObjects(handle);
+        int text = 0, path = 0, image = 0, shading = 0, form = 0, hairline = 0;
+        var nonBlackText = false;
+        var nonBlackFill = false;
+        var nonBlackStroke = false;
+        for (var i = 0; i < count; i++)
+        {
+            var obj = PdfiumNative.FPDFPage_GetObject(handle, i);
+            if (obj == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            switch (PdfiumNative.FPDFPageObj_GetType(obj))
+            {
+                case 1: // FPDF_PAGEOBJ_TEXT
+                    text++;
+                    if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var tr, out var tg, out var tb, out _) != 0
+                        && !(tr == 0 && tg == 0 && tb == 0))
+                    {
+                        nonBlackText = true;
+                    }
+
+                    break;
+                case 2: // FPDF_PAGEOBJ_PATH
+                    path++;
+                    if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var fr, out var fg, out var fb, out _) != 0
+                        && !IsBlackish(fr, fg, fb))
+                    {
+                        nonBlackFill = true;
+                    }
+
+                    if (PdfiumNative.FPDFPageObj_GetStrokeColor(obj, out var sr, out var sg, out var sb, out _) != 0)
+                    {
+                        if (!IsBlackish(sr, sg, sb))
+                        {
+                            nonBlackStroke = true;
+                        }
+
+                        if (PdfiumNative.FPDFPageObj_GetStrokeWidth(obj, out var strokeWidth) != 0 && strokeWidth <= 0.0001f)
+                        {
+                            hairline++;
+                        }
+                    }
+
+                    break;
+                case 3: // FPDF_PAGEOBJ_IMAGE
+                    image++;
+                    break;
+                case 4: // FPDF_PAGEOBJ_SHADING
+                    shading++;
+                    break;
+                case 5: // FPDF_PAGEOBJ_FORM
+                    form++;
+                    break;
+            }
+        }
+
+        return new PageObjectSummary(count, text, path, image, shading, form, hairline,
+            nonBlackText, nonBlackFill, nonBlackStroke,
+            image > 0 || (text > 0 && nonBlackText) || nonBlackFill || nonBlackStroke || shading > 0);
+    }
+
+    private static bool IsBlackish(uint r, uint g, uint b) => r <= 5 && g <= 5 && b <= 5;
+
+    public void Dispose() => _document.Dispose();
+}
+
+/// <summary>
+/// 可复用 8bit 灰度表面（P1-02b）：像素缓冲是 NativeMemory 非托管块，FPDFBitmap_CreateEx(Gray=1)
+/// 直接写入，不经过托管 byte[]（600dpi A4 约 33.18 MiB，零 LOH、逐页复用、不持位图）。
+/// </summary>
+public sealed unsafe class PdfiumGraySurface : IDisposable
+{
+    public const int MonoThreshold = 136;
+    private const int FpdfBitmapGray = 1;
+    private const int FpdfAnnot = 0x01;
+
+    private byte* _buffer;
+    private IntPtr _bitmap;
+
+    public int Width { get; }
+    public int Height { get; }
+    public int Stride { get; }
+    public int BufferBytes => Stride * Height;
+    public ReadOnlySpan<byte> Pixels => new(_buffer, Stride * Height);
+
+    public PdfiumGraySurface(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), $"灰度表面尺寸必须为正：{width}×{height}");
+        }
+
+        Width = width;
+        Height = height;
+        Stride = (width + 3) & ~3; // 4 字节对齐
+        _buffer = (byte*)NativeMemory.Alloc((nuint)((long)Stride * height));
+        _bitmap = PdfiumNative.FPDFBitmap_CreateEx(width, height, FpdfBitmapGray, (IntPtr)_buffer, Stride);
+        if (_bitmap == IntPtr.Zero)
+        {
+            NativeMemory.Free(_buffer);
+            _buffer = null;
+            throw new PdfiumOpenException((PdfiumError)PdfiumNative.FPDF_GetLastError(), "FPDFBitmap_CreateEx(Gray) 失败");
+        }
+    }
+
+    public byte this[int x, int y] => _buffer[(long)y * Stride + x];
+
+    public void Render(IntPtr pageHandle, int rotationDegrees = 0)
+    {
+        if (_bitmap == IntPtr.Zero || _buffer == null)
+        {
+            throw new ObjectDisposedException(nameof(PdfiumGraySurface));
+        }
+
+        NativeMemory.Fill(_buffer, (nuint)Stride * (nuint)Height, 0xFF); // 先铺白（空白占位/透明边缘）
+        // PDFium 原始 API 的 rotate 是 90° 的倍数（0/1/2/3），不是角度；换算后 1=90°、2=180°、3=270°。
+        PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, FpdfAnnot);
+    }
+
+    public byte* BufferPointer => _buffer;
+
+    public long[] Histogram() => HistogramCore(0, 0, Width, Height);
+
+    public long[] HistogramCore(int left, int top, int right, int bottom)
+    {
+        var hist = new long[256];
+        var (l, t, r, b) = NormalizeBox(left, top, right, bottom);
+        if (r <= l || b <= t)
+        {
+            return hist;
+        }
+
+        for (var y = t; y < b; y++)
+        {
+            var row = _buffer + (long)y * Stride;
+            for (var x = l; x < r; x++)
+            {
+                hist[row[x]]++;
+            }
+        }
+
+        return hist;
+    }
+
+    public int CoverageMilli() => CoverageMilliCore(0, 0, Width, Height);
+
+    /// <summary>墨量覆盖率（0..1000 千分比）：Σ(255-gray)/(255*total)；空/非法盒返回 0（口径同 ink_coverage.coverage_milli）。</summary>
+    public int CoverageMilliCore(int left, int top, int right, int bottom)
+    {
+        var (l, t, r, b) = NormalizeBox(left, top, right, bottom);
+        if (r <= l || b <= t)
+        {
+            return 0;
+        }
+
+        long total = 0;
+        long ink = 0;
+        for (var y = t; y < b; y++)
+        {
+            var row = _buffer + (long)y * Stride;
+            for (var x = l; x < r; x++)
+            {
+                total++;
+                ink += 255 - row[x];
+            }
+        }
+
+        if (total <= 0)
+        {
+            return 0;
+        }
+
+        return (int)Math.Clamp(Math.Round(ink * 1000.0 / (255.0 * total), MidpointRounding.ToEven), 0, 1000);
+    }
+
+    public long CountHardThresholdBlack(int threshold = MonoThreshold) => CountBlackRegion(threshold, 0, 0, Width, Height, false, new Span<byte>(), false).BlackCount;
+
+    public long CountDitheredBlack(int threshold = 128) => CountBlackRegion(threshold, 0, 0, Width, Height, false, new Span<byte>(), true).BlackCount;
+
+    public static int Mono1Stride(int width) => ((width + 31) / 32) * 4;
+
+    /// <summary>硬阈值：gray&lt;136 判黑；打包 1bit（MSB first，1=白 0=黑，行按 4 字节对齐）。返回黑像素数。</summary>
+    public long QuantizeHardToMono1(Span<byte> destination, int threshold = MonoThreshold) =>
+        CountBlackRegion(threshold, 0, 0, Width, Height, true, destination, false).BlackCount;
+
+    /// <summary>Floyd–Steinberg（与 Python PIL convert("1") 同算法方向），打包 1bit。返回黑像素数。</summary>
+    public long QuantizeDitherToMono1(Span<byte> destination, int threshold = 128) =>
+        CountBlackRegion(threshold, 0, 0, Width, Height, true, destination, true).BlackCount;
+
+    private (long BlackCount, int? LastRowStepGap) CountBlackRegion(
+        int threshold, int left, int top, int right, int bottom, bool quantize, Span<byte> destination, bool dither)
+    {
+        long black = 0;
+        var monoStride = Mono1Stride(Width);
+        if (quantize && destination.Length < monoStride * Height)
+        {
+            throw new ArgumentException($"1bit 目标缓冲太小：需要 {monoStride * Height} 字节", nameof(destination));
+        }
+
+        fixed (byte* destPtr = destination)
+        {
+            var output = quantize ? destPtr : null;
+            if (quantize && output is not null)
+            {
+                NativeMemory.Fill(output, (nuint)destination.Length, 0xFF);
+            }
+
+            if (!dither)
+            {
+                for (var y = 0; y < Height; y++)
+                {
+                    var row = _buffer + (long)y * Stride;
+                    for (var x = 0; x < Width; x++)
+                    {
+                        var isBlack = row[x] < threshold;
+                        if (isBlack) black++;
+                        if (output is not null)
+                        {
+                            var byteIndex = (long)y * monoStride + (x >> 3);
+                            var mask = (byte)(0x80 >> (x & 7));
+                            if (isBlack) output[byteIndex] &= (byte)~mask;
+                            else output[byteIndex] |= mask;
+                        }
+                    }
+                }
+
+                return (black, null);
+            }
+
+            // 流式 Floyd–Steinberg：仅两行 int 误差缓冲（2×width×4B，非整页 int 副本）。
+            var curr = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
+            var next = (int*)NativeMemory.Alloc((nuint)((long)Width * sizeof(int)));
+            try
+            {
+                NativeMemory.Clear(next, (nuint)((long)Width * sizeof(int)));
+                for (var y = 0; y < Height; y++)
+                {
+                    var row = _buffer + (long)y * Stride;
+                    for (var x = 0; x < Width; x++)
+                    {
+                        curr[x] = row[x] + next[x];
+                    }
+
+                    NativeMemory.Clear(next, (nuint)((long)Width * sizeof(int)));
+                    for (var x = 0; x < Width; x++)
+                    {
+                        var old = curr[x];
+                        var newValue = old < threshold ? 0 : 255;
+                        var isBlack = newValue == 0;
+                        if (isBlack) black++;
+                        if (output is not null)
+                        {
+                            var byteIndex = (long)y * monoStride + (x >> 3);
+                            var mask = (byte)(0x80 >> (x & 7));
+                            if (isBlack) output[byteIndex] &= (byte)~mask;
+                            else output[byteIndex] |= mask;
+                        }
+
+                        var error = old - newValue;
+                        if (x + 1 < Width)
+                        {
+                            curr[x + 1] += error * 7 / 16;
+                        }
+
+                        if (y + 1 < Height)
+                        {
+                            if (x > 0) next[x - 1] += error * 3 / 16;
+                            next[x] += error * 5 / 16;
+                            if (x + 1 < Width) next[x + 1] += error * 1 / 16;
+                        }
+                    }
+                }
+
+                return (black, null);
+            }
+            finally
+            {
+                NativeMemory.Free(curr);
+                NativeMemory.Free(next);
+            }
+        }
+    }
+
+    private (int Left, int Top, int Right, int Bottom) NormalizeBox(int left, int top, int right, int bottom)
+    {
+        left = Math.Max(0, Math.Min(left, Width));
+        top = Math.Max(0, Math.Min(top, Height));
+        right = Math.Max(left, Math.Min(right, Width));
+        bottom = Math.Max(top, Math.Min(bottom, Height));
+        return (left, top, right, bottom);
+    }
+
+    public void Dispose()
+    {
+        if (_bitmap != IntPtr.Zero)
+        {
+            PdfiumNative.FPDFBitmap_Destroy(_bitmap);
+            _bitmap = IntPtr.Zero;
+        }
+
+        if (_buffer != null)
+        {
+            NativeMemory.Free(_buffer);
+            _buffer = null;
+        }
+    }
+}

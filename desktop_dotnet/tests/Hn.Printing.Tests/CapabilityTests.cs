@@ -125,7 +125,7 @@ public class CapabilityTests
         Assert.Equal(3, count);
         Assert.Equal(true, profiles["Q2"].AutoDuplex);
         Assert.Equal("云端：云端乙", profiles["Q2"].VerifiedBy);
-        Assert.Equal(false, profiles["Q2"].ManualDuplex);
+        Assert.False(profiles["Q2"].ManualDuplex);
         Assert.True(profiles["Q1"].AutoDuplex);
         Assert.Equal("本机", profiles["Q1"].VerifiedBy);
         Assert.Equal(true, profiles["Q3"].AutoDuplex);
