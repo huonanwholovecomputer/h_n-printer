@@ -16,6 +16,7 @@ public static class MarkdownRenderer
 {
     private static readonly Regex FenceOpen = new(@"^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)\s*$", RegexOptions.CultureInvariant);
     private static readonly Regex Heading = new(@"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$", RegexOptions.CultureInvariant);
+    private static readonly Regex SetextUnderline = new(@"^ {0,3}(=+|-+)\s*$", RegexOptions.CultureInvariant);
     private static readonly Regex HorizontalRule = new(@"^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$", RegexOptions.CultureInvariant);
     private static readonly Regex ListItem = new(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$", RegexOptions.CultureInvariant);
     private static readonly Regex BlockQuotePrefix = new(@"^ {0,3}>\s?", RegexOptions.CultureInvariant);
@@ -143,6 +144,15 @@ public static class MarkdownRenderer
                     output.Append(RenderTable(lines, ref i, header, sep));
                     continue;
                 }
+            }
+
+            // CommonMark Setext 标题：普通段落行紧跟 === / ---（表格判定优先，避免吞掉表头/分隔行）。
+            if (i + 1 < lines.Length && line.Trim().Length > 0 && SetextUnderline.IsMatch(lines[i + 1]))
+            {
+                var setextLevel = lines[i + 1].TrimStart()[0] == '=' ? 1 : 2;
+                output.Append("<h").Append(setextLevel).Append('>').Append(RenderInline(line.Trim())).Append("</h").Append(setextLevel).Append(">\n");
+                i += 2;
+                continue;
             }
 
             if (BlockQuotePrefix.IsMatch(line))

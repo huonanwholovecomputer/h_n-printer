@@ -93,6 +93,17 @@ public class MarkdownRendererTests
         Assert.Contains("<pre><code>tab</code></pre>", MarkdownRenderer.Render("\ttab\n"));
     }
 
+    [Fact]
+    public void Render_setext_headings_for_equals_and_dash_underlines()
+    {
+        var html = MarkdownRenderer.Render("主标题\n===\n\n副标题\n---\n\n正文 **粗体**\n");
+        Assert.Contains("<h1>主标题</h1>", html);
+        Assert.Contains("<h2>副标题</h2>", html);
+        Assert.Contains("<p>正文 <strong>粗体</strong></p>", html);
+        Assert.DoesNotContain("<p>主标题", html);
+        Assert.DoesNotContain("<hr />", html);
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]
