@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Net;
 
 namespace Hn.Documents.Html;
 
@@ -24,6 +25,7 @@ public static class HtmlSafety
         ("<embed> 外部嵌入", new Regex(@"<\s*embed", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
         ("内联事件处理器（on…=）", new Regex(@"\bon\w+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
         ("data:text/html 内联文档", new Regex(@"data\s*:\s*text/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
+        ("javascript:/vbscript: 脚本协议", new Regex(@"(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
     };
 
     private static readonly Regex RemoteUrl = new(@"^\s*(?:https?:)?//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -36,6 +38,7 @@ public static class HtmlSafety
     private static readonly Regex CssUrl = new(@"url\(\s*([""']?)([^)""']*)\1\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ImgSrc = new(@"(<img\b[^>]*?\bsrc\s*=\s*)(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex HrefAttr = new(@"\bhref\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex UrlAttribute = new(@"\b(?:href|src|action|formaction|poster)\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Dictionary<string, string> InlineMimes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -74,6 +77,25 @@ public static class HtmlSafety
                 $"文档包含不安全内容（{label}），已拒绝转换。命中片段: …{snippet}…。"
                 + "本工具不允许打印会读取本机文件或执行脚本的文档；"
                 + "请让顾客另存为 PDF/DOCX 后重试，或联系管理员人工核对。");
+        }
+
+        // 属性值先做 HTML 实体解码再去空白/控制字符再判协议：防 javascript&#58; / java&#x09;script: 绕过。
+        for (var m = UrlAttribute.Match(html); m.Success; m = m.NextMatch())
+        {
+            var rawValue = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            var decoded = WebUtility.HtmlDecode(rawValue);
+            var normalized = Regex.Replace(decoded, @"[\s\x00-\x1f]+", string.Empty);
+            if (Regex.IsMatch(normalized, @"^(?:javascript|vbscript):|^data:text\/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                var start = Math.Max(0, m.Index - 20);
+                var length = Math.Min(html.Length - start, m.Index + m.Length + 40 - start);
+                var snippet = html.Substring(start, length).Replace('\n', ' ').Replace('\r', ' ');
+                throw new DocumentConversionException(
+                    "UNSAFE_CONTENT",
+                    "文档包含不安全内容（javascript:/vbscript:/data:text/html 链接协议），已拒绝转换。"
+                    + $"命中片段: …{snippet}…。本工具不允许打印会读取本机文件或执行脚本的文档；"
+                    + "请让顾客另存为 PDF/DOCX 后重试，或联系管理员人工核对。");
+            }
         }
     }
 

@@ -4,6 +4,19 @@ namespace Hn.Documents.Tests;
 
 public class HtmlSafetyTests
 {
+    [Fact]
+    public void Reference_style_markdown_link_with_script_scheme_is_rejected_after_rendering()
+    {
+        var html = MarkdownRenderer.Render("[点击][evil]\n\n[evil]: javascript:alert(1)\n");
+        var ex = Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(html));
+        Assert.Equal("UNSAFE_CONTENT", ex.Code);
+        Assert.Contains("已拒绝转换", ex.Message);
+        var entityColon = MarkdownRenderer.Render("[点击](javascript&#58;alert(1))\n");
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(entityColon));
+        var obfuscated = "<a href=\"java&#x09;script&#58;alert(1)\">x</a>";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(obfuscated));
+    }
+
     [Theory]
     [InlineData("<a href=\"file:///C:/secret.txt\">x</a>", "file: 协议")]
     [InlineData("<div>\\\\server\\share\\a.png</div>", "UNC 网络路径")]
