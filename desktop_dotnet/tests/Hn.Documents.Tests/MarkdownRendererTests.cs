@@ -138,6 +138,16 @@ public class MarkdownRendererTests
         Assert.Contains("<p>[x]</p>", fenced);
     }
 
+    [Fact]
+    public void Render_multi_backtick_code_spans_allow_inner_backticks_and_strip_padding_space()
+    {
+        var html = MarkdownRenderer.Render("Use ``a ` b`` and `` x `` and `y`.");
+        Assert.Contains("<code>a ` b</code>", html);
+        Assert.Contains("<code>x</code>", html);
+        Assert.Contains("<code>y</code>", html);
+        Assert.DoesNotContain("``", html);
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

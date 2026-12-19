@@ -25,6 +25,7 @@ public static class MarkdownRenderer
     private static readonly Regex TableSeparatorCell = new(@"^:?-+:?$", RegexOptions.CultureInvariant);
     private static readonly Regex BackslashEscape = new(@"\\([\\`*_{}\[\]()#+\-.!~>|])", RegexOptions.CultureInvariant);
     private static readonly Regex CodeSpan = new(@"`([^`\n]+)`", RegexOptions.CultureInvariant);
+    private static readonly Regex CodeSpanMulti = new(@"(?<!`)(`{2,})(.+?)\1(?!`)", RegexOptions.CultureInvariant);
     private static readonly Regex ImageSyntax = new(@"!\[([^\]]*)\]\(\s*([^\s\)]+)(?:\s+[""']([^""']*)[""'])?\s*\)", RegexOptions.CultureInvariant);
     private static readonly Regex LinkSyntax = new(@"\[([^\]]+)\]\(\s*([^\s\)]+)(?:\s+[""']([^""']*)[""'])?\s*\)", RegexOptions.CultureInvariant);
     private static readonly Regex ReferenceDefinition = new(@"^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?(?:\s+(?:""([^""]*)""|'([^']*)'|\(([^)]*)\)))?\s*$", RegexOptions.CultureInvariant);
@@ -431,6 +432,16 @@ public static class MarkdownRenderer
         }
 
         text = BackslashEscape.Replace(text, m => Hold(Enc(m.Groups[1].Value)));
+        text = CodeSpanMulti.Replace(text, m =>
+        {
+            var code = m.Groups[2].Value;
+            if (code.Length >= 2 && code[0] == ' ' && code[^1] == ' ' && code.Any(c => c != ' '))
+            {
+                code = code[1..^1];
+            }
+
+            return Hold("<code>" + Enc(code) + "</code>");
+        });
         text = CodeSpan.Replace(text, m => Hold("<code>" + Enc(m.Groups[1].Value) + "</code>"));
         text = ImageSyntax.Replace(text, m =>
         {
