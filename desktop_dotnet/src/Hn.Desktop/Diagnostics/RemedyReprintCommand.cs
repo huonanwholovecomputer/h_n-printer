@@ -84,6 +84,16 @@ public static class RemedyReprintCommand
                 return 1;
             }
 
+            // 数据安全闸门：补打成功后 Resolve 会删除 record.Pdf。只允许删除台账自己的
+            // duplex_pending_pdf 快照，绝不允许一条记录（例如手工/旧数据把 pdf 指向源文件）
+            // 让 Resolve 删掉用户源 PDF。
+            if (!IsInsideDirectory(pdfPath, ledger.PdfDirectory))
+            {
+                writer.WriteLine(
+                    $"REPRINT FAILED code=INVALID_STATE error=补救记录的 pdf 不在台账快照目录内，拒绝补打：{pdfPath}（期望位于 {ledger.PdfDirectory}）");
+                return 1;
+            }
+
             var printer = Value(args, "--printer");
             if (string.IsNullOrWhiteSpace(printer))
             {
@@ -214,6 +224,13 @@ public static class RemedyReprintCommand
         }
 
         return null;
+    }
+
+    private static bool IsInsideDirectory(string filePath, string directory)
+    {
+        var fullFile = Path.GetFullPath(filePath);
+        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return fullFile.StartsWith(fullDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int ParseInt(string? text, int fallback, string name)

@@ -113,4 +113,56 @@ public class RemedyReprintCommandTests
             }
         }
     }
+
+    [Fact]
+    public void Reprint_refuses_record_pdf_outside_the_ledger_snapshot_directory_and_keeps_source()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var dir = Path.Combine(Path.GetTempPath(), "hn-remedy-reprint-unsafe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var ledger = DuplexRemedyLedger.ForConfigDirectory(dir);
+            var externalPdf = Path.GetFullPath(fixtures.SevenPagePath);
+            var added = ledger.Add(DuplexRemedyLedger.MakeRecord(
+                stage: DuplexRemedyLedger.StagePass1Done,
+                reason: "unsafe legacy record",
+                printer: "HP LaserJet 1020",
+                sheetCount: 4,
+                totalSides: 8,
+                filePlans: new[]
+                {
+                    new DuplexRemedyFilePlan
+                    {
+                        Label = Path.GetFileName(externalPdf),
+                        Pages = new List<int> { 1, 2, 3, 4, 5, 6, 7 },
+                        Duplex = true,
+                    },
+                },
+                pdf: externalPdf));
+            Assert.NotNull(added);
+
+            using var writer = new StringWriter();
+            var code = RemedyReprintCommand.Run(
+                new[] { "--reprint-remedy", dir, "--remedy-id", added!.Id, "--printer-backend", "record-only" },
+                writer);
+            var output = writer.ToString();
+            Assert.Equal(1, code);
+            Assert.Contains("REPRINT FAILED code=INVALID_STATE", output);
+            Assert.Contains("不在台账快照目录内", output);
+            Assert.DoesNotContain("REPRINT START", output);
+            Assert.True(File.Exists(externalPdf), "guard must run before any print/resolve could delete the source PDF");
+            Assert.Single(ledger.Load());
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
 }
