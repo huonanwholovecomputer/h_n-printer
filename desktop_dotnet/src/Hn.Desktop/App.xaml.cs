@@ -40,6 +40,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--print-worker-probe"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(PrintWorkerProbeCommand.Run());
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));
