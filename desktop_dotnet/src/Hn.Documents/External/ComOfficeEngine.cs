@@ -1,0 +1,327 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+namespace Hn.Documents.External;
+
+public sealed record ComOfficeRunResult(
+    bool Ok,
+    string? Error,
+    string? Code = null,
+    bool TimedOut = false,
+    bool Cancelled = false,
+    int KilledProcesses = 0);
+
+/// <summary>COM 转换运行器抽象：真实实现 <see cref="OutOfProcessComOfficeRunner"/>，测试注入假实现。</summary>
+public interface IComOfficeRunner
+{
+    ComOfficeRunResult Run(string progId, string inputPath, string outputPdfPath, TimeSpan timeout, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Word/WPS COM 引擎（P1-03 降级链首选，显式 HN_OFFICE_COM=1 才进入默认编排；
+/// 云端来源且未 AllowCloudCom 时由编排器跳过）。真实 COM 服务器为 out-of-proc；
+/// 同族 Word/WPS 已在运行则 COM_BUSY 避免附着用户文档；独立 STA 线程、超时/取消仅杀本次新起进程；
+/// 输出必须为 %PDF 否则删残片交编排器降级。
+/// </summary>
+public sealed class ComOfficeEngine : IOfficeConversionEngine
+{
+    private readonly IComOfficeRunner _runner;
+    private readonly string _progId;
+    private readonly TimeSpan _timeout;
+
+    public ComOfficeEngine(string name, string progId, IComOfficeRunner? runner = null, TimeSpan? timeout = null)
+    {
+        Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("name 不能为空", nameof(name)) : name;
+        _progId = string.IsNullOrWhiteSpace(progId) ? throw new ArgumentException("progId 不能为空", nameof(progId)) : progId;
+        _runner = runner ?? new OutOfProcessComOfficeRunner();
+        _timeout = timeout ?? TimeSpan.FromSeconds(90);
+    }
+
+    public string Name { get; }
+    public bool IsComEngine => true;
+
+    public async Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default)
+    {
+        await Task.CompletedTask;
+        var stopwatch = Stopwatch.StartNew();
+        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+        {
+            return new ExternalConversionResult(false, $"要转换的 Office 文件不存在：{inputPath}", outputPdfPath, "DOCUMENT_NOT_FOUND");
+        }
+
+        if (string.IsNullOrWhiteSpace(outputPdfPath))
+        {
+            return new ExternalConversionResult(false, "输出 PDF 路径不能为空", outputPdfPath ?? string.Empty, "BAD_OUTPUT");
+        }
+
+        ComOfficeRunResult run;
+        try
+        {
+            run = _runner.Run(_progId, Path.GetFullPath(inputPath), Path.GetFullPath(outputPdfPath), _timeout, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            TryDelete(outputPdfPath);
+            stopwatch.Stop();
+            return new ExternalConversionResult(false, $"{Name} COM 转换异常：{exception.Message}", outputPdfPath, "COM_FAILED", exception, stopwatch.ElapsedMilliseconds);
+        }
+
+        stopwatch.Stop();
+        if (run.Cancelled)
+        {
+            TryDelete(outputPdfPath);
+            return new ExternalConversionResult(false, $"{Name} COM 转换已取消（清理进程 {run.KilledProcesses} 个）", outputPdfPath, "CANCELLED", ElapsedMs: stopwatch.ElapsedMilliseconds);
+        }
+
+        if (run.TimedOut)
+        {
+            TryDelete(outputPdfPath);
+            return new ExternalConversionResult(false, $"{Name} COM 转换超时（清理进程 {run.KilledProcesses} 个）", outputPdfPath, "TIMEOUT", ElapsedMs: stopwatch.ElapsedMilliseconds);
+        }
+
+        if (!run.Ok)
+        {
+            TryDelete(outputPdfPath);
+            return new ExternalConversionResult(false, run.Error ?? $"{Name} COM 转换失败", outputPdfPath, run.Code ?? "CONVERT_FAILED", ElapsedMs: stopwatch.ElapsedMilliseconds);
+        }
+
+        if (!PdfProductValidator.LooksLikePdf(outputPdfPath))
+        {
+            TryDelete(outputPdfPath);
+            return new ExternalConversionResult(false, $"{Name} COM 产物无效（空文件或非 PDF），已丢弃", outputPdfPath, "CONVERT_FAILED", ElapsedMs: stopwatch.ElapsedMilliseconds);
+        }
+
+        return new ExternalConversionResult(true, null, Path.GetFullPath(outputPdfPath), ElapsedMs: stopwatch.ElapsedMilliseconds, Engine: Name);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+            // 清理残片失败不覆盖原始错误
+        }
+    }
+}
+
+/// <summary>
+/// 真实出进程 COM 运行器（反射 IDispatch，不新增 Interop 包；仅 Windows）：
+///   · Word/WPS 同族进程已存在 ⇒ COM_BUSY（不附着/不杀现有进程）；
+///   · 独立 STA 线程；超时/取消仅杀本次调用新出现的 WINWORD/wps/wpsoffice/et 进程树；
+///   · DisplayAlerts=0、AutomationSecurity=3（禁用宏）、ReadOnly/AddToRecentFiles=false/Visible=false；
+///   · 仅显式 HN_OFFICE_COM=1 使用；真实 Word/WPS 冒烟需待无同名进程环境单独验证。
+/// </summary>
+public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
+{
+    private static readonly string[] WordProcesses = { "WINWORD" };
+    private static readonly string[] WpsProcesses = { "wps", "wpsoffice", "et" };
+
+    public ComOfficeRunResult Run(string progId, string inputPath, string outputPdfPath, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new ComOfficeRunResult(false, "COM 引擎仅支持 Windows", "COM_UNSUPPORTED");
+        }
+
+        var family = progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? WordProcesses : WpsProcesses;
+        var existing = SnapshotProcessIds(family);
+        if (existing.Count > 0)
+        {
+            return new ComOfficeRunResult(false, $"检测到已运行的 {string.Join("/", family)} 进程，为避免干扰跳过 COM 引擎", "COM_BUSY");
+        }
+
+        var type = Type.GetTypeFromProgID(progId);
+        if (type is null)
+        {
+            return new ComOfficeRunResult(false, $"未注册 COM ProgID：{progId}", "COM_NOT_INSTALLED");
+        }
+
+        ComOfficeRunResult? outcome = null;
+        using var done = new ManualResetEventSlim(false);
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                ConvertViaCom(type, inputPath, outputPdfPath);
+                outcome = new ComOfficeRunResult(true, null);
+            }
+            catch (Exception exception)
+            {
+                TryDelete(outputPdfPath);
+                outcome = new ComOfficeRunResult(false, $"COM 转换失败：{exception.Message}", "CONVERT_FAILED");
+            }
+            finally
+            {
+                done.Set();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "HnComOffice-" + progId,
+        };
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+
+        var deadline = Stopwatch.StartNew();
+        while (!done.Wait(50))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var killed = KillNewProcesses(family, existing);
+                TryDelete(outputPdfPath);
+                return new ComOfficeRunResult(false, "COM 转换已取消", "CANCELLED", Cancelled: true, KilledProcesses: killed);
+            }
+
+            if (deadline.Elapsed >= timeout)
+            {
+                var killed = KillNewProcesses(family, existing);
+                TryDelete(outputPdfPath);
+                return new ComOfficeRunResult(false, $"COM 转换超时（{timeout.TotalSeconds:0}s）", "TIMEOUT", TimedOut: true, KilledProcesses: killed);
+            }
+        }
+
+        return outcome ?? new ComOfficeRunResult(false, "COM 未返回结果", "CONVERT_FAILED");
+    }
+
+    private static void ConvertViaCom(Type type, string inputPath, string outputPath)
+    {
+        object? application = null;
+        object? documents = null;
+        object? document = null;
+        try
+        {
+            application = Activator.CreateInstance(type) ?? throw new InvalidOperationException($"无法创建 COM 对象 {type.FullName}");
+            SetProperty(application, "Visible", false);
+            SetProperty(application, "DisplayAlerts", 0);
+            TrySetProperty(application, "AutomationSecurity", 3); // msoAutomationSecurityForceDisable
+            TrySetProperty(application, "ScreenUpdating", false);
+            documents = GetProperty(application, "Documents") ?? throw new InvalidOperationException("COM 服务器没有 Documents 属性");
+            document = InvokeMethod(documents, "Open",
+                inputPath, false, true, false, Type.Missing, Type.Missing, false, Type.Missing, Type.Missing,
+                Type.Missing, Type.Missing, false, true, Type.Missing, true, Type.Missing)
+                ?? throw new InvalidOperationException("Documents.Open 返回空");
+            InvokeMethod(document, "ExportAsFixedFormat",
+                outputPath, 17, false, 0, 0, Type.Missing, Type.Missing, Type.Missing,
+                false, false, 0, false, false, false);
+        }
+        finally
+        {
+            if (document is not null)
+            {
+                TryInvoke(document, "Close", false);
+                TryRelease(document);
+            }
+
+            if (documents is not null)
+            {
+                TryRelease(documents);
+            }
+
+            if (application is not null)
+            {
+                TryInvoke(application, "Quit", false);
+                TryRelease(application);
+            }
+        }
+    }
+
+    private static void SetProperty(object target, string name, object value) =>
+        target.GetType().InvokeMember(name, BindingFlags.SetProperty, null, target, new[] { value });
+
+    private static void TrySetProperty(object target, string name, object value)
+    {
+        try { SetProperty(target, name, value); } catch (Exception) { }
+    }
+
+    private static object? GetProperty(object target, string name) =>
+        target.GetType().InvokeMember(name, BindingFlags.GetProperty, null, target, null);
+
+    private static object? InvokeMethod(object target, string name, params object?[] arguments) =>
+        target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, arguments);
+
+    private static void TryInvoke(object target, string name, params object?[] arguments)
+    {
+        try { InvokeMethod(target, name, arguments); } catch (Exception) { }
+    }
+
+    private static void TryRelease(object? comObject)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows() && comObject is not null && Marshal.IsComObject(comObject))
+            {
+                Marshal.FinalReleaseComObject(comObject);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static HashSet<int> SnapshotProcessIds(string[] names)
+    {
+        var ids = new HashSet<int>();
+        foreach (var name in names)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    ids.Add(process.Id);
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    private static int KillNewProcesses(string[] names, HashSet<int> existing)
+    {
+        var killed = 0;
+        foreach (var name in names)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    if (existing.Contains(process.Id))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        process.Kill(entireProcessTree: true);
+                        killed++;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+
+        return killed;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+}

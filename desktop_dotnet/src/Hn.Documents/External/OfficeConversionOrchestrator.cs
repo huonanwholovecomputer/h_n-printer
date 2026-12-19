@@ -14,6 +14,8 @@ public interface IOfficeConversionEngine
 {
     string Name { get; }
 
+    bool IsComEngine => false;
+
     Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default);
 }
 
@@ -61,8 +63,18 @@ public sealed class OfficeConversionOrchestrator
     public static OfficeConversionOrchestrator CreateDefault(
         string? libreOfficePath = null,
         IExternalProcessRunner? runner = null,
-        OfficeConversionOptions? options = null) =>
-        new(new IOfficeConversionEngine[] { new LibreOfficeEngine(libreOfficePath, runner) }, options);
+        OfficeConversionOptions? options = null)
+    {
+        var engines = new List<IOfficeConversionEngine>();
+        if (string.Equals(Environment.GetEnvironmentVariable("HN_OFFICE_COM"), "1", StringComparison.Ordinal))
+        {
+            engines.Add(new ComOfficeEngine("word", "Word.Application"));
+            engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
+        }
+
+        engines.Add(new LibreOfficeEngine(libreOfficePath, runner));
+        return new OfficeConversionOrchestrator(engines, options);
+    }
 
     public async Task<ExternalConversionResult> ConvertAsync(
         string inputPath,
@@ -100,6 +112,12 @@ public sealed class OfficeConversionOrchestrator
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var engine = _engines[index];
+                if (engine.IsComEngine && !Options.ComEnginesAllowed)
+                {
+                    failures.Add($"{engine.Name}：云端来源禁止 COM 引擎（S1-04）");
+                    continue;
+                }
+
                 var attemptPdf = Path.Combine(attemptDir, $"attempt_{index}.pdf");
                 ExternalConversionResult result;
                 try
