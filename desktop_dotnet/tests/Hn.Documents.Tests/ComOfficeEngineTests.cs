@@ -83,15 +83,17 @@ public class ComOfficeEngineTests
     private sealed class ScriptedOfficeEngine : IOfficeConversionEngine
     {
         private readonly Func<string, string, ExternalConversionResult> _convert;
-        public ScriptedOfficeEngine(string name, bool isCom, Func<string, string, ExternalConversionResult> convert)
+        public ScriptedOfficeEngine(string name, bool isCom, Func<string, string, ExternalConversionResult> convert, bool spreadsheet = false)
         {
             Name = name;
             IsComEngine = isCom;
+            IsSpreadsheetComEngine = spreadsheet;
             _convert = convert;
         }
 
         public string Name { get; }
         public bool IsComEngine { get; }
+        public bool IsSpreadsheetComEngine { get; }
         public int Calls { get; private set; }
 
         public Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default)
@@ -139,5 +141,34 @@ public class ComOfficeEngineTests
         Assert.Equal("allowed-word", allowedResult.Engine);
         Assert.Equal(new[] { "word" }, allowedOrder);
         Directory.Delete(dir, true);
+    }
+
+    [Fact]
+    public async Task Orchestrator_routes_spreadsheet_extensions_only_to_spreadsheet_com_engine()
+    {
+        var input = TempFile("book.xlsx");
+        var dir = Path.GetDirectoryName(input)!;
+        var word = new ScriptedOfficeEngine("word", true, (_, _) => throw new InvalidOperationException("Word 不应接收 xlsx"));
+        var excel = new ScriptedOfficeEngine("excel", true, (_, pdf) => { File.WriteAllText(pdf, "%PDF-excel"); return new ExternalConversionResult(true, null, pdf); }, spreadsheet: true);
+        var lo = new ScriptedOfficeEngine("libreoffice", false, (_, pdf) => { File.WriteAllText(pdf, "%PDF-lo"); return new ExternalConversionResult(true, null, pdf); });
+        var orchestrator = new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { word, excel, lo });
+        var result = await orchestrator.ConvertAsync(input, Path.Combine(dir, "book.pdf"));
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("excel", result.Engine);
+        Assert.Equal(0, word.Calls);
+        Assert.Equal(1, excel.Calls);
+        Assert.Equal(0, lo.Calls);
+
+        var wordInput = TempFile("doc.docx");
+        var wordDir = Path.GetDirectoryName(wordInput)!;
+        var excelDocx = new ScriptedOfficeEngine("excel", true, (_, _) => throw new InvalidOperationException("Excel 不应接收 docx"), spreadsheet: true);
+        var wordDocx = new ScriptedOfficeEngine("word", true, (_, pdf) => { File.WriteAllText(pdf, "%PDF-word"); return new ExternalConversionResult(true, null, pdf); });
+        var orchestrator2 = new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { wordDocx, excelDocx, lo });
+        var docxResult = await orchestrator2.ConvertAsync(wordInput, Path.Combine(wordDir, "doc.pdf"));
+        Assert.True(docxResult.Ok, docxResult.Error);
+        Assert.Equal("word", docxResult.Engine);
+        Assert.Equal(0, excelDocx.Calls);
+        Directory.Delete(dir, true);
+        Directory.Delete(wordDir, true);
     }
 }

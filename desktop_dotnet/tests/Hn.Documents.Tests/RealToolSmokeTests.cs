@@ -268,4 +268,40 @@ public class RealToolSmokeTests
             .ToArray();
         Assert.Equal(existing, after);
     }
+
+    [Fact]
+    public async Task Real_excel_com_convert_xlsx_when_explicit_opt_in_enabled()
+    {
+        if (Environment.GetEnvironmentVariable("HN_REAL_COM") != "1")
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var xlsx = temp.Combine("com-book.xlsx");
+        using (var zip = ZipFile.Open(xlsx, ZipArchiveMode.Create))
+        {
+            void Add(string name, string xml)
+            {
+                var entry = zip.CreateEntry(name);
+                using var stream = entry.Open();
+                stream.Write(Encoding.UTF8.GetBytes(xml));
+            }
+
+            Add("[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
+            Add("_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+            Add("xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+            Add("xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+            Add("xl/worksheets/sheet1.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Excel COM 验证</t></is></c></row></sheetData></worksheet>");
+        }
+
+        var pdf = temp.Combine("com-book.pdf");
+        var engine = new ComOfficeEngine("excel", "Excel.Application", timeout: TimeSpan.FromSeconds(30), spreadsheet: true);
+        var result = await engine.ConvertAsync(xlsx, pdf);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("excel", result.Engine);
+        using var document = PdfDocument.Open(pdf);
+        Assert.True(document.NumberOfPages >= 1);
+        Assert.Contains("Excel COM", string.Concat(document.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)));
+    }
 }

@@ -30,16 +30,18 @@ public sealed class ComOfficeEngine : IOfficeConversionEngine
     private readonly string _progId;
     private readonly TimeSpan _timeout;
 
-    public ComOfficeEngine(string name, string progId, IComOfficeRunner? runner = null, TimeSpan? timeout = null)
+    public ComOfficeEngine(string name, string progId, IComOfficeRunner? runner = null, TimeSpan? timeout = null, bool spreadsheet = false)
     {
         Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("name 不能为空", nameof(name)) : name;
         _progId = string.IsNullOrWhiteSpace(progId) ? throw new ArgumentException("progId 不能为空", nameof(progId)) : progId;
         _runner = runner ?? new OutOfProcessComOfficeRunner();
         _timeout = timeout ?? TimeSpan.FromSeconds(90);
+        IsSpreadsheetComEngine = spreadsheet;
     }
 
     public string Name { get; }
     public bool IsComEngine => true;
+    public bool IsSpreadsheetComEngine { get; }
 
     public async Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default)
     {
@@ -122,6 +124,7 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
 {
     private static readonly string[] WordProcesses = { "WINWORD" };
     private static readonly string[] WpsProcesses = { "wps", "wpsoffice", "et" };
+    private static readonly string[] ExcelProcesses = { "EXCEL" };
 
     public ComOfficeRunResult Run(string progId, string inputPath, string outputPdfPath, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -130,7 +133,9 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
             return new ComOfficeRunResult(false, "COM 引擎仅支持 Windows", "COM_UNSUPPORTED");
         }
 
-        var family = progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? WordProcesses : WpsProcesses;
+        var excel = IsExcelProgId(progId);
+        var family = excel ? ExcelProcesses
+            : progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? WordProcesses : WpsProcesses;
         var existing = SnapshotProcessIds(family);
         if (existing.Count > 0)
         {
@@ -149,7 +154,14 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
         {
             try
             {
-                ConvertViaCom(type, inputPath, outputPdfPath);
+                if (IsExcelProgId(progId))
+                {
+                    ConvertExcelViaCom(type, inputPath, outputPdfPath);
+                }
+                else
+                {
+                    ConvertViaCom(type, inputPath, outputPdfPath);
+                }
                 outcome = new ComOfficeRunResult(true, null);
             }
             catch (Exception exception)
@@ -188,6 +200,50 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
         }
 
         return outcome ?? new ComOfficeRunResult(false, "COM 未返回结果", "CONVERT_FAILED");
+    }
+
+    private static bool IsExcelProgId(string progId) =>
+        progId.Contains("Excel", StringComparison.OrdinalIgnoreCase)
+        || progId.StartsWith("KET.", StringComparison.OrdinalIgnoreCase);
+
+    private static void ConvertExcelViaCom(Type type, string inputPath, string outputPath)
+    {
+        object? application = null;
+        object? workbooks = null;
+        object? workbook = null;
+        try
+        {
+            application = Activator.CreateInstance(type) ?? throw new InvalidOperationException($"无法创建 COM 对象 {type.FullName}");
+            SetProperty(application, "Visible", false);
+            SetProperty(application, "DisplayAlerts", false);
+            TrySetProperty(application, "AutomationSecurity", 3);
+            TrySetProperty(application, "EnableEvents", false);
+            workbooks = GetProperty(application, "Workbooks") ?? throw new InvalidOperationException("Excel COM 没有 Workbooks 属性");
+            // Workbooks.Open(FileName, UpdateLinks=0, ReadOnly=true, Format, Password, WriteResPassword, IgnoreReadOnlyRecommended=true)
+            workbook = InvokeMethod(workbooks, "Open", inputPath, 0, true, Type.Missing, Type.Missing, Type.Missing, true)
+                ?? throw new InvalidOperationException("Workbooks.Open 返回空");
+            // Workbook.ExportAsFixedFormat(Type=0(xlTypePDF), Filename, Quality=0, IncludeDocProperties=false, IgnorePrintAreas=false, From, To, OpenAfterPublish=false)
+            InvokeMethod(workbook, "ExportAsFixedFormat", 0, outputPath, 0, false, false, Type.Missing, Type.Missing, false);
+        }
+        finally
+        {
+            if (workbook is not null)
+            {
+                TryInvoke(workbook, "Close", false);
+                TryRelease(workbook);
+            }
+
+            if (workbooks is not null)
+            {
+                TryRelease(workbooks);
+            }
+
+            if (application is not null)
+            {
+                TryInvoke(application, "Quit");
+                TryRelease(application);
+            }
+        }
     }
 
     private static void ConvertViaCom(Type type, string inputPath, string outputPath)

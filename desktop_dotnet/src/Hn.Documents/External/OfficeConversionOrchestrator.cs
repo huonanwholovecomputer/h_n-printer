@@ -15,6 +15,7 @@ public interface IOfficeConversionEngine
     string Name { get; }
 
     bool IsComEngine => false;
+    bool IsSpreadsheetComEngine => false;
 
     Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default);
 }
@@ -70,6 +71,7 @@ public sealed class OfficeConversionOrchestrator
         {
             engines.Add(new ComOfficeEngine("word", "Word.Application"));
             engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
+            engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true));
         }
 
         engines.Add(new LibreOfficeEngine(libreOfficePath, runner));
@@ -116,6 +118,23 @@ public sealed class OfficeConversionOrchestrator
                 {
                     failures.Add($"{engine.Name}：云端来源禁止 COM 引擎（S1-04）");
                     continue;
+                }
+
+                if (engine.IsComEngine)
+                {
+                    var extension = Path.GetExtension(inputPath);
+                    var spreadsheetInput = extension.Equals(".xls", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".xlsm", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".xlsb", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".ods", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".et", StringComparison.OrdinalIgnoreCase);
+                    var excelTarget = spreadsheetInput && !extension.Equals(".ods", StringComparison.OrdinalIgnoreCase);
+                    if (engine.IsSpreadsheetComEngine ? !excelTarget : (spreadsheetInput || engine.Name == "excel"))
+                    {
+                        failures.Add($"{engine.Name}：扩展名 {extension} 不走该 COM 引擎");
+                        continue;
+                    }
                 }
 
                 var attemptPdf = Path.Combine(attemptDir, $"attempt_{index}.pdf");
