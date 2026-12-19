@@ -25,7 +25,10 @@ public class HtmlSafetyTests
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(svgData));
         var octetData = "<a href=\"data:application/octet-stream;base64,AA==\">x</a>";
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(octetData));
-        HtmlSafety.ScanUnsafeHtml("<img src='data:image/png;base64,AA'>");
+        foreach (var mime in new[] { "png", "jpeg", "jpg", "gif", "bmp", "webp", "tif", "tiff" })
+        {
+            HtmlSafety.ScanUnsafeHtml($"<img src='data:image/{mime};base64,AA'>");
+        }
     }
 
     [Theory]
