@@ -84,6 +84,15 @@ public class MarkdownRendererTests
         Assert.Contains("<ul>\n<li>点</li>\n</ul>", MarkdownRenderer.Render("- 点"));
     }
 
+    [Fact]
+    public void Render_indented_code_blocks_preserve_inner_blank_lines_and_escape_html()
+    {
+        var html = MarkdownRenderer.Render("    int a = 1; <tag>\n\n    a += 2;\n\n正文 *斜体*\n");
+        Assert.Contains("<pre><code>int a = 1; &lt;tag&gt;\n\na += 2;</code></pre>", html);
+        Assert.Contains("<p>正文 <em>斜体</em></p>", html);
+        Assert.Contains("<pre><code>tab</code></pre>", MarkdownRenderer.Render("\ttab\n"));
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

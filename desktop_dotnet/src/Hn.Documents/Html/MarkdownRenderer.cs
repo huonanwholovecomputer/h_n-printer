@@ -6,7 +6,7 @@ namespace Hn.Documents.Html;
 
 /// <summary>
 /// 纯 C# Markdown→HTML 渲染（P1-03 部分实现，替代 Python markdown + tables/fenced_code/codehilite 的常用子集）：
-///   · 块：ATX 标题、段落、围栏代码块（```/~~~，可选 language class）、缩进引用块、无序/有序列表、分隔线、GFM 表格（左/中/右对齐）；
+///   · 块：ATX 标题、段落、围栏/缩进代码块（围栏可选 language class；缩进保留内部空行并转义 HTML）、缩进引用块、无序/有序列表（保留首编号 start）、分隔线、GFM 表格（左/中/右对齐）；
 ///   · 行内：反斜杠转义、`code`、**粗体**/__粗体__、*斜体*/_斜体_、[链接](url "title")、![图片](src "title")、&lt;http…&gt; 自动链接；
 ///   · 安全：所有原始 HTML 标签一律实体转义成文字显示（绝不放行脚本/事件处理器/iframe），图片/链接 URL 经 HtmlSafety 后续扫描；
 ///   · 数学公式（$$…$$、\\[…\\]、\\(…\\)、$…$）由 <see cref="ContainsMath"/> 识别，由上层拒绝交给未实现的 KaTeX 路径，绝不把公式原样误印。
@@ -155,6 +155,43 @@ public static class MarkdownRenderer
                 }
 
                 output.Append("<blockquote>\n").Append(RenderBlocks(quoted.ToArray())).Append("</blockquote>\n");
+                continue;
+            }
+
+            // CommonMark 缩进代码块：4 空格或 1 个 Tab 起头，保留内部空行，去掉尾部空行，不解释行内语法。
+            if (line.StartsWith("    ", StringComparison.Ordinal) || line.StartsWith('\t'))
+            {
+                var indentedCode = new List<string>();
+                var pendingBlank = new List<string>();
+                while (i < lines.Length)
+                {
+                    var current = lines[i];
+                    if (current.StartsWith("    ", StringComparison.Ordinal))
+                    {
+                        indentedCode.AddRange(pendingBlank);
+                        pendingBlank.Clear();
+                        indentedCode.Add(current[4..]);
+                        i++;
+                    }
+                    else if (current.StartsWith('\t'))
+                    {
+                        indentedCode.AddRange(pendingBlank);
+                        pendingBlank.Clear();
+                        indentedCode.Add(current[1..]);
+                        i++;
+                    }
+                    else if (current.Trim().Length == 0)
+                    {
+                        pendingBlank.Add(string.Empty);
+                        i++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                output.Append("<pre><code>").Append(Enc(string.Join("\n", indentedCode))).Append("</code></pre>\n");
                 continue;
             }
 
