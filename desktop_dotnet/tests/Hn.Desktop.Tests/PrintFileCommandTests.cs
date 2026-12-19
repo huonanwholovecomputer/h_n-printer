@@ -365,6 +365,108 @@ public class PrintFileCommandTests
         }
     }
 
+    [Fact]
+    public async Task Manual_operator_file_ignores_stale_trigger_and_continues_only_on_new_go()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var dir = Path.Combine(Path.GetTempPath(), "hn-printfile-opfile-go-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var opFile = Path.Combine(dir, "operator.txt");
+        await File.WriteAllTextAsync(opFile, "s"); // 上一次遗留的跳过触发必须被清掉
+        try
+        {
+            var producer = Task.Run(async () =>
+            {
+                await Task.Delay(500);
+                await File.WriteAllTextAsync(opFile, "go");
+            });
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.SevenPagePath,
+                    "--printer-backend", "record-only",
+                    "--duplex", "manual",
+                    "--operator-file", opFile,
+                    "--state-dir", dir,
+                },
+                writer,
+                new StringReader(string.Empty));
+            stopwatch.Stop();
+            await producer;
+            var output = writer.ToString();
+            Assert.Equal(0, code);
+            Assert.True(stopwatch.ElapsedMilliseconds >= 400, $"stale trigger was not cleared (elapsed={stopwatch.ElapsedMilliseconds}ms)");
+            Assert.Contains("PRINT WAITING OPERATOR", output);
+            Assert.Contains("PRINT OK backend=record-only printAttempted=False mode=manual", output);
+            Assert.Contains("pass1Sides=4 pass2Sides=4", output);
+            Assert.DoesNotContain("PRINT SKIPPED", output);
+            Assert.True(!File.Exists(opFile), "operator trigger file should be consumed");
+            Assert.Empty(DuplexRemedyLedger.ForConfigDirectory(dir).Load());
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Manual_operator_file_s_skips_and_writes_pending_remedy_record()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var dir = Path.Combine(Path.GetTempPath(), "hn-printfile-opfile-skip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var opFile = Path.Combine(dir, "operator.txt");
+        await File.WriteAllTextAsync(opFile, "go"); // 遗留的 go 不能被当成这次点击
+        try
+        {
+            var producer = Task.Run(async () =>
+            {
+                await Task.Delay(400);
+                await File.WriteAllTextAsync(opFile, "s");
+            });
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.SevenPagePath,
+                    "--printer", "HP LaserJet 1020",
+                    "--printer-backend", "record-only",
+                    "--duplex", "manual",
+                    "--operator-file", opFile,
+                    "--state-dir", dir,
+                },
+                writer,
+                new StringReader(string.Empty));
+            await producer;
+            var output = writer.ToString();
+            Assert.Equal(0, code);
+            Assert.Contains("PRINT WAITING OPERATOR", output);
+            Assert.Contains("PRINT SKIPPED printAttempted=False mode=manual skipped=True reason=operator_declined remedyPending=", output);
+            Assert.DoesNotContain("PRINT OK", output);
+            var record = Assert.Single(DuplexRemedyLedger.ForConfigDirectory(dir).Load());
+            Assert.Equal(DuplexRemedyLedger.StatePending, record.State);
+            Assert.Equal(4, record.SheetCount);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     private static string WriteProfiles(string dir, string fileName, bool autoDuplex, string source)
     {
         var path = Path.Combine(dir, fileName);

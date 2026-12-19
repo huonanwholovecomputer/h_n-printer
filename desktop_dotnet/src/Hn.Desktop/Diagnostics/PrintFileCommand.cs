@@ -38,7 +38,7 @@ public static class PrintFileCommand
         + "[--printer-backend record-only|win-gdi] [--paper A4] [--orientation portrait|landscape] "
         + "[--color] [--no-split] [--chunk-sides N] [--chunk-threshold N] [--chunk-pause-ms N] "
         + "[--drain-timeout N] [--estimate 秒] [--gate-ratio 0..1] [--gate-extra 秒] [--flip-timeout 秒] "
-        + "[--skip-after-pass1] [--state-dir <补救台账目录>] [--profiles <printer_profiles.json>]";
+        + "[--skip-after-pass1] [--operator-file <放行文件>] [--state-dir <补救台账目录>] [--profiles <printer_profiles.json>]";
 
     public static int Run(IReadOnlyList<string> args, TextWriter? output = null, TextReader? input = null)
     {
@@ -71,6 +71,7 @@ public static class PrintFileCommand
         PrintBackendKind kind;
         int selectedPageCount;
         string? stateDir;
+        string? operatorFile;
         try
         {
             var duplexText = (Value(args, "--duplex") ?? "off").Trim().ToLowerInvariant();
@@ -116,6 +117,12 @@ public static class PrintFileCommand
             if (stateDir is not null && string.IsNullOrWhiteSpace(stateDir))
             {
                 throw new FormatException("--state-dir 不能为空白");
+            }
+
+            operatorFile = Value(args, "--operator-file");
+            if (operatorFile is not null && string.IsNullOrWhiteSpace(operatorFile))
+            {
+                throw new FormatException("--operator-file 不能为空白");
             }
 
             options = new PrintSequenceOptions
@@ -283,6 +290,15 @@ public static class PrintFileCommand
                 plan.Sheets,
                 flipTimeout);
             using var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, outcomeSink, frameProvider);
+            if (!string.IsNullOrWhiteSpace(operatorFile))
+            {
+                var operatorPath = Path.GetFullPath(operatorFile);
+                if (File.Exists(operatorPath))
+                {
+                    File.Delete(operatorPath); // 清掉上一次遗留的放行文件，防误触第 2 趟
+                }
+            }
+
             var pass1 = manualWorker.Run();
             writer.WriteLine(
                 $"PRINT PASS1 OK sides={pass1.PagesSent} sheets={plan.Sheets} continueEnabled={session.ContinueEnabled} "
@@ -319,7 +335,20 @@ public static class PrintFileCommand
                 $"PRINT GATE OPEN gateWaitSeconds={session.GateWaitSeconds:0.###} pass1SeenSeconds={session.Pass1SeenSeconds:0.###} "
                 + "请把已打第 1 趟的纸按手动双面方向放回进纸盒，然后输入 go 回车继续第 2 趟；输入 s 回车跳过（进补救，不计失败）。");
             writer.Flush();
-            var answer = reader.ReadLine();
+            string? answer;
+            if (!string.IsNullOrWhiteSpace(operatorFile))
+            {
+                var operatorPath = Path.GetFullPath(operatorFile);
+                writer.WriteLine($"PRINT WAITING OPERATOR file=\"{operatorPath}\" （写入 go 继续第 2 趟；写入 s 跳过）");
+                writer.Flush();
+                answer = WaitForOperatorFile(operatorPath);
+                TryDeleteFile(operatorPath);
+            }
+            else
+            {
+                answer = reader.ReadLine();
+            }
+
             if (answer is null || !IsContinueAnswer(answer))
             {
                 manualWorker.Skip();
@@ -456,6 +485,55 @@ public static class PrintFileCommand
             $"PRINT DRAIN drained={drain.Drained} timeout={drain.Timeout} unknown={drain.Unknown} stopped={drain.Stopped} "
             + $"elapsedMs={(int)drain.Elapsed.TotalMilliseconds}");
         writer.Flush();
+    }
+
+    /// <summary>
+    /// 测试/无人值守交互用放行文件：操作员（或代操作员）写入 go 才继续第 2 趟，写入 s/其他跳过。
+    /// 文件不存在或尚为空时继续等待；读取竞争（写入中）按空处理重试。
+    /// </summary>
+    private static string? WaitForOperatorFile(string path)
+    {
+        while (true)
+        {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    var text = File.ReadAllText(path).Trim();
+                    if (text.Length > 0)
+                    {
+                        return text;
+                    }
+                }
+                catch (IOException)
+                {
+                    // 写入方尚未完成：下一轮再读
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // 同上
+                }
+            }
+
+            Thread.Sleep(200);
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private static DuplexRemedyRecord? BuildRemedyRecord(
