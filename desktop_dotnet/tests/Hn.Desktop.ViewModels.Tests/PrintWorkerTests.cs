@@ -1,4 +1,5 @@
 using System.Text;
+using System.Runtime.InteropServices;
 using Hn.Core.Interaction;
 using Hn.Desktop.ViewModels;
 using Hn.Printing;
@@ -178,5 +179,29 @@ public class PrintWorkerTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    [Fact]
+    public void Manual_worker_passes_frame_provider_to_both_passes_for_phase2_backend()
+    {
+        using var backend = new RecordOnlyBackend();
+        var calls = 0;
+        using var worker = PrintWorker.ForManualDuplex(
+            backend,
+            new ManualDuplexSession(() => 0),
+            Plan(),
+            frameProvider: side =>
+            {
+                calls++;
+                var pointer = Marshal.AllocHGlobal(4);
+                return new RenderedPrintFrame(pointer, 1, 1, 1, 8, PrintBitmapFormat.Gray8, 1, 1,
+                    dispose: () => Marshal.FreeHGlobal(pointer));
+            });
+        worker.Run();
+        Assert.Equal(2, calls);
+        Assert.True(worker.Continue());
+        worker.RunPass2();
+        Assert.Equal(3, calls); // 第 2 趟含 1 个空白占位面，不调用帧提供器
+        Assert.Equal(PrintWorkerPhase.Completed, worker.Snapshot.Phase);
     }
 }

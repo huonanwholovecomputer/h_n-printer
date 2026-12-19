@@ -38,6 +38,7 @@ public sealed class ManualDuplexPrintController : IDisposable
     private readonly ManualDuplexSession _session;
     private readonly ManualDuplexJobPlan _plan;
     private readonly IManualDuplexOutcomeSink? _outcomeSink;
+    private readonly Func<PrintSide, RenderedPrintFrame?>? _frameProvider;
     private CancellationTokenSource? _outputWaitCts;
     private Task<DrainResult?>? _outputWaitTask;
     private PrintJobRunResult? _pass1Result;
@@ -51,7 +52,8 @@ public sealed class ManualDuplexPrintController : IDisposable
         IPrintBackend backend,
         ManualDuplexSession session,
         ManualDuplexJobPlan plan,
-        IManualDuplexOutcomeSink? outcomeSink = null)
+        IManualDuplexOutcomeSink? outcomeSink = null,
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _session = session ?? throw new ArgumentNullException(nameof(session));
@@ -62,6 +64,7 @@ public sealed class ManualDuplexPrintController : IDisposable
         }
 
         _outcomeSink = outcomeSink;
+        _frameProvider = frameProvider;
     }
 
     public ManualDuplexSession Session => _session;
@@ -89,7 +92,7 @@ public sealed class ManualDuplexPrintController : IDisposable
         _session.Announce(_plan.EstimateSeconds, _plan.GateRatio, _plan.GateExtra, _plan.Sheets);
         try
         {
-            _pass1Result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass1.Job, _plan.Pass1.Sides, cancellationToken);
+            _pass1Result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass1.Job, _plan.Pass1.Sides, _frameProvider, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -159,7 +162,7 @@ public sealed class ManualDuplexPrintController : IDisposable
 
         try
         {
-            var result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass2.Job, _plan.Pass2.Sides, cancellationToken);
+            var result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass2.Job, _plan.Pass2.Sides, _frameProvider, cancellationToken);
             _session.Finish();
             NotifyOutcome(ManualDuplexOutcomeKind.Completed, result, null);
             return result;
