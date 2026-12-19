@@ -184,7 +184,11 @@ public class PrintFileCommandTests
             Assert.Equal(4, record.SheetCount);
             Assert.Equal(8, record.TotalSides);
             Assert.Equal("翻纸未确认/被跳过", record.Reason);
-            Assert.Equal(Path.GetFullPath(fixtures.SevenPagePath), record.Pdf);
+            var sourcePath = Path.GetFullPath(fixtures.SevenPagePath);
+            Assert.NotEqual(sourcePath, record.Pdf);
+            Assert.StartsWith(Path.Combine(stateDir, DuplexRemedyLedger.PdfDirectoryName), record.Pdf, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(record.Pdf), "ledger must own a snapshot PDF copy");
+            Assert.True(File.Exists(sourcePath), "source PDF must never be taken over by the ledger");
             var filePlan = Assert.Single(record.FilePlans);
             Assert.Equal(Path.GetFileName(fixtures.SevenPagePath), filePlan.Label);
             Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7 }, filePlan.Pages.ToArray());

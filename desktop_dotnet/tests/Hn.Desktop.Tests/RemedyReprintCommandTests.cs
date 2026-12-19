@@ -33,6 +33,10 @@ public class RemedyReprintCommandTests
             var ledger = DuplexRemedyLedger.ForConfigDirectory(dir);
             var pending = Assert.Single(ledger.Load());
             Assert.Equal(DuplexRemedyLedger.StatePending, pending.State);
+            var snapshot = pending.Pdf;
+            Assert.NotEqual(Path.GetFullPath(fixtures.SevenPagePath), snapshot);
+            Assert.StartsWith(Path.Combine(dir, DuplexRemedyLedger.PdfDirectoryName), snapshot, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(snapshot));
 
             using var writer = new StringWriter();
             var code = RemedyReprintCommand.Run(
@@ -55,6 +59,8 @@ public class RemedyReprintCommandTests
             Assert.Empty(ledger.Load());
             var done = Assert.Single(ledger.Load(includeDone: true));
             Assert.Equal(DuplexRemedyLedger.StateResolved, done.State);
+            Assert.False(File.Exists(snapshot), "resolved record's snapshot should be cleaned up");
+            Assert.True(File.Exists(fixtures.SevenPagePath), "resolving must never delete the operator's source PDF");
 
             using var againWriter = new StringWriter();
             var again = RemedyReprintCommand.Run(

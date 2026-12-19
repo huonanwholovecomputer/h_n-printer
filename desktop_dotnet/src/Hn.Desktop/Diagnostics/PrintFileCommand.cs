@@ -226,7 +226,7 @@ public static class PrintFileCommand
                 var ledger = DuplexRemedyLedger.ForConfigDirectory(stateDir);
                 remedySink = new DuplexRemedyOutcomeSink(
                     ledger,
-                    outcome => BuildRemedyRecord(outcome, options, plan, fullPath, observedDpi),
+                    outcome => BuildRemedyRecord(outcome, options, plan, fullPath, observedDpi, ledger),
                     (id, reason) =>
                     {
                         writer.WriteLine($"PRINT STALLED id={id} reason={reason}");
@@ -519,8 +519,21 @@ public static class PrintFileCommand
         PrintSequenceOptions options,
         PrintSequencePlan plan,
         string pdfPath,
-        int dpi)
+        int dpi,
+        DuplexRemedyLedger? ledger = null)
     {
+        // 硬规矩 13 / 数据安全：台账里的 pdf 必须是 duplex_pending_pdf 下的独立快照，
+        // 绝不能指向用户源文件——Resolve/Abandon 会删除台账 PDF，指向源文件会把用户 PDF 删掉
+        // （2026-12-19 真机测试暴露： Resolve 后手动双面源样本被误删）。快照复制失败时留空，
+        // 宁可记录缺 PDF，也不回退写源路径。
+        var recordId = string.Empty;
+        var ledgerPdf = pdfPath;
+        if (ledger is not null)
+        {
+            recordId = DuplexRemedyLedger.GenerateId(ledger.LoadAll().Select(r => r.Id));
+            ledgerPdf = ledger.KeepPdf(pdfPath, recordId);
+        }
+
         var reason = outcome.Kind switch
         {
             ManualDuplexOutcomeKind.Skipped => "翻纸未确认/被跳过",
@@ -528,7 +541,7 @@ public static class PrintFileCommand
             ManualDuplexOutcomeKind.Pass2Failed => "第 2 趟失败",
             _ => "手动双面半成品补救",
         };
-        return DuplexRemedyLedger.MakeRecord(
+        var record = DuplexRemedyLedger.MakeRecord(
             stage: DuplexRemedyLedger.StagePass1Done,
             reason: reason,
             printer: options.PrinterName,
@@ -559,7 +572,13 @@ public static class PrintFileCommand
                     Duplex = "on",
                 },
             },
-            pdf: pdfPath);
+            pdf: ledgerPdf);
+        if (recordId.Length > 0)
+        {
+            record.Id = recordId;
+        }
+
+        return record;
     }
 
     private static int IndexOf(IReadOnlyList<string> args, string flag)
