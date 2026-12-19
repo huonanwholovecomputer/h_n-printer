@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -91,6 +92,23 @@ public static class PdfGenerator
         if (!double.IsFinite(opt.CellPadding) || opt.CellPadding < 0)
         {
             return PdfGenerationResult.Fail("单元格内边距必须为非负数");
+        }
+
+        if (!double.IsFinite(opt.CellHorizontalPadding) || opt.CellHorizontalPadding < 0)
+        {
+            return PdfGenerationResult.Fail("单元格左右内边距必须为非负数");
+        }
+
+        if (!double.IsFinite(opt.GridLineWidth) || opt.GridLineWidth <= 0)
+        {
+            return PdfGenerationResult.Fail("网格线宽必须为正数");
+        }
+
+        if (!TryParseHexColor(opt.HeaderBackgroundColor, out _)
+            || !TryParseHexColor(opt.HeaderTextColor, out _)
+            || !TryParseHexColor(opt.GridColor, out _))
+        {
+            return PdfGenerationResult.Fail("CSV 表格颜色必须为 #RRGGBB 格式");
         }
 
         var contentHeight = textOptions.PageHeight - textOptions.MarginTop - textOptions.MarginBottom;
@@ -262,6 +280,7 @@ public static class PdfGenerator
         var font = new XFont(faceName, textOptions.FontSize, XFontStyleEx.Regular);
         var lineHeight = textOptions.FontSize * textOptions.LineSpacing;
         var padding = csvOptions.CellPadding;
+        var horizontalPadding = csvOptions.CellHorizontalPadding;
         var contentWidth = textOptions.PageWidth - textOptions.MarginLeft - textOptions.MarginRight;
         var contentBottom = textOptions.PageHeight - textOptions.MarginBottom;
         var xStart = textOptions.MarginLeft;
@@ -315,11 +334,11 @@ public static class PdfGenerator
 
             for (var c = 0; c < columnCount; c++)
             {
-                natural[c] += 2 * padding;
+                natural[c] += 2 * horizontalPadding;
             }
 
             var minWidth = Math.Min(
-                Math.Max(textOptions.FontSize * 1.5 + 2 * padding, 12),
+                Math.Max(textOptions.FontSize * 1.5 + 2 * horizontalPadding, 12),
                 contentWidth / columnCount);
             widths = FitColumnWidths(natural, contentWidth, minWidth);
 
@@ -403,14 +422,14 @@ public static class PdfGenerator
 
         using (var gfx = XGraphics.FromPdfPage(firstPage))
         {
-            DrawCsvPage(gfx, pagePlans[0], xStart, widths, font, csvOptions, lineHeight, padding);
+            DrawCsvPage(gfx, pagePlans[0], xStart, widths, font, csvOptions, lineHeight, padding, horizontalPadding);
         }
 
         for (var pageIndex = 1; pageIndex < pagePlans.Count; pageIndex++)
         {
             var page = AddPage(document, textOptions);
             using var gfx = XGraphics.FromPdfPage(page);
-            DrawCsvPage(gfx, pagePlans[pageIndex], xStart, widths, font, csvOptions, lineHeight, padding);
+            DrawCsvPage(gfx, pagePlans[pageIndex], xStart, widths, font, csvOptions, lineHeight, padding, horizontalPadding);
         }
 
         return document.PageCount;
@@ -424,8 +443,15 @@ public static class PdfGenerator
         XFont font,
         PdfCsvOptions csvOptions,
         double lineHeight,
-        double padding)
+        double padding,
+        double horizontalPadding)
     {
+        TryParseHexColor(csvOptions.HeaderBackgroundColor, out var headerBackgroundColor);
+        TryParseHexColor(csvOptions.HeaderTextColor, out var headerTextColor);
+        TryParseHexColor(csvOptions.GridColor, out var gridColor);
+        var headerBackgroundBrush = new XSolidBrush(headerBackgroundColor);
+        var headerTextBrush = new XSolidBrush(headerTextColor);
+        var gridPen = new XPen(gridColor, csvOptions.GridLineWidth);
         foreach (var (chunk, y) in plan.Chunks)
         {
             DrawRowChunk(
@@ -440,6 +466,10 @@ public static class PdfGenerator
                 csvOptions,
                 lineHeight,
                 padding,
+                horizontalPadding,
+                headerBackgroundBrush,
+                headerTextBrush,
+                gridPen,
                 chunk.IsHeader);
         }
     }
@@ -456,6 +486,10 @@ public static class PdfGenerator
         PdfCsvOptions csvOptions,
         double lineHeight,
         double padding,
+        double horizontalPadding,
+        XBrush headerBackgroundBrush,
+        XBrush headerTextBrush,
+        XPen gridPen,
         bool isHeader)
     {
         var ascent = GetFontAscent(font);
@@ -464,9 +498,10 @@ public static class PdfGenerator
 
         if (isHeader && csvOptions.DrawGrid)
         {
-            gfx.DrawRectangle(XBrushes.LightGray, x, y, totalWidth, chunkHeight);
+            gfx.DrawRectangle(headerBackgroundBrush, x, y, totalWidth, chunkHeight);
         }
 
+        var textBrush = isHeader ? headerTextBrush : XBrushes.Black;
         var columnX = x;
         for (var c = 0; c < widths.Length; c++)
         {
@@ -479,8 +514,8 @@ public static class PdfGenerator
                     gfx.DrawString(
                         lines[lineIndex],
                         font,
-                        XBrushes.Black,
-                        new XPoint(columnX + padding, y + padding + k * lineHeight + ascent));
+                        textBrush,
+                        new XPoint(columnX + horizontalPadding, y + padding + k * lineHeight + ascent));
                 }
             }
 
@@ -492,18 +527,36 @@ public static class PdfGenerator
             return;
         }
 
-        var pen = new XPen(XColors.Black, 0.5);
-        gfx.DrawLine(pen, x, y, x + totalWidth, y);
-        gfx.DrawLine(pen, x, y + chunkHeight, x + totalWidth, y + chunkHeight);
+        gfx.DrawLine(gridPen, x, y, x + totalWidth, y);
+        gfx.DrawLine(gridPen, x, y + chunkHeight, x + totalWidth, y + chunkHeight);
         columnX = x;
         for (var c = 0; c <= widths.Length; c++)
         {
-            gfx.DrawLine(pen, columnX, y, columnX, y + chunkHeight);
+            gfx.DrawLine(gridPen, columnX, y, columnX, y + chunkHeight);
             if (c < widths.Length)
             {
                 columnX += widths[c];
             }
         }
+    }
+
+    private static bool TryParseHexColor(string? text, out XColor color)
+    {
+        color = XColors.Black;
+        if (text is null || text.Length != 7 || text[0] != '#')
+        {
+            return false;
+        }
+
+        if (!byte.TryParse(text.AsSpan(1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var red)
+            || !byte.TryParse(text.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var green)
+            || !byte.TryParse(text.AsSpan(5, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var blue))
+        {
+            return false;
+        }
+
+        color = XColor.FromArgb(255, red, green, blue);
+        return true;
     }
 
     /// <summary>按自然列宽计算最终列宽：总宽超出版心时优先压缩宽列，必要时整体等比缩放。</summary>

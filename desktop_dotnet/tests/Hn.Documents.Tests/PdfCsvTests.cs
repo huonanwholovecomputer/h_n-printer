@@ -2,6 +2,7 @@ using System.Text;
 using Hn.Documents.Fonts;
 using Hn.Documents.Generation;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Graphics.Operations;
 
 namespace Hn.Documents.Tests;
 
@@ -80,6 +81,47 @@ public class PdfCsvTests
         var allText = PdfTestUtil.WithoutWhitespace(string.Concat(read.PageTexts));
         Assert.Contains("测试项目1", allText);
         Assert.Contains("测试项目80", allText);
+    }
+
+    [Fact]
+    public void CreateFromCsv_header_and_grid_use_python_palette_and_invalid_style_options_fail()
+    {
+        using var temp = new TempDirectory();
+        var csvPath = temp.Combine("style.csv");
+        File.WriteAllText(csvPath, "项目,数量\n打印机,2\n", new UTF8Encoding(false));
+        var output = temp.Combine("style.pdf");
+        var result = PdfGenerator.CreateFromCsv(csvPath, output);
+        Assert.True(result.Ok, result.Error);
+
+        using (var document = PdfDocument.Open(output))
+        {
+            var operations = document.GetPage(1).Operations;
+            var fills = operations.OfType<SetNonStrokeColorDeviceRgb>().ToList();
+            var strokes = operations.OfType<SetStrokeColorDeviceRgb>().ToList();
+            // Python TableStyle：BACKGROUND #45475a（表头矩形）、TEXTCOLOR white（表头文字）、GRID #888888。
+            Assert.Contains(fills, c => Near(c.R, 0x45 / 255.0) && Near(c.G, 0x47 / 255.0) && Near(c.B, 0x5A / 255.0));
+            Assert.Contains(fills, c => Near(c.R, 1.0) && Near(c.G, 1.0) && Near(c.B, 1.0));
+            Assert.Contains(strokes, c => Near(c.R, 0x88 / 255.0) && Near(c.G, 0x88 / 255.0) && Near(c.B, 0x88 / 255.0));
+        }
+
+        var invalidOptions = new[]
+        {
+            new PdfCsvOptions { CellHorizontalPadding = -1 },
+            new PdfCsvOptions { GridLineWidth = 0 },
+            new PdfCsvOptions { HeaderBackgroundColor = "45475A" },
+            new PdfCsvOptions { HeaderTextColor = "#GGGGGG" },
+            new PdfCsvOptions { GridColor = "#88888" },
+        };
+        for (var i = 0; i < invalidOptions.Length; i++)
+        {
+            var badOutput = temp.Combine("bad-style-" + i + ".pdf");
+            var bad = PdfGenerator.CreateFromCsv(csvPath, badOutput, invalidOptions[i]);
+            Assert.False(bad.Ok, "样式选项 " + i + " 应被拒绝");
+            Assert.False(string.IsNullOrWhiteSpace(bad.Error));
+            Assert.False(File.Exists(badOutput));
+        }
+
+        static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 0.01;
     }
 
     [Fact]

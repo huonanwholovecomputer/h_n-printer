@@ -65,6 +65,21 @@ public sealed record PdfCsvOptions
     /// <summary>单元格上下内边距（点），默认 2，对齐 Python CSV 表格 TOPPADDING/BOTTOMPADDING=2。</summary>
     public double CellPadding { get; init; } = 2;
 
+    /// <summary>单元格左右内边距（点），默认 4，对齐 Python CSV 表格 LEFTPADDING/RIGHTPADDING=4。</summary>
+    public double CellHorizontalPadding { get; init; } = 4;
+
+    /// <summary>表头背景色（#RRGGBB），默认 #45475A（Python TableStyle BACKGROUND）。</summary>
+    public string HeaderBackgroundColor { get; init; } = "#45475A";
+
+    /// <summary>表头文字色（#RRGGBB），默认 #FFFFFF（Python TEXTCOLOR white）。</summary>
+    public string HeaderTextColor { get; init; } = "#FFFFFF";
+
+    /// <summary>网格线颜色（#RRGGBB），默认 #888888（Python GRID color）。</summary>
+    public string GridColor { get; init; } = "#888888";
+
+    /// <summary>网格线宽（点），默认 0.5（Python GRID width）。</summary>
+    public double GridLineWidth { get; init; } = 0.5;
+
     /// <summary>CSV 默认四边页边距：10 毫米（28.3464567 点），对齐 Python landscape(A4) + 10mm。</summary>
     public const double DefaultCsvMargin = 10 * 72 / 25.4;
 
