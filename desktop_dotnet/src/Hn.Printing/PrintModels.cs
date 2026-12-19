@@ -28,6 +28,10 @@ public sealed record PrintJobSpec
     public string Duplex { get; init; } = "off";
     /// <summary>自动双面驱动装订方向：空/long-edge=长边翻转(DMDUP_VERTICAL)，short-edge=短边翻转(DMDUP_HORIZONTAL)。</summary>
     public string DuplexMode { get; init; } = string.Empty;
+    /// <summary>DEVMODE 纸张：A4/A3/A5/Letter/Legal/B5（默认 A4）；空或未知值不写 DM_PAPERSIZE，沿用驱动默认。</summary>
+    public string Paper { get; init; } = "A4";
+    /// <summary>DEVMODE 方向：portrait/landscape（默认 portrait）；空或未知值不写 DM_ORIENTATION，沿用驱动默认。</summary>
+    public string Orientation { get; init; } = "portrait";
     public int Copies { get; init; } = 1;
     public bool Monochrome { get; init; } = true;
 

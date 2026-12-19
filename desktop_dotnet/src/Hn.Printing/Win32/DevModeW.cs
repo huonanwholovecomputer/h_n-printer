@@ -86,7 +86,12 @@ public static class DevModeConstants
     public const uint DM_COLOR = 0x00000800;
     public const uint DM_DUPLEX = 0x00001000;
     public const uint DM_FORMNAME = 0x00010000;
-    public const uint DMPAPER_A4 = 9;
+        public const uint DMPAPER_A4 = 9;
+        public const uint DMPAPER_LETTER = 1;
+        public const uint DMPAPER_LEGAL = 5;
+        public const uint DMPAPER_A3 = 8;
+        public const uint DMPAPER_A5 = 11;
+        public const uint DMPAPER_B5 = 13;
     public const int DMORIENT_PORTRAIT = 1;
     public const int DMORIENT_LANDSCAPE = 2;
     public const short DMCOLOR_MONOCHROME = 1;

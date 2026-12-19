@@ -80,11 +80,16 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             throw Fail(PrintErrorCodes.PrintFailed, "CreateDC(WINSPOOL) 失败");
         }
 
+        RefreshDeviceCaps();
+        _jobActive = true;
+    }
+
+    private void RefreshDeviceCaps()
+    {
         _printableWidth = _native.GetDeviceCaps(_hdc, GdiNative.HORZRES);
         _printableHeight = _native.GetDeviceCaps(_hdc, GdiNative.VERTRES);
         _nativeDpiX = _native.GetDeviceCaps(_hdc, GdiNative.LOGPIXELSX);
         _nativeDpiY = _native.GetDeviceCaps(_hdc, GdiNative.LOGPIXELSY);
-        _jobActive = true;
     }
 
     public void BeginChunk(PrintChunkPlan chunk, PrintJobSpec job)
@@ -111,6 +116,19 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
                     _pagesEmittedThisJob,
                     _chunksStarted);
             }
+        }
+
+        // 大作业多块：上一块 EndDoc 后已释放 DC；每块用独立 DC + DEVMODE（对齐 Python _reopen_printer_dc），
+        // 避免驱动拒绝同 HDC 二次 StartDoc 或丢失 DEVMODE。
+        if (_hdc == IntPtr.Zero)
+        {
+            _hdc = CreateConfiguredDc(job);
+            if (_hdc == IntPtr.Zero)
+            {
+                throw Fail(PrintErrorCodes.PrintFailed, "分块重开 CreateDC(WINSPOOL) 失败");
+            }
+
+            RefreshDeviceCaps();
         }
 
         var namePtr = Marshal.StringToHGlobalUni($"{job.JobName} [{chunk.Index + 1}/{chunk.TotalChunks}]");
@@ -151,7 +169,42 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             throw Fail(PickFailureCode(), "StartPage 失败");
         }
 
-        if (!page.Side.BlankPlaceholder)
+        if (page.Side.BlankPlaceholder)
+        {
+            // 空白占位页不能只 StartPage/EndPage：驱动「跳过空白页」会把纸吞掉导致双面翻纸错位。
+            // 与 Python 一致，把 8x8 纯白 DIB 拉伸铺满可打印区，保证该页真实送纸且不着墨。
+            if (_printableWidth <= 0 || _printableHeight <= 0)
+            {
+                _native.EndPage(_hdc);
+                throw new PrintBackendException(PrintErrorCodes.RenderFailed, "WinGdi: 空白占位页缺少可打印区尺寸", _pagesEmittedThisJob, _chunksStarted);
+            }
+
+            var white = new byte[64];
+            Array.Fill(white, (byte)0xFF);
+            var whitePtr = GCHandle.Alloc(white, GCHandleType.Pinned);
+            var whiteInfo = BuildBitmapInfo(8, 8, PrintBitmapFormat.Gray8);
+            try
+            {
+                var result = _native.StretchDIBits(
+                    _hdc, 0, 0, _printableWidth, _printableHeight, 0, 0, 8, 8,
+                    whitePtr.AddrOfPinnedObject(), whiteInfo, GdiNative.DIB_RGB_COLORS, GdiNative.SRCCOPY);
+                if (result == GdiNative.GDI_ERROR || result <= 0)
+                {
+                    _native.EndPage(_hdc);
+                    throw Fail(PickFailureCode(), "空白占位页 StretchDIBits 失败");
+                }
+            }
+            finally
+            {
+                if (whitePtr.IsAllocated)
+                {
+                    whitePtr.Free();
+                }
+
+                Marshal.FreeHGlobal(whiteInfo);
+            }
+        }
+        else
         {
             var bits = page.PixelBytes;
             if ((page.PixelPointer == IntPtr.Zero && (bits is null || bits.Length == 0))
@@ -227,6 +280,11 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         if (_native.EndDoc(_hdc) <= 0)
         {
             throw Fail(PickFailureCode(), "EndDoc 失败");
+        }
+
+        if (chunk.Index + 1 < chunk.TotalChunks)
+        {
+            ReleaseHdc();
         }
     }
 
@@ -348,7 +406,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
 
             var dm = Marshal.PtrToStructure<DevModeW>(devMode);
             // 份数已由上层展开到 sides；DEVMODE 固定 Copies=1 防止份数平方。
-            dm = DevModePlanner.Apply(dm, duplexOn, job.DuplexMode, copies: 1, job.Monochrome);
+            dm = DevModePlanner.Apply(dm, duplexOn, job.DuplexMode, copies: 1, job.Monochrome, job.Paper, job.Orientation);
             Marshal.StructureToPtr(dm, devMode, false);
             var merged = _native.DocumentProperties(
                 IntPtr.Zero,

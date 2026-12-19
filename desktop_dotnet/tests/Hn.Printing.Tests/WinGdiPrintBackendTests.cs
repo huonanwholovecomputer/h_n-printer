@@ -10,7 +10,7 @@ public class WinGdiPrintBackendTests
         int XDest, int YDest, int DestWidth, int DestHeight,
         int XSrc, int YSrc, int SrcWidth, int SrcHeight,
         int BiWidth, int BiHeight, ushort BitCount, uint ClrUsed, uint SizeImage,
-        int Palette0, int Palette1);
+        int Palette0, int Palette1, byte FirstByte);
 
     private sealed class FakeWinGdiApi : IWinGdiNativeApi
     {
@@ -83,7 +83,8 @@ public class WinGdiPrintBackendTests
             var palette0 = Marshal.ReadInt32(bitmapInfo, paletteOffset);
             var palette1 = Marshal.ReadInt32(bitmapInfo, paletteOffset + 4);
             Stretches.Add(new StretchCall(xDest, yDest, destWidth, destHeight, xSrc, ySrc, srcWidth, srcHeight,
-                header.biWidth, header.biHeight, header.biBitCount, header.biClrUsed, header.biSizeImage, palette0, palette1));
+                header.biWidth, header.biHeight, header.biBitCount, header.biClrUsed, header.biSizeImage, palette0, palette1,
+                bits == IntPtr.Zero ? (byte)0 : Marshal.ReadByte(bits)));
             return srcHeight;
         }
 
@@ -169,7 +170,7 @@ public class WinGdiPrintBackendTests
         }
     }
 
-    private static PrintJobSpec Job(string duplex = "off", int copies = 1, bool mono = true) => new()
+    private static PrintJobSpec Job(string duplex = "off", int copies = 1, bool mono = true, string paper = "A4", string orientation = "portrait") => new()
     {
         JobName = "win-gdi-test",
         PrinterName = "Fake Queue",
@@ -177,6 +178,8 @@ public class WinGdiPrintBackendTests
         DuplexMode = "long-edge",
         Copies = copies,
         Monochrome = mono,
+        Paper = paper,
+        Orientation = orientation,
         SplitAllowed = false,
         ChunkPauseMs = 0,
     };
@@ -331,5 +334,55 @@ public class WinGdiPrintBackendTests
         Assert.Equal(2, fake.Stretches.Count);
         Assert.Equal((8, -7, 256u, (uint)(12 * 7)), (fake.Stretches[0].BitCount, fake.Stretches[0].BiHeight, fake.Stretches[0].ClrUsed, fake.Stretches[0].SizeImage));
         Assert.Equal((32, -7, 0u, (uint)(40 * 7)), (fake.Stretches[1].BitCount, fake.Stretches[1].BiHeight, fake.Stretches[1].ClrUsed, fake.Stretches[1].SizeImage));
+    }
+
+    [Fact]
+    public void Blank_placeholder_paints_white_8x8_dib_over_entire_printable_area()
+    {
+        var fake = new FakeWinGdiApi();
+        using var backend = new WinGdiPrintBackend(fake);
+        var job = Job();
+        backend.BeginJob(job);
+        backend.BeginChunk(Chunk(), job);
+        backend.PrintPage(new PrintPageCommand
+        {
+            Side = new PrintSide { PageNumber = null, Label = "blank-placeholder" },
+            BitmapFormat = PrintBitmapFormat.Gray8,
+        }, job);
+        backend.EndChunk(Chunk(), job);
+        backend.EndJob(job);
+
+        var stretch = Assert.Single(fake.Stretches);
+        Assert.Equal((0, 0, 2480, 3508), (stretch.XDest, stretch.YDest, stretch.DestWidth, stretch.DestHeight));
+        Assert.Equal((0, 0, 8, 8), (stretch.XSrc, stretch.YSrc, stretch.SrcWidth, stretch.SrcHeight));
+        Assert.Equal((8, -8, (ushort)8, 256u), (stretch.BiWidth, stretch.BiHeight, stretch.BitCount, stretch.ClrUsed));
+        Assert.Equal((uint)64, stretch.SizeImage);
+        Assert.Equal((byte)0xFF, stretch.FirstByte);
+    }
+
+    [Fact]
+    public void Second_chunk_reopens_dc_with_devmode_after_previous_end_doc()
+    {
+        var fake = new FakeWinGdiApi();
+        using var backend = new WinGdiPrintBackend(fake);
+        var job = Job(paper: "A3", orientation: "landscape");
+        var first = new PrintChunkPlan(0, 2, 0, 1);
+        var second = new PrintChunkPlan(1, 2, 1, 2);
+        backend.BeginJob(job);
+        Assert.Equal((short)DevModeConstants.DMPAPER_A3, fake.CapturedInitDevMode!.Value.u.Print.PaperSize);
+        Assert.Equal((short)DevModeConstants.DMORIENT_LANDSCAPE, fake.CapturedInitDevMode.Value.u.Print.Orientation);
+        backend.BeginChunk(first, job);
+        backend.EndChunk(first, job);
+        Assert.Equal(1, fake.Calls.Count(c => c == "CreateDC"));
+        Assert.Equal(1, fake.Calls.Count(c => c == "DeleteDC"));
+
+        backend.BeginChunk(second, job);
+        Assert.Equal(2, fake.Calls.Count(c => c == "CreateDC"));
+        Assert.True(fake.Calls.LastIndexOf("CreateDC") < fake.Calls.LastIndexOf("StartDoc"));
+        backend.EndChunk(second, job);
+        backend.EndJob(job);
+        Assert.Equal(2, fake.Calls.Count(c => c == "StartDoc"));
+        Assert.Equal(2, fake.Calls.Count(c => c == "EndDoc"));
+        Assert.Equal(2, fake.Calls.Count(c => c == "DeleteDC"));
     }
 }

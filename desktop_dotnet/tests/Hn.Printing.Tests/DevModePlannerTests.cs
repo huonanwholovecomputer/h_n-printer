@@ -88,4 +88,55 @@ public class DevModePlannerTests
         Assert.Equal("off", job.Duplex);
         Assert.Equal(1, job.Copies);
     }
+
+    [Theory]
+    [InlineData("A4", 9)]
+    [InlineData("a4", 9)]
+    [InlineData("A4(210x297)", 9)]
+    [InlineData("A4纸", 9)]
+    [InlineData("A3", 8)]
+    [InlineData("A5", 11)]
+    [InlineData("Letter", 1)]
+    [InlineData("LEGAL", 5)]
+    [InlineData("B5", 13)]
+    public void Paper_names_follow_python_mapping(string paper, int expectedCode)
+    {
+        Assert.Equal((uint)expectedCode, DevModePlanner.PaperCodeFor(paper));
+    }
+
+    [Fact]
+    public void Apply_honors_job_paper_orientation_and_empty_or_unknown_keeps_driver_default_unforced()
+    {
+        var dm = DevModePlanner.Apply(Base(), duplexOn: true, "long-edge", copies: 1, monochrome: true, paper: "A3", orientation: "landscape");
+        Assert.True((dm.dmFields & DevModeConstants.DM_PAPERSIZE) != 0);
+        Assert.True((dm.dmFields & DevModeConstants.DM_ORIENTATION) != 0);
+        Assert.Equal((short)DevModeConstants.DMPAPER_A3, dm.u.Print.PaperSize);
+        Assert.Equal((short)DevModeConstants.DMORIENT_LANDSCAPE, dm.u.Print.Orientation);
+
+        var raw = new DevModeW { dmFields = 0 };
+        raw.u.Print.PaperSize = 0;
+        raw.u.Print.Orientation = 0;
+        var defaulted = DevModePlanner.Apply(raw, duplexOn: false, "", 1, monochrome: true, paper: "", orientation: "");
+        Assert.Equal(0u, defaulted.dmFields & DevModeConstants.DM_PAPERSIZE);
+        Assert.Equal(0u, defaulted.dmFields & DevModeConstants.DM_ORIENTATION);
+        Assert.Equal(0, defaulted.u.Print.PaperSize);
+        Assert.Equal(0, defaulted.u.Print.Orientation);
+
+        var unknown = DevModePlanner.Apply(raw, duplexOn: false, "", 1, monochrome: true, paper: "R3", orientation: "sideways");
+        Assert.Equal(0u, unknown.dmFields & DevModeConstants.DM_PAPERSIZE);
+        Assert.Equal(0u, unknown.dmFields & DevModeConstants.DM_ORIENTATION);
+        Assert.Null(DevModePlanner.PaperCodeFor("R3"));
+        Assert.Null(DevModePlanner.PaperCodeFor(""));
+        Assert.Null(DevModePlanner.OrientationCodeFor("sideways"));
+    }
+
+    [Fact]
+    public void Job_spec_defaults_are_a4_portrait_but_allow_driver_default_or_other_paper()
+    {
+        var defaults = new PrintJobSpec();
+        Assert.Equal("A4", defaults.Paper);
+        Assert.Equal("portrait", defaults.Orientation);
+        Assert.Equal("A3", new PrintJobSpec { Paper = "A3", Orientation = "landscape" }.Paper);
+        Assert.Equal("", new PrintJobSpec { Paper = "", Orientation = "" }.Paper);
+    }
 }
