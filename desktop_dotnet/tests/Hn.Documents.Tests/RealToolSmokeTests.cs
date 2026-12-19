@@ -224,10 +224,12 @@ public class RealToolSmokeTests
         }
 
         var pdf = temp.Combine("com.pdf");
+        var sourceBefore = File.ReadAllBytes(docx);
         var engine = new ComOfficeEngine("word", "Word.Application", timeout: TimeSpan.FromSeconds(25));
         var result = await engine.ConvertAsync(docx, pdf);
         Assert.True(result.Ok, result.Error);
         Assert.Equal("word", result.Engine);
+        Assert.Equal(sourceBefore, File.ReadAllBytes(docx));
         using var document = PdfDocument.Open(pdf);
         Assert.True(document.NumberOfPages >= 1);
         Assert.Contains("COM", string.Concat(document.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)));
@@ -296,10 +298,12 @@ public class RealToolSmokeTests
         }
 
         var pdf = temp.Combine("com-book.pdf");
+        var sourceBefore = File.ReadAllBytes(xlsx);
         var engine = new ComOfficeEngine("excel", "Excel.Application", timeout: TimeSpan.FromSeconds(30), spreadsheet: true);
         var result = await engine.ConvertAsync(xlsx, pdf);
         Assert.True(result.Ok, result.Error);
         Assert.Equal("excel", result.Engine);
+        Assert.Equal(sourceBefore, File.ReadAllBytes(xlsx));
         using var document = PdfDocument.Open(pdf);
         Assert.True(document.NumberOfPages >= 1);
         Assert.Contains("Excel COM", string.Concat(document.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)));
