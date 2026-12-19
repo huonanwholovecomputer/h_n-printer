@@ -104,6 +104,20 @@ public class MarkdownRendererTests
         Assert.DoesNotContain("<hr />", html);
     }
 
+    [Fact]
+    public void Render_nested_lists_preserve_ordered_start_and_parent_continuation()
+    {
+        var md = "- 父项\n  父项续行\n  - 子项\n    子项续行\n  - 子二\n- 第二父\n  1. 有序子\n  2. 第二\n";
+        var html = MarkdownRenderer.Render(md);
+        Assert.Contains("<li>父项 父项续行\n<ul>", html);
+        Assert.Contains("<li>子项 子项续行</li>", html);
+        Assert.Contains("<li>子二</li>", html);
+        Assert.Contains("<li>第二父\n<ol>", html);
+        Assert.Contains("<li>有序子</li>", html);
+        Assert.Contains("<li>第二</li>", html);
+        Assert.Contains("<ol start=\"4\">", MarkdownRenderer.Render("- x\n  4. 四\n  5. 五\n"));
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

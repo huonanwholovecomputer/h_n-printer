@@ -10,7 +10,8 @@ namespace Hn.Documents.Html;
 ///   · 行内：反斜杠转义、`code`、**粗体**/__粗体__、*斜体*/_斜体_、[链接](url "title")、![图片](src "title")、&lt;http…&gt; 自动链接；
 ///   · 安全：所有原始 HTML 标签一律实体转义成文字显示（绝不放行脚本/事件处理器/iframe），图片/链接 URL 经 HtmlSafety 后续扫描；
 ///   · 数学公式（$$…$$、\\[…\\]、\\(…\\)、$…$）由 <see cref="ContainsMath"/> 识别，由上层拒绝交给未实现的 KaTeX 路径，绝不把公式原样误印。
-/// 不支持：完整 CommonMark 嵌套/引用链接/脚注/目录/代码高亮配色/KaTeX 数学渲染（会在上层明确报错或按文字渲染）。
+/// 支持一层及以上缩进嵌套列表（子列表递归渲染、保留有序 start、续行归入所在项）。
+/// 不支持：引用链接/脚注/目录/代码高亮配色/KaTeX 数学渲染（会在上层明确报错或按文字渲染）。
 /// </summary>
 public static class MarkdownRenderer
 {
@@ -209,6 +210,7 @@ public static class MarkdownRenderer
             if (listMatch.Success)
             {
                 var ordered = char.IsDigit(listMatch.Groups[2].Value[0]);
+                var baseIndent = listMatch.Groups[1].Value.Length;
                 var startNumber = 1;
                 if (ordered)
                 {
@@ -220,25 +222,54 @@ public static class MarkdownRenderer
                     }
                 }
 
-                var items = new List<string>();
+                var items = new List<(string Text, List<string> Children)>();
                 while (i < lines.Length)
                 {
                     var item = ListItem.Match(lines[i]);
-                    if (!item.Success || char.IsDigit(item.Groups[2].Value[0]) != ordered)
+                    if (!item.Success || char.IsDigit(item.Groups[2].Value[0]) != ordered
+                        || item.Groups[1].Value.Length != baseIndent)
                     {
                         break;
                     }
 
                     var text = item.Groups[3].Value;
+                    var children = new List<string>();
                     i++;
-                    while (i < lines.Length && lines[i].Trim().Length > 0 && !ListItem.IsMatch(lines[i])
-                           && (lines[i].StartsWith("  ", StringComparison.Ordinal) || lines[i].StartsWith('\t')))
+                    while (i < lines.Length && lines[i].Trim().Length > 0)
                     {
-                        text += " " + lines[i].Trim();
+                        var continuation = lines[i];
+                        var nestedItem = ListItem.Match(continuation);
+                        if (nestedItem.Success && nestedItem.Groups[1].Value.Length > baseIndent)
+                        {
+                            var cut = Math.Min(baseIndent + 2, continuation.Length);
+                            children.Add(continuation[cut..]);
+                            i++;
+                            continue;
+                        }
+
+                        if (nestedItem.Success)
+                        {
+                            break;
+                        }
+
+                        if (children.Count > 0 && continuation.Length > baseIndent + 2
+                            && (continuation.StartsWith("  ", StringComparison.Ordinal) || continuation.StartsWith('\t')))
+                        {
+                            children.Add(continuation[Math.Min(baseIndent + 2, continuation.Length)..]);
+                            i++;
+                            continue;
+                        }
+
+                        if (!continuation.StartsWith("  ", StringComparison.Ordinal) && !continuation.StartsWith('\t'))
+                        {
+                            break;
+                        }
+
+                        text += " " + continuation.Trim();
                         i++;
                     }
 
-                    items.Add(text);
+                    items.Add((text, children));
                 }
 
                 var tag = ordered ? "ol" : "ul";
@@ -251,7 +282,13 @@ public static class MarkdownRenderer
                 output.Append(">\n");
                 foreach (var item in items)
                 {
-                    output.Append("<li>").Append(RenderInline(item)).Append("</li>\n");
+                    output.Append("<li>").Append(RenderInline(item.Text));
+                    if (item.Children.Count > 0)
+                    {
+                        output.Append('\n').Append(RenderBlocks(item.Children.ToArray()).TrimEnd('\n'));
+                    }
+
+                    output.Append("</li>\n");
                 }
 
                 output.Append("</").Append(tag).Append(">\n");
