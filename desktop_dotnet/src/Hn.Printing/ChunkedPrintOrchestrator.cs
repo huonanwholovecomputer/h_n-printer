@@ -81,7 +81,14 @@ public static class ChunkedPrintOrchestrator
                                 TotalChunks = chunk.TotalChunks,
                                 SideIndexInChunk = sideIndex - chunk.StartSide,
                                 GlobalSideIndex = sideIndex,
-                                Side = frame is null ? side : side with { PixelWidth = frame.Width, PixelHeight = frame.Height },
+                                Side = frame is null
+                                    ? side
+                                    : side with
+                                    {
+                                        PixelWidth = frame.Width,
+                                        PixelHeight = frame.Height,
+                                        CoverageMilli = frame.CoverageMilli ?? side.CoverageMilli,
+                                    },
                                 BitmapFormat = frame?.Format ?? (side.Monochrome ? PrintBitmapFormat.Mono1 : PrintBitmapFormat.Gray8),
                                 PixelBytes = null,
                                 PixelPointer = frame?.PixelPointer ?? IntPtr.Zero,

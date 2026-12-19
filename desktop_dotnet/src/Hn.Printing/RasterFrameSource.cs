@@ -108,13 +108,51 @@ public sealed class RasterFrameSource : IDisposable
 
         if (_settings.MonochromeDevice)
         {
-            return RenderMonochrome(pageIndex, plan, rotation);
+            return RenderMonochrome(pageIndex, plan, rotation, ComputeVisibleBox(plan, rotation));
         }
 
-        return RenderColor(pageIndex, plan, rotation);
+        return RenderColor(pageIndex, plan, rotation, ComputeVisibleBox(plan, rotation));
     }
 
-    private RenderedPrintFrame RenderMonochrome(int pageIndex, PageDrawPlan plan, int rotation)
+    /// <summary>
+    /// 旋转前渲染尺寸 + visible_image_box 换算可见裁剪盒，再映射到最终旋转后的表面坐标。
+    /// 旋转只改变像素位置，不改变灰度均值；覆盖率始终在灰度量化/抖动之前统计。
+    /// </summary>
+    private (int Left, int Top, int Right, int Bottom)? ComputeVisibleBox(PageDrawPlan plan, int rotationDegrees)
+    {
+        var rotated90 = plan.Angle == 90;
+        var preWidth = rotated90 ? plan.RenderHeight : plan.RenderWidth;
+        var preHeight = rotated90 ? plan.RenderWidth : plan.RenderHeight;
+        var box = InkCoverage.VisibleImageBox(
+            preWidth,
+            preHeight,
+            plan.DrawWidth,
+            plan.DrawHeight,
+            _settings.PrintableWidth,
+            _settings.PrintableHeight,
+            rotated90);
+        if (box is null)
+        {
+            return null;
+        }
+
+        var (l, t, r, b) = box.Value;
+        // FPDF_RenderPageBitmap 的 rotate 为顺时针 90° 倍数；把未旋转位图的矩形映射到旋转后的表面。
+        return (rotationDegrees % 360) switch
+        {
+            0 => (l, t, r, b),
+            90 => (preHeight - b, l, preHeight - t, r),
+            180 => (preWidth - r, preHeight - b, preWidth - l, preHeight - t),
+            270 => (t, preWidth - r, b, preWidth - l),
+            _ => null,
+        };
+    }
+
+    private RenderedPrintFrame RenderMonochrome(
+        int pageIndex,
+        PageDrawPlan plan,
+        int rotation,
+        (int Left, int Top, int Right, int Bottom)? coverageBox)
     {
         var summary = _document.InspectObjects(pageIndex);
         var needsDither = RasterPlanner.PageNeedsDither(
@@ -126,6 +164,9 @@ public sealed class RasterFrameSource : IDisposable
         var choice = RasterPlanner.ChooseColorMode(true, needsDither);
         using var gray = new PdfiumGraySurface(plan.RenderWidth, plan.RenderHeight);
         _document.RenderPage(pageIndex, gray, rotation);
+        var coverage = coverageBox is { } cb
+            ? gray.CoverageMilliCore(cb.Left, cb.Top, cb.Right, cb.Bottom)
+            : 0;
         var monoStride = PdfiumGraySurface.Mono1Stride(plan.RenderWidth);
         var bytes = (long)monoStride * plan.RenderHeight;
         if (bytes > int.MaxValue)
@@ -160,15 +201,23 @@ public sealed class RasterFrameSource : IDisposable
             PrintBitmapFormat.Mono1,
             plan.DrawWidth,
             plan.DrawHeight,
-            () => Marshal.FreeHGlobal(buffer));
+            () => Marshal.FreeHGlobal(buffer),
+            coverage);
     }
 
-    private RenderedPrintFrame RenderColor(int pageIndex, PageDrawPlan plan, int rotation)
+    private RenderedPrintFrame RenderColor(
+        int pageIndex,
+        PageDrawPlan plan,
+        int rotation,
+        (int Left, int Top, int Right, int Bottom)? coverageBox)
     {
         var surface = new PdfiumBgraSurface(plan.RenderWidth, plan.RenderHeight);
         try
         {
             _document.RenderPage(pageIndex, surface, rotation);
+            var coverage = coverageBox is { } cb
+                ? surface.CoverageMilliCore(cb.Left, cb.Top, cb.Right, cb.Bottom)
+                : 0;
             return new RenderedPrintFrame(
                 surface.BufferAddress,
                 plan.RenderWidth,
@@ -178,7 +227,8 @@ public sealed class RasterFrameSource : IDisposable
                 PrintBitmapFormat.Bgra32,
                 plan.DrawWidth,
                 plan.DrawHeight,
-                surface.Dispose);
+                surface.Dispose,
+                coverage);
         }
         catch
         {

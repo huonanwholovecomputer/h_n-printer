@@ -42,6 +42,11 @@ internal static class PdfiumNative
 {
     private const string Dll = "pdfium.dll";
 
+    internal const int FpdfAnnot = 0x01;
+    internal const int FpdfPrinting = 0x800;
+    /// <summary>真实打印渲染固定标志：显示批注 + FPDF_PRINTING（打印语义，驱动/颜色处理一致）。</summary>
+    internal const int PrintRenderFlags = FpdfAnnot | FpdfPrinting;
+
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern void FPDF_InitLibrary();
 
@@ -102,6 +107,12 @@ internal static class PdfiumNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int FPDFPageObj_GetType(IntPtr pageObj);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFFormObj_CountObjects(IntPtr formObj);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFFormObj_GetObject(IntPtr formObj, int index);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int FPDFPageObj_GetFillColor(IntPtr pageObj, out uint r, out uint g, out uint b, out uint a);

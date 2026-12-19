@@ -10,7 +10,6 @@ namespace Hn.Raster;
 public sealed unsafe class PdfiumBgraSurface : IDisposable
 {
     private const int FpdfBitmapBgra = 4;
-    private const int FpdfAnnot = 0x01;
     private byte* _buffer;
     private IntPtr _bitmap;
 
@@ -60,9 +59,50 @@ public sealed unsafe class PdfiumBgraSurface : IDisposable
         lock (PdfiumRuntime.SyncRoot)
         {
             NativeMemory.Fill(_buffer, (nuint)BufferBytes, 0xFF);
-            PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, FpdfAnnot);
+            PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, PdfiumNative.PrintRenderFlags);
         }
     }
+
+    /// <summary>彩色表面墨量覆盖率（0..1000）：按 ITU-R 601 亮度换算（与 PIL convert("L") 接近），只统计可见盒。</summary>
+    public int CoverageMilliCore(int left, int top, int right, int bottom)
+    {
+        if (_buffer == null)
+        {
+            return 0;
+        }
+
+        left = Math.Max(0, Math.Min(left, Width));
+        top = Math.Max(0, Math.Min(top, Height));
+        right = Math.Max(left, Math.Min(right, Width));
+        bottom = Math.Max(top, Math.Min(bottom, Height));
+        if (right <= left || bottom <= top)
+        {
+            return 0;
+        }
+
+        long total = 0;
+        long ink = 0;
+        for (var y = top; y < bottom; y++)
+        {
+            var row = _buffer + (long)y * Stride;
+            for (var x = left; x < right; x++)
+            {
+                var index = x * 4;
+                var b = row[index];
+                var g = row[index + 1];
+                var r = row[index + 2];
+                var gray = (19595 * r + 38470 * g + 7471 * b + 0x8000) >> 16;
+                total++;
+                ink += 255 - gray;
+            }
+        }
+
+        return total <= 0
+            ? 0
+            : (int)Math.Clamp(Math.Round(ink * 1000.0 / (255.0 * total), MidpointRounding.ToEven), 0, 1000);
+    }
+
+    public int CoverageMilli() => CoverageMilliCore(0, 0, Width, Height);
 
     public void Dispose()
     {

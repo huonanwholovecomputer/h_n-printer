@@ -72,6 +72,89 @@ public class RasterFrameSourceTests
     }
 
     [Fact]
+    public void Frame_reports_coverage_measured_before_rotation_and_matches_unrotated_gray_surface()
+    {
+        var settings = new PrintRasterSettings
+        {
+            Dpi = 100,
+            PrintableWidth = 2000,
+            PrintableHeight = 3000,
+            MonochromeDevice = true,
+        };
+        using var source = new RasterFrameSource(Fixture("mixed_sizes.pdf"), settings);
+        using var frame = source.Render(new PrintSide { PageNumber = 1, SheetIndex = 0 });
+        Assert.NotNull(frame);
+        using var document = new PdfiumGrayDocument(Fixture("mixed_sizes.pdf"));
+        using var upright = new PdfiumGraySurface(frame!.Width, frame.Height);
+        document.RenderPage(0, upright, 0);
+        Assert.Equal(upright.CoverageMilli(), frame.CoverageMilli);
+        Assert.True(frame.CoverageMilli > 0);
+
+        // 横页 + 竖纸：angle=90，最终竖版表面；覆盖率应等于旋转前横版位图（1169×827）的覆盖率。
+        using var landscapeFrame = source.Render(new PrintSide { PageNumber = 2, SheetIndex = 0 });
+        Assert.NotNull(landscapeFrame);
+        Assert.Equal((827, 1169), (landscapeFrame!.Width, landscapeFrame.Height));
+        using var landscapeSource = new PdfiumGraySurface(1169, 827);
+        document.RenderPage(1, landscapeSource, 0);
+        Assert.Equal(landscapeSource.CoverageMilli(), landscapeFrame.CoverageMilli);
+        Assert.True(landscapeFrame.CoverageMilli > 0);
+
+        // 第二趟 180° 旋转只改方向，不应改变旋转前覆盖率。
+        using var rotated180 = source.Render(new PrintSide { PageNumber = 2, SheetIndex = 0, Rotation = PrintRotation.Rotate180 });
+        Assert.Equal(landscapeFrame.CoverageMilli, rotated180!.CoverageMilli);
+    }
+
+    [Fact]
+    public void Oversized_page_coverage_only_counts_visible_center_crop_box()
+    {
+        var settings = new PrintRasterSettings
+        {
+            Dpi = 100,
+            PrintableWidth = 400,
+            PrintableHeight = 600,
+            MonochromeDevice = true,
+            ScaleMode = RasterPlanner.ScalePercent,
+            ScalePercent = 200,
+        };
+        using var source = new RasterFrameSource(Fixture("mixed_sizes.pdf"), settings);
+        using var frame = source.Render(new PrintSide { PageNumber = 1, SheetIndex = 0 });
+        Assert.NotNull(frame);
+        Assert.Equal((1654, 2339), (frame!.Width, frame.Height));
+        var box = InkCoverage.VisibleImageBox(frame.Width, frame.Height, frame.DrawWidth, frame.DrawHeight,
+            settings.PrintableWidth, settings.PrintableHeight, rotated: false);
+        Assert.Equal((627, 870, 1027, 1470), box);
+        using var document = new PdfiumGrayDocument(Fixture("mixed_sizes.pdf"));
+        using var full = new PdfiumGraySurface(1654, 2339);
+        document.RenderPage(0, full, 0);
+        Assert.Equal(full.CoverageMilliCore(box!.Value.Left, box.Value.Top, box.Value.Right, box.Value.Bottom), frame.CoverageMilli);
+        Assert.NotEqual(full.CoverageMilli(), frame.CoverageMilli);
+    }
+
+    [Fact]
+    public void Color_frame_coverage_matches_bgra_luminance_on_crop()
+    {
+        var settings = new PrintRasterSettings
+        {
+            Dpi = 100,
+            PrintableWidth = 400,
+            PrintableHeight = 600,
+            MonochromeDevice = false,
+            ScaleMode = RasterPlanner.ScalePercent,
+            ScalePercent = 200,
+        };
+        using var source = new RasterFrameSource(Fixture("gray_table.pdf"), settings);
+        using var frame = source.Render(new PrintSide { PageNumber = 1, SheetIndex = 0 });
+        Assert.NotNull(frame);
+        using var document = new PdfiumGrayDocument(Fixture("gray_table.pdf"));
+        using var full = new PdfiumBgraSurface(frame!.Width, frame.Height);
+        document.RenderPage(0, full, 0);
+        var box = InkCoverage.VisibleImageBox(frame.Width, frame.Height, frame.DrawWidth, frame.DrawHeight,
+            settings.PrintableWidth, settings.PrintableHeight, rotated: false)!.Value;
+        Assert.Equal(full.CoverageMilliCore(box.Left, box.Top, box.Right, box.Bottom), frame.CoverageMilli);
+        Assert.True(frame.CoverageMilli > 0);
+    }
+
+    [Fact]
     public void Monochrome_gray_table_frame_uses_dithered_1bit_output_and_rotation_180_changes_bits()
     {
         var settings = new PrintRasterSettings
@@ -175,6 +258,9 @@ public class RasterFrameSourceTests
         Assert.Equal(842, backend.Commands[2].Side.PixelHeight); // 横页转 90° 后仍 595×842
         Assert.Equal(new[] { true, false, true }, backend.PixelReadable); // 空白占位页无位图，由后端 StartPage/EndPage 占槽
         Assert.Equal(0, backend.AbortCount);
+        Assert.Equal(created[0].CoverageMilli, backend.Commands[0].Side.CoverageMilli);
+        Assert.Equal(created[1].CoverageMilli, backend.Commands[2].Side.CoverageMilli);
+        Assert.NotNull(backend.Commands[0].Side.CoverageMilli);
     }
 
     [Fact]

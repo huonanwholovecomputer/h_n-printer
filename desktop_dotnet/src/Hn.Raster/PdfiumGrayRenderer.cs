@@ -76,72 +76,105 @@ public sealed class PdfiumGrayDocument : IDisposable
         }
     }
 
+    private sealed class ObjectAccumulator
+    {
+        public int Text;
+        public int Path;
+        public int Image;
+        public int Shading;
+        public int Form;
+        public int Hairline;
+        public bool NonBlackText;
+        public bool NonBlackFill;
+        public bool NonBlackStroke;
+    }
+
     private static PageObjectSummary InspectObjectsCore(IntPtr handle)
     {
         var count = PdfiumNative.FPDFPage_CountObjects(handle);
-        int text = 0, path = 0, image = 0, shading = 0, form = 0, hairline = 0;
-        var nonBlackText = false;
-        var nonBlackFill = false;
-        var nonBlackStroke = false;
+        var acc = new ObjectAccumulator();
         for (var i = 0; i < count; i++)
         {
-            var obj = PdfiumNative.FPDFPage_GetObject(handle, i);
-            if (obj == IntPtr.Zero)
-            {
-                continue;
-            }
-
-            switch (PdfiumNative.FPDFPageObj_GetType(obj))
-            {
-                case 1: // FPDF_PAGEOBJ_TEXT
-                    text++;
-                    if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var tr, out var tg, out var tb, out _) != 0
-                        && !(tr == 0 && tg == 0 && tb == 0))
-                    {
-                        nonBlackText = true;
-                    }
-
-                    break;
-                case 2: // FPDF_PAGEOBJ_PATH
-                    path++;
-                    if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var fr, out var fg, out var fb, out _) != 0
-                        && !IsBlackish(fr, fg, fb))
-                    {
-                        nonBlackFill = true;
-                    }
-
-                    if (PdfiumNative.FPDFPageObj_GetStrokeColor(obj, out var sr, out var sg, out var sb, out _) != 0)
-                    {
-                        if (!IsBlackish(sr, sg, sb))
-                        {
-                            nonBlackStroke = true;
-                        }
-
-                        if (PdfiumNative.FPDFPageObj_GetStrokeWidth(obj, out var strokeWidth) != 0 && strokeWidth <= 0.0001f)
-                        {
-                            hairline++;
-                        }
-                    }
-
-                    break;
-                case 3: // FPDF_PAGEOBJ_IMAGE
-                    image++;
-                    break;
-                case 4: // FPDF_PAGEOBJ_SHADING
-                    shading++;
-                    break;
-                case 5: // FPDF_PAGEOBJ_FORM
-                    form++;
-                    break;
-            }
+            AccumulateObject(PdfiumNative.FPDFPage_GetObject(handle, i), acc, depth: 0);
         }
 
-        return new PageObjectSummary(count, text, path, image, shading, form, hairline,
-            nonBlackText, nonBlackFill, nonBlackStroke,
-            image > 0 || (text > 0 && nonBlackText) || nonBlackFill || nonBlackStroke || shading > 0);
+        return new PageObjectSummary(
+            count,
+            acc.Text,
+            acc.Path,
+            acc.Image,
+            acc.Shading,
+            acc.Form,
+            acc.Hairline,
+            acc.NonBlackText,
+            acc.NonBlackFill,
+            acc.NonBlackStroke,
+            acc.Image > 0 || (acc.Text > 0 && acc.NonBlackText) || acc.NonBlackFill || acc.NonBlackStroke || acc.Shading > 0);
+    }
+
+    private static void AccumulateObject(IntPtr obj, ObjectAccumulator acc, int depth)
+    {
+        if (obj == IntPtr.Zero || depth > 32)
+        {
+            return;
+        }
+
+        switch (PdfiumNative.FPDFPageObj_GetType(obj))
+        {
+            case 1: // FPDF_PAGEOBJ_TEXT
+                acc.Text++;
+                if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var tr, out var tg, out var tb, out var ta) != 0
+                    && IsVisibleInk(tr, tg, tb, ta) && !IsBlackish(tr, tg, tb))
+                {
+                    acc.NonBlackText = true;
+                }
+
+                break;
+            case 2: // FPDF_PAGEOBJ_PATH
+                acc.Path++;
+                if (PdfiumNative.FPDFPageObj_GetFillColor(obj, out var fr, out var fg, out var fb, out var fa) != 0
+                    && IsVisibleInk(fr, fg, fb, fa) && !IsBlackish(fr, fg, fb))
+                {
+                    acc.NonBlackFill = true;
+                }
+
+                if (PdfiumNative.FPDFPageObj_GetStrokeColor(obj, out var sr, out var sg, out var sb, out var sa) != 0)
+                {
+                    if (IsVisibleInk(sr, sg, sb, sa) && !IsBlackish(sr, sg, sb))
+                    {
+                        acc.NonBlackStroke = true;
+                    }
+
+                    if (PdfiumNative.FPDFPageObj_GetStrokeWidth(obj, out var strokeWidth) != 0 && strokeWidth <= 0.0001f)
+                    {
+                        acc.Hairline++;
+                    }
+                }
+
+                break;
+            case 3: // FPDF_PAGEOBJ_IMAGE
+                acc.Image++;
+                break;
+            case 4: // FPDF_PAGEOBJ_SHADING
+                acc.Shading++;
+                break;
+            case 5: // FPDF_PAGEOBJ_FORM：递归扫描 Form XObject 内部对象（图片/灰底纹/非黑文字）
+                acc.Form++;
+                var childCount = PdfiumNative.FPDFFormObj_CountObjects(obj);
+                for (var childIndex = 0; childIndex < childCount; childIndex++)
+                {
+                    AccumulateObject(PdfiumNative.FPDFFormObj_GetObject(obj, childIndex), acc, depth + 1);
+                }
+
+                break;
+        }
     }
 
     private static bool IsBlackish(uint r, uint g, uint b) => r <= 5 && g <= 5 && b <= 5;
+
+    /// <summary>透明（alpha=0）或纯白（≥250）不是可见的非黑墨迹：白底/透明填充不得误触发整页抖动。</summary>
+    private static bool IsVisibleInk(uint r, uint g, uint b, uint a) =>
+        a != 0 && !(r >= 250 && g >= 250 && b >= 250);
 
     public void Dispose() => _document.Dispose();
 }
@@ -154,7 +187,6 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
 {
     public const int MonoThreshold = 136;
     private const int FpdfBitmapGray = 1;
-    private const int FpdfAnnot = 0x01;
 
     private byte* _buffer;
     private IntPtr _bitmap;
@@ -201,7 +233,7 @@ public sealed unsafe class PdfiumGraySurface : IDisposable
         {
             NativeMemory.Fill(_buffer, (nuint)Stride * (nuint)Height, 0xFF); // 先铺白（空白占位/透明边缘）
             // PDFium 原始 API 的 rotate 是 90° 的倍数（0/1/2/3），不是角度；换算后 1=90°、2=180°、3=270°。
-            PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, FpdfAnnot);
+            PdfiumNative.FPDF_RenderPageBitmap(_bitmap, pageHandle, 0, 0, Width, Height, rotationDegrees / 90, PdfiumNative.PrintRenderFlags);
         }
     }
 

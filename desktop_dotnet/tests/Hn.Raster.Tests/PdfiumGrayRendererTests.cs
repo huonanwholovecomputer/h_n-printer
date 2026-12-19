@@ -107,6 +107,45 @@ public class PdfiumGrayRendererTests
     }
 
     [Fact]
+    public void Form_xobject_children_are_scanned_recursively_for_nonblack_fill()
+    {
+        using var doc = new PdfiumGrayDocument(Fixture("form_xobject_gray.pdf"));
+        var summary = doc.InspectObjects(0);
+        Assert.Equal(1, summary.Count); // 页面顶层只有 Form XObject
+        Assert.True(summary.FormCount >= 1, $"应识别到 Form，实际 {summary.FormCount}");
+        Assert.True(summary.PathCount >= 1, "应递归统计 Form 内路径");
+        Assert.True(summary.NonBlackFill, "Form 内灰填充应被判定为非黑填充");
+        Assert.True(summary.NeedsDither, "Form 内灰填充必须触发整页抖动");
+    }
+
+    [Fact]
+    public void White_and_transparent_fills_do_not_trigger_dither_while_gray_fill_does()
+    {
+        using (var whiteDoc = new PdfiumGrayDocument(Fixture("white_transparent_fills.pdf")))
+        {
+            var summary = whiteDoc.InspectObjects(0);
+            Assert.False(summary.NonBlackFill, "白底/透明填充不应被当成非黑填充");
+            Assert.False(summary.NonBlackStroke);
+            Assert.False(summary.NonBlackText);
+            Assert.False(summary.NeedsDither, "仅白底/透明填充 + 黑色文字应走硬阈值，不抖动");
+            using var surface = new PdfiumGraySurface(250, 333);
+            whiteDoc.RenderPage(0, surface);
+            Assert.True(surface.CoverageMilli() > 0, "黑色文字仍应有墨迹");
+        }
+
+        using var grayDoc = new PdfiumGrayDocument(Fixture("gray_table.pdf"));
+        Assert.True(grayDoc.InspectObjects(0).NeedsDither, "真实灰填充仍必须触发抖动（对照）");
+    }
+
+    [Fact]
+    public void Print_render_flags_include_fpdf_printing_and_annot()
+    {
+        Assert.Equal(0x800, PdfiumNative.FpdfPrinting);
+        Assert.Equal(0x801, PdfiumNative.PrintRenderFlags);
+        Assert.True((PdfiumNative.PrintRenderFlags & PdfiumNative.FpdfPrinting) != 0);
+    }
+
+    [Fact]
     public void Cad_zero_width_hairline_is_detected_and_renders_continuous_under_hard_threshold()
     {
         using var doc = new PdfiumGrayDocument(Fixture("cad_zero_width_lines.pdf"));

@@ -19,7 +19,8 @@ public sealed class RenderedPrintFrame : IDisposable
         PrintBitmapFormat format,
         int drawWidth,
         int drawHeight,
-        Action? dispose = null)
+        Action? dispose = null,
+        int? coverageMilli = null)
     {
         if (pixelPointer == IntPtr.Zero)
         {
@@ -39,6 +40,7 @@ public sealed class RenderedPrintFrame : IDisposable
         Format = format;
         DrawWidth = drawWidth > 0 ? drawWidth : width;
         DrawHeight = drawHeight > 0 ? drawHeight : height;
+        CoverageMilli = coverageMilli;
         _dispose = dispose;
     }
 
@@ -50,6 +52,8 @@ public sealed class RenderedPrintFrame : IDisposable
     public PrintBitmapFormat Format { get; }
     public int DrawWidth { get; }
     public int DrawHeight { get; }
+    /// <summary>旋转前按可见裁剪盒统计的墨量覆盖率（0..1000）；旧手工构造/无测量时为 null。</summary>
+    public int? CoverageMilli { get; }
     public bool IsDisposed { get; private set; }
 
     public void Dispose()
