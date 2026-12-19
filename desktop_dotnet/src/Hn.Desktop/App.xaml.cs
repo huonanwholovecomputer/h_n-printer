@@ -47,6 +47,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--print-file"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(PrintFileCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));

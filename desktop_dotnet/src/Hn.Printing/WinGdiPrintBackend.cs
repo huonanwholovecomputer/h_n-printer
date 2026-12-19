@@ -50,9 +50,18 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
     {
         var value = Environment.GetEnvironmentVariable(BackendSwitchEnv);
         return string.Equals(value, BackendSwitchValue, StringComparison.OrdinalIgnoreCase)
-            ? new WinGdiPrintBackend(RealWinGdiNativeApi.Instance)
+            ? CreateReal()
             : null;
     }
+
+    /// <summary>显式创建真实后端（Phase 2 受控真机入口；调用方负责先确认操作员/打印机/开关）。</summary>
+    public static WinGdiPrintBackend CreateReal() => new(RealWinGdiNativeApi.Instance);
+
+    /// <summary>当前作业的驱动可打印区与原生 DPI；未 BeginJob 时为 null。</summary>
+    public PrintDeviceMetrics? DeviceMetrics =>
+        _hdc != IntPtr.Zero && _printableWidth > 0 && _printableHeight > 0 && _nativeDpiX > 0 && _nativeDpiY > 0
+            ? new PrintDeviceMetrics(_printableWidth, _printableHeight, _nativeDpiX, _nativeDpiY)
+            : null;
 
     public void BeginJob(PrintJobSpec job)
     {

@@ -1,5 +1,8 @@
 namespace Hn.Printing;
 
+/// <summary>真实打印作业开始后的设备度量（在 BeginJob 之后可用）。</summary>
+public sealed record PrintDeviceMetrics(int PrintableWidth, int PrintableHeight, int DpiX, int DpiY);
+
 public enum PrintRotation
 {
     None = 0,

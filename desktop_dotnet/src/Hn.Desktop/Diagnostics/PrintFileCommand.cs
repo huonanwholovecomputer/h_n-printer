@@ -1,0 +1,433 @@
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using Hn.Core.Interaction;
+using Hn.Core.Pages;
+using Hn.Desktop.ViewModels;
+using Hn.Printing;
+using Hn.Printing.ManualDuplex;
+using Hn.Raster;
+
+namespace Hn.Desktop.Diagnostics;
+
+/// <summary>--print-file 的后端选择；默认 RecordOnly，只有显式开关才允许真实出纸。</summary>
+internal enum PrintBackendKind
+{
+    RecordOnly,
+    WinGdi,
+}
+
+/// <summary>
+/// <c>--print-file &lt;pdf&gt; --printer "&lt;队列名&gt;"</c>（Phase 2 P2-01 受控真机入口）：
+///   · 默认 <c>record-only</c>，不调用任何打印 API；
+///   · 只有显式 <c>--printer-backend win-gdi</c>（或别名 <c>csharp</c>）或环境变量
+///     <c>HN_PRINT_BACKEND=win-gdi</c> 才走真实 GDI；显式参数优先于环境变量；
+///   · <c>--duplex off|auto|manual</c>，默认 off（单面）；
+///   · manual 模式：第 1 趟后等闸门放行，只有操作员在控制台输入 <c>go</c> 才进入第 2 趟
+///     （<c>s</c>/EOF 一律按跳过处理，不会程序化自动继续）；可用 <c>--skip-after-pass1</c> 专门测跳过；
+///   · 每个面现渲染（PDFium → 灰度/1bit 或 BGRA 非托管缓冲）→ 送 GDI → 立即释放，不持有跨页位图。
+/// 退出码：0 成功/跳过；1 打印/渲染失败；2 用法错误。
+/// </summary>
+public static class PrintFileCommand
+{
+    private const string Usage =
+        "用法：--print-file <pdf> [--printer <队列名>] [--duplex off|auto|manual] [--copies N] [--pages 1-3,5] "
+        + "[--first odd|even] [--no-reverse-second] [--no-second-rotate] "
+        + "[--printer-backend record-only|win-gdi] [--paper A4] [--orientation portrait|landscape] "
+        + "[--color] [--no-split] [--chunk-sides N] [--chunk-threshold N] [--chunk-pause-ms N] "
+        + "[--drain-timeout N] [--estimate 秒] [--gate-ratio 0..1] [--gate-extra 秒] [--flip-timeout 秒] "
+        + "[--skip-after-pass1]";
+
+    public static int Run(IReadOnlyList<string> args, TextWriter? output = null, TextReader? input = null)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var writer = output ?? Console.Out;
+        var reader = input ?? Console.In;
+        var flagIndex = IndexOf(args, "--print-file");
+        if (flagIndex < 0 || flagIndex + 1 >= args.Count)
+        {
+            writer.WriteLine(Usage);
+            return 2;
+        }
+
+        var rawPdfPath = args[flagIndex + 1];
+        if (string.IsNullOrWhiteSpace(rawPdfPath) || rawPdfPath.StartsWith("--", StringComparison.Ordinal))
+        {
+            writer.WriteLine(Usage);
+            return 2;
+        }
+
+        var fullPath = Path.GetFullPath(rawPdfPath);
+        if (!File.Exists(fullPath))
+        {
+            writer.WriteLine($"PRINT FAILED code=NOT_FOUND error=PDF 不存在：{fullPath}");
+            return 1;
+        }
+
+        PrintSequencePlan plan;
+        PrintSequenceOptions options;
+        PrintBackendKind kind;
+        int selectedPageCount;
+        try
+        {
+            var duplexText = (Value(args, "--duplex") ?? "off").Trim().ToLowerInvariant();
+            var mode = duplexText switch
+            {
+                "off" or "simplex" or "none" => PrintSequenceMode.Simplex,
+                "auto" or "auto-duplex" => PrintSequenceMode.AutoDuplex,
+                "manual" or "manual-duplex" => PrintSequenceMode.ManualDuplex,
+                _ => throw new FormatException($"--duplex 只能是 off/auto/manual，收到 '{duplexText}'"),
+            };
+
+            kind = ResolveBackendKind(
+                Value(args, "--printer-backend"),
+                Environment.GetEnvironmentVariable(WinGdiPrintBackend.BackendSwitchEnv));
+            var printer = Value(args, "--printer");
+            if (kind == PrintBackendKind.WinGdi && string.IsNullOrWhiteSpace(printer))
+            {
+                writer.WriteLine("PRINT USAGE: --printer-backend win-gdi 必须同时给出 --printer <队列名>");
+                return 2;
+            }
+
+            var copies = ParseInt(Value(args, "--copies"), 1, "--copies");
+            var first = (Value(args, "--first") ?? "odd").Trim().ToLowerInvariant();
+            if (first is not ("odd" or "even"))
+            {
+                throw new FormatException($"--first 只能是 odd/even，收到 '{first}'");
+            }
+
+            int pageCount;
+            using (var document = new PdfiumGrayDocument(fullPath))
+            {
+                pageCount = document.PageCount;
+            }
+
+            var pages = PageRange.SelectedPages(Value(args, "--pages"), pageCount);
+            if (pages.Count == 0)
+            {
+                throw new FormatException($"页码范围 '{Value(args, "--pages")}' 未选中任何页（文档共 {pageCount} 页）");
+            }
+
+            selectedPageCount = pages.Count;
+            options = new PrintSequenceOptions
+            {
+                Label = Path.GetFileName(fullPath),
+                Pages = pages,
+                Copies = copies,
+                Mode = mode,
+                First = first,
+                ReverseSecond = !HasFlag(args, "--no-reverse-second"),
+                SecondRotate180 = !HasFlag(args, "--no-second-rotate"),
+                PrinterName = string.IsNullOrWhiteSpace(printer) ? "record-only" : printer.Trim(),
+                JobName = "HN csharp print: " + Path.GetFileName(fullPath),
+                Paper = Value(args, "--paper") ?? "A4",
+                Orientation = Value(args, "--orientation") ?? "portrait",
+                DuplexMode = Value(args, "--duplex-mode") ?? string.Empty,
+                Monochrome = !HasFlag(args, "--color"),
+                SplitAllowed = HasFlag(args, "--no-split") ? false : null,
+                ChunkSides = ParseInt(Value(args, "--chunk-sides"), 40, "--chunk-sides"),
+                ChunkThreshold = ParseInt(Value(args, "--chunk-threshold"), 60, "--chunk-threshold"),
+                ChunkPauseMs = ParseInt(Value(args, "--chunk-pause-ms"), 400, "--chunk-pause-ms"),
+                DrainTimeoutSeconds = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout"),
+            };
+            plan = PrintSequencePlanner.Build(options);
+        }
+        catch (FormatException exception)
+        {
+            writer.WriteLine("PRINT USAGE: " + exception.Message);
+            writer.WriteLine(Usage);
+            return 2;
+        }
+        catch (ArgumentException exception)
+        {
+            writer.WriteLine("PRINT USAGE: " + exception.Message);
+            return 2;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            writer.WriteLine($"PRINT FAILED code=PRINT_FAILED error={Clean(exception.Message)}");
+            return 1;
+        }
+
+        var frames = (RasterFrameSource?)null;
+        try
+        {
+            using var backend = kind == PrintBackendKind.WinGdi
+                ? (IPrintBackend)WinGdiPrintBackend.CreateReal()
+                : new RecordOnlyBackend();
+
+            RenderedPrintFrame? FrameProvider(PrintSide side)
+            {
+                if (side.BlankPlaceholder || kind != PrintBackendKind.WinGdi)
+                {
+                    return null;
+                }
+
+                if (backend is not WinGdiPrintBackend real)
+                {
+                    throw new PrintBackendException(PrintErrorCodes.RenderFailed, "真实渲染需要 WinGdi 后端");
+                }
+
+                if (frames is null)
+                {
+                    var metrics = real.DeviceMetrics
+                        ?? throw new PrintBackendException(PrintErrorCodes.RenderFailed, "设备度量在 BeginJob 之后仍不可用");
+                    if (metrics.DpiX != metrics.DpiY)
+                    {
+                        throw new PrintBackendException(
+                            PrintErrorCodes.RenderFailed,
+                            $"设备 X/Y DPI 不一致（{metrics.DpiX}/{metrics.DpiY}），当前渲染器只支持等比 DPI");
+                    }
+
+                    frames = new RasterFrameSource(fullPath, new PrintRasterSettings
+                    {
+                        Dpi = metrics.DpiX,
+                        PrintableWidth = metrics.PrintableWidth,
+                        PrintableHeight = metrics.PrintableHeight,
+                        MonochromeDevice = options.Monochrome,
+                    });
+                    writer.WriteLine(
+                        $"PRINT DEVICE backend=win-gdi printer=\"{options.PrinterName}\" dpi={metrics.DpiX} "
+                        + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={options.Monochrome}");
+                    writer.Flush();
+                }
+
+                return frames.Render(side);
+            }
+
+            var printAttempted = kind == PrintBackendKind.WinGdi;
+            var backendName = printAttempted ? WinGdiPrintBackend.BackendSwitchValue : "record-only";
+            Func<PrintSide, RenderedPrintFrame?>? frameProvider = printAttempted ? FrameProvider : null;
+            writer.WriteLine(
+                $"PRINT START backend={backendName} printAttempted={printAttempted} mode={plan.Mode} "
+                + $"printer=\"{options.PrinterName}\" pdf=\"{Path.GetFileName(fullPath)}\" pages={selectedPageCount} "
+                + $"copies={options.Copies} sides={plan.TotalSides} sheets={plan.Sheets} blanks={plan.BlankPlaceholders}");
+            writer.Flush();
+
+            if (plan.SingleJob is not null)
+            {
+                using var worker = PrintWorker.ForSinglePass(backend, plan.SingleJob, plan.SingleSides!, frameProvider);
+                var result = worker.Run();
+                WaitForDrain(backend, plan.SingleJob, printAttempted, writer);
+                writer.WriteLine(
+                    $"PRINT OK backend={backendName} printAttempted={printAttempted} mode={plan.Mode} "
+                    + $"printer=\"{options.PrinterName}\" sides={result.PagesSent} sheets={plan.Sheets} chunks={result.Chunks.Count} "
+                    + $"drains={result.Drains.Count}");
+                return 0;
+            }
+
+            var estimate = ParseDouble(Value(args, "--estimate"), 0.0, "--estimate");
+            var gateRatioText = Value(args, "--gate-ratio");
+            var gateRatio = gateRatioText is null ? (double?)null : ParseDouble(gateRatioText, 0.5, "--gate-ratio");
+            var gateExtra = ParseDouble(Value(args, "--gate-extra"), 0.0, "--gate-extra");
+            var flipTimeout = ParseInt(Value(args, "--flip-timeout"), FlipGate.DefaultFlipTimeoutSeconds, "--flip-timeout");
+            var skipAfter = HasFlag(args, "--skip-after-pass1");
+            if (gateRatio is < 0 or > 1 || double.IsNaN(gateRatio ?? 0.0))
+            {
+                throw new FormatException("--gate-ratio 必须在 [0,1] 之间");
+            }
+
+            var session = new ManualDuplexSession();
+            var manualPlan = new ManualDuplexJobPlan(
+                new ManualDuplexPassJob(plan.Pass1Job!, plan.Pass1Sides!),
+                new ManualDuplexPassJob(plan.Pass2Job!, plan.Pass2Sides!),
+                estimate,
+                gateRatio,
+                gateExtra,
+                plan.Sheets,
+                flipTimeout);
+            using var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, outcomeSink: null, frameProvider);
+            var pass1 = manualWorker.Run();
+            writer.WriteLine(
+                $"PRINT PASS1 OK sides={pass1.PagesSent} sheets={plan.Sheets} continueEnabled={session.ContinueEnabled} "
+                + $"gateWaitSeconds={session.GateWaitSeconds:0.###} estimate={session.EstimateSeconds:0.###}");
+            writer.Flush();
+
+            if (skipAfter)
+            {
+                manualWorker.Skip();
+                writer.WriteLine("PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=skip-after-pass1");
+                return 0;
+            }
+
+            if (printAttempted)
+            {
+                var lastNotice = int.MinValue;
+                while (!session.ContinueEnabled)
+                {
+                    var remaining = (int)Math.Ceiling(session.GateWaitSeconds);
+                    if (remaining != lastNotice)
+                    {
+                        writer.WriteLine($"PRINT GATE WAITING remainingSeconds={remaining}");
+                        writer.Flush();
+                        lastNotice = remaining;
+                    }
+
+                    Thread.Sleep(200);
+                }
+            }
+
+            writer.WriteLine(
+                $"PRINT GATE OPEN gateWaitSeconds={session.GateWaitSeconds:0.###} pass1SeenSeconds={session.Pass1SeenSeconds:0.###} "
+                + "请把已打第 1 趟的纸按手动双面方向放回进纸盒，然后输入 go 回车继续第 2 趟；输入 s 回车跳过（进补救，不计失败）。");
+            writer.Flush();
+            var answer = reader.ReadLine();
+            if (answer is null || !IsContinueAnswer(answer))
+            {
+                manualWorker.Skip();
+                writer.WriteLine("PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=operator_declined");
+                return 0;
+            }
+
+            if (!manualWorker.Continue())
+            {
+                writer.WriteLine("PRINT FAILED code=INVALID_STATE error=第 2 趟闸门未放行，Continue 被拒绝");
+                return 1;
+            }
+
+            var pass2 = manualWorker.RunPass2();
+            WaitForDrain(backend, plan.Pass2Job!, printAttempted, writer);
+            writer.WriteLine(
+                $"PRINT OK backend={backendName} printAttempted={printAttempted} mode=manual "
+                + $"printer=\"{options.PrinterName}\" sides={pass1.PagesSent + pass2.PagesSent} sheets={plan.Sheets} "
+                + $"pass1Sides={pass1.PagesSent} pass2Sides={pass2.PagesSent} chunks={pass1.Chunks.Count + pass2.Chunks.Count}");
+            return 0;
+        }
+        catch (FormatException exception)
+        {
+            writer.WriteLine("PRINT USAGE: " + exception.Message);
+            return 2;
+        }
+        catch (PrintBackendException exception)
+        {
+            writer.WriteLine(
+                $"PRINT FAILED code={exception.Code} printAttempted={kind == PrintBackendKind.WinGdi} "
+                + $"pagesEmitted={exception.PagesEmitted} chunksStarted={exception.ChunksStarted} error={Clean(exception.Message)}");
+            return 1;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ObjectDisposedException)
+        {
+            writer.WriteLine($"PRINT FAILED code=PRINT_FAILED printAttempted={kind == PrintBackendKind.WinGdi} error={Clean(exception.Message)}");
+            return 1;
+        }
+        finally
+        {
+            frames?.Dispose();
+        }
+    }
+
+    /// <summary>解析有效后端：显式参数 &gt; HN_PRINT_BACKEND &gt; record-only。</summary>
+    internal static PrintBackendKind ResolveBackendKind(string? argument, string? environment)
+    {
+        if (argument is not null)
+        {
+            var value = argument.Trim().ToLowerInvariant();
+            return value switch
+            {
+                "record-only" or "recordonly" or "record" => PrintBackendKind.RecordOnly,
+                "win-gdi" or "wingdi" or "csharp" => PrintBackendKind.WinGdi,
+                _ => throw new FormatException($"--printer-backend 只能是 record-only/win-gdi（csharp 为 win-gdi 别名），收到 '{argument}'"),
+            };
+        }
+
+        return string.Equals(environment?.Trim(), WinGdiPrintBackend.BackendSwitchValue, StringComparison.OrdinalIgnoreCase)
+            ? PrintBackendKind.WinGdi
+            : PrintBackendKind.RecordOnly;
+    }
+
+    private static bool IsContinueAnswer(string answer)
+    {
+        var value = answer.Trim().ToLowerInvariant();
+        return value is "go" or "g" or "continue" or "y" or "yes";
+    }
+
+    private static void WaitForDrain(IPrintBackend backend, PrintJobSpec job, bool printAttempted, TextWriter writer)
+    {
+        if (!printAttempted)
+        {
+            return;
+        }
+
+        var drain = backend.WaitChunkDrained(new PrintChunkPlan(0, 1, 0, 1), job, CancellationToken.None);
+        writer.WriteLine(
+            $"PRINT DRAIN drained={drain.Drained} timeout={drain.Timeout} unknown={drain.Unknown} stopped={drain.Stopped} "
+            + $"elapsedMs={(int)drain.Elapsed.TotalMilliseconds}");
+        writer.Flush();
+    }
+
+    private static int IndexOf(IReadOnlyList<string> args, string flag)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool HasFlag(IReadOnlyList<string> args, string flag) => IndexOf(args, flag) >= 0;
+
+    private static string? Value(IReadOnlyList<string> args, string name)
+    {
+        var prefix = name + "=";
+        for (var i = 0; i < args.Count; i++)
+        {
+            var token = args[i];
+            if (token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return token[prefix.Length..];
+            }
+
+            if (!string.Equals(token, name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (i + 1 >= args.Count)
+            {
+                return null;
+            }
+
+            var next = args[i + 1];
+            return next.StartsWith("--", StringComparison.Ordinal) ? null : next;
+        }
+
+        return null;
+    }
+
+    private static int ParseInt(string? text, int fallback, string name)
+    {
+        if (text is null)
+        {
+            return fallback;
+        }
+
+        if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+        {
+            throw new FormatException($"{name} 需要整数，收到 '{text}'");
+        }
+
+        return value;
+    }
+
+    private static double ParseDouble(string? text, double fallback, string name)
+    {
+        if (text is null)
+        {
+            return fallback;
+        }
+
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            || double.IsNaN(value) || double.IsInfinity(value))
+        {
+            throw new FormatException($"{name} 需要有限数字，收到 '{text}'");
+        }
+
+        return value;
+    }
+
+    private static string Clean(string message) => message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+}
