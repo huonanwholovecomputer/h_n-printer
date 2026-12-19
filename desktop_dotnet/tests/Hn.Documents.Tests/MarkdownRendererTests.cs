@@ -118,6 +118,26 @@ public class MarkdownRendererTests
         Assert.Contains("<ol start=\"4\">", MarkdownRenderer.Render("- x\n  4. 四\n  5. 五\n"));
     }
 
+    [Fact]
+    public void Render_reference_links_definitions_and_fenced_code_are_not_consumed()
+    {
+        var md = "[链接][ref] 与 [折叠][] 和 [快捷] 以及 ![图][IMG]\n\n"
+                 + "[ref]: https://example.test/a?x=1&y=2 \"标题\"\n"
+                 + "[折叠]: /collapsed\n"
+                 + "[快捷]: /quick '快'\n"
+                 + "[img]: /pic.png\n";
+        var html = MarkdownRenderer.Render(md);
+        Assert.Contains("<a href=\"https://example.test/a?x=1&amp;y=2\" title=\"标题\">链接</a>", html);
+        Assert.Contains("<a href=\"/collapsed\">折叠</a>", html);
+        Assert.Contains("<a href=\"/quick\" title=\"快\">快捷</a>", html);
+        Assert.Contains("<img src=\"/pic.png\" alt=\"图\" />", html);
+        Assert.DoesNotContain("[ref]:", html);
+
+        var fenced = MarkdownRenderer.Render("```\n[x]: /not-a-def\n```\n\n[x]\n");
+        Assert.Contains("<pre><code>[x]: /not-a-def</code></pre>", fenced);
+        Assert.Contains("<p>[x]</p>", fenced);
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

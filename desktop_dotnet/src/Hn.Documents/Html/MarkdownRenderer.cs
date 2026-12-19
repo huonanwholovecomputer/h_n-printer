@@ -11,7 +11,8 @@ namespace Hn.Documents.Html;
 ///   · 安全：所有原始 HTML 标签一律实体转义成文字显示（绝不放行脚本/事件处理器/iframe），图片/链接 URL 经 HtmlSafety 后续扫描；
 ///   · 数学公式（$$…$$、\\[…\\]、\\(…\\)、$…$）由 <see cref="ContainsMath"/> 识别，由上层拒绝交给未实现的 KaTeX 路径，绝不把公式原样误印。
 /// 支持一层及以上缩进嵌套列表（子列表递归渲染、保留有序 start、续行归入所在项）。
-/// 不支持：引用链接/脚注/目录/代码高亮配色/KaTeX 数学渲染（会在上层明确报错或按文字渲染）。
+/// 支持引用式链接定义（[id]: url "title"，含完整/折叠/快捷/图片引用；围栏内定义不提取）。
+/// 不支持：脚注/目录/代码高亮配色/KaTeX 数学渲染（会在上层明确报错或按文字渲染）。
 /// </summary>
 public static class MarkdownRenderer
 {
@@ -26,6 +27,10 @@ public static class MarkdownRenderer
     private static readonly Regex CodeSpan = new(@"`([^`\n]+)`", RegexOptions.CultureInvariant);
     private static readonly Regex ImageSyntax = new(@"!\[([^\]]*)\]\(\s*([^\s\)]+)(?:\s+[""']([^""']*)[""'])?\s*\)", RegexOptions.CultureInvariant);
     private static readonly Regex LinkSyntax = new(@"\[([^\]]+)\]\(\s*([^\s\)]+)(?:\s+[""']([^""']*)[""'])?\s*\)", RegexOptions.CultureInvariant);
+    private static readonly Regex ReferenceDefinition = new(@"^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?(?:\s+(?:""([^""]*)""|'([^']*)'|\(([^)]*)\)))?\s*$", RegexOptions.CultureInvariant);
+    private static readonly Regex ImageReference = new(@"!\[([^\]]*)\]\[([^\]]*)\]", RegexOptions.CultureInvariant);
+    private static readonly Regex LinkReference = new(@"\[([^\]]+)\]\[([^\]]*)\]", RegexOptions.CultureInvariant);
+    private static readonly Regex ShortcutReference = new(@"(?<!!)\[([^\]]+)\](?![\(\[])", RegexOptions.CultureInvariant);
     private static readonly Regex AutoLink = new(@"<((?:https?://|mailto:)[^ >]+)>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BoldStar = new(@"\*\*(.+?)\*\*", RegexOptions.CultureInvariant);
     private static readonly Regex BoldUnderscore = new(@"__(.+?)__", RegexOptions.CultureInvariant);
@@ -77,13 +82,15 @@ public static class MarkdownRenderer
             lines = lines[..^1];
         }
 
-        var body = RenderBlocks(lines);
+        var references = new Dictionary<string, MarkdownReference>(StringComparer.OrdinalIgnoreCase);
+        var contentLines = ExtractReferences(lines, references);
+        var body = RenderBlocks(contentLines, references);
         var titleHtml = string.IsNullOrWhiteSpace(title) ? string.Empty : $"<title>{Enc(title)}</title>";
         return "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
                + titleHtml + "<style>" + PageCss + "</style></head><body>\n" + body + "\n</body></html>";
     }
 
-    private static string RenderBlocks(string[] lines)
+    private static string RenderBlocks(string[] lines, IReadOnlyDictionary<string, MarkdownReference>? references = null)
     {
         var output = new StringBuilder();
         var i = 0;
@@ -124,7 +131,7 @@ public static class MarkdownRenderer
             if (heading.Success)
             {
                 var level = heading.Groups[1].Value.Length;
-                output.Append("<h").Append(level).Append('>').Append(RenderInline(heading.Groups[2].Value)).Append("</h").Append(level).Append(">\n");
+                output.Append("<h").Append(level).Append('>').Append(RenderInline(heading.Groups[2].Value, references)).Append("</h").Append(level).Append(">\n");
                 i++;
                 continue;
             }
@@ -142,7 +149,7 @@ public static class MarkdownRenderer
                 var sep = SplitRow(lines[i + 1]);
                 if (header.Count == sep.Count && header.Count > 0)
                 {
-                    output.Append(RenderTable(lines, ref i, header, sep));
+                    output.Append(RenderTable(lines, ref i, header, sep, references));
                     continue;
                 }
             }
@@ -151,7 +158,7 @@ public static class MarkdownRenderer
             if (i + 1 < lines.Length && line.Trim().Length > 0 && SetextUnderline.IsMatch(lines[i + 1]))
             {
                 var setextLevel = lines[i + 1].TrimStart()[0] == '=' ? 1 : 2;
-                output.Append("<h").Append(setextLevel).Append('>').Append(RenderInline(line.Trim())).Append("</h").Append(setextLevel).Append(">\n");
+                output.Append("<h").Append(setextLevel).Append('>').Append(RenderInline(line.Trim(), references)).Append("</h").Append(setextLevel).Append(">\n");
                 i += 2;
                 continue;
             }
@@ -165,7 +172,7 @@ public static class MarkdownRenderer
                     i++;
                 }
 
-                output.Append("<blockquote>\n").Append(RenderBlocks(quoted.ToArray())).Append("</blockquote>\n");
+                output.Append("<blockquote>\n").Append(RenderBlocks(quoted.ToArray(), references)).Append("</blockquote>\n");
                 continue;
             }
 
@@ -282,10 +289,10 @@ public static class MarkdownRenderer
                 output.Append(">\n");
                 foreach (var item in items)
                 {
-                    output.Append("<li>").Append(RenderInline(item.Text));
+                    output.Append("<li>").Append(RenderInline(item.Text, references));
                     if (item.Children.Count > 0)
                     {
-                        output.Append('\n').Append(RenderBlocks(item.Children.ToArray()).TrimEnd('\n'));
+                        output.Append('\n').Append(RenderBlocks(item.Children.ToArray(), references).TrimEnd('\n'));
                     }
 
                     output.Append("</li>\n");
@@ -315,7 +322,7 @@ public static class MarkdownRenderer
             {
                 var raw = paragraph[p];
                 var hardBreak = raw.EndsWith("  ", StringComparison.Ordinal);
-                var inline = RenderInline(raw.TrimEnd());
+                var inline = RenderInline(raw.TrimEnd(), references);
                 var suffix = p == paragraph.Count - 1 ? string.Empty : (hardBreak ? "<br />\n" : "\n");
                 rendered.Add(inline + suffix);
             }
@@ -326,7 +333,7 @@ public static class MarkdownRenderer
         return output.ToString();
     }
 
-    private static string RenderTable(string[] lines, ref int i, List<string> header, List<string> sep)
+    private static string RenderTable(string[] lines, ref int i, List<string> header, List<string> sep, IReadOnlyDictionary<string, MarkdownReference>? references = null)
     {
         var alignments = sep.Select(cell =>
         {
@@ -339,7 +346,7 @@ public static class MarkdownRenderer
         table.Append("<table>\n<thead>\n<tr>");
         for (var c = 0; c < header.Count; c++)
         {
-            table.Append("<th").Append(AlignAttr(alignments[c])).Append('>').Append(RenderInline(header[c].Trim())).Append("</th>");
+        table.Append("<th").Append(AlignAttr(alignments[c])).Append('>').Append(RenderInline(header[c].Trim(), references)).Append("</th>");
         }
 
         table.Append("</tr>\n</thead>\n<tbody>\n");
@@ -351,7 +358,7 @@ public static class MarkdownRenderer
             for (var c = 0; c < header.Count; c++)
             {
                 var value = c < cells.Count ? cells[c].Trim() : string.Empty;
-                table.Append("<td").Append(AlignAttr(alignments[c])).Append('>').Append(RenderInline(value)).Append("</td>");
+                table.Append("<td").Append(AlignAttr(alignments[c])).Append('>').Append(RenderInline(value, references)).Append("</td>");
             }
 
             table.Append("</tr>\n");
@@ -413,7 +420,7 @@ public static class MarkdownRenderer
         return cells;
     }
 
-    private static string RenderInline(string text)
+    private static string RenderInline(string text, IReadOnlyDictionary<string, MarkdownReference>? references = null)
     {
         var stash = new List<string>();
         string Hold(string html)
@@ -432,13 +439,44 @@ public static class MarkdownRenderer
             var title = m.Groups[3].Success ? $" title=\"{Enc(m.Groups[3].Value)}\"" : string.Empty;
             return Hold($"<img src=\"{src}\" alt=\"{alt}\"{title} />");
         });
+        if (references is { Count: > 0 })
+        {
+            text = ImageReference.Replace(text, m =>
+            {
+                var label = m.Groups[2].Value.Length == 0 ? m.Groups[1].Value : m.Groups[2].Value;
+                if (!TryGetReference(references, label, out var reference))
+                {
+                    return m.Value;
+                }
+
+                var alt = Enc(m.Groups[1].Value);
+                var title = string.IsNullOrEmpty(reference.Title) ? string.Empty : $" title=\"{Enc(reference.Title)}\"";
+                return Hold($"<img src=\"{Enc(reference.Url)}\" alt=\"{alt}\"{title} />");
+            });
+        }
+
         text = LinkSyntax.Replace(text, m =>
         {
-            var inner = RenderInline(m.Groups[1].Value);
+            var inner = RenderInline(m.Groups[1].Value, references);
             var href = Enc(m.Groups[2].Value);
             var title = m.Groups[3].Success ? $" title=\"{Enc(m.Groups[3].Value)}\"" : string.Empty;
             return Hold($"<a href=\"{href}\"{title}>{inner}</a>");
         });
+        if (references is { Count: > 0 })
+        {
+            text = LinkReference.Replace(text, m =>
+            {
+                var label = m.Groups[2].Value.Length == 0 ? m.Groups[1].Value : m.Groups[2].Value;
+                return TryGetReference(references, label, out var reference)
+                    ? RenderReferenceLink(m.Groups[1].Value, reference, references, Hold)
+                    : m.Value;
+            });
+            text = ShortcutReference.Replace(text, m =>
+                TryGetReference(references, m.Groups[1].Value, out var reference)
+                    ? RenderReferenceLink(m.Groups[1].Value, reference, references, Hold)
+                    : m.Value);
+        }
+
         text = AutoLink.Replace(text, m =>
         {
             var url = Enc(m.Groups[1].Value);
@@ -461,6 +499,78 @@ public static class MarkdownRenderer
         }
 
         return text;
+    }
+
+    private sealed record MarkdownReference(string Url, string? Title);
+
+    private static string RenderReferenceLink(
+        string labelHtml,
+        MarkdownReference reference,
+        IReadOnlyDictionary<string, MarkdownReference> references,
+        Func<string, string> hold)
+    {
+        var inner = RenderInline(labelHtml, references);
+        var title = string.IsNullOrEmpty(reference.Title) ? string.Empty : $" title=\"{Enc(reference.Title)}\"";
+        return hold($"<a href=\"{Enc(reference.Url)}\"{title}>{inner}</a>");
+    }
+
+    private static string NormalizeReferenceLabel(string label) =>
+        Regex.Replace(label.Trim(), @"\s+", " ").ToLowerInvariant();
+
+    private static bool TryGetReference(
+        IReadOnlyDictionary<string, MarkdownReference> references,
+        string label,
+        out MarkdownReference reference) =>
+        references.TryGetValue(NormalizeReferenceLabel(label), out reference!);
+
+    private static string[] ExtractReferences(string[] lines, Dictionary<string, MarkdownReference> references)
+    {
+        var kept = new List<string>();
+        var inFence = false;
+        var fenceChar = '`';
+        var fenceLength = 3;
+        foreach (var line in lines)
+        {
+            if (inFence)
+            {
+                kept.Add(line);
+                if (Regex.IsMatch(line, "^ {0,3}" + Regex.Escape(fenceChar.ToString()) + "{" + fenceLength + ",}\\s*$"))
+                {
+                    inFence = false;
+                }
+
+                continue;
+            }
+
+            var fence = FenceOpen.Match(line);
+            if (fence.Success)
+            {
+                inFence = true;
+                fenceLength = fence.Groups[1].Value.Length;
+                fenceChar = fence.Groups[1].Value[0];
+                kept.Add(line);
+                continue;
+            }
+
+            var definition = ReferenceDefinition.Match(line);
+            if (definition.Success)
+            {
+                var title = definition.Groups[3].Success ? definition.Groups[3].Value
+                    : definition.Groups[4].Success ? definition.Groups[4].Value
+                    : definition.Groups[5].Success ? definition.Groups[5].Value : null;
+                var key = NormalizeReferenceLabel(definition.Groups[1].Value);
+                if (key.Length > 0 && !references.ContainsKey(key))
+                {
+                    references[key] = new MarkdownReference(definition.Groups[2].Value, title);
+                }
+
+                continue;
+            }
+
+            kept.Add(line);
+        }
+
+        return kept.ToArray();
     }
 
     private static string Enc(string? text)
