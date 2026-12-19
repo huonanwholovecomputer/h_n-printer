@@ -76,6 +76,14 @@ public class MarkdownRendererTests
         Assert.Contains("<p>第一行\n第二行<br />\n第三行</p>", html);
     }
 
+    [Fact]
+    public void Render_ordered_list_start_attribute_matches_first_marker_and_defaults_to_one()
+    {
+        Assert.Contains("<ol start=\"3\">\n<li>三</li>\n<li>四</li>\n</ol>", MarkdownRenderer.Render("3. 三\n7. 四"));
+        Assert.Contains("<ol>\n<li>一</li>\n</ol>", MarkdownRenderer.Render("1. 一"));
+        Assert.Contains("<ul>\n<li>点</li>\n</ul>", MarkdownRenderer.Render("- 点"));
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

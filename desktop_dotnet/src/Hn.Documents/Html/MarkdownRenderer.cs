@@ -162,6 +162,17 @@ public static class MarkdownRenderer
             if (listMatch.Success)
             {
                 var ordered = char.IsDigit(listMatch.Groups[2].Value[0]);
+                var startNumber = 1;
+                if (ordered)
+                {
+                    var marker = listMatch.Groups[2].Value;
+                    _ = int.TryParse(marker[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out startNumber);
+                    if (startNumber < 1)
+                    {
+                        startNumber = 1;
+                    }
+                }
+
                 var items = new List<string>();
                 while (i < lines.Length)
                 {
@@ -184,7 +195,13 @@ public static class MarkdownRenderer
                 }
 
                 var tag = ordered ? "ol" : "ul";
-                output.Append('<').Append(tag).Append(">\n");
+                output.Append('<').Append(tag);
+                if (ordered && startNumber != 1)
+                {
+                    output.Append(" start=\"").Append(startNumber.ToString(CultureInfo.InvariantCulture)).Append('"');
+                }
+
+                output.Append(">\n");
                 foreach (var item in items)
                 {
                     output.Append("<li>").Append(RenderInline(item)).Append("</li>\n");
