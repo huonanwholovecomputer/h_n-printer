@@ -158,6 +158,16 @@ public class MarkdownRendererTests
         Assert.Contains("<code>&copy;</code>", html);
     }
 
+    [Fact]
+    public void Render_fence_info_string_uses_first_language_and_ignores_extra_attributes()
+    {
+        var html = MarkdownRenderer.Render("```python title=\"demo\"\nprint(1)\n```\n\n~~~js extra\nlet x = 2;\n~~~\n");
+        Assert.Contains("<pre><code class=\"language-python\">print(1)</code></pre>", html);
+        Assert.Contains("<pre><code class=\"language-js\">let x = 2;</code></pre>", html);
+        Assert.DoesNotContain("title=&quot;demo&quot;", html);
+        Assert.DoesNotContain("<p>```python", html);
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]

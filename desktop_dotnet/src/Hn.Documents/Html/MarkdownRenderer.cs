@@ -16,7 +16,7 @@ namespace Hn.Documents.Html;
 /// </summary>
 public static class MarkdownRenderer
 {
-    private static readonly Regex FenceOpen = new(@"^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)\s*$", RegexOptions.CultureInvariant);
+    private static readonly Regex FenceOpen = new(@"^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s+[^`]*)?\s*$", RegexOptions.CultureInvariant);
     private static readonly Regex Heading = new(@"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$", RegexOptions.CultureInvariant);
     private static readonly Regex SetextUnderline = new(@"^ {0,3}(=+|-+)\s*$", RegexOptions.CultureInvariant);
     private static readonly Regex HorizontalRule = new(@"^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$", RegexOptions.CultureInvariant);
