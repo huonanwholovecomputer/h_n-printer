@@ -32,6 +32,7 @@ public static class MarkdownRenderer
     private static readonly Regex ImageReference = new(@"!\[([^\]]*)\]\[([^\]]*)\]", RegexOptions.CultureInvariant);
     private static readonly Regex LinkReference = new(@"\[([^\]]+)\]\[([^\]]*)\]", RegexOptions.CultureInvariant);
     private static readonly Regex ShortcutReference = new(@"(?<!!)\[([^\]]+)\](?![\(\[])", RegexOptions.CultureInvariant);
+    private static readonly Regex HtmlEntityReference = new(@"&amp;(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});", RegexOptions.CultureInvariant);
     private static readonly Regex AutoLink = new(@"<((?:https?://|mailto:)[^ >]+)>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex BoldStar = new(@"\*\*(.+?)\*\*", RegexOptions.CultureInvariant);
     private static readonly Regex BoldUnderscore = new(@"__(.+?)__", RegexOptions.CultureInvariant);
@@ -591,10 +592,12 @@ public static class MarkdownRenderer
             return string.Empty;
         }
 
-        return text.Replace("&", "&amp;", StringComparison.Ordinal)
+        var escaped = text.Replace("&", "&amp;", StringComparison.Ordinal)
             .Replace("<", "&lt;", StringComparison.Ordinal)
             .Replace(">", "&gt;", StringComparison.Ordinal)
             .Replace("\"", "&quot;", StringComparison.Ordinal)
             .Replace("'", "&#39;", StringComparison.Ordinal);
+        // 与 Python markdown 一致：输入中合法的字符实体原样保留，避免二次转义成 &amp;copy;。
+        return HtmlEntityReference.Replace(escaped, "&$1;");
     }
 }

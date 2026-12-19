@@ -148,6 +148,16 @@ public class MarkdownRendererTests
         Assert.DoesNotContain("``", html);
     }
 
+    [Fact]
+    public void Render_preserves_html_entities_without_double_escaping_and_still_escapes_raw_tags()
+    {
+        var html = MarkdownRenderer.Render("&copy; &amp; &lt;b&gt; &#169; &#xA9; &bogus; <script>alert(1)</script> `&copy;`");
+        Assert.Contains("&copy; &amp; &lt;b&gt; &#169; &#xA9; &bogus;", html);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.DoesNotContain("<script>", html);
+        Assert.Contains("<code>&copy;</code>", html);
+    }
+
     [Theory]
     [InlineData("$$x^2$$")]
     [InlineData("前 \\[a+b\\] 后")]
