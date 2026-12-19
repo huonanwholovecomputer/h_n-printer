@@ -133,11 +133,12 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
             return new ComOfficeRunResult(false, "COM 引擎仅支持 Windows", "COM_UNSUPPORTED");
         }
 
-        var excel = IsExcelProgId(progId);
-        var wps = progId.StartsWith("KET.", StringComparison.OrdinalIgnoreCase)
-            || progId.StartsWith("KWps", StringComparison.OrdinalIgnoreCase)
-            || (!excel && !progId.Contains("Word", StringComparison.OrdinalIgnoreCase));
-        var family = wps ? WpsProcesses : excel ? ExcelProcesses : WordProcesses;
+        var family = ResolveProcessFamily(progId) switch
+        {
+            "excel" => ExcelProcesses,
+            "word" => WordProcesses,
+            _ => WpsProcesses,
+        };
         var existing = SnapshotProcessIds(family);
         if (existing.Count > 0)
         {
@@ -207,6 +208,23 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
     private static bool IsExcelProgId(string progId) =>
         progId.Contains("Excel", StringComparison.OrdinalIgnoreCase)
         || progId.StartsWith("KET.", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>COM 服务器族：WPS 文字/表格共用 wps/wpsoffice/et 守卫，微软 Excel 独立 EXCEL，Word 独立 WINWORD。</summary>
+    internal static string ResolveProcessFamily(string progId)
+    {
+        if (progId.StartsWith("KET.", StringComparison.OrdinalIgnoreCase)
+            || progId.StartsWith("KWps", StringComparison.OrdinalIgnoreCase))
+        {
+            return "wps";
+        }
+
+        if (progId.Contains("Excel", StringComparison.OrdinalIgnoreCase))
+        {
+            return "excel";
+        }
+
+        return progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? "word" : "wps";
+    }
 
     private static void ConvertExcelViaCom(Type type, string inputPath, string outputPath)
     {

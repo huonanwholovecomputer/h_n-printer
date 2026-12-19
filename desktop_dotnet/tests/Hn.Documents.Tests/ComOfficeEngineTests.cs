@@ -4,6 +4,18 @@ namespace Hn.Documents.Tests;
 
 public class ComOfficeEngineTests
 {
+    [Theory]
+    [InlineData("KET.Application", "wps")]
+    [InlineData("KWps.Application", "wps")]
+    [InlineData("Excel.Application", "excel")]
+    [InlineData("Word.Application", "word")]
+    [InlineData("KET.Application.1", "wps")]
+    [InlineData("Unknown.ProgId", "wps")]
+    public void Process_family_mapping_separates_wps_ket_from_excel_and_word(string progId, string expected)
+    {
+        Assert.Equal(expected, OutOfProcessComOfficeRunner.ResolveProcessFamily(progId));
+    }
+
     private sealed class FakeComRunner : IComOfficeRunner
     {
         public List<string> Calls { get; } = new();

@@ -20,4 +20,8 @@
     <!-- CSS 含大段 woff2 base64，以 gzip 资源入库（避免公开仓库脱敏扫描把 base64 误判为 openid），运行时解压注入。 -->
     <EmbeddedResource Include="Assets\katex\katex-inline.css.gz" LogicalName="Hn.Documents.Assets.katex.katex-inline.css.gz" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Hn.Documents.Tests" />
+  </ItemGroup>
 </Project>
