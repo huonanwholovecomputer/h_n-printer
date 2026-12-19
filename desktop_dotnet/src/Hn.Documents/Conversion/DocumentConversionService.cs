@@ -1,5 +1,6 @@
 using Hn.Documents.External;
 using Hn.Documents.Generation;
+using UglyToad.PdfPig;
 
 namespace Hn.Documents.Conversion;
 
@@ -118,14 +119,16 @@ public static class DocumentConversionService
             if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase))
             {
                 var result = await MarkdownToPdfConverter.ConvertFileAsync(inputFull, outputFull, runner, opt.WkhtmltopdfPath, cancellationToken).ConfigureAwait(false);
-                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, 0, result.RemovedRemoteRefs);
+                var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, pages, result.RemovedRemoteRefs);
             }
 
             if (OfficeExtensions.Contains(ext))
             {
                 var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
                 var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
-                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure);
+                var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);
             }
 
             if (HtmlExtensions.Contains(ext))
@@ -190,6 +193,25 @@ public static class DocumentConversionService
         if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase)) return "markdown";
         if (OfficeExtensions.Contains(ext)) return "libreoffice";
         return "none";
+    }
+
+    /// <summary>外部工具产物页数回填（markdown/LibreOffice）；PdfPig 打不开时退回 0，不改变转换已成功的结论。</summary>
+    private static int TryCountPdfPages(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var document = PdfDocument.Open(path);
+            return document.NumberOfPages;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
     }
 
     private static DocumentConversionResult Fail(string code, string error, string? outputPath, string engine) =>

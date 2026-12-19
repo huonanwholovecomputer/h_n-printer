@@ -53,6 +53,7 @@ public class RealToolSmokeTests
         var mdResult = await DocumentConversionService.ConvertFileAsync(mdPath, mdPdf);
         Assert.True(mdResult.Ok, mdResult.Error);
         Assert.Equal("markdown", mdResult.Engine);
+        Assert.Equal(1, mdResult.PageCount);
         using (var doc = PdfDocument.Open(mdPdf))
         {
             var text = string.Concat(doc.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)).Replace(" ", string.Empty);
@@ -83,6 +84,7 @@ public class RealToolSmokeTests
         var loResult = await DocumentConversionService.ConvertFileAsync(docx, docxPdf);
         Assert.True(loResult.Ok, loResult.Error);
         Assert.Equal("libreoffice", loResult.Engine);
+        Assert.Equal(1, loResult.PageCount);
         Assert.Equal(sourceBytes, File.ReadAllBytes(docx));
         using (var doc = PdfDocument.Open(docxPdf))
         {
@@ -113,6 +115,7 @@ public class RealToolSmokeTests
         var xlsxResult = await DocumentConversionService.ConvertFileAsync(xlsx, xlsxPdf);
         Assert.True(xlsxResult.Ok, xlsxResult.Error);
         Assert.Equal("libreoffice", xlsxResult.Engine);
+        Assert.True(xlsxResult.PageCount >= 1);
         using (var doc = PdfDocument.Open(xlsxPdf))
         {
             var text = string.Concat(doc.GetPages().SelectMany(p => p.Letters).Select(l => l.Value));
