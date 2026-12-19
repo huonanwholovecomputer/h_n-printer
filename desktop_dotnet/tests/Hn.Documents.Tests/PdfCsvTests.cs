@@ -1,6 +1,7 @@
 using System.Text;
 using Hn.Documents.Fonts;
 using Hn.Documents.Generation;
+using UglyToad.PdfPig;
 
 namespace Hn.Documents.Tests;
 
@@ -24,6 +25,12 @@ public class PdfCsvTests
         Assert.Equal(1, result.PageCount);
         Assert.True(File.Exists(output));
         Assert.True(new FileInfo(output).Length > 1000);
+        using (var document = PdfDocument.Open(output))
+        {
+            // 对齐 Python _convert_csv_to_pdf：A4 横版 landscape(A4)
+            Assert.InRange(document.GetPage(1).Width, 841.0, 842.0);
+            Assert.InRange(document.GetPage(1).Height, 594.0, 596.0);
+        }
 
         var inspected = PdfFontInspector.Inspect(output, _ => false);
         Assert.True(inspected.Ok, inspected.Error);
@@ -87,7 +94,23 @@ public class PdfCsvTests
             new UTF8Encoding(false));
         var output = temp.Combine("long-cell.pdf");
 
-        var result = PdfGenerator.CreateFromCsv(csvPath, output);
+        // 该用例专测「超高单元格跨页」：固定纵向 A4/9pt 布局使 270 行长文本必然超过单页高度，
+        // 不随默认 CSV 版式（Python 对齐：A4 横版/8pt/10mm）变化而失效。
+        var result = PdfGenerator.CreateFromCsv(csvPath, output, new PdfCsvOptions
+        {
+            CellPadding = 3,
+            Text = new PdfTextOptions
+            {
+                FontSize = 9,
+                LineSpacing = 1.5,
+                MarginLeft = 36,
+                MarginRight = 36,
+                MarginTop = 36,
+                MarginBottom = 36,
+                PageWidth = 595.276,
+                PageHeight = 841.89,
+            },
+        });
 
         Assert.True(result.Ok, result.Error);
         Assert.True(result.PageCount > 1, $"超高单元格应跨页，实际 {result.PageCount} 页");

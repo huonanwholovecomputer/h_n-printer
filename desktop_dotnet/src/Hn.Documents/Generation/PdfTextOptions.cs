@@ -62,16 +62,24 @@ public sealed record PdfCsvOptions
     /// <summary>是否绘制网格线与表头浅灰底色。</summary>
     public bool DrawGrid { get; init; } = true;
 
-    /// <summary>单元格内边距（点），默认 3。</summary>
-    public double CellPadding { get; init; } = 3;
+    /// <summary>单元格上下内边距（点），默认 2，对齐 Python CSV 表格 TOPPADDING/BOTTOMPADDING=2。</summary>
+    public double CellPadding { get; init; } = 2;
 
-    /// <summary>表格使用的文字版式（默认字号 9 点、页边距 36 点）。</summary>
+    /// <summary>CSV 默认四边页边距：10 毫米（28.3464567 点），对齐 Python landscape(A4) + 10mm。</summary>
+    public const double DefaultCsvMargin = 10 * 72 / 25.4;
+
+    /// <summary>
+    /// 表格使用的文字版式：默认 A4 横版（841.89×595.276 点）、四边 10mm 边距、字号 8 点，
+    /// 对齐 Python converter._convert_csv_to_pdf 的 landscape(A4) + 10mm + FONTSIZE 8。
+    /// </summary>
     public PdfTextOptions Text { get; init; } = new()
     {
-        FontSize = 9,
-        MarginLeft = 36,
-        MarginRight = 36,
-        MarginTop = 36,
-        MarginBottom = 36,
+        FontSize = 8,
+        MarginLeft = DefaultCsvMargin,
+        MarginRight = DefaultCsvMargin,
+        MarginTop = DefaultCsvMargin,
+        MarginBottom = DefaultCsvMargin,
+        PageWidth = 841.89,
+        PageHeight = 595.276,
     };
 }
