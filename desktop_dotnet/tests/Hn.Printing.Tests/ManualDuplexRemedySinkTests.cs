@@ -182,6 +182,40 @@ public class ManualDuplexRemedySinkTests
     }
 
     [Fact]
+    public void Pass1_zero_pages_failure_is_not_a_half_product_and_stays_out_of_remedy_ledger()
+    {
+        using var temp = new TempDir();
+        var ledger = DuplexRemedyLedger.ForConfig(Path.Combine(temp.Path, "print_config.json"));
+        var backend = new ScriptedBackend
+        {
+            FailJob = "manual-p1",
+            FailOnPageNumber = 0,
+            Failure = new PrintBackendException(PrintErrorCodes.PrinterUnhealthyMarker, "第 1 页前驱动硬错误", pagesEmitted: 0, chunksStarted: 1),
+        };
+        var session = new ManualDuplexSession(() => 0);
+        var stalled = new List<string>();
+        var factoryCalls = 0;
+        var sink = new DuplexRemedyOutcomeSink(
+            ledger,
+            ev => { factoryCalls++; return MakeRecord(ev, "不应写入"); },
+            (id, _) => stalled.Add(id));
+        using var controller = new ManualDuplexPrintController(backend, session, MakePlan(), sink);
+        var ex = Assert.Throws<PrintBackendException>(() => controller.RunPass1());
+        Assert.Equal(PrintErrorCodes.PrinterUnhealthyMarker, ex.Code);
+        Assert.Equal(0, ex.PagesEmitted);
+
+        Assert.Equal(ManualDuplexOutcomeKind.Pass1Failed, sink.LastOutcome);
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(0, sink.StalledCount);
+        Assert.Null(sink.LastRecordId);
+        Assert.Empty(ledger.Load());
+        Assert.Empty(stalled);
+        Assert.Equal(1, backend.Pass1Jobs);
+        Assert.Equal(0, backend.Pass2Jobs);
+        Assert.True(controller.Skipped == false && controller.Continued == false);
+    }
+
+    [Fact]
     public void Completed_two_pass_run_writes_no_remedy_and_no_job_stalled()
     {
         using var temp = new TempDir();

@@ -4,7 +4,7 @@ namespace Hn.Printing.ManualDuplex;
 
 /// <summary>
 /// 手动双面控制器 → 半成品补救台账的适配器（P1-02e，硬规矩 13）：
-///   · 跳过 / 第 1 趟失败 / 第 2 趟失败 → 调记录工厂构造 <see cref="DuplexRemedyRecord"/>，追加到 <see cref="DuplexRemedyLedger"/>，
+///   · 跳过 / 第 1 趟失败（已出过纸）/ 第 2 趟失败 → 调记录工厂构造 <see cref="DuplexRemedyRecord"/>，追加到 <see cref="DuplexRemedyLedger"/>，
 ///     并触发 jobStalled(id, reason) 回调（不是 job_finished(false)，失败计数不加）；
 ///   · 第 2 趟失败且异常为部分出纸（<see cref="PrintBackendException.PartialOutput"/>）→ stage=pass2_partial；
 ///     其余补救 → stage=pass1_done；last_error 记录异常可读消息；
@@ -46,6 +46,13 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
         if (outcome.Kind == ManualDuplexOutcomeKind.Completed)
         {
             CompletedCount++;
+            return;
+        }
+
+        // 硬规矩 13：第 1 趟 0 页未出纸失败不算半成品（纸没进机器/没有未配对的半成品），
+        // 不得记入补救台账、不得发 job_stalled；只有已经出过纸的失败才需要补救。
+        if (outcome.Kind == ManualDuplexOutcomeKind.Pass1Failed && !outcome.Pass1ProducedPaper)
+        {
             return;
         }
 
