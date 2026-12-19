@@ -15,6 +15,10 @@ public class HtmlSafetyTests
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(entityColon));
         var obfuscated = "<a href=\"java&#x09;script&#58;alert(1)\">x</a>";
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(obfuscated));
+        var unquoted = "<a href=javascript&#58;alert(1)>x</a>";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(unquoted));
+        var namedColon = "<a href=\"javascript&colon;alert(1)\">x</a>";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(namedColon));
     }
 
     [Theory]

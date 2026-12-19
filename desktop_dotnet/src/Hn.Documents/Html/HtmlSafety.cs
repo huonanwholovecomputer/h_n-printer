@@ -38,7 +38,7 @@ public static class HtmlSafety
     private static readonly Regex CssUrl = new(@"url\(\s*([""']?)([^)""']*)\1\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ImgSrc = new(@"(<img\b[^>]*?\bsrc\s*=\s*)(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex HrefAttr = new(@"\bhref\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex UrlAttribute = new(@"\b(?:href|src|action|formaction|poster)\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex UrlAttribute = new(@"\b(?:href|src|action|formaction|poster)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Dictionary<string, string> InlineMimes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -82,8 +82,9 @@ public static class HtmlSafety
         // 属性值先做 HTML 实体解码再去空白/控制字符再判协议：防 javascript&#58; / java&#x09;script: 绕过。
         for (var m = UrlAttribute.Match(html); m.Success; m = m.NextMatch())
         {
-            var rawValue = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-            var decoded = WebUtility.HtmlDecode(rawValue);
+            var rawValue = m.Groups[1].Success ? m.Groups[1].Value
+                : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+            var decoded = WebUtility.HtmlDecode(rawValue).Replace("&colon;", ":", StringComparison.OrdinalIgnoreCase);
             var normalized = Regex.Replace(decoded, @"[\s\x00-\x1f]+", string.Empty);
             if (Regex.IsMatch(normalized, @"^(?:javascript|vbscript):|^data:text\/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             {
