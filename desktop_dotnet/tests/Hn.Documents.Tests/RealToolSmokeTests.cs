@@ -304,4 +304,40 @@ public class RealToolSmokeTests
         Assert.True(document.NumberOfPages >= 1);
         Assert.Contains("Excel COM", string.Concat(document.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)));
     }
+
+    [Fact]
+    public async Task Real_wps_spreadsheet_com_guard_skips_existing_wps_processes_when_opt_in()
+    {
+        if (Environment.GetEnvironmentVariable("HN_REAL_COM") != "1")
+        {
+            return;
+        }
+
+        var existing = new[] { "wps", "wpsoffice", "et" }
+            .SelectMany(name => System.Diagnostics.Process.GetProcessesByName(name))
+            .Select(p => { using (p) { return p.Id; } })
+            .OrderBy(id => id)
+            .ToArray();
+        if (existing.Length == 0)
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var xlsx = temp.Combine("guard.xlsx");
+        File.WriteAllText(xlsx, "placeholder");
+        var pdf = temp.Combine("guard.pdf");
+        var engine = new ComOfficeEngine("wps-excel", "KET.Application", timeout: TimeSpan.FromSeconds(5), spreadsheet: true);
+        var result = await engine.ConvertAsync(xlsx, pdf);
+        Assert.False(result.Ok);
+        Assert.Equal("COM_BUSY", result.Code);
+        Assert.Contains("跳过 COM 引擎", result.Error);
+        Assert.False(File.Exists(pdf));
+        var after = new[] { "wps", "wpsoffice", "et" }
+            .SelectMany(name => System.Diagnostics.Process.GetProcessesByName(name))
+            .Select(p => { using (p) { return p.Id; } })
+            .OrderBy(id => id)
+            .ToArray();
+        Assert.Equal(existing, after);
+    }
 }

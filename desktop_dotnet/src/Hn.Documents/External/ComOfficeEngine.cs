@@ -134,8 +134,10 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
         }
 
         var excel = IsExcelProgId(progId);
-        var family = excel ? ExcelProcesses
-            : progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? WordProcesses : WpsProcesses;
+        var wps = progId.StartsWith("KET.", StringComparison.OrdinalIgnoreCase)
+            || progId.StartsWith("KWps", StringComparison.OrdinalIgnoreCase)
+            || (!excel && !progId.Contains("Word", StringComparison.OrdinalIgnoreCase));
+        var family = wps ? WpsProcesses : excel ? ExcelProcesses : WordProcesses;
         var existing = SnapshotProcessIds(family);
         if (existing.Count > 0)
         {
