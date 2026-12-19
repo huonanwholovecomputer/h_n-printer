@@ -95,6 +95,26 @@ public class PrintWorkerTests
     }
 
     [Fact]
+    public void Manual_worker_with_real_record_only_backend_completes_both_passes_after_click()
+    {
+        // 使用生产 RecordOnlyBackend + 真实 ManualDuplexPrintController：覆盖 EndJob 后不得非法 WaitChunkDrained 的接线回归。
+        using var backend = new RecordOnlyBackend();
+        using var worker = PrintWorker.ForManualDuplex(backend, new ManualDuplexSession(() => 0), Plan());
+        var pass1 = worker.Run();
+        Assert.Equal(2, pass1.PagesSent);
+        Assert.Equal(2, backend.PagesRecorded);
+        Assert.Equal(PrintWorkerPhase.AwaitingOperator, worker.Snapshot.Phase);
+        Assert.True(worker.Continue());
+        var pass2 = worker.RunPass2();
+        Assert.Equal(2, pass2.PagesSent);
+        Assert.Equal(4, backend.PagesRecorded);
+        Assert.Equal(PrintWorkerPhase.Completed, worker.Snapshot.Phase);
+        Assert.Equal(DuplexSessionMode.Done, worker.Snapshot.SessionMode);
+        Assert.Contains(backend.Events, e => e.Kind == PrintRecordKind.BeginJob && e.Detail!.Contains("job=p1;"));
+        Assert.Contains(backend.Events, e => e.Kind == PrintRecordKind.BeginJob && e.Detail!.Contains("job=p2;"));
+    }
+
+    [Fact]
     public void Manual_worker_failure_sets_failed_and_skip_sets_skipped_without_retry()
     {
         var failing = new FakeBackend { FailJob = "p1", FailAtFirstPage = true };
