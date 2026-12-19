@@ -144,5 +144,29 @@ public class RealToolSmokeTests
                 Assert.Equal(1, result.PageCount);
             }
         }
+
+        // 数学公式：auto 且含公式走真实无头 Edge/Chrome + 随程序分发 KaTeX（离线注入），不能回落 wkhtmltopdf。
+        var mathMd = temp.Combine("math.md");
+        File.WriteAllText(mathMd, "# 公式\n\n质能方程 $E = mc^2$ 与积分：\n\n$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$\n", new UTF8Encoding(false));
+        var mathPdf = temp.Combine("math.pdf");
+        var browser = await MarkdownToPdfConverter.ConvertFileAsync(
+            mathMd,
+            mathPdf,
+            runner: null,
+            executablePath: null,
+            markdownEngine: "browser");
+        Assert.True(browser.Ok, browser.Error);
+        Assert.Equal("browser-katex", browser.Engine);
+        Assert.True(new FileInfo(mathPdf).Length > 10_000, "KaTeX 浏览器产物过小");
+        using (var mathDocument = PdfDocument.Open(mathPdf))
+        {
+            Assert.True(mathDocument.NumberOfPages >= 1);
+            Assert.Contains("质能方程", string.Concat(mathDocument.GetPages().Select(p => p.Text)));
+        }
+
+        var autoMathPdf = temp.Combine("math-auto.pdf");
+        var autoMath = await DocumentConversionService.ConvertFileAsync(mathMd, autoMathPdf);
+        Assert.True(autoMath.Ok, autoMath.Error);
+        Assert.True(autoMath.PageCount >= 1);
     }
 }

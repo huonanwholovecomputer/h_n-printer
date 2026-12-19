@@ -16,6 +16,11 @@ public sealed record DocumentConversionOptions
     public string? LibreOfficePath { get; init; }
 
     public string? WkhtmltopdfPath { get; init; }
+
+    /// <summary>Markdown 引擎：auto（默认；含公式走无头浏览器+KaTeX，否则 wkhtmltopdf）/ wkhtmltopdf / browser。</summary>
+    public string MarkdownEngine { get; init; } = "auto";
+
+    public string? BrowserPath { get; init; }
 }
 
 /// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
@@ -118,7 +123,14 @@ public static class DocumentConversionService
 
             if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase))
             {
-                var result = await MarkdownToPdfConverter.ConvertFileAsync(inputFull, outputFull, runner, opt.WkhtmltopdfPath, cancellationToken).ConfigureAwait(false);
+                var result = await MarkdownToPdfConverter.ConvertFileAsync(
+                    inputFull,
+                    outputFull,
+                    runner,
+                    opt.WkhtmltopdfPath,
+                    cancellationToken,
+                    opt.MarkdownEngine,
+                    opt.BrowserPath).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, pages, result.RemovedRemoteRefs);
             }

@@ -62,6 +62,51 @@ public static class ExternalToolLocator
         return FindOnPath(OperatingSystem.IsWindows() ? "wkhtmltopdf.exe" : "wkhtmltopdf");
     }
 
+    /// <summary>
+    /// 定位无头浏览器（Edge 优先，其次 Chrome；P1-03 数学公式/浏览器 Markdown 路径）：
+    /// 显式路径 &gt; 环境变量 <c>HN_PRINT_BROWSER</c> &gt; 常见安装位置 &gt; PATH。
+    /// </summary>
+    public static string? FindHeadlessBrowser(string? explicitPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            return File.Exists(explicitPath) ? Path.GetFullPath(explicitPath) : null;
+        }
+
+        var env = Environment.GetEnvironmentVariable("HN_PRINT_BROWSER");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
+        {
+            return Path.GetFullPath(env);
+        }
+
+        var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
+        var programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")
+                           ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<string>
+        {
+            Path.Combine(programFilesX86 ?? @"C:\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(programFiles ?? @"C:\Program Files", "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(programFiles ?? @"C:\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(programFilesX86 ?? @"C:\Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(localAppData, "Microsoft", "Edge", "Application", "msedge.exe"),
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+        };
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+            {
+                return Path.GetFullPath(candidate);
+            }
+        }
+
+        return FindOnPath(OperatingSystem.IsWindows() ? "msedge.exe" : "microsoft-edge")
+               ?? FindOnPath(OperatingSystem.IsWindows() ? "chrome.exe" : "google-chrome");
+    }
+
     /// <summary>在给定 PATH 目录中找可执行文件（测试可注入 pathDirs；默认读进程 PATH）。</summary>
     public static string? FindOnPath(string executableName, IEnumerable<string>? pathDirs = null)
     {

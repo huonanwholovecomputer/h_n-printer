@@ -28,6 +28,12 @@ public class DocumentConversionServiceTests
                 Assert.True(File.Exists(input));
                 File.WriteAllText(Path.Combine(outDir, Path.GetFileNameWithoutExtension(input) + ".pdf"), "%PDF-office-route");
             }
+            else if (spec.FileName.EndsWith("browser.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                CapturedHtml = File.ReadAllText(new Uri(spec.Arguments[^1]).LocalPath);
+                var pdfArg = spec.Arguments.Single(a => a.StartsWith("--print-to-pdf=", StringComparison.Ordinal));
+                File.WriteAllText(pdfArg["--print-to-pdf=".Length..], "%PDF-browser-route");
+            }
 
             return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
         }
@@ -145,11 +151,26 @@ public class DocumentConversionServiceTests
         var math = await DocumentConversionService.ConvertFileAsync(mathMd, temp.Combine("math.pdf"), new DocumentConversionOptions
         {
             WkhtmltopdfPath = "wk.exe",
+            BrowserPath = "browser.exe",
         }, runner);
-        Assert.False(math.Ok);
-        Assert.Equal("MARKDOWN_MATH_UNSUPPORTED", math.Code);
+        Assert.True(math.Ok, math.Error);
         Assert.Equal("markdown", math.Engine);
-        Assert.Single(runner.Specs);
+        Assert.Equal(2, runner.Specs.Count);
+        Assert.Equal("browser.exe", runner.Specs[1].FileName);
+        Assert.Contains("renderMathInElement", runner.CapturedHtml);
+        Assert.Equal("%PDF-browser-route", File.ReadAllText(temp.Combine("math.pdf")));
+
+        var explicitWkRunner = new FakeRunner();
+        var wkMathPdf = temp.Combine("wk-math.pdf");
+        var explicitWk = await DocumentConversionService.ConvertFileAsync(mathMd, wkMathPdf, new DocumentConversionOptions
+        {
+            WkhtmltopdfPath = "wk.exe",
+            BrowserPath = "browser.exe",
+            MarkdownEngine = "wkhtmltopdf",
+        }, explicitWkRunner);
+        Assert.True(explicitWk.Ok, explicitWk.Error);
+        Assert.Equal("wk.exe", Assert.Single(explicitWkRunner.Specs).FileName);
+        Assert.Equal("%PDF-md-route", File.ReadAllText(wkMathPdf));
 
         var doc = temp.Combine("legacy.doc");
         File.WriteAllBytes(doc, new byte[] { 1, 2, 3 });

@@ -7,7 +7,10 @@ namespace Hn.Documents.External;
 /// <summary>
 /// Markdown → HTML → PDF（P1-03）：纯 C# <see cref="MarkdownRenderer"/> 渲染常用子集，再走
 /// <see cref="WkhtmltopdfConverter"/> 安全闸门与外部进程管线（A4/12mm/禁 JS/90s/产物校验）。
-/// 含 LaTeX 数学公式时明确返回 <c>MARKDOWN_MATH_UNSUPPORTED</c>（C# KaTeX/无头浏览器路径尚未实现），绝不把公式原样误印。
+/// 引擎选择对齐 Python <c>_convert_markdown_to_pdf</c>：
+///   · auto：含公式走无头 Edge/Chrome + 本地 KaTeX；无公式走 wkhtmltopdf；
+///   · wkhtmltopdf：始终 wkhtmltopdf；browser：始终无头浏览器；
+///   · 浏览器失败时回落 wkhtmltopdf（按 Python 口径，公式保留原始 LaTeX 文字）；未知值按 auto。
 /// </summary>
 public static class MarkdownToPdfConverter
 {
@@ -17,18 +20,37 @@ public static class MarkdownToPdfConverter
         string? baseDirectory = null,
         IExternalProcessRunner? runner = null,
         string? executablePath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? markdownEngine = null,
+        string? browserPath = null)
     {
-        if (MarkdownRenderer.ContainsMath(markdown))
+        var engine = (markdownEngine ?? "auto").Trim().ToLowerInvariant();
+        if (engine is not ("auto" or "wkhtmltopdf" or "browser"))
         {
-            return new ExternalConversionResult(
-                false,
-                "Markdown 含 LaTeX 数学公式：C# 版 KaTeX/无头浏览器渲染路径尚未实现，已拒绝转换以免公式被原样误印。请改用 Python 版或等待 P1-03 公式路径完成。",
-                outputPdfPath,
-                "MARKDOWN_MATH_UNSUPPORTED");
+            engine = "auto";
         }
 
+        var hasMath = MarkdownRenderer.ContainsMath(markdown);
         var html = MarkdownRenderer.Render(markdown);
+        if (engine == "wkhtmltopdf" || (engine == "auto" && !hasMath))
+        {
+            return await WkhtmltopdfConverter.ConvertHtmlAsync(html, outputPdfPath, baseDirectory, runner, executablePath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var browser = await HeadlessBrowserConverter.ConvertHtmlAsync(
+            html,
+            outputPdfPath,
+            math: hasMath,
+            baseDirectory,
+            runner,
+            browserPath,
+            cancellationToken).ConfigureAwait(false);
+        if (browser.Ok || browser.Code == "CANCELLED")
+        {
+            return browser;
+        }
+
+        // 对齐 Python：浏览器缺失/失败/超时后回落 wkhtmltopdf（公式按原始 LaTeX 文本打印）。
         return await WkhtmltopdfConverter.ConvertHtmlAsync(html, outputPdfPath, baseDirectory, runner, executablePath, cancellationToken).ConfigureAwait(false);
     }
 
@@ -37,7 +59,9 @@ public static class MarkdownToPdfConverter
         string outputPdfPath,
         IExternalProcessRunner? runner = null,
         string? executablePath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? markdownEngine = null,
+        string? browserPath = null)
     {
         var stopwatch = Stopwatch.StartNew();
         if (string.IsNullOrWhiteSpace(markdownPath) || !File.Exists(markdownPath))
@@ -56,6 +80,6 @@ public static class MarkdownToPdfConverter
             return new ExternalConversionResult(false, $"读取 Markdown 文件失败：{exception.Message}", outputPdfPath, "READ_FAILED", exception, stopwatch.ElapsedMilliseconds);
         }
 
-        return await ConvertAsync(text, outputPdfPath, Path.GetDirectoryName(full) ?? ".", runner, executablePath, cancellationToken).ConfigureAwait(false);
+        return await ConvertAsync(text, outputPdfPath, Path.GetDirectoryName(full) ?? ".", runner, executablePath, cancellationToken, markdownEngine, browserPath).ConfigureAwait(false);
     }
 }

@@ -101,14 +101,33 @@ public class MarkdownRendererTests
         public List<ExternalProcessSpec> Specs { get; } = new();
         public string? Html { get; private set; }
         public bool WriteValidPdf { get; set; } = true;
+        public bool BrowserStartFails { get; set; }
 
         public Task<ExternalProcessResult> RunAsync(ExternalProcessSpec spec, CancellationToken cancellationToken = default)
         {
             Specs.Add(spec);
-            Html = File.ReadAllText(spec.Arguments[^2]);
-            if (WriteValidPdf)
+            var isBrowser = spec.Arguments.Contains("--headless=new");
+            if (isBrowser)
             {
-                File.WriteAllText(spec.Arguments[^1], "%PDF-markdown-fake");
+                if (BrowserStartFails)
+                {
+                    return Task.FromResult(new ExternalProcessResult(false, -1, string.Empty, string.Empty, false, false, false, "fake browser missing"));
+                }
+
+                Html = File.ReadAllText(new Uri(spec.Arguments[^1]).LocalPath);
+                var pdfArg = spec.Arguments.Single(a => a.StartsWith("--print-to-pdf=", StringComparison.Ordinal));
+                if (WriteValidPdf)
+                {
+                    File.WriteAllText(pdfArg["--print-to-pdf=".Length..], "%PDF-markdown-fake");
+                }
+            }
+            else
+            {
+                Html = File.ReadAllText(spec.Arguments[^2]);
+                if (WriteValidPdf)
+                {
+                    File.WriteAllText(spec.Arguments[^1], "%PDF-markdown-fake");
+                }
             }
 
             return Task.FromResult(new ExternalProcessResult(true, 0, string.Empty, string.Empty, false, false, false));
@@ -142,22 +161,66 @@ public class MarkdownRendererTests
     }
 
     [Fact]
-    public async Task Markdown_math_and_file_protocol_are_rejected_before_tool_invocation()
+    public async Task Markdown_math_uses_browser_katex_browser_mode_disables_js_and_missing_math_browser_falls_back()
     {
         using var temp = new TempDirectory();
         var output = temp.Combine("out.pdf");
         var runner = new CaptureRunner();
-        var math = await MarkdownToPdfConverter.ConvertAsync("公式 $x+1$ 与 $$y$$", output, temp.Path, runner, "wk.exe");
-        Assert.False(math.Ok);
-        Assert.Equal("MARKDOWN_MATH_UNSUPPORTED", math.Code);
-        Assert.Contains("KaTeX", math.Error);
-        Assert.Empty(runner.Specs);
-        Assert.False(File.Exists(output));
+        var math = await MarkdownToPdfConverter.ConvertAsync(
+            "公式 $x+1$ 与 $$y$$",
+            output,
+            temp.Path,
+            runner,
+            "wk.exe",
+            browserPath: "edge.exe");
+        Assert.True(math.Ok, math.Error);
+        var browserSpec = Assert.Single(runner.Specs);
+        Assert.Equal("edge.exe", browserSpec.FileName);
+        Assert.Contains("--headless=new", browserSpec.Arguments);
+        Assert.DoesNotContain("--blink-settings=scriptEnabled=false", browserSpec.Arguments);
+        Assert.NotNull(runner.Html);
+        Assert.Contains("renderMathInElement", runner.Html);
+        Assert.Contains(".katex-display", runner.Html);
+        Assert.Contains("$x+1$", runner.Html);
+        Assert.Equal("%PDF-markdown-fake", File.ReadAllText(output));
+
+        var plainRunner = new CaptureRunner();
+        var plainOutput = temp.Combine("plain.pdf");
+        var browserMode = await MarkdownToPdfConverter.ConvertAsync(
+            "普通文档",
+            plainOutput,
+            temp.Path,
+            plainRunner,
+            "wk.exe",
+            markdownEngine: "browser",
+            browserPath: "edge.exe");
+        Assert.True(browserMode.Ok, browserMode.Error);
+        var plainSpec = Assert.Single(plainRunner.Specs);
+        Assert.Contains("--blink-settings=scriptEnabled=false", plainSpec.Arguments);
+        Assert.DoesNotContain("renderMathInElement", plainRunner.Html);
+
+        // 浏览器失败时对齐 Python：回落 wkhtmltopdf（公式按原始 LaTeX 文本输出）。
+        var fallbackRunner = new CaptureRunner { BrowserStartFails = true };
+        var fallbackOutput = temp.Combine("fallback.pdf");
+        var fallback = await MarkdownToPdfConverter.ConvertAsync(
+            "公式 $$z^2$$",
+            fallbackOutput,
+            temp.Path,
+            fallbackRunner,
+            "wk.exe",
+            browserPath: "missing-edge.exe");
+        Assert.True(fallback.Ok, fallback.Error);
+        Assert.Equal(2, fallbackRunner.Specs.Count);
+        Assert.Equal("missing-edge.exe", fallbackRunner.Specs[0].FileName);
+        Assert.Equal("wk.exe", fallbackRunner.Specs[1].FileName);
+        Assert.Contains("--disable-javascript", fallbackRunner.Specs[1].Arguments);
+        Assert.Contains("$$z^2$$", fallbackRunner.Html);
+        Assert.Equal("%PDF-markdown-fake", File.ReadAllText(fallbackOutput));
 
         var fileImage = await MarkdownToPdfConverter.ConvertAsync("![x](file:///C:/Windows/win.ini)", output, temp.Path, runner, "wk.exe");
         Assert.False(fileImage.Ok);
         Assert.Equal("UNSAFE_CONTENT", fileImage.Code);
-        Assert.Empty(runner.Specs);
+        Assert.Single(runner.Specs);
 
         var missing = await MarkdownToPdfConverter.ConvertFileAsync(temp.Combine("missing.md"), output, runner, "wk.exe");
         Assert.False(missing.Ok);

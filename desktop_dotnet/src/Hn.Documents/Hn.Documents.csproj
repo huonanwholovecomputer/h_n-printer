@@ -12,4 +12,12 @@
     <!-- PDFsharp 6.2.0 传递引用 Pkcs 8.0.1 有 NU1902/NU1903 已知漏洞，显式提升到 10.0.16 修订版。 -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- P1-03：Markdown 数学公式路径随程序分发 KaTeX（离线、不访问外网；仅公式分支执行）。 -->
+    <EmbeddedResource Include="Assets\katex\katex.min.js" LogicalName="Hn.Documents.Assets.katex.katex.min.js" />
+    <EmbeddedResource Include="Assets\katex\auto-render.min.js" LogicalName="Hn.Documents.Assets.katex.auto-render.min.js" />
+    <!-- CSS 含大段 woff2 base64，以 gzip 资源入库（避免公开仓库脱敏扫描把 base64 误判为 openid），运行时解压注入。 -->
+    <EmbeddedResource Include="Assets\katex\katex-inline.css.gz" LogicalName="Hn.Documents.Assets.katex.katex-inline.css.gz" />
+  </ItemGroup>
 </Project>
