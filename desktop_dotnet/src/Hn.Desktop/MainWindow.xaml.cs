@@ -7,7 +7,9 @@ using System.Windows.Controls;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Engine;
 using Hn.Desktop.Themes;
+using Hn.Desktop.ViewModels;
 using Hn.Engine.Client;
+using Hn.Printing;
 
 namespace Hn.Desktop;
 
@@ -76,7 +78,27 @@ public partial class MainWindow : Window
 
     public string StatusText => StatusBlock.Text;
 
+    public PrintWorkerSnapshot? LastPrintWorkerSnapshot { get; private set; }
+
     internal EngineGateway Gateway => _gateway;
+
+    /// <summary>
+    /// WPF 到 ViewModels PrintWorker 的只录单接线自检（不选打印机、不调 GDI、不出纸）：
+    /// 走同一条 ChunkedPrintOrchestrator → RecordOnlyBackend，验证提交/完成快照可读。
+    /// </summary>
+    public PrintWorkerSnapshot RunPrintWorkerRecordOnlySelfCheck()
+    {
+        var job = new PrintJobSpec { JobName = "desktop-worker-selfcheck", PrinterName = "record-only", SplitAllowed = false, ChunkPauseMs = 0 };
+        var sides = new[] { new PrintSide { PageNumber = 1, SheetIndex = 0, Label = "selfcheck" } };
+        using var worker = PrintWorker.ForSinglePass(new RecordOnlyBackend(), job, sides);
+        var result = worker.Run();
+        LastPrintWorkerSnapshot = worker.Snapshot;
+        PushLog($"打印 Worker 接线自检（RecordOnly）：phase={LastPrintWorkerSnapshot.Phase} pages={result.PagesSent} printAttempted=False");
+        StatusBlock.Text = "打印 Worker 自检完成（RecordOnly）：未调用任何打印机。";
+        return LastPrintWorkerSnapshot;
+    }
+
+    private void OnPrintWorkerSelfCheckClick(object sender, RoutedEventArgs e) => RunPrintWorkerRecordOnlySelfCheck();
 
     // ============================================================
     // 文件列表操作（UI 与 selftest 共用）

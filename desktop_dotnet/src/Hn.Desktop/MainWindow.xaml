@@ -37,6 +37,8 @@
                 <MenuItem Header="操作端（连接主程序）…" Click="OnAgentWindowClick" />
                 <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
                 <MenuItem Header="攒批窗（只读）…" Click="OnStackWindowClick" />
+                <Separator />
+                <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
             </MenuItem>
             <MenuItem Header="主题(_M)">
                 <MenuItem x:Name="ThemeLightMenuItem" Header="浅色模式" IsCheckable="True" IsChecked="True"
