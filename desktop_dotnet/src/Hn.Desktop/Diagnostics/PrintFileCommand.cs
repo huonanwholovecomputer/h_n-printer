@@ -140,9 +140,16 @@ public static class PrintFileCommand
                 DrainTimeoutSeconds = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout"),
             };
             plan = PrintSequencePlanner.Build(options);
+            // 闸门看「生效模式」：1 页请求 auto/manual 已被硬规矩 1 降级为 simplex，不得再按 auto 拦下。
+            var effectiveMode = plan.Mode switch
+            {
+                "auto" => PrintSequenceMode.AutoDuplex,
+                "manual" => PrintSequenceMode.ManualDuplex,
+                _ => PrintSequenceMode.Simplex,
+            };
             var capabilityError = CheckAutoDuplexCapability(
                 kind,
-                mode,
+                effectiveMode,
                 Value(args, "--profiles"),
                 options.PrinterName);
             if (capabilityError is not null)

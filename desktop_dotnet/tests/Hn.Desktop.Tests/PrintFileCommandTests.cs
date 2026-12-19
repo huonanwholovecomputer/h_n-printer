@@ -298,7 +298,7 @@ public class PrintFileCommandTests
             var code = PrintFileCommand.Run(
                 new[]
                 {
-                    "--print-file", fixtures.OnePagePath,
+                    "--print-file", fixtures.SevenPagePath,
                     "--printer", "TEST-QUEUE",
                     "--printer-backend", "win-gdi",
                     "--duplex", "auto",
@@ -311,6 +311,46 @@ public class PrintFileCommandTests
             Assert.Contains("PRINT FAILED code=DUPLEX_UNSUPPORTED_MARKER printAttempted=False", output);
             Assert.Contains("不支持自动双面", output);
             Assert.DoesNotContain("PRINT START", output);
+            Assert.DoesNotContain("PRINT DEVICE", output);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void Single_page_auto_request_is_degraded_to_simplex_before_the_capability_gate()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var dir = Path.Combine(Path.GetTempPath(), "hn-printfile-profiles-single-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var profilePath = WriteProfiles(dir, "manual-only.json", autoDuplex: false, source: "manual");
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.OnePagePath,
+                    "--printer", "TEST-QUEUE",
+                    "--printer-backend", "win-gdi",
+                    "--duplex", "auto",
+                    "--profiles", profilePath,
+                },
+                writer,
+                new StringReader(string.Empty));
+            var output = writer.ToString();
+            Assert.NotEqual(0, code); // TEST-QUEUE 不存在：后端 CreateDC 失败，证明它已越过能力闸门进入作业路径
+            Assert.Contains("PRINT START backend=win-gdi printAttempted=True mode=simplex", output);
+            Assert.DoesNotContain("mode=auto", output);
+            Assert.DoesNotContain("人工能力档案为不支持自动双面", output);
             Assert.DoesNotContain("PRINT DEVICE", output);
         }
         finally
