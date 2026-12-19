@@ -299,10 +299,17 @@ public static class WinPrinterProbe
     private static string ReadUnicodeString(IntPtr pointer) =>
         pointer == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUni(pointer) ?? string.Empty;
 
-    private static bool? TryProbeDevModeDuplex(IntPtr hPrinter, string printer, out string? error)
+    internal static bool? TryProbeDevModeDuplex(
+        IntPtr hPrinter,
+        string printer,
+        out string? error,
+        Func<IntPtr, IntPtr, string?, IntPtr, IntPtr, uint, int>? documentProperties = null)
     {
         error = null;
-        var size = WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, printer, IntPtr.Zero, IntPtr.Zero, 0);
+        var call = documentProperties
+                   ?? ((hwnd, hp, name, outputPtr, inputPtr, mode) =>
+                       WinSpoolNative.DocumentProperties(hwnd, hp, name, outputPtr, inputPtr, mode));
+        var size = call(IntPtr.Zero, hPrinter, printer, IntPtr.Zero, IntPtr.Zero, 0);
         if (size <= 0 || size < Marshal.SizeOf<DevModeW>())
         {
             error = "DocumentProperties 取 DEVMODE 长度失败";
@@ -313,17 +320,24 @@ public static class WinPrinterProbe
         var input = Marshal.AllocHGlobal(size);
         try
         {
-            if (WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, printer, output, IntPtr.Zero, DevModeConstants.DM_OUT_BUFFER) < 0)
+            if (call(IntPtr.Zero, hPrinter, printer, output, IntPtr.Zero, DevModeConstants.DM_OUT_BUFFER) < 0)
             {
                 error = "DocumentProperties 读取默认 DEVMODE 失败";
                 return null;
+            }
+
+            // 驱动私有区（dmDriverExtra 之后直到完整 size）必须从默认 DEVMODE 原样拷贝，
+            // 不能把 AllocHGlobal 的未初始化内存传给驱动。
+            unsafe
+            {
+                Buffer.MemoryCopy((void*)output, (void*)input, size, size);
             }
 
             var dm = Marshal.PtrToStructure<DevModeW>(output);
             dm.dmFields |= DevModeConstants.DM_DUPLEX;
             dm.dmDuplex = DevModeConstants.DMDUP_VERTICAL;
             Marshal.StructureToPtr(dm, input, false);
-            var result = WinSpoolNative.DocumentProperties(
+            var result = call(
                 IntPtr.Zero, hPrinter, printer, output, input,
                 DevModeConstants.DM_IN_BUFFER | DevModeConstants.DM_OUT_BUFFER);
             if (result < 0)

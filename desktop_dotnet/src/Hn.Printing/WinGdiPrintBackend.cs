@@ -21,25 +21,36 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
 
     private IntPtr _hdc;
     private IntPtr _devModePtr;
+    private readonly IWinGdiNativeApi _native;
     private bool _jobActive;
     private bool _chunkActive;
     private PrintJobSpec? _job;
     private int _pagesEmittedThisJob;
     private int _chunksStarted;
+    private int _printableWidth;
+    private int _printableHeight;
+    private int _nativeDpiX;
+    private int _nativeDpiY;
 
     public string Name => "win-gdi";
     public bool RecordOnly => false;
 
-    private WinGdiPrintBackend()
+    internal WinGdiPrintBackend(IWinGdiNativeApi native)
     {
+        _native = native ?? throw new ArgumentNullException(nameof(native));
     }
+
+    internal int PrintableWidth => _printableWidth;
+    internal int PrintableHeight => _printableHeight;
+    internal int NativeDpiX => _nativeDpiX;
+    internal int NativeDpiY => _nativeDpiY;
 
     /// <summary>仅在显式开关 HN_PRINT_BACKEND=win-gdi 时创建真实后端；否则返回 null（不抛）。</summary>
     public static WinGdiPrintBackend? TryCreateFromEnvironment()
     {
         var value = Environment.GetEnvironmentVariable(BackendSwitchEnv);
         return string.Equals(value, BackendSwitchValue, StringComparison.OrdinalIgnoreCase)
-            ? new WinGdiPrintBackend()
+            ? new WinGdiPrintBackend(RealWinGdiNativeApi.Instance)
             : null;
     }
 
@@ -59,12 +70,20 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         _job = job;
         _pagesEmittedThisJob = 0;
         _chunksStarted = 0;
+        _printableWidth = 0;
+        _printableHeight = 0;
+        _nativeDpiX = 0;
+        _nativeDpiY = 0;
         _hdc = CreateConfiguredDc(job);
         if (_hdc == IntPtr.Zero)
         {
             throw Fail(PrintErrorCodes.PrintFailed, "CreateDC(WINSPOOL) 失败");
         }
 
+        _printableWidth = _native.GetDeviceCaps(_hdc, GdiNative.HORZRES);
+        _printableHeight = _native.GetDeviceCaps(_hdc, GdiNative.VERTRES);
+        _nativeDpiX = _native.GetDeviceCaps(_hdc, GdiNative.LOGPIXELSX);
+        _nativeDpiY = _native.GetDeviceCaps(_hdc, GdiNative.LOGPIXELSY);
         _jobActive = true;
     }
 
@@ -81,9 +100,9 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         }
 
         // P1-02c 健康硬闸门：卡纸/缺纸/门未关等阻断位在 StartDoc 之前拦截，不降级、不继续后续块。
-        if (!CapabilityResolver.IsVirtualPrinter(job.PrinterName))
+        if (!_native.IsVirtualPrinter(job.PrinterName))
         {
-            var status = WinPrinterProbe.QueryStatus(job.PrinterName);
+            var status = _native.QueryStatus(job.PrinterName);
             if (!status.Ok)
             {
                 throw new PrintBackendException(
@@ -105,7 +124,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
                 lpszDatatype = IntPtr.Zero,
                 fwType = 0,
             };
-            var jobId = GdiNative.StartDoc(_hdc, ref di);
+            var jobId = _native.StartDoc(_hdc, ref di);
             if (jobId <= 0)
             {
                 throw Fail(PickFailureCode(), "StartDoc 失败");
@@ -127,7 +146,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             throw new PrintBackendException(PrintErrorCodes.InvalidState, "WinGdi: PrintPage 前没有 BeginChunk");
         }
 
-        if (GdiNative.StartPage(_hdc) <= 0)
+        if (_native.StartPage(_hdc) <= 0)
         {
             throw Fail(PickFailureCode(), "StartPage 失败");
         }
@@ -138,7 +157,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             if ((page.PixelPointer == IntPtr.Zero && (bits is null || bits.Length == 0))
                 || page.Side.PixelWidth <= 0 || page.Side.PixelHeight <= 0)
             {
-                GdiNative.EndPage(_hdc);
+                _native.EndPage(_hdc);
                 throw new PrintBackendException(PrintErrorCodes.RenderFailed, "WinGdi: 页面缺少位图数据", _pagesEmittedThisJob, _chunksStarted);
             }
 
@@ -156,10 +175,12 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             var info = BuildBitmapInfo(page.Side.PixelWidth, page.Side.PixelHeight, page.BitmapFormat);
             try
             {
-                var result = GdiNative.StretchDIBits(
+                var destX = _printableWidth > 0 ? (_printableWidth - drawWidth) / 2 : 0;
+                var destY = _printableHeight > 0 ? (_printableHeight - drawHeight) / 2 : 0;
+                var result = _native.StretchDIBits(
                     _hdc,
-                    0,
-                    0,
+                    destX,
+                    destY,
                     drawWidth,
                     drawHeight,
                     0,
@@ -172,7 +193,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
                     GdiNative.SRCCOPY);
                 if (result == GdiNative.GDI_ERROR || result <= 0)
                 {
-                    GdiNative.EndPage(_hdc);
+                    _native.EndPage(_hdc);
                     throw Fail(PickFailureCode(), "StretchDIBits 失败");
                 }
             }
@@ -187,7 +208,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             }
         }
 
-        if (GdiNative.EndPage(_hdc) <= 0)
+        if (_native.EndPage(_hdc) <= 0)
         {
             throw Fail(PickFailureCode(), "EndPage 失败");
         }
@@ -203,7 +224,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         }
 
         _chunkActive = false;
-        if (GdiNative.EndDoc(_hdc) <= 0)
+        if (_native.EndDoc(_hdc) <= 0)
         {
             throw Fail(PickFailureCode(), "EndDoc 失败");
         }
@@ -220,7 +241,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
                 return new DrainResult(false, false, false, true, started.Elapsed);
             }
 
-            var count = PendingJobCount(job.PrinterName);
+        var count = PendingJobCount(job.PrinterName);
             if (count == 0)
             {
                 return new DrainResult(true, false, false, false, started.Elapsed);
@@ -256,14 +277,9 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         {
             try
             {
-                if (_chunkActive)
-                {
-                    GdiNative.EndDoc(_hdc);
-                }
-                else
-                {
-                    GdiNative.AbortDoc(_hdc);
-                }
+                // 硬错误/取消/部分出纸：无论是否正在块内，都必须 AbortDoc 丢弃未完成 spool，
+                // 不能 EndDoc 把残块当成功作业交给驱动。
+                _native.AbortDoc(_hdc);
             }
             catch (Exception)
             {
@@ -283,7 +299,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
     {
         if (_hdc != IntPtr.Zero)
         {
-            GdiNative.DeleteDC(_hdc);
+            _native.DeleteDC(_hdc);
             _hdc = IntPtr.Zero;
         }
 
@@ -292,56 +308,110 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             Marshal.FreeHGlobal(_devModePtr);
             _devModePtr = IntPtr.Zero;
         }
+
+        _printableWidth = 0;
+        _printableHeight = 0;
+        _nativeDpiX = 0;
+        _nativeDpiY = 0;
     }
 
-    /// <summary>读取驱动默认 DEVMODE（只读 DM_OUT_BUFFER）→ 纯函数写入双面/份数/颜色 → CreateDC；查询失败回退默认 DEVMODE。</summary>
+    /// <summary>
+    /// 读取驱动默认 DEVMODE（只读 DM_OUT_BUFFER）→ 纯函数写入双面/颜色/纸张/方向/份数=1
+    /// → DocumentProperties(DM_IN_BUFFER|DM_OUT_BUFFER) 合并回读 → 校验双面是否被驱动采纳
+    /// （双面被改回单面时在 StartDoc 前抛 DUPLEX_UNSUPPORTED_MARKER；虚拟打印机豁免）→ CreateDC。
+    /// 单面/虚拟打印机在 DEVMODE 读取/合并失败时可回退默认 DEVMODE；双面请求绝不静默降级出单面。
+    /// </summary>
     private IntPtr CreateConfiguredDc(PrintJobSpec job)
     {
-        if (!WinSpoolNative.OpenPrinter(job.PrinterName, out var hPrinter, IntPtr.Zero))
+        var duplexOn = string.Equals(job.Duplex, "on", StringComparison.OrdinalIgnoreCase);
+        var virtualPrinter = _native.IsVirtualPrinter(job.PrinterName);
+        if (!_native.OpenPrinter(job.PrinterName, out var hPrinter, IntPtr.Zero))
         {
-            return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+            return FallbackDefaultDc(job, duplexOn, virtualPrinter, "OpenPrinter 失败");
         }
 
+        var devMode = IntPtr.Zero;
+        var handedOff = false;
         try
         {
-            var size = WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, IntPtr.Zero, IntPtr.Zero, 0);
+            var size = _native.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, IntPtr.Zero, IntPtr.Zero, 0);
             if (size < Marshal.SizeOf<DevModeW>())
             {
-                return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
+                return FallbackDefaultDc(job, duplexOn, virtualPrinter, "DocumentProperties 取 DEVMODE 长度失败");
             }
 
-            var devMode = Marshal.AllocHGlobal(size);
-            try
+            devMode = Marshal.AllocHGlobal(size);
+            if (_native.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, devMode, IntPtr.Zero, DevModeConstants.DM_OUT_BUFFER) < 0)
             {
-                if (WinSpoolNative.DocumentProperties(IntPtr.Zero, hPrinter, job.PrinterName, devMode, IntPtr.Zero, DevModeConstants.DM_OUT_BUFFER) < 0)
-                {
-                    Marshal.FreeHGlobal(devMode);
-                    return GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
-                }
-
-                var dm = Marshal.PtrToStructure<DevModeW>(devMode);
-                dm = DevModePlanner.Apply(dm, job.Duplex == "on", job.DuplexMode, job.Copies, job.Monochrome);
-                Marshal.StructureToPtr(dm, devMode, false);
-                var hdc = GdiNative.CreateDC("WINSPOOL", job.PrinterName, null, devMode);
-                if (hdc == IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(devMode);
-                    return IntPtr.Zero;
-                }
-
-                _devModePtr = devMode;
-                return hdc;
+                return FallbackDefaultDc(job, duplexOn, virtualPrinter, "DocumentProperties 读取默认 DEVMODE 失败");
             }
-            catch
+
+            var dm = Marshal.PtrToStructure<DevModeW>(devMode);
+            // 份数已由上层展开到 sides；DEVMODE 固定 Copies=1 防止份数平方。
+            dm = DevModePlanner.Apply(dm, duplexOn, job.DuplexMode, copies: 1, job.Monochrome);
+            Marshal.StructureToPtr(dm, devMode, false);
+            var merged = _native.DocumentProperties(
+                IntPtr.Zero,
+                hPrinter,
+                job.PrinterName,
+                devMode,
+                devMode,
+                DevModeConstants.DM_IN_BUFFER | DevModeConstants.DM_OUT_BUFFER);
+            if (merged <= 0)
             {
-                Marshal.FreeHGlobal(devMode);
-                throw;
+                return FallbackDefaultDc(job, duplexOn, virtualPrinter, "DocumentProperties 合并 DEVMODE 失败");
             }
+
+            var readBack = Marshal.PtrToStructure<DevModeW>(devMode);
+            if (duplexOn && !virtualPrinter)
+            {
+                var expected = DevModePlanner.LongEdgeDuplex(true, job.DuplexMode)
+                    ? DevModeConstants.DMDUP_VERTICAL
+                    : DevModeConstants.DMDUP_HORIZONTAL;
+                if (readBack.dmDuplex != expected)
+                {
+                    var message = $"驱动未采纳双面设置（请求 Duplex={expected}，驱动回读 Duplex={readBack.dmDuplex}）—— 不能静默出单面";
+                    throw new PrintBackendException(
+                        PrintErrorCodes.DuplexUnsupportedMarker,
+                        message,
+                        _pagesEmittedThisJob,
+                        _chunksStarted);
+                }
+            }
+
+            var hdc = _native.CreateDC("WINSPOOL", job.PrinterName, null, devMode);
+            if (hdc == IntPtr.Zero)
+            {
+                return IntPtr.Zero;
+            }
+
+            _devModePtr = devMode;
+            handedOff = true;
+            return hdc;
         }
         finally
         {
-            WinSpoolNative.ClosePrinter(hPrinter);
+            if (!handedOff && devMode != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(devMode);
+            }
+
+            _native.ClosePrinter(hPrinter);
         }
+    }
+
+    private IntPtr FallbackDefaultDc(PrintJobSpec job, bool duplexOn, bool virtualPrinter, string reason)
+    {
+        if (duplexOn && !virtualPrinter)
+        {
+            throw new PrintBackendException(
+                PrintErrorCodes.DuplexUnsupportedMarker,
+                $"无法保证双面设置（{reason}）；已中止，绝不静默改单面",
+                _pagesEmittedThisJob,
+                _chunksStarted);
+        }
+
+        return _native.CreateDC("WINSPOOL", job.PrinterName, null, IntPtr.Zero);
     }
 
     private PrintBackendException Fail(string code, string message)
@@ -372,7 +442,12 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
 
     private static IntPtr BuildBitmapInfo(int width, int height, PrintBitmapFormat format)
     {
-        var bpp = format switch { PrintBitmapFormat.Mono1 => 2, PrintBitmapFormat.Bgra32 => 32, _ => 8 };
+        if (width <= 0 || height <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), "位图宽高必须为正");
+        }
+
+        var bpp = format switch { PrintBitmapFormat.Mono1 => 1, PrintBitmapFormat.Bgra32 => 32, _ => 8 };
         var colors = format switch { PrintBitmapFormat.Mono1 => 2, PrintBitmapFormat.Bgra32 => 0, _ => 256 };
         var paletteBytes = colors * Marshal.SizeOf<RgbQuad>();
         var total = Marshal.SizeOf<BitmapInfoHeader>() + paletteBytes;
@@ -381,7 +456,8 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         {
             biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
             biWidth = width,
-            biHeight = height, // positive = bottom-up；调用方位图为 top-down 时渲染层需翻转或传负值（P1-02b 统一）
+            // negative = top-down：PDFium/渲染层缓冲首行是页面顶部，正高度会让 GDI 上下倒置。
+            biHeight = -height,
             biPlanes = 1,
             biBitCount = (ushort)bpp,
             biCompression = GdiNative.BI_RGB,
@@ -407,16 +483,16 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
     }
 
     /// <summary>只读 EnumJobs 计数：0=队列空，>0=仍在排队/打印，-1=探测失败（fail-open）。</summary>
-    private static int PendingJobCount(string printerName)
+    private int PendingJobCount(string printerName)
     {
-        if (!WinSpoolNative.OpenPrinter(printerName, out var hPrinter, IntPtr.Zero))
+        if (!_native.OpenPrinter(printerName, out var hPrinter, IntPtr.Zero))
         {
             return -1;
         }
 
         try
         {
-            var ok = WinSpoolNative.EnumJobs(hPrinter, 0, 1, 1, IntPtr.Zero, 0, out var needed, out _);
+            var ok = _native.EnumJobs(hPrinter, 0, 1, 1, IntPtr.Zero, 0, out var needed, out _);
             if (ok)
             {
                 return 0;
@@ -432,7 +508,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             var buffer = Marshal.AllocHGlobal((int)needed);
             try
             {
-                if (!WinSpoolNative.EnumJobs(hPrinter, 0, 1, 1, buffer, needed, out _, out var returned))
+                if (!_native.EnumJobs(hPrinter, 0, 1, 1, buffer, needed, out _, out var returned))
                 {
                     return -1;
                 }
@@ -446,7 +522,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
         }
         finally
         {
-            WinSpoolNative.ClosePrinter(hPrinter);
+            _native.ClosePrinter(hPrinter);
         }
     }
 }

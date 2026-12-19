@@ -47,6 +47,11 @@ public static unsafe class GdiNative
     public const uint SRCCOPY = 0x00CC0020;
     public const int GDI_ERROR = -1;
 
+    public const int HORZRES = 8;
+    public const int VERTRES = 10;
+    public const int LOGPIXELSX = 88;
+    public const int LOGPIXELSY = 90;
+
     [DllImport(Dll, EntryPoint = "CreateDCW", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr CreateDC(string? lpszDriver, string? lpszDevice, string? lpszOutput, IntPtr lpInitData);
 
@@ -83,4 +88,7 @@ public static unsafe class GdiNative
         IntPtr lpbmi,
         uint iUsage,
         uint rop);
+
+    [DllImport(Dll, SetLastError = true)]
+    public static extern int GetDeviceCaps(IntPtr hdc, int index);
 }

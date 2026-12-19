@@ -4,6 +4,10 @@
     <RootNamespace>Hn.Printing</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Hn.Printing.Tests" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
     <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />

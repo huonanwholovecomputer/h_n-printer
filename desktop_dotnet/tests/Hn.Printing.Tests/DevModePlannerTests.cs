@@ -33,6 +33,9 @@ public class DevModePlannerTests
         Assert.True((dm.dmFields & DevModeConstants.DM_COLOR) != 0);
         Assert.True((dm.dmFields & DevModeConstants.DM_ORIENTATION) != 0); // 不覆盖无关位
         Assert.Equal(1, dm.u.Print.Orientation);
+        Assert.True((dm.dmFields & DevModeConstants.DM_PAPERSIZE) != 0);
+        Assert.Equal((short)DevModeConstants.DMPAPER_A4, dm.u.Print.PaperSize);
+        Assert.Equal((short)DevModeConstants.DMORIENT_PORTRAIT, dm.u.Print.Orientation);
     }
 
     [Fact]
