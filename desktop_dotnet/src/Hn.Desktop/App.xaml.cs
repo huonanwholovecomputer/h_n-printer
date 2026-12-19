@@ -61,6 +61,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--stamp-capability"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(CapabilityStampCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));
