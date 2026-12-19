@@ -9,8 +9,8 @@ namespace Hn.Documents.External;
 /// <see cref="WkhtmltopdfConverter"/> 安全闸门与外部进程管线（A4/12mm/禁 JS/90s/产物校验）。
 /// 引擎选择对齐 Python <c>_convert_markdown_to_pdf</c>：
 ///   · auto：含公式走无头 Edge/Chrome + 本地 KaTeX；无公式走 wkhtmltopdf；
-///   · wkhtmltopdf：始终 wkhtmltopdf；browser：始终无头浏览器；
-///   · 浏览器失败时回落 wkhtmltopdf（按 Python 口径，公式保留原始 LaTeX 文字）；未知值按 auto。
+///   · wkhtmltopdf：始终 wkhtmltopdf；browser：始终无头浏览器；pandoc：Pandoc 自包含 HTML→wkhtmltopdf；
+///   · 浏览器失败时回落 wkhtmltopdf（按 Python 口径，公式保留原始 LaTeX 文字）；pandoc 失败回落 auto；未知值按 auto。
 /// </summary>
 public static class MarkdownToPdfConverter
 {
@@ -22,15 +22,36 @@ public static class MarkdownToPdfConverter
         string? executablePath = null,
         CancellationToken cancellationToken = default,
         string? markdownEngine = null,
-        string? browserPath = null)
+        string? browserPath = null,
+        string? pandocPath = null,
+        string? title = null)
     {
         var engine = (markdownEngine ?? "auto").Trim().ToLowerInvariant();
-        if (engine is not ("auto" or "wkhtmltopdf" or "browser"))
+        if (engine is not ("auto" or "wkhtmltopdf" or "browser" or "pandoc"))
         {
             engine = "auto";
         }
 
         var hasMath = MarkdownRenderer.ContainsMath(markdown);
+        if (engine == "pandoc")
+        {
+            var pandoc = await PandocMarkdownConverter.ConvertAsync(
+                markdown,
+                outputPdfPath,
+                baseDirectory,
+                runner,
+                pandocPath,
+                executablePath,
+                title,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (pandoc.Ok || pandoc.Code == "CANCELLED")
+            {
+                return pandoc;
+            }
+
+            engine = "auto";
+        }
+
         var html = MarkdownRenderer.Render(markdown);
         if (engine == "wkhtmltopdf" || (engine == "auto" && !hasMath))
         {
@@ -61,7 +82,8 @@ public static class MarkdownToPdfConverter
         string? executablePath = null,
         CancellationToken cancellationToken = default,
         string? markdownEngine = null,
-        string? browserPath = null)
+        string? browserPath = null,
+        string? pandocPath = null)
     {
         var stopwatch = Stopwatch.StartNew();
         if (string.IsNullOrWhiteSpace(markdownPath) || !File.Exists(markdownPath))
@@ -80,6 +102,16 @@ public static class MarkdownToPdfConverter
             return new ExternalConversionResult(false, $"读取 Markdown 文件失败：{exception.Message}", outputPdfPath, "READ_FAILED", exception, stopwatch.ElapsedMilliseconds);
         }
 
-        return await ConvertAsync(text, outputPdfPath, Path.GetDirectoryName(full) ?? ".", runner, executablePath, cancellationToken, markdownEngine, browserPath).ConfigureAwait(false);
+        return await ConvertAsync(
+            text,
+            outputPdfPath,
+            Path.GetDirectoryName(full) ?? ".",
+            runner,
+            executablePath,
+            cancellationToken,
+            markdownEngine,
+            browserPath,
+            pandocPath,
+            Path.GetFileNameWithoutExtension(full)).ConfigureAwait(false);
     }
 }

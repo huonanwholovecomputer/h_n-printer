@@ -38,7 +38,8 @@ public static class MarkdownRenderer
         new(@"(?<![\\$])\$[^$\n]+?\$", RegexOptions.CultureInvariant),
     };
 
-    private const string PageCss = """
+    /// <summary>Markdown 页面统一样式（wkhtmltopdf 与无头浏览器共享；pandoc 输出也注入这一份）。</summary>
+    public const string PageCss = """
         @page { size: A4; margin: 12mm; }
         html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         body { font-family: "Microsoft YaHei", "SimSun", "Noto Sans CJK SC", sans-serif; font-size: 10.5pt; line-height: 1.65; color: #111; }

@@ -21,6 +21,8 @@ public sealed record DocumentConversionOptions
     public string MarkdownEngine { get; init; } = "auto";
 
     public string? BrowserPath { get; init; }
+
+    public string? PandocPath { get; init; }
 }
 
 /// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
@@ -130,7 +132,8 @@ public static class DocumentConversionService
                     opt.WkhtmltopdfPath,
                     cancellationToken,
                     opt.MarkdownEngine,
-                    opt.BrowserPath).ConfigureAwait(false);
+                    opt.BrowserPath,
+                    opt.PandocPath).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, pages, result.RemovedRemoteRefs);
             }

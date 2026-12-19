@@ -62,6 +62,35 @@ public static class ExternalToolLocator
         return FindOnPath(OperatingSystem.IsWindows() ? "wkhtmltopdf.exe" : "wkhtmltopdf");
     }
 
+    /// <summary>定位 pandoc（显式路径 &gt; 常见安装位置 &gt; PATH）。</summary>
+    public static string? FindPandoc(string? explicitPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            return explicitPath;
+        }
+
+        var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
+        var programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        var candidates = new List<string>
+        {
+            Path.Combine(programFiles ?? @"C:\Program Files", "Pandoc", "pandoc.exe"),
+            Path.Combine(programFilesX86 ?? @"C:\Program Files (x86)", "Pandoc", "pandoc.exe"),
+            "/usr/bin/pandoc",
+            "/usr/local/bin/pandoc",
+            "/opt/homebrew/bin/pandoc",
+        };
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(candidate))
+            {
+                return Path.GetFullPath(candidate);
+            }
+        }
+
+        return FindOnPath(OperatingSystem.IsWindows() ? "pandoc.exe" : "pandoc");
+    }
+
     /// <summary>
     /// 定位无头浏览器（Edge 优先，其次 Chrome；P1-03 数学公式/浏览器 Markdown 路径）：
     /// 显式路径 &gt; 环境变量 <c>HN_PRINT_BROWSER</c> &gt; 常见安装位置 &gt; PATH。

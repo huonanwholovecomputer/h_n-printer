@@ -168,5 +168,21 @@ public class RealToolSmokeTests
         var autoMath = await DocumentConversionService.ConvertFileAsync(mathMd, autoMathPdf);
         Assert.True(autoMath.Ok, autoMath.Error);
         Assert.True(autoMath.PageCount >= 1);
+
+        // Pandoc 引擎：真实 pandoc 自包含 HTML → wkhtmltopdf（中文标题/表格/代码）。
+        var pandocMd = temp.Combine("pandoc-sample.md");
+        File.WriteAllText(
+            pandocMd,
+            "# Pandoc 转换\n\n| 列 | 值 |\n|---|---|\n| 甲 | 1 |\n\n正文 `code`\n",
+            new UTF8Encoding(false));
+        var pandocPdf = temp.Combine("pandoc.pdf");
+        var pandoc = await MarkdownToPdfConverter.ConvertFileAsync(pandocMd, pandocPdf, markdownEngine: "pandoc");
+        Assert.True(pandoc.Ok, pandoc.Error);
+        Assert.Equal("pandoc", pandoc.Engine);
+        using (var pandocDocument = PdfDocument.Open(pandocPdf))
+        {
+            Assert.True(pandocDocument.NumberOfPages >= 1);
+            Assert.Contains("Pandoc 转换", string.Concat(pandocDocument.GetPages().Select(p => p.Text)));
+        }
     }
 }

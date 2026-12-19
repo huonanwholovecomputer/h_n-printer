@@ -7,7 +7,7 @@ namespace Hn.Desktop.Diagnostics;
 /// <c>--convert-doc &lt;输入&gt; &lt;输出pdf&gt;</c>（P1-03 产品诊断入口）：直接调用进程内 C# 转换门面，
 /// 不经过 Python / Engine.Client / Hn.Engine.Client，不触碰打印机。
 /// 可选：<c>--orientation auto|landscape|portrait</c>、<c>--libreoffice &lt;path&gt;</c>、<c>--wkhtmltopdf &lt;path&gt;</c>、
-/// <c>--markdown-engine auto|wkhtmltopdf|browser</c>、<c>--browser &lt;path&gt;</c>。
+/// <c>--markdown-engine auto|wkhtmltopdf|browser|pandoc</c>、<c>--browser &lt;path&gt;</c>、<c>--pandoc &lt;path&gt;</c>。
 /// 退出码：0 成功；1 转换失败（可读错误）；2 用法错误/缺参数。
 /// </summary>
 public static class DocumentConvertCommand
@@ -30,7 +30,7 @@ public static class DocumentConvertCommand
             writer.WriteLine(
                 "用法：--convert-doc <输入文件> <输出pdf> [--orientation auto|landscape|portrait] "
                 + "[--libreoffice <soffice.exe>] [--wkhtmltopdf <wkhtmltopdf.exe>] "
-                + "[--markdown-engine auto|wkhtmltopdf|browser] [--browser <msedge.exe|chrome.exe>]");
+                + "[--markdown-engine auto|wkhtmltopdf|browser|pandoc] [--browser <msedge.exe|chrome.exe>] [--pandoc <pandoc.exe>]");
             return 2;
         }
 
@@ -44,6 +44,7 @@ public static class DocumentConvertCommand
             WkhtmltopdfPath = ArgumentValue(args, "--wkhtmltopdf"),
             MarkdownEngine = ArgumentValue(args, "--markdown-engine") ?? "auto",
             BrowserPath = ArgumentValue(args, "--browser"),
+            PandocPath = ArgumentValue(args, "--pandoc"),
         };
 
         try
