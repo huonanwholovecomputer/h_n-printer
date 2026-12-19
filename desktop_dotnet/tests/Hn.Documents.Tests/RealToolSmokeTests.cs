@@ -198,4 +198,38 @@ public class RealToolSmokeTests
             Assert.Contains("RTF conversion test", string.Concat(rtfDocument.GetPages().Select(p => p.Text)));
         }
     }
+
+    [Fact]
+    public async Task Real_word_com_convert_when_explicit_opt_in_enabled()
+    {
+        if (Environment.GetEnvironmentVariable("HN_REAL_COM") != "1")
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var docx = temp.Combine("com.docx");
+        using (var zip = ZipFile.Open(docx, ZipArchiveMode.Create))
+        {
+            void Add(string name, string xml)
+            {
+                var entry = zip.CreateEntry(name);
+                using var stream = entry.Open();
+                stream.Write(Encoding.UTF8.GetBytes(xml));
+            }
+
+            Add("[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
+            Add("_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
+            Add("word/document.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>COM 引擎真实转换验证</w:t></w:r></w:p></w:body></w:document>");
+        }
+
+        var pdf = temp.Combine("com.pdf");
+        var engine = new ComOfficeEngine("word", "Word.Application", timeout: TimeSpan.FromSeconds(25));
+        var result = await engine.ConvertAsync(docx, pdf);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("word", result.Engine);
+        using var document = PdfDocument.Open(pdf);
+        Assert.True(document.NumberOfPages >= 1);
+        Assert.Contains("COM", string.Concat(document.GetPages().SelectMany(p => p.Letters).Select(l => l.Value)));
+    }
 }
