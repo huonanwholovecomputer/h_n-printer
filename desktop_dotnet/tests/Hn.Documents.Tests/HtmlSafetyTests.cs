@@ -55,6 +55,8 @@ public class HtmlSafetyTests
     public void Unsafe_scan_allows_safe_html_and_replaces_newlines_in_snippet()
     {
         HtmlSafety.ScanUnsafeHtml("<html><body><b>标题</b><a href=\"https://example.invalid/a\">链接</a></body></html>");
+        // 正文里的 JavaScript: 书名/技术笔记不是 URL 属性，不能被整篇协议正则误杀。
+        HtmlSafety.ScanUnsafeHtml("<p>JavaScript: The Good Parts；vbscript: 科普</p>");
         HtmlSafety.ScanUnsafeHtml(null);
         HtmlSafety.ScanUnsafeHtml(string.Empty);
 

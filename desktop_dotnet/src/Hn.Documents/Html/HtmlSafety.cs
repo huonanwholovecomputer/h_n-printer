@@ -6,6 +6,7 @@ namespace Hn.Documents.Html;
 /// <summary>
 /// Markdown 渲染后 HTML 的安全闸门（P1-03，对应 Python converter._scan_unsafe_html / _strip_remote_refs / _inline_local_images）：
 ///   · 危险语法（file:/UNC/script/iframe/object/embed/on…=/data:text/html）命中即拒绝，不净化为放行；
+///     javascript:/vbscript:/非位图 data: 仅在 URL 属性值里判定（防文档正文 “JavaScript: …” 被误杀）；
 ///   · 远程引用（img/src/srcset/poster、link 远程样式表、CSS url()/@import、base、meta refresh）剥离，转换过程不访问外网；
 ///   · 本地相对图片内联成 data: URI（只允许 base 目录及子目录，位图白名单，单文件 ≤10MB、合计 ≤50MB）；
 ///     读取不到/越界/不支持/超限一律明确失败，绝不静默少印图片。
@@ -25,7 +26,6 @@ public static class HtmlSafety
         ("<embed> 外部嵌入", new Regex(@"<\s*embed", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
         ("内联事件处理器（on…=）", new Regex(@"\bon\w+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
         ("data:text/html 内联文档", new Regex(@"data\s*:\s*text/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
-        ("javascript:/vbscript: 脚本协议", new Regex(@"(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
     };
 
     private static readonly Regex RemoteUrl = new(@"^\s*(?:https?:)?//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
