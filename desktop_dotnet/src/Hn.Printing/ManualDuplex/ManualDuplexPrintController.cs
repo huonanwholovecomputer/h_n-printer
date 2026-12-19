@@ -220,10 +220,11 @@ public sealed class ManualDuplexPrintController : IDisposable
         _outputWaitCts = new CancellationTokenSource();
         var token = _outputWaitCts.Token;
         var job = _plan.Pass1.Job;
-        // 同步已完成的 RecordOnly 后端直接返回；真实后端才需要后台轮询，避免无谓线程。
+        // RecordOnly 不发纸、无 spool：作业已经 EndJob，不能再调后端 WaitChunkDrained（RecordOnlyBackend 只允许块间调用）。
+        // 直接返回已排空；真实后端才需要后台轮询，避免无谓线程。
         if (_backend.RecordOnly)
         {
-            _outputWaitTask = Task.FromResult<DrainResult?>(_backend.WaitChunkDrained(lastChunk, job, token));
+            _outputWaitTask = Task.FromResult<DrainResult?>(DrainResult.DrainedNow());
             return;
         }
 

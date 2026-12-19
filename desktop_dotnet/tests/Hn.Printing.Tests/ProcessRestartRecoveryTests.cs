@@ -26,21 +26,6 @@ public class ProcessRestartRecoveryTests
         }
     }
 
-    private sealed class SimpleBackend : IPrintBackend
-    {
-        public string Name => "record-only-simulated";
-        public bool RecordOnly => true;
-        public int PagesRecorded { get; private set; }
-        public void BeginJob(PrintJobSpec job) { }
-        public void BeginChunk(PrintChunkPlan chunk, PrintJobSpec job) { }
-        public void PrintPage(PrintPageCommand page, PrintJobSpec job) => PagesRecorded++;
-        public void EndChunk(PrintChunkPlan chunk, PrintJobSpec job) { }
-        public DrainResult WaitChunkDrained(PrintChunkPlan chunk, PrintJobSpec job, CancellationToken cancellationToken) => DrainResult.DrainedNow();
-        public void EndJob(PrintJobSpec job) { }
-        public void AbortJob(PrintJobSpec job, string reason) { }
-        public void Dispose() { }
-    }
-
     private static ManualDuplexJobPlan MakePlan()
     {
         var job1 = new PrintJobSpec { JobName = "manual-p1", SplitAllowed = false, ChunkPauseMs = 0 };
@@ -92,7 +77,8 @@ public class ProcessRestartRecoveryTests
                     return record;
                 },
                 (id, _) => stalled.Add(id));
-            using var backend = new SimpleBackend();
+            // 必须用生产 RecordOnlyBackend：此前控制器在 EndJob 后非法调用 WaitChunkDrained 会 InvalidState。
+            using var backend = new RecordOnlyBackend();
             var session = new ManualDuplexSession(() => 0);
             using var controller = new ManualDuplexPrintController(backend, session, MakePlan(), sink);
             controller.RunPass1();
