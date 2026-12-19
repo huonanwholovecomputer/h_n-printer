@@ -89,14 +89,16 @@ public static class HtmlSafety
                 .Replace("&tab;", "\t", StringComparison.OrdinalIgnoreCase)
                 .Replace("&newline;", "\n", StringComparison.OrdinalIgnoreCase);
             var normalized = Regex.Replace(decoded, @"[\s\x00-\x1f]+", string.Empty);
-            if (Regex.IsMatch(normalized, @"^(?:javascript|vbscript):|^data:text\/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            var rejectedScriptScheme = Regex.IsMatch(normalized, @"^(?:javascript|vbscript):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var rejectedDataScheme = Regex.IsMatch(normalized, @"^data:(?!image\/(?:png|jpe?g|gif|bmp|webp|tiff?);base64,)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (rejectedScriptScheme || rejectedDataScheme)
             {
                 var start = Math.Max(0, m.Index - 20);
                 var length = Math.Min(html.Length - start, m.Index + m.Length + 40 - start);
                 var snippet = html.Substring(start, length).Replace('\n', ' ').Replace('\r', ' ');
                 throw new DocumentConversionException(
                     "UNSAFE_CONTENT",
-                    "文档包含不安全内容（javascript:/vbscript:/data:text/html 链接协议），已拒绝转换。"
+                    "文档包含不安全内容（javascript:/vbscript: 或非位图 data: 协议），已拒绝转换。"
                     + $"命中片段: …{snippet}…。本工具不允许打印会读取本机文件或执行脚本的文档；"
                     + "请让顾客另存为 PDF/DOCX 后重试，或联系管理员人工核对。");
             }

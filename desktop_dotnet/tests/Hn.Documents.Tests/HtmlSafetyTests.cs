@@ -21,6 +21,11 @@ public class HtmlSafetyTests
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(namedColon));
         var namedWhitespace = "<a href=\"java&Tab;script&NewLine;:alert(1)\">x</a>";
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(namedWhitespace));
+        var svgData = "<img src=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=\">";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(svgData));
+        var octetData = "<a href=\"data:application/octet-stream;base64,AA==\">x</a>";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(octetData));
+        HtmlSafety.ScanUnsafeHtml("<img src='data:image/png;base64,AA'>");
     }
 
     [Theory]
