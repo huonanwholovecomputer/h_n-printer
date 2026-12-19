@@ -72,6 +72,7 @@ public sealed class OfficeConversionOrchestrator
             engines.Add(new ComOfficeEngine("word", "Word.Application"));
             engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
             engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true));
+            engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true));
         }
 
         engines.Add(new LibreOfficeEngine(libreOfficePath, runner));
