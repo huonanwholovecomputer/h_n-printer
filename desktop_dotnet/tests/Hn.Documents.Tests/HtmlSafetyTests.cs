@@ -19,6 +19,8 @@ public class HtmlSafetyTests
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(unquoted));
         var namedColon = "<a href=\"javascript&colon;alert(1)\">x</a>";
         Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(namedColon));
+        var namedWhitespace = "<a href=\"java&Tab;script&NewLine;:alert(1)\">x</a>";
+        Assert.Throws<DocumentConversionException>(() => HtmlSafety.ScanUnsafeHtml(namedWhitespace));
     }
 
     [Theory]

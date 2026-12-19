@@ -84,7 +84,10 @@ public static class HtmlSafety
         {
             var rawValue = m.Groups[1].Success ? m.Groups[1].Value
                 : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
-            var decoded = WebUtility.HtmlDecode(rawValue).Replace("&colon;", ":", StringComparison.OrdinalIgnoreCase);
+            var decoded = WebUtility.HtmlDecode(rawValue)
+                .Replace("&colon;", ":", StringComparison.OrdinalIgnoreCase)
+                .Replace("&tab;", "\t", StringComparison.OrdinalIgnoreCase)
+                .Replace("&newline;", "\n", StringComparison.OrdinalIgnoreCase);
             var normalized = Regex.Replace(decoded, @"[\s\x00-\x1f]+", string.Empty);
             if (Regex.IsMatch(normalized, @"^(?:javascript|vbscript):|^data:text\/html", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             {
