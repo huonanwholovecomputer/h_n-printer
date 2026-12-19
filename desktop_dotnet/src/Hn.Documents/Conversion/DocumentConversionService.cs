@@ -56,7 +56,7 @@ public static class DocumentConversionService
         ".html", ".htm",
     };
 
-    private static readonly HashSet<string> KnownUnsupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ExternalImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".gif", ".webp", ".tif", ".tiff",
     };
@@ -123,6 +123,15 @@ public static class DocumentConversionService
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "markdown", result.Code, result.Failure, pages, result.RemovedRemoteRefs);
             }
 
+            if (ExternalImageExtensions.Contains(ext))
+            {
+                // GIF / WebP / TIFF（含多帧 TIFF）由本机 LibreOffice 转换；不套用 ImageOrientation（仅纯 C# PNG/JPEG/BMP 路径支持）。
+                var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
+                var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
+                var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);
+            }
+
             if (OfficeExtensions.Contains(ext))
             {
                 var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
@@ -136,15 +145,6 @@ public static class DocumentConversionService
                 return Fail(
                     "HTML_FILE_REJECTED",
                     "按 D-2 决议永久拒绝直接转换 HTML 文件（.html/.htm）；请另存为 PDF/DOCX，或改传 Markdown (.md)。",
-                    outputFull,
-                    "none");
-            }
-
-            if (KnownUnsupportedImageExtensions.Contains(ext))
-            {
-                return Fail(
-                    "UNSUPPORTED_FORMAT",
-                    $"暂不支持图片格式 {ext}（当前 C# 版支持 PNG/JPEG/BMP；GIF/TIFF/WebP 待补）。",
                     outputFull,
                     "none");
             }
@@ -190,6 +190,7 @@ public static class DocumentConversionService
         if (string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase)) return "text";
         if (string.Equals(ext, ".csv", StringComparison.OrdinalIgnoreCase)) return "csv";
         if (SupportedImageExtensions.Contains(ext)) return "image";
+        if (ExternalImageExtensions.Contains(ext)) return "libreoffice";
         if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase)) return "markdown";
         if (OfficeExtensions.Contains(ext)) return "libreoffice";
         return "none";

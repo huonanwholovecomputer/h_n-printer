@@ -183,7 +183,7 @@ public class DocumentConversionServiceTests
         var htmResult = await DocumentConversionService.ConvertFileAsync(htm, temp.Combine("page2.pdf"), null, runner);
         Assert.Equal("HTML_FILE_REJECTED", htmResult.Code);
 
-        foreach (var ext in new[] { ".gif", ".webp", ".tiff", ".xyz", ".pdf" })
+        foreach (var ext in new[] { ".xyz", ".pdf" })
         {
             var input = temp.Combine("sample" + ext);
             File.WriteAllText(input, "x");
@@ -196,6 +196,30 @@ public class DocumentConversionServiceTests
         }
 
         Assert.Empty(runner.Specs);
+    }
+
+    [Fact]
+    public async Task Gif_webp_and_tiff_images_route_through_libreoffice_engine()
+    {
+        using var temp = new TempDirectory();
+        var runner = new FakeRunner();
+        foreach (var ext in new[] { ".gif", ".webp", ".tif", ".tiff" })
+        {
+            var input = temp.Combine("sample" + ext);
+            File.WriteAllBytes(input, new byte[] { 1, 2, 3 });
+            var output = temp.Combine("sample" + ext.Replace('.', '_') + ".pdf");
+            var result = await DocumentConversionService.ConvertFileAsync(input, output, new DocumentConversionOptions
+            {
+                LibreOfficePath = "soffice.exe",
+            }, runner);
+            Assert.True(result.Ok, ext + ": " + result.Error);
+            Assert.Equal("libreoffice", result.Engine);
+            Assert.True(File.Exists(output));
+        }
+
+        Assert.Equal(4, runner.Specs.Count);
+        Assert.All(runner.Specs, spec => Assert.Equal("soffice.exe", spec.FileName));
+        Assert.All(runner.Specs, spec => Assert.Contains("--convert-to", spec.Arguments));
     }
 
     [Fact]

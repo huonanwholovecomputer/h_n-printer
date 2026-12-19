@@ -123,5 +123,26 @@ public class RealToolSmokeTests
             Assert.Contains("项目", text);
             Assert.Contains("甲", text);
         }
+
+        foreach (var name in new[] { "format_sample.gif", "format_sample.webp", "format_sample.tiff", "multiframe_sample.tiff" })
+        {
+            var copy = temp.Combine(name);
+            File.Copy(LocateFixture(name), copy);
+            var pdf = temp.Combine(name + ".pdf");
+            var result = await DocumentConversionService.ConvertFileAsync(copy, pdf);
+            Assert.True(result.Ok, name + ": " + result.Error);
+            Assert.Equal("libreoffice", result.Engine);
+            using var doc = PdfDocument.Open(pdf);
+            if (name == "multiframe_sample.tiff")
+            {
+                Assert.Equal(2, doc.NumberOfPages);
+                Assert.Equal(2, result.PageCount);
+            }
+            else
+            {
+                Assert.Equal(1, doc.NumberOfPages);
+                Assert.Equal(1, result.PageCount);
+            }
+        }
     }
 }
