@@ -1,5 +1,7 @@
 using System.IO;
 using Hn.Desktop.Diagnostics;
+using Hn.Persistence;
+using Hn.Printing;
 
 namespace Hn.Desktop.Tests;
 
@@ -142,5 +144,199 @@ public class PrintFileCommandTests
             new StringReader(string.Empty));
         Assert.Equal(1, missing);
         Assert.Contains("PRINT FAILED code=NOT_FOUND", writer.ToString());
+    }
+
+    [Fact]
+    public void Manual_skip_with_state_dir_writes_pending_remedy_ledger_and_never_sends_pass_two()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var stateDir = Path.Combine(Path.GetTempPath(), "hn-printfile-remedy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stateDir);
+        try
+        {
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.SevenPagePath,
+                    "--printer", "HP LaserJet 1020",
+                    "--printer-backend", "record-only",
+                    "--duplex", "manual",
+                    "--skip-after-pass1",
+                    "--state-dir", stateDir,
+                },
+                writer,
+                new StringReader(string.Empty));
+            var output = writer.ToString();
+            Assert.Equal(0, code);
+            Assert.Contains("PRINT STALLED id=", output);
+            Assert.Contains("PRINT SKIPPED printAttempted=False mode=manual skipped=True reason=skip-after-pass1 remedyPending=", output);
+            Assert.DoesNotContain("PRINT OK", output);
+            Assert.DoesNotContain("PRINT GATE OPEN", output);
+
+            var ledger = DuplexRemedyLedger.ForConfigDirectory(stateDir);
+            Assert.True(File.Exists(ledger.ManifestPath));
+            var record = Assert.Single(ledger.Load());
+            Assert.Equal(DuplexRemedyLedger.StatePending, record.State);
+            Assert.Equal(DuplexRemedyLedger.StagePass1Done, record.Stage);
+            Assert.Equal("HP LaserJet 1020", record.Printer);
+            Assert.Equal("A4", record.Paper);
+            Assert.Equal(4, record.SheetCount);
+            Assert.Equal(8, record.TotalSides);
+            Assert.Equal("翻纸未确认/被跳过", record.Reason);
+            Assert.Equal(Path.GetFullPath(fixtures.SevenPagePath), record.Pdf);
+            var filePlan = Assert.Single(record.FilePlans);
+            Assert.Equal(Path.GetFileName(fixtures.SevenPagePath), filePlan.Label);
+            Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7 }, filePlan.Pages.ToArray());
+            Assert.True(filePlan.Duplex);
+            Assert.Contains(record.Id, output);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(stateDir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void Manual_success_with_state_dir_does_not_write_a_remedy_record()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var stateDir = Path.Combine(Path.GetTempPath(), "hn-printfile-remedy-ok-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stateDir);
+        try
+        {
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.SevenPagePath,
+                    "--printer-backend", "record-only",
+                    "--duplex", "manual",
+                    "--state-dir", stateDir,
+                },
+                writer,
+                new StringReader("go\n"));
+            var output = writer.ToString();
+            Assert.Equal(0, code);
+            Assert.Contains("PRINT OK backend=record-only printAttempted=False mode=manual", output);
+            Assert.DoesNotContain("PRINT STALLED", output);
+            var ledger = DuplexRemedyLedger.ForConfigDirectory(stateDir);
+            Assert.Empty(ledger.Load());
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(stateDir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void Auto_duplex_gate_requires_manual_confirmed_capable_queue()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-printfile-profiles-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var noProfile = PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.WinGdi, PrintSequenceMode.AutoDuplex, null, "TEST-QUEUE");
+            Assert.NotNull(noProfile);
+            Assert.Contains("未提供能力档案", noProfile);
+
+            var manualOnlyPath = WriteProfiles(dir, "manual-only.json", autoDuplex: false, source: "manual");
+            var manualOnly = PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.WinGdi, PrintSequenceMode.AutoDuplex, manualOnlyPath, "TEST-QUEUE");
+            Assert.NotNull(manualOnly);
+            Assert.Contains("不支持自动双面", manualOnly);
+
+            var probePath = WriteProfiles(dir, "probe.json", autoDuplex: true, source: "probe");
+            var probe = PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.WinGdi, PrintSequenceMode.AutoDuplex, probePath, "TEST-QUEUE");
+            Assert.NotNull(probe);
+            Assert.Contains("未人工盖章", probe);
+
+            var manualAutoPath = WriteProfiles(dir, "manual-auto.json", autoDuplex: true, source: "manual");
+            Assert.Null(PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.WinGdi, PrintSequenceMode.AutoDuplex, manualAutoPath, "TEST-QUEUE"));
+            Assert.Null(PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.WinGdi, PrintSequenceMode.ManualDuplex, manualOnlyPath, "TEST-QUEUE"));
+            Assert.Null(PrintFileCommand.CheckAutoDuplexCapability(
+                PrintBackendKind.RecordOnly, PrintSequenceMode.AutoDuplex, manualOnlyPath, "TEST-QUEUE"));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void Real_auto_duplex_on_manual_only_profile_is_refused_before_starting_a_job()
+    {
+        using var fixtures = PdfFixtures.Create();
+        var dir = Path.Combine(Path.GetTempPath(), "hn-printfile-profiles-run-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var profilePath = WriteProfiles(dir, "manual-only.json", autoDuplex: false, source: "manual");
+            using var writer = new StringWriter();
+            var code = PrintFileCommand.Run(
+                new[]
+                {
+                    "--print-file", fixtures.OnePagePath,
+                    "--printer", "TEST-QUEUE",
+                    "--printer-backend", "win-gdi",
+                    "--duplex", "auto",
+                    "--profiles", profilePath,
+                },
+                writer,
+                new StringReader(string.Empty));
+            var output = writer.ToString();
+            Assert.Equal(1, code);
+            Assert.Contains("PRINT FAILED code=DUPLEX_UNSUPPORTED_MARKER printAttempted=False", output);
+            Assert.Contains("不支持自动双面", output);
+            Assert.DoesNotContain("PRINT START", output);
+            Assert.DoesNotContain("PRINT DEVICE", output);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static string WriteProfiles(string dir, string fileName, bool autoDuplex, string source)
+    {
+        var path = Path.Combine(dir, fileName);
+        PrinterProfileStore.WriteFile(path, new Dictionary<string, PrinterProfile>
+        {
+            ["TEST-QUEUE"] = new()
+            {
+                AutoDuplex = autoDuplex,
+                CapabilitySource = source,
+                ManualDuplex = !autoDuplex,
+            },
+        });
+        return path;
     }
 }

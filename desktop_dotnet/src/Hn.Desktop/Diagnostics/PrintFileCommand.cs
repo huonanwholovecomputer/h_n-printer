@@ -4,7 +4,9 @@ using System.Threading;
 using Hn.Core.Interaction;
 using Hn.Core.Pages;
 using Hn.Desktop.ViewModels;
+using Hn.Persistence;
 using Hn.Printing;
+using Hn.Printing.Capabilities;
 using Hn.Printing.ManualDuplex;
 using Hn.Raster;
 
@@ -36,7 +38,7 @@ public static class PrintFileCommand
         + "[--printer-backend record-only|win-gdi] [--paper A4] [--orientation portrait|landscape] "
         + "[--color] [--no-split] [--chunk-sides N] [--chunk-threshold N] [--chunk-pause-ms N] "
         + "[--drain-timeout N] [--estimate 秒] [--gate-ratio 0..1] [--gate-extra 秒] [--flip-timeout 秒] "
-        + "[--skip-after-pass1]";
+        + "[--skip-after-pass1] [--state-dir <补救台账目录>] [--profiles <printer_profiles.json>]";
 
     public static int Run(IReadOnlyList<string> args, TextWriter? output = null, TextReader? input = null)
     {
@@ -68,6 +70,7 @@ public static class PrintFileCommand
         PrintSequenceOptions options;
         PrintBackendKind kind;
         int selectedPageCount;
+        string? stateDir;
         try
         {
             var duplexText = (Value(args, "--duplex") ?? "off").Trim().ToLowerInvariant();
@@ -109,6 +112,12 @@ public static class PrintFileCommand
             }
 
             selectedPageCount = pages.Count;
+            stateDir = Value(args, "--state-dir");
+            if (stateDir is not null && string.IsNullOrWhiteSpace(stateDir))
+            {
+                throw new FormatException("--state-dir 不能为空白");
+            }
+
             options = new PrintSequenceOptions
             {
                 Label = Path.GetFileName(fullPath),
@@ -131,6 +140,18 @@ public static class PrintFileCommand
                 DrainTimeoutSeconds = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout"),
             };
             plan = PrintSequencePlanner.Build(options);
+            var capabilityError = CheckAutoDuplexCapability(
+                kind,
+                mode,
+                Value(args, "--profiles"),
+                options.PrinterName);
+            if (capabilityError is not null)
+            {
+                writer.WriteLine(
+                    $"PRINT FAILED code={PrintErrorCodes.DuplexUnsupportedMarker} printAttempted=False mode={plan.Mode} "
+                    + $"printer=\"{options.PrinterName}\" error={Clean(capabilityError)}");
+                return 1;
+            }
         }
         catch (FormatException exception)
         {
@@ -150,6 +171,7 @@ public static class PrintFileCommand
         }
 
         var frames = (RasterFrameSource?)null;
+        var observedDpi = 0;
         try
         {
             using var backend = kind == PrintBackendKind.WinGdi
@@ -186,6 +208,7 @@ public static class PrintFileCommand
                         PrintableHeight = metrics.PrintableHeight,
                         MonochromeDevice = options.Monochrome,
                     });
+                    observedDpi = metrics.DpiX;
                     writer.WriteLine(
                         $"PRINT DEVICE backend=win-gdi printer=\"{options.PrinterName}\" dpi={metrics.DpiX} "
                         + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={options.Monochrome}");
@@ -203,6 +226,22 @@ public static class PrintFileCommand
                 + $"printer=\"{options.PrinterName}\" pdf=\"{Path.GetFileName(fullPath)}\" pages={selectedPageCount} "
                 + $"copies={options.Copies} sides={plan.TotalSides} sheets={plan.Sheets} blanks={plan.BlankPlaceholders}");
             writer.Flush();
+
+            DuplexRemedyOutcomeSink? remedySink = null;
+            IManualDuplexOutcomeSink? outcomeSink = null;
+            if (!string.IsNullOrWhiteSpace(stateDir))
+            {
+                var ledger = DuplexRemedyLedger.ForConfigDirectory(stateDir);
+                remedySink = new DuplexRemedyOutcomeSink(
+                    ledger,
+                    outcome => BuildRemedyRecord(outcome, options, plan, fullPath, observedDpi),
+                    (id, reason) =>
+                    {
+                        writer.WriteLine($"PRINT STALLED id={id} reason={reason}");
+                        writer.Flush();
+                    });
+                outcomeSink = remedySink;
+            }
 
             if (plan.SingleJob is not null)
             {
@@ -236,7 +275,7 @@ public static class PrintFileCommand
                 gateExtra,
                 plan.Sheets,
                 flipTimeout);
-            using var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, outcomeSink: null, frameProvider);
+            using var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, outcomeSink, frameProvider);
             var pass1 = manualWorker.Run();
             writer.WriteLine(
                 $"PRINT PASS1 OK sides={pass1.PagesSent} sheets={plan.Sheets} continueEnabled={session.ContinueEnabled} "
@@ -246,7 +285,9 @@ public static class PrintFileCommand
             if (skipAfter)
             {
                 manualWorker.Skip();
-                writer.WriteLine("PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=skip-after-pass1");
+                writer.WriteLine(
+                    "PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=skip-after-pass1 "
+                    + $"remedyPending={remedySink?.LastRecordId ?? "-"}");
                 return 0;
             }
 
@@ -275,7 +316,9 @@ public static class PrintFileCommand
             if (answer is null || !IsContinueAnswer(answer))
             {
                 manualWorker.Skip();
-                writer.WriteLine("PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=operator_declined");
+                writer.WriteLine(
+                    "PRINT SKIPPED printAttempted=" + printAttempted + " mode=manual skipped=True reason=operator_declined "
+                    + $"remedyPending={remedySink?.LastRecordId ?? "-"}");
                 return 0;
             }
 
@@ -335,6 +378,59 @@ public static class PrintFileCommand
             : PrintBackendKind.RecordOnly;
     }
 
+    /// <summary>
+    /// 硬规矩 20 的受控入口闸门：真实 auto 双面必须由本队列的人工盖章档案（source=manual、
+    /// auto_duplex=true）确认；驱动 DC_DUPLEX/DEVMODE 回读在 HP 1018/1020/1022 上会虚报，
+    /// 不能作为自动双面的放行依据。record-only、simplex、manual、虚拟打印机不走本闸门。
+    /// </summary>
+    internal static string? CheckAutoDuplexCapability(
+        PrintBackendKind kind,
+        PrintSequenceMode requestedMode,
+        string? profilesPath,
+        string printerName)
+    {
+        if (kind != PrintBackendKind.WinGdi || requestedMode != PrintSequenceMode.AutoDuplex)
+        {
+            return null;
+        }
+
+        if (CapabilityResolver.IsVirtualPrinter(printerName))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(profilesPath))
+        {
+            return $"队列 \"{printerName}\" 未提供能力档案（--profiles），auto 真机打印被拒绝；请先人工盖章或改用 --duplex manual/off";
+        }
+
+        var read = PrinterProfileStore.ReadFile(profilesPath);
+        if (!read.Healthy)
+        {
+            return $"能力档案不可读或损坏：{profilesPath}；auto 真机打印被拒绝";
+        }
+
+        if (!read.Profiles.TryGetValue(printerName, out var profile))
+        {
+            return $"能力档案中没有队列 \"{printerName}\" 的条目；auto 真机打印被拒绝";
+        }
+
+        var (verdict, source) = CapabilityResolver.Effective(profile);
+        if (!string.Equals(source, CapabilityResolver.Manual, StringComparison.Ordinal))
+        {
+            return $"队列 \"{printerName}\" 的自动双面能力来源为 {source}（auto_duplex={verdict?.ToString() ?? "null"}），"
+                + "未人工盖章；auto 真机打印被拒绝，请先按队列人工确认后改 source=manual";
+        }
+
+        if (verdict != true)
+        {
+            return $"队列 \"{printerName}\" 的人工能力档案为不支持自动双面（source=manual, auto_duplex=false）；"
+                + "auto 真机打印被拒绝，请改用 --duplex manual 或 off";
+        }
+
+        return null;
+    }
+
     private static bool IsContinueAnswer(string answer)
     {
         var value = answer.Trim().ToLowerInvariant();
@@ -353,6 +449,54 @@ public static class PrintFileCommand
             $"PRINT DRAIN drained={drain.Drained} timeout={drain.Timeout} unknown={drain.Unknown} stopped={drain.Stopped} "
             + $"elapsedMs={(int)drain.Elapsed.TotalMilliseconds}");
         writer.Flush();
+    }
+
+    private static DuplexRemedyRecord? BuildRemedyRecord(
+        ManualDuplexOutcomeEvent outcome,
+        PrintSequenceOptions options,
+        PrintSequencePlan plan,
+        string pdfPath,
+        int dpi)
+    {
+        var reason = outcome.Kind switch
+        {
+            ManualDuplexOutcomeKind.Skipped => "翻纸未确认/被跳过",
+            ManualDuplexOutcomeKind.Pass1Failed => "第 1 趟失败且已出纸",
+            ManualDuplexOutcomeKind.Pass2Failed => "第 2 趟失败",
+            _ => "手动双面半成品补救",
+        };
+        return DuplexRemedyLedger.MakeRecord(
+            stage: DuplexRemedyLedger.StagePass1Done,
+            reason: reason,
+            printer: options.PrinterName,
+            paper: options.Paper,
+            dpi: dpi,
+            first: options.First,
+            reverseSecond: options.ReverseSecond,
+            secondRotate180: options.SecondRotate180,
+            sheetCount: plan.Sheets,
+            totalSides: plan.TotalSides,
+            filePlans: new[]
+            {
+                new DuplexRemedyFilePlan
+                {
+                    Label = options.Label,
+                    Pages = options.Pages.ToList(),
+                    Duplex = true,
+                },
+            },
+            items: new[]
+            {
+                new DuplexRemedyItem
+                {
+                    Idx = 0,
+                    DisplayName = options.Label,
+                    FilePath = pdfPath,
+                    Copies = options.Copies,
+                    Duplex = "on",
+                },
+            },
+            pdf: pdfPath);
     }
 
     private static int IndexOf(IReadOnlyList<string> args, string flag)
