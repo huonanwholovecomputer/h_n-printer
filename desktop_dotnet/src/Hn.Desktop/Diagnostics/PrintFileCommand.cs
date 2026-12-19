@@ -184,7 +184,7 @@ public static class PrintFileCommand
             return 1;
         }
 
-        var frames = (RasterFrameSource?)null;
+        DeviceFrameSource? deviceFrames = null;
         var observedDpi = 0;
         try
         {
@@ -204,32 +204,10 @@ public static class PrintFileCommand
                     throw new PrintBackendException(PrintErrorCodes.RenderFailed, "真实渲染需要 WinGdi 后端");
                 }
 
-                if (frames is null)
-                {
-                    var metrics = real.DeviceMetrics
-                        ?? throw new PrintBackendException(PrintErrorCodes.RenderFailed, "设备度量在 BeginJob 之后仍不可用");
-                    if (metrics.DpiX != metrics.DpiY)
-                    {
-                        throw new PrintBackendException(
-                            PrintErrorCodes.RenderFailed,
-                            $"设备 X/Y DPI 不一致（{metrics.DpiX}/{metrics.DpiY}），当前渲染器只支持等比 DPI");
-                    }
-
-                    frames = new RasterFrameSource(fullPath, new PrintRasterSettings
-                    {
-                        Dpi = metrics.DpiX,
-                        PrintableWidth = metrics.PrintableWidth,
-                        PrintableHeight = metrics.PrintableHeight,
-                        MonochromeDevice = options.Monochrome,
-                    });
-                    observedDpi = metrics.DpiX;
-                    writer.WriteLine(
-                        $"PRINT DEVICE backend=win-gdi printer=\"{options.PrinterName}\" dpi={metrics.DpiX} "
-                        + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={options.Monochrome}");
-                    writer.Flush();
-                }
-
-                return frames.Render(side);
+                deviceFrames ??= new DeviceFrameSource(real, fullPath, options.Monochrome, options.PrinterName, writer);
+                var frame = deviceFrames.GetFrame(side);
+                observedDpi = deviceFrames.Dpi;
+                return frame;
             }
 
             var printAttempted = kind == PrintBackendKind.WinGdi;
@@ -391,7 +369,7 @@ public static class PrintFileCommand
         }
         finally
         {
-            frames?.Dispose();
+            deviceFrames?.Dispose();
         }
     }
 

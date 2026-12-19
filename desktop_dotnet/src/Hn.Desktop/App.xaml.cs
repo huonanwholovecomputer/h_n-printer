@@ -54,6 +54,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--reprint-remedy"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(RemedyReprintCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));
