@@ -5,7 +5,7 @@ namespace Hn.Architecture.Tests;
 
 public sealed record PackageRef(string Project, string Id, string Version);
 
-public sealed record LockedPackage(string Id, string Version, string License);
+public sealed record LockedPackage(string Id, string Version, string License, string Scope = "");
 
 /// <summary>依赖锁：所有 PackageReference 必须与 dependency-lock.json 精确一致，且不得是 copyleft/营收限制许可。</summary>
 public static class DependencyLockRules
@@ -13,6 +13,14 @@ public static class DependencyLockRules
     private static readonly Regex ForbiddenLicense = new(
         @"\b(A?GPL|LGPL|SSPL)\b|Commons Clause|Business Source",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RevenueRestrictedLicense = new(
+        @"revenue[\s-]*restricted|营收限制|营收受限",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static bool IsForbiddenLicense(string? license) =>
+        !string.IsNullOrWhiteSpace(license)
+        && (ForbiddenLicense.IsMatch(license) || RevenueRestrictedLicense.IsMatch(license));
 
     public static List<string> Evaluate(IEnumerable<PackageRef> references, IEnumerable<LockedPackage> locked)
     {
@@ -28,7 +36,7 @@ public static class DependencyLockRules
 
         foreach (var entry in lockById.Values.SelectMany(g => g))
         {
-            if (ForbiddenLicense.IsMatch(entry.License))
+            if (IsForbiddenLicense(entry.License))
             {
                 violations.Add($"[license] {entry.Id}@{entry.Version} 许可证 {entry.License} 禁止进入分发路径");
             }
@@ -108,7 +116,14 @@ public class DependencyLockTests
     public void Lock_has_no_forbidden_license()
     {
         var locked = LoadLock();
-        Assert.DoesNotContain(locked, p => Regex.IsMatch(p.License, @"\b(A?GPL|LGPL|SSPL)\b|Commons Clause|Business Source", RegexOptions.IgnoreCase));
+        Assert.DoesNotContain(locked, p => DependencyLockRules.IsForbiddenLicense(p.License));
+        Assert.All(locked, p => Assert.False(string.IsNullOrWhiteSpace(p.Scope), $"{p.Id} 缺少 scope 用途说明"));
+        foreach (var id in new[] { "PdfPig", "PDFsharp", "System.Security.Cryptography.Pkcs" })
+        {
+            Assert.Contains(locked, p => p.Id == id && p.Scope.Contains("Hn.Documents", StringComparison.Ordinal));
+        }
+
+        Assert.Contains(locked, p => p.Id == "Docnet.Core" && p.Scope.Contains("pdfium.dll", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -141,6 +156,7 @@ public class DependencyLockTests
                 new LockedPackage("BadCommons", "1.0.0", "Apache-2.0 with Commons Clause"),
             });
         Assert.Contains(violations, v => v.Contains("BadAgpl"));
+        Assert.Contains(violations, v => v.Contains("BadQuest"));
         Assert.Contains(violations, v => v.Contains("BadCommons"));
     }
 }

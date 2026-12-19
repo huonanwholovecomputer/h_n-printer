@@ -23,6 +23,12 @@ public sealed record DocumentConversionOptions
     public string? BrowserPath { get; init; }
 
     public string? PandocPath { get; init; }
+
+    /// <summary>来源标记（S1-04 预留）：true=云端顾客文件，Office 默认禁止 COM 只走 LibreOffice。</summary>
+    public bool FromCloud { get; init; }
+
+    /// <summary>管理员上传文件的显式 COM 放行位（预留；默认 false）。</summary>
+    public bool AllowCloudCom { get; init; }
 }
 
 /// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
@@ -41,7 +47,7 @@ public sealed record DocumentConversionResult(
 ///   · .txt/.csv → PdfGenerator（UTF-8/UTF-16/UTF-32 BOM 自动识别；GBK 暂不自动回退，明确报 TEXT_DECODE_FAILED）；
 ///   · .png/.jpg/.jpeg/.bmp → ImagePdfConverter（EXIF 摆正、方向/等比居中）；
 ///   · .md → MarkdownToPdfConverter（含公式明确 MARKDOWN_MATH_UNSUPPORTED）；
-///   · .doc/.docx/.xls/.xlsx/.ppt/.pptx → LibreOfficeConverter（当前唯一 Office 路径，.docx 先剥离外部引用）；
+    ///   · .doc/.docx/.xls/.xlsx/.ppt/.pptx/.wps/.rtf/.et → Office 编排（当前唯一引擎 LibreOffice，.docx 先剥离外部引用）；
 ///   · .html/.htm → 按 D-2 永久拒绝直接转换（HTML_FILE_REJECTED），只能经 Markdown 内部管线；
 ///   · 其余（含 GIF/TIFF/WebP 图片，C# 版暂未实现）→ UNSUPPORTED_FORMAT。
 /// 注意：Office 的 Word/WPS COM out-of-proc、GIF/TIFF/WebP、xlsx_printer 专用排版仍属 P1-03 未完成项。
@@ -50,7 +56,7 @@ public static class DocumentConversionService
 {
     private static readonly HashSet<string> OfficeExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".wps", ".rtf", ".et",
     };
 
     private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -149,7 +155,10 @@ public static class DocumentConversionService
 
             if (OfficeExtensions.Contains(ext))
             {
-                var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
+                var orchestrator = OfficeConversionOrchestrator.CreateDefault(
+                    opt.LibreOfficePath,
+                    runner,
+                    new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom));
                 var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);

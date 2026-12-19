@@ -244,6 +244,42 @@ public class DocumentConversionServiceTests
     }
 
     [Fact]
+    public async Task Wps_rtf_and_et_route_to_office_orchestrator_and_cloud_com_policy_is_reserved()
+    {
+        using var temp = new TempDirectory();
+        var runner = new FakeRunner();
+        foreach (var ext in new[] { ".wps", ".rtf", ".et" })
+        {
+            var input = temp.Combine("legacy" + ext);
+            File.WriteAllBytes(input, new byte[] { 1, 2, 3 });
+            var output = temp.Combine("legacy" + ext.Replace('.', '_') + ".pdf");
+            var result = await DocumentConversionService.ConvertFileAsync(input, output, new DocumentConversionOptions
+            {
+                LibreOfficePath = "soffice.exe",
+                FromCloud = ext == ".et",
+                AllowCloudCom = false,
+            }, runner);
+            Assert.True(result.Ok, ext + ": " + result.Error);
+            Assert.Equal("libreoffice", result.Engine);
+            Assert.True(File.Exists(output));
+        }
+
+        Assert.Equal(3, runner.Specs.Count);
+        Assert.All(runner.Specs, spec => Assert.Equal("soffice.exe", spec.FileName));
+        Assert.EndsWith(".wps", runner.Specs[0].Arguments[^1]);
+        Assert.EndsWith(".rtf", runner.Specs[1].Arguments[^1]);
+        Assert.EndsWith(".et", runner.Specs[2].Arguments[^1]);
+
+        Assert.False(new OfficeConversionOptions(FromCloud: true, AllowCloudCom: false).ComEnginesAllowed);
+        Assert.True(new OfficeConversionOptions(FromCloud: true, AllowCloudCom: true).ComEnginesAllowed);
+        Assert.True(new OfficeConversionOptions(FromCloud: false, AllowCloudCom: false).ComEnginesAllowed);
+        var cloudOrchestrator = OfficeConversionOrchestrator.CreateDefault(
+            "soffice.exe", runner, new OfficeConversionOptions(FromCloud: true, AllowCloudCom: false));
+        Assert.False(cloudOrchestrator.Options.ComEnginesAllowed);
+        Assert.Equal("libreoffice", Assert.Single(cloudOrchestrator.Engines).Name);
+    }
+
+    [Fact]
     public async Task Validation_errors_are_readable_and_never_write_output()
     {
         using var temp = new TempDirectory();

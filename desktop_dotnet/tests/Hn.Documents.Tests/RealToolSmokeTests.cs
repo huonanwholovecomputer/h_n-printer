@@ -184,5 +184,18 @@ public class RealToolSmokeTests
             Assert.True(pandocDocument.NumberOfPages >= 1);
             Assert.Contains("Pandoc 转换", string.Concat(pandocDocument.GetPages().Select(p => p.Text)));
         }
+
+        // RTF 路由：真实 LibreOffice 转换。
+        var rtf = temp.Combine("legacy.rtf");
+        File.WriteAllText(rtf, @"{\rtf1\ansi\deff0 {\fonttbl {\f0 Arial;}}\f0\fs24 RTF conversion test\par Second line}");
+        var rtfPdf = temp.Combine("legacy-rtf.pdf");
+        var rtfResult = await DocumentConversionService.ConvertFileAsync(rtf, rtfPdf);
+        Assert.True(rtfResult.Ok, rtfResult.Error);
+        Assert.Equal("libreoffice", rtfResult.Engine);
+        using (var rtfDocument = PdfDocument.Open(rtfPdf))
+        {
+            Assert.True(rtfDocument.NumberOfPages >= 1);
+            Assert.Contains("RTF conversion test", string.Concat(rtfDocument.GetPages().Select(p => p.Text)));
+        }
     }
 }

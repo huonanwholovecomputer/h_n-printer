@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-12-18",
-  "policy": "新增或升级任何 NuGet 包必须先登记本文件并通过 Hn.Architecture.Tests 的 DependencyLockTests；禁止 GPL/AGPL/SSPL/Commons Clause 等 copyleft 或带营收限制条款进入分发路径。",
+  "updated": "2026-12-19",
+  "policy": "新增或升级任何 NuGet 包必须先登记本文件并通过 Hn.Architecture.Tests 的 DependencyLockTests；禁止 GPL/AGPL/SSPL/Commons Clause 等 copyleft 或带营收限制条款（revenue restricted / 营收限制）进入分发路径；scope 必须说明当前真实用途。",
   "packages": [
     {
       "id": "Docnet.Core",
       "version": "2.6.0",
       "license": "MIT",
       "native": "pdfium.dll (BSD-3-Clause)",
-      "scope": "Hn.Raster 过渡期 PDFium 封装；P1-00 Spike 后由直接 P/Invoke 原生 pdfium.dll 替代"
+      "scope": "Hn.Raster 仅通过 ExcludeAssets=all 获取原生 pdfium.dll（BSD-3-Clause）；已弃用 Docnet 托管封装，运行时直接 P/Invoke"
     },
     {
       "id": "Microsoft.NET.Test.Sdk",
       "version": "17.8.0",
       "license": "MIT",
-      "scope": "测试（xUnit 宿主）"
+      "scope": "测试项目（xUnit 宿主）"
     },
     {
       "id": "xunit",
@@ -32,25 +32,25 @@
       "id": "coverlet.collector",
       "version": "6.0.0",
       "license": "MIT",
-      "scope": "测试覆盖率收集"
+      "scope": "测试项目（覆盖率收集）"
     },
     {
       "id": "PdfPig",
       "version": "0.1.16",
       "license": "Apache-2.0",
-      "scope": "P1-00 Spike：纯 C# PDF 结构/字体读取候选（仅 spikes/Hn.PdfiumSpike）"
+      "scope": "Hn.Documents 生产：TrueType/Type3/Form 字体结构检查、外部转换产物页数回填；测试：PDF 文本读取"
     },
     {
       "id": "PDFsharp",
       "version": "6.2.0",
       "license": "MIT",
-      "scope": "P1-00 Spike：纯 C# 中文 PDF 生成候选（仅 spikes/Hn.PdfiumSpike）"
+      "scope": "Hn.Documents 生产：纯 C# 中文 TXT/CSV/图片 PDF 生成（内嵌 TrueType 子集）"
     },
     {
       "id": "System.Security.Cryptography.Pkcs",
       "version": "10.0.16",
       "license": "MIT",
-      "scope": "PDFsharp 6.2.0 传递依赖 8.0.1 有已知漏洞（NU1902/NU1903），Spike 显式提升到 10.0.16 修订版"
+      "scope": "Hn.Documents 生产传递依赖：PDFsharp 6.2.0 传递 8.0.1 有 NU1902/NU1903，显式提升到 10.0.16 修订版"
     }
   ]
 }

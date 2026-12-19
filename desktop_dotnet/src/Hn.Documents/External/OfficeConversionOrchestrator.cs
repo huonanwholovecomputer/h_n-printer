@@ -1,5 +1,14 @@
 namespace Hn.Documents.External;
 
+/// <summary>
+/// Office 来源策略（S1-04 预留）：FromCloud=云端顾客文件，默认禁止 Word/WPS COM（只走无宏的 LibreOffice）；
+/// 仅管理员上传显式 AllowCloudCom=true 才允许 COM 链路。当前 COM 引擎尚未实现，策略已透传并可供后续 COM 引擎门控。
+/// </summary>
+public sealed record OfficeConversionOptions(bool FromCloud = false, bool AllowCloudCom = false)
+{
+    public bool ComEnginesAllowed => !FromCloud || AllowCloudCom;
+}
+
 /// <summary>Office 转换引擎抽象（P1-03 降级链）：Word/WPS COM out-of-proc 适配器待实现，当前提供 LibreOfficeEngine。</summary>
 public interface IOfficeConversionEngine
 {
@@ -39,16 +48,21 @@ public sealed class OfficeConversionOrchestrator
 {
     private readonly IReadOnlyList<IOfficeConversionEngine> _engines;
 
-    public OfficeConversionOrchestrator(IEnumerable<IOfficeConversionEngine> engines)
+    public OfficeConversionOrchestrator(IEnumerable<IOfficeConversionEngine> engines, OfficeConversionOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(engines);
         _engines = engines.Where(engine => engine is not null).ToList();
+        Options = options ?? new OfficeConversionOptions();
     }
 
     public IReadOnlyList<IOfficeConversionEngine> Engines => _engines;
+    public OfficeConversionOptions Options { get; }
 
-    public static OfficeConversionOrchestrator CreateDefault(string? libreOfficePath = null, IExternalProcessRunner? runner = null) =>
-        new(new IOfficeConversionEngine[] { new LibreOfficeEngine(libreOfficePath, runner) });
+    public static OfficeConversionOrchestrator CreateDefault(
+        string? libreOfficePath = null,
+        IExternalProcessRunner? runner = null,
+        OfficeConversionOptions? options = null) =>
+        new(new IOfficeConversionEngine[] { new LibreOfficeEngine(libreOfficePath, runner) }, options);
 
     public async Task<ExternalConversionResult> ConvertAsync(
         string inputPath,
