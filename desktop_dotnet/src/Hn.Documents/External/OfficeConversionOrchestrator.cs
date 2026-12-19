@@ -45,7 +45,9 @@ public sealed class LibreOfficeEngine : IOfficeConversionEngine
 ///   · 引擎失败/超时/崩溃/产物为空或非 PDF → 删除残次临时文件，记录原因，继续下一引擎；
 ///   · 只有校验通过才原子覆盖目标输出；全部失败保留既有目标文件不变，并返回汇总可读错误；
 ///   · 取消立即停止不继续降级；每轮结束清理所有临时尝试文件。
-/// 说明：当前默认工厂只装 LibreOffice；Word/WPS COM out-of-proc 引擎属于后续工作，但编排/校验/清理逻辑已可测。
+/// 说明：默认工厂仅 LibreOffice；HN_OFFICE_COM=1 追加 COM；所有引擎共用 .docx 外链剥离/字体修复前置副本。
+/// COM 扩展名白名单：Word/WPS 文字只接 .doc/.docx/.wps/.rtf；Excel/WPS 表格只接 .xls/.xlsx/.xlsm/.xlsb/.et；
+/// .ppt/.pptx/.ods 及其他一律跳过 COM 直走 LibreOffice。
 /// </summary>
 public sealed class OfficeConversionOrchestrator
 {
@@ -108,9 +110,25 @@ public sealed class OfficeConversionOrchestrator
 
         var attemptDir = Path.Combine(Path.GetTempPath(), "hn_office_chain_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(attemptDir);
+        var conversionInput = inputFull;
+        string? preparedTemp = null;
         var failures = new List<string>();
         try
         {
+            if (string.Equals(Path.GetExtension(inputFull), ".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var prepared = DocxOfficePreprocessor.Prepare(inputFull);
+                    conversionInput = prepared.Path;
+                    preparedTemp = prepared.TempPath;
+                }
+                catch (DocumentConversionException exception)
+                {
+                    return new ExternalConversionResult(false, exception.Message, outputFull, "DOCX_INVALID", exception);
+                }
+            }
+
             for (var index = 0; index < _engines.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -124,14 +142,16 @@ public sealed class OfficeConversionOrchestrator
                 if (engine.IsComEngine)
                 {
                     var extension = Path.GetExtension(inputPath);
-                    var spreadsheetInput = extension.Equals(".xls", StringComparison.OrdinalIgnoreCase)
+                    var spreadsheetTarget = extension.Equals(".xls", StringComparison.OrdinalIgnoreCase)
                         || extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
                         || extension.Equals(".xlsm", StringComparison.OrdinalIgnoreCase)
                         || extension.Equals(".xlsb", StringComparison.OrdinalIgnoreCase)
-                        || extension.Equals(".ods", StringComparison.OrdinalIgnoreCase)
                         || extension.Equals(".et", StringComparison.OrdinalIgnoreCase);
-                    var excelTarget = spreadsheetInput && !extension.Equals(".ods", StringComparison.OrdinalIgnoreCase);
-                    if (engine.IsSpreadsheetComEngine ? !excelTarget : (spreadsheetInput || engine.Name == "excel"))
+                    var wordTarget = extension.Equals(".doc", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".docx", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".wps", StringComparison.OrdinalIgnoreCase)
+                        || extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase);
+                    if (engine.IsSpreadsheetComEngine ? !spreadsheetTarget : !wordTarget)
                     {
                         failures.Add($"{engine.Name}：扩展名 {extension} 不走该 COM 引擎");
                         continue;
@@ -142,7 +162,7 @@ public sealed class OfficeConversionOrchestrator
                 ExternalConversionResult result;
                 try
                 {
-                    result = await engine.ConvertAsync(inputFull, attemptPdf, cancellationToken).ConfigureAwait(false);
+                    result = await engine.ConvertAsync(conversionInput, attemptPdf, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -207,6 +227,7 @@ public sealed class OfficeConversionOrchestrator
         }
         finally
         {
+            DocxOfficePreprocessor.Cleanup(preparedTemp);
             try
             {
                 if (Directory.Exists(attemptDir))

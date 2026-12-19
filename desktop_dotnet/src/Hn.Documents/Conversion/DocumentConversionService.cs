@@ -146,9 +146,14 @@ public static class DocumentConversionService
 
             if (ExternalImageExtensions.Contains(ext))
             {
-                // GIF / WebP / TIFF（含多帧 TIFF）由本机 LibreOffice 转换；不套用 ImageOrientation（仅纯 C# PNG/JPEG/BMP 路径支持）。
-                var orchestrator = OfficeConversionOrchestrator.CreateDefault(opt.LibreOfficePath, runner);
-                var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
+                // GIF / WebP / TIFF（含多帧 TIFF）只走本机 LibreOffice，不经过 Office COM 编排（避免误喂 Word/WPS 文字）。
+                // 不套用 ImageOrientation（仅纯 C# PNG/JPEG/BMP 路径支持）。
+                var result = await LibreOfficeConverter.ConvertAsync(
+                    inputFull,
+                    outputFull,
+                    runner,
+                    opt.LibreOfficePath,
+                    cancellationToken).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);
             }
@@ -161,7 +166,7 @@ public static class DocumentConversionService
                     new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom));
                 var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
-                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);
+                return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, result.Engine ?? "libreoffice", result.Code, result.Failure, pages);
             }
 
             if (HtmlExtensions.Contains(ext))

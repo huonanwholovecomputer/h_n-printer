@@ -30,7 +30,7 @@ public class OfficeConversionOrchestratorTests
     public async Task Invalid_product_from_first_engine_is_discarded_and_next_engine_wins()
     {
         using var temp = new TempDirectory();
-        var input = temp.Combine("input.docx");
+        var input = temp.Combine("input.doc");
         File.WriteAllText(input, "dummy");
         var output = temp.Combine("out.pdf");
         File.WriteAllText(output, "old");

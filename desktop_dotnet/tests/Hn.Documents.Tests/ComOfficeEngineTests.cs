@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text;
 using Hn.Documents.External;
 
 namespace Hn.Documents.Tests;
@@ -118,7 +120,7 @@ public class ComOfficeEngineTests
     [Fact]
     public async Task Orchestrator_prefers_word_wps_then_libreoffice_and_skips_com_for_cloud_without_consent()
     {
-        var input = TempFile("doc.docx");
+        var input = TempFile("doc.wps");
         var dir = Path.GetDirectoryName(input)!;
         var output = Path.Combine(dir, "out.pdf");
         var order = new List<string>();
@@ -171,7 +173,7 @@ public class ComOfficeEngineTests
         Assert.Equal(1, excel.Calls);
         Assert.Equal(0, lo.Calls);
 
-        var wordInput = TempFile("doc.docx");
+        var wordInput = TempFile("doc.wps");
         var wordDir = Path.GetDirectoryName(wordInput)!;
         var excelDocx = new ScriptedOfficeEngine("excel", true, (_, _) => throw new InvalidOperationException("Excel 不应接收 docx"), spreadsheet: true);
         var wordDocx = new ScriptedOfficeEngine("word", true, (_, pdf) => { File.WriteAllText(pdf, "%PDF-word"); return new ExternalConversionResult(true, null, pdf); });
@@ -182,5 +184,99 @@ public class ComOfficeEngineTests
         Assert.Equal(0, excelDocx.Calls);
         Directory.Delete(dir, true);
         Directory.Delete(wordDir, true);
+    }
+
+    [Fact]
+    public async Task Orchestrator_skips_com_for_powerpoint_and_ods_then_falls_back_to_libreoffice()
+    {
+        var lo = new ScriptedOfficeEngine("libreoffice", false, (_, pdf) => { File.WriteAllText(pdf, "%PDF-lo-fallback"); return new ExternalConversionResult(true, null, pdf); });
+        foreach (var name in new[] { "deck.pptx", "deck.ppt", "sheet.ods" })
+        {
+            var input = TempFile(name);
+            var dir = Path.GetDirectoryName(input)!;
+            var word = new ScriptedOfficeEngine("word", true, (_, _) => throw new InvalidOperationException("Word 不应接收 " + name));
+            var excel = new ScriptedOfficeEngine("excel", true, (_, _) => throw new InvalidOperationException("Excel 不应接收 " + name), spreadsheet: true);
+            var loCountBefore = lo.Calls;
+            var orchestrator = new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { word, excel, lo });
+            var result = await orchestrator.ConvertAsync(input, Path.Combine(dir, "fallback.pdf"));
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal("libreoffice", result.Engine);
+            Assert.Equal(0, word.Calls);
+            Assert.Equal(0, excel.Calls);
+            Assert.Equal(loCountBefore + 1, lo.Calls);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Orchestrator_pre_strips_docx_external_refs_and_repairs_fonts_for_com_and_cleans_temp()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-com-prep-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var docx = Path.Combine(dir, "linked.docx");
+            using (var zip = ZipFile.Open(docx, ZipArchiveMode.Create))
+            {
+                void Add(string entryName, string xml)
+                {
+                    var entry = zip.CreateEntry(entryName);
+                    using var stream = entry.Open();
+                    stream.Write(Encoding.UTF8.GetBytes(xml));
+                }
+
+                Add("word/document.xml", "<w:document><w:body><w:rFonts w:ascii=\"黑体;黑体\"/><a:blip r:link=\"rId9\"/><w:t>正文</w:t></w:body></w:document>");
+                Add("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"rId9\" Type=\"image\" Target=\"https://evil.invalid/x\" TargetMode=\"External\"/></Relationships>");
+            }
+
+            var sourceBytes = File.ReadAllBytes(docx);
+            string? seenByEngine = null;
+            var word = new ScriptedOfficeEngine("word", true, (inputPath, pdf) =>
+            {
+                seenByEngine = inputPath;
+                using (var zip = ZipFile.OpenRead(inputPath))
+                using (var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open(), Encoding.UTF8))
+                {
+                    var document = reader.ReadToEnd();
+                    Assert.Contains("w:ascii=\"黑体\"", document);
+                    Assert.DoesNotContain("r:link=\"rId9\"", document);
+                    using var rels = new StreamReader(zip.GetEntry("word/_rels/document.xml.rels")!.Open(), Encoding.UTF8);
+                    Assert.DoesNotContain("TargetMode", rels.ReadToEnd());
+                }
+
+                File.WriteAllText(pdf, "%PDF-hardened");
+                return new ExternalConversionResult(true, null, pdf);
+            });
+            var output = Path.Combine(dir, "out.pdf");
+            var orchestrator = new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { word });
+            var result = await orchestrator.ConvertAsync(docx, output);
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal("word", result.Engine);
+            Assert.Equal("%PDF-hardened", File.ReadAllText(output));
+            Assert.NotNull(seenByEngine);
+            Assert.NotEqual(Path.GetFullPath(docx), seenByEngine);
+            Assert.StartsWith("_hn_fontfix_", Path.GetFileName(seenByEngine));
+            Assert.False(File.Exists(seenByEngine)); // 编排器 finally 清理前置临时副本
+            Assert.Equal(sourceBytes, File.ReadAllBytes(docx));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Orchestrator_invalid_docx_fails_docx_invalid_before_any_engine()
+    {
+        var bad = TempFile("broken.docx", "not a zip");
+        var dir = Path.GetDirectoryName(bad)!;
+        var engine = new ScriptedOfficeEngine("word", true, (_, _) => throw new InvalidOperationException("不应调用引擎"));
+        var orchestrator = new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { engine });
+        var result = await orchestrator.ConvertAsync(bad, Path.Combine(dir, "out.pdf"));
+        Assert.False(result.Ok);
+        Assert.Equal("DOCX_INVALID", result.Code);
+        Assert.Equal(0, engine.Calls);
+        Assert.False(File.Exists(Path.Combine(dir, "out.pdf")));
+        Directory.Delete(dir, true);
     }
 }
