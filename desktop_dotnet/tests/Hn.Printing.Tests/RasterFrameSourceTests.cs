@@ -155,6 +155,32 @@ public class RasterFrameSourceTests
     }
 
     [Fact]
+    public void Rotated180_oversized_page_coverage_matches_pre_rotation_visible_crop()
+    {
+        var settings = new PrintRasterSettings
+        {
+            Dpi = 100,
+            PrintableWidth = 400,
+            PrintableHeight = 600,
+            MonochromeDevice = true,
+            ScaleMode = RasterPlanner.ScalePercent,
+            ScalePercent = 200,
+        };
+        using var source = new RasterFrameSource(Fixture("gray_table.pdf"), settings);
+        using var rotated = source.Render(new PrintSide { PageNumber = 1, SheetIndex = 0, Rotation = PrintRotation.Rotate180 });
+        Assert.NotNull(rotated);
+        var box = InkCoverage.VisibleImageBox(rotated!.Width, rotated.Height, rotated.DrawWidth, rotated.DrawHeight,
+            settings.PrintableWidth, settings.PrintableHeight, rotated: false)!.Value;
+        using var document = new PdfiumGrayDocument(Fixture("gray_table.pdf"));
+        using var upright = new PdfiumGraySurface(rotated.Width, rotated.Height);
+        document.RenderPage(0, upright, 0);
+        var expected = upright.CoverageMilliCore(box.Left, box.Top, box.Right, box.Bottom);
+        // PDFium 直接按 180° 渲染与“先渲染再转置”在抗锯齿边界可有最多 1‰ 舍入差。
+        Assert.InRange(rotated.CoverageMilli!.Value, expected - 1, expected + 1);
+        Assert.True(rotated.CoverageMilli > 0);
+    }
+
+    [Fact]
     public void Monochrome_gray_table_frame_uses_dithered_1bit_output_and_rotation_180_changes_bits()
     {
         var settings = new PrintRasterSettings
