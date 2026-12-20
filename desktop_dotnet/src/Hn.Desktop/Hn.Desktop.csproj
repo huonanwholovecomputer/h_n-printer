@@ -7,6 +7,8 @@
     <!-- 诊断里的 dry-run 用它把两趟计划渲成 PNG；界面主流程不依赖渲染。 -->
     <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
     <ProjectReference Include="..\Hn.Printing\Hn.Printing.csproj" />
+    <!-- Phase 3 W1：设置/主题/窗口状态保真存储与旧版迁移。 -->
+    <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
     <!-- P1-03：文档转换门面（CLI convert-doc 与后续界面接入；不涉及真机出纸）。 -->
     <ProjectReference Include="..\Hn.Documents\Hn.Documents.csproj" />
     <ProjectReference Include="..\Hn.Desktop.ViewModels\Hn.Desktop.ViewModels.csproj" />

@@ -60,6 +60,11 @@ public sealed class ThemeSettingsDocument
 public static class ThemeSettingsStore
 {
     public const string FileName = "theme_settings.json";
+    public const string ModeSystem = ThemeSettingsDocument.ModeSystem;
+    public const string ModeLight = ThemeSettingsDocument.ModeLight;
+    public const string ModeDark = ThemeSettingsDocument.ModeDark;
+
+    public static bool IsValidMode(string? mode) => ThemeSettingsDocument.IsValidMode(mode);
 
     private static readonly JsonSerializerOptions WriteOptions = new()
     {

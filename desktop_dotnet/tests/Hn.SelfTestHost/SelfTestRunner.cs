@@ -71,7 +71,8 @@ internal static class SelfTestRunner
             const string themeName = "主题Token与窗口构造";
             try
             {
-                window = new MainWindow();
+                // 自检固定默认主题/几何，不读取用户目录里的主题/窗口状态（避免系统深色或历史偏好影响断言）。
+                window = new MainWindow(loadPreferences: false);
             }
             catch (Exception exception)
             {
@@ -516,7 +517,7 @@ internal static class SelfTestRunner
 
             // ---------- 13. 引擎缺失：人话错误、不崩、不挂死 ----------
             const string missingName = "引擎缺失模拟";
-            brokenWindow = new MainWindow(EngineGateway.CreateForMissingEngineForTest());
+            brokenWindow = new MainWindow(EngineGateway.CreateForMissingEngineForTest(), loadPreferences: false);
             brokenWindow.Files.Add(new FileRow(@"D:\selftest\missing.pdf") { PageCountText = "5", PageRange = "1-5" });
 
             var stopwatch = Stopwatch.StartNew();

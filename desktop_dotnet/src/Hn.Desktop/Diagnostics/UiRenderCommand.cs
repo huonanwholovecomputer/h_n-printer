@@ -32,7 +32,8 @@ internal static class UiRenderCommand
             ThemeManager.ApplyDark(Application.Current, true);
         }
 
-        var window = new MainWindow();
+        // 渲染快照固定使用当前默认主题/默认窗口几何，不读取用户的主题/窗口状态（--dark 仍由参数控制）。
+        var window = new MainWindow(loadPreferences: false);
         try
         {
             // 真文件、真页数（pdf.inspect）、真两趟预演（plan.duplex）——图里不放假数据。

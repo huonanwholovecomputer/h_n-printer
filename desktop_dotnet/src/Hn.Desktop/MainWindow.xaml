@@ -41,6 +41,8 @@
                 <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
             </MenuItem>
             <MenuItem Header="主题(_M)">
+                <MenuItem x:Name="ThemeSystemMenuItem" Header="跟随系统" IsCheckable="True"
+                          Click="OnThemeSystemClick" />
                 <MenuItem x:Name="ThemeLightMenuItem" Header="浅色模式" IsCheckable="True" IsChecked="True"
                           Click="OnThemeLightClick" />
                 <MenuItem x:Name="ThemeDarkMenuItem" Header="深色模式" IsCheckable="True"

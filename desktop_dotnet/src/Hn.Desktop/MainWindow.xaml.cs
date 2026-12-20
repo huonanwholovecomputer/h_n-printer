@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -6,9 +7,11 @@ using System.Windows;
 using System.Windows.Controls;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Engine;
+using Hn.Desktop.Preferences;
 using Hn.Desktop.Themes;
 using Hn.Desktop.ViewModels;
 using Hn.Engine.Client;
+using Hn.Persistence;
 using Hn.Printing;
 
 namespace Hn.Desktop;
@@ -18,7 +21,7 @@ namespace Hn.Desktop;
 ///
 /// 硬口径：
 ///   · 页序只来自引擎 <c>plan.duplex</c> 返回值，前端不配对、不排序、不补空白页；
-///   · 不解析 PDF、不打印、不渲染、不写盘；页数只能手填并显式标「未接入（D2）」；
+///   · 不解析 PDF、不打印、不渲染；仅保存用户显式选择的主题与窗口状态，打印配置不在这里写；
 ///   · 引擎缺失/崩溃/超时都映射成中文人话，界面不崩、不阻塞。
 /// </summary>
 public partial class MainWindow : Window
@@ -33,12 +36,22 @@ public partial class MainWindow : Window
 
     private readonly EngineGateway _gateway;
     private bool _gatewayDisposed;
+    private string _themeMode = ThemeSettingsStore.ModeSystem;
+    private bool _windowStateCorrupt;
 
-    public MainWindow() : this(EngineGateway.CreateDefault())
+    public MainWindow() : this(EngineGateway.CreateDefault(), loadPreferences: true)
     {
     }
 
-    public MainWindow(EngineGateway gateway)
+    public MainWindow(bool loadPreferences) : this(EngineGateway.CreateDefault(), loadPreferences)
+    {
+    }
+
+    public MainWindow(EngineGateway gateway) : this(gateway, loadPreferences: true)
+    {
+    }
+
+    public MainWindow(EngineGateway gateway, bool loadPreferences)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         InitializeComponent();
@@ -46,6 +59,10 @@ public partial class MainWindow : Window
         LogList.ItemsSource = Logs;
         Files.CollectionChanged += (_, _) => UpdateFileCount();
         UpdateFileCount();
+        if (loadPreferences)
+        {
+            LoadUiPreferences();
+        }
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
         PushLog("启动：预演模式（无打印能力；契约 v1 apiVersion 3：ping / plan.duplex / sheets.count / price.calc / pdf.inspect / stack.inspect）");
         PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
@@ -531,24 +548,91 @@ public partial class MainWindow : Window
         await RunPreviewAsync();
     }
 
-    private void OnThemeLightClick(object sender, RoutedEventArgs e) => ApplyTheme(dark: false);
+    private void OnThemeSystemClick(object sender, RoutedEventArgs e) => SelectThemeMode(ThemeSettingsStore.ModeSystem);
 
-    private void OnThemeDarkClick(object sender, RoutedEventArgs e) => ApplyTheme(dark: true);
+    private void OnThemeLightClick(object sender, RoutedEventArgs e) => SelectThemeMode(ThemeSettingsStore.ModeLight);
 
-    private void ApplyTheme(bool dark)
+    private void OnThemeDarkClick(object sender, RoutedEventArgs e) => SelectThemeMode(ThemeSettingsStore.ModeDark);
+
+    /// <summary>启动时加载主题与窗口状态：损坏文件保留原样并记日志，不静默覆盖。</summary>
+    private void LoadUiPreferences()
     {
-        if (ThemeManager.IsDark == dark)
+        try
         {
-            // 菜单项再点一次当前主题：保持勾选，不重复写日志。
-            ThemeLightMenuItem.IsChecked = !dark;
-            ThemeDarkMenuItem.IsChecked = dark;
-            return;
+            _themeMode = UiPreferences.LoadThemeMode(AppPaths.DataDirectory);
+            ThemeManager.ApplyMode(Application.Current, _themeMode);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _themeMode = ThemeSettingsStore.ModeSystem;
+            ThemeManager.ApplyDark(Application.Current, false);
+            PushLog("主题设置读取失败（原文件保留，未覆盖）：" + exception.Message);
         }
 
-        ThemeManager.ApplyDark(Application.Current, dark);
-        ThemeLightMenuItem.IsChecked = !dark;
-        ThemeDarkMenuItem.IsChecked = dark;
-        PushLog($"主题：{(dark ? "深色" : "浅色")}（token 切换，仅颜色/字体/间距）");
+        UpdateThemeMenuChecks();
+
+        try
+        {
+            var placement = UiPreferences.LoadWindowPlacement(AppPaths.DataDirectory);
+            if (placement is not null)
+            {
+                var clamped = UiPreferences.ClampToVirtualScreen(
+                    placement,
+                    SystemParameters.VirtualScreenLeft,
+                    SystemParameters.VirtualScreenTop,
+                    SystemParameters.VirtualScreenWidth,
+                    SystemParameters.VirtualScreenHeight);
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = clamped.Left;
+                Top = clamped.Top;
+                Width = clamped.Width;
+                Height = clamped.Height;
+                if (clamped.Maximized)
+                {
+                    WindowState = WindowState.Maximized;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // 损坏时不覆盖原文件，也不在退出时回写（保留现场供排查）。
+            _windowStateCorrupt = true;
+            PushLog("窗口状态读取失败（原文件保留，不再覆盖）：" + exception.Message);
+        }
+    }
+
+    private void UpdateThemeMenuChecks()
+    {
+        ThemeSystemMenuItem.IsChecked = _themeMode == ThemeSettingsStore.ModeSystem;
+        ThemeLightMenuItem.IsChecked = _themeMode == ThemeSettingsStore.ModeLight;
+        ThemeDarkMenuItem.IsChecked = _themeMode == ThemeSettingsStore.ModeDark;
+    }
+
+    private void SelectThemeMode(string mode)
+    {
+        _themeMode = mode;
+        var systemDark = mode == ThemeSettingsStore.ModeSystem ? ThemeManager.ResolveSystemDark() : (bool?)null;
+        var dark = ThemeManager.ApplyMode(Application.Current, mode, systemDark);
+        UpdateThemeMenuChecks();
+
+        var saved = true;
+        try
+        {
+            UiPreferences.SaveThemeMode(AppPaths.DataDirectory, mode);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            saved = false;
+            PushLog("主题设置写入失败（原文件保留）：" + exception.Message);
+        }
+
+        var label = mode switch
+        {
+            ThemeSettingsStore.ModeLight => "浅色",
+            ThemeSettingsStore.ModeDark => "深色",
+            _ => "跟随系统",
+        };
+        PushLog($"主题：{label}（当前{(dark ? "深色" : "浅色")}；{(saved ? "已保存到 theme_settings.json" : "未保存")}）");
     }
 
     private void OnClearListClick(object sender, RoutedEventArgs e)
@@ -574,7 +658,8 @@ public partial class MainWindow : Window
             this,
             "HN 打印工具 · C# 桌面壳（预演模式）\n\n"
             + "目前只接入引擎的页序规划（plan.duplex）、页数读取（pdf.inspect）等只读能力：\n"
-            + "不打印、不渲染、不写配置。界面布局对齐 Python 版本地打印工具。",
+            + "界面预演不打印、不渲染；主题选择与窗口位置会保存到本地用户数据目录。\n"
+            + "界面布局对齐 Python 版本地打印工具。",
             "关于",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
@@ -696,6 +781,52 @@ public partial class MainWindow : Window
     // ============================================================
     // 释放（--selftest 无头路径也复用）
     // ============================================================
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        SaveUiPreferences();
+        base.OnClosing(e);
+    }
+
+    /// <summary>关闭时保存窗口普通态位置/大小/是否最大化；损坏的 window_state.json 不覆盖。</summary>
+    private void SaveUiPreferences()
+    {
+        if (_windowStateCorrupt)
+        {
+            return;
+        }
+
+        try
+        {
+            var maximized = WindowState == WindowState.Maximized;
+            var bounds = maximized && !RestoreBounds.IsEmpty && RestoreBounds.Width > 0 && RestoreBounds.Height > 0
+                ? RestoreBounds
+                : new Rect(
+                    Left,
+                    Top,
+                    ActualWidth > 0 ? ActualWidth : Width,
+                    ActualHeight > 0 ? ActualHeight : Height);
+            if (double.IsNaN(bounds.Left) || double.IsNaN(bounds.Top) || double.IsNaN(bounds.Width) || double.IsNaN(bounds.Height)
+                || double.IsInfinity(bounds.Left) || double.IsInfinity(bounds.Top) || double.IsInfinity(bounds.Width) || double.IsInfinity(bounds.Height)
+                || bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                return;
+            }
+
+            UiPreferences.SaveWindowPlacement(
+                AppPaths.DataDirectory,
+                new WindowPlacement(
+                    (int)Math.Round(bounds.Left),
+                    (int)Math.Round(bounds.Top),
+                    (int)Math.Round(bounds.Width),
+                    (int)Math.Round(bounds.Height),
+                    maximized));
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // 退出阶段写窗口状态失败不应阻断关闭；损坏文件由上方 _windowStateCorrupt 保护。
+        }
+    }
 
     protected override void OnClosed(EventArgs e)
     {
