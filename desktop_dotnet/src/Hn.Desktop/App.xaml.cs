@@ -101,6 +101,41 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--settings-probe"))
+        {
+            TryUseUtf8Console();
+            var workDir = ArgumentValue(args, "--settings-probe")
+                ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3");
+            try
+            {
+                Environment.Exit(SettingsDiagnosticsCommand.RunProbe(workDir));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("SETTINGS PROBE FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
+        if (HasArgument(args, "--render-settings"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-settings") ?? Path.Combine("artifacts", "phase3", "w1-settings-window.png");
+            try
+            {
+                Environment.Exit(SettingsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("SETTINGS RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);

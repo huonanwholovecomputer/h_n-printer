@@ -76,6 +76,16 @@ public class PrintConfigSettingsTests
         Assert.True(PrintConfigNormalizer.NormalizeBigJobGuard(null, null, null, N("2")).HealthGate);
     }
 
+    [Fact]
+    public void Normalizers_handle_programmatic_json_values_created_from_clr_numbers()
+    {
+        // SettingsWindow 从控件取 int/string 后用 JsonValue.Create 构造参数（CLR 背书而非 JsonElement 背书），
+        // 归一器必须同样识别，不得回落到默认值（已由设置页探针抓到的真实缺陷）。
+        Assert.Equal(("percent", 150), PrintConfigNormalizer.NormalizeScale(JsonValue.Create("percent"), JsonValue.Create(150)));
+        Assert.Equal(0.4, PrintConfigNormalizer.NormalizeBlankSplitThreshold(JsonValue.Create(40), autoDuplex: false), precision: 9);
+        Assert.Equal(0.35, PrintConfigNormalizer.NormalizeBlankSplitThreshold(JsonValue.Create(0.35), autoDuplex: false), precision: 9);
+    }
+
     private static PrintConfigDocument ReadDoc(string dir, string json, out string path)
     {
         Directory.CreateDirectory(dir);

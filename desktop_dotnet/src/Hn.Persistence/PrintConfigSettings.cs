@@ -116,7 +116,15 @@ public static class PrintConfigNormalizer
         double? numeric = null;
         if (percentNode is JsonValue pv)
         {
-            if (pv.TryGetValue<double>(out var d))
+            if (pv.TryGetValue<int>(out var i))
+            {
+                numeric = i;
+            }
+            else if (pv.TryGetValue<long>(out var l))
+            {
+                numeric = l;
+            }
+            else if (pv.TryGetValue<double>(out var d))
             {
                 numeric = d;
             }
@@ -251,6 +259,18 @@ public static class PrintConfigNormalizer
         if (node is not JsonValue v)
         {
             return false;
+        }
+
+        if (v.TryGetValue<int>(out var i))
+        {
+            value = i;
+            return true;
+        }
+
+        if (v.TryGetValue<long>(out var l))
+        {
+            value = l;
+            return true;
         }
 
         if (v.TryGetValue<double>(out var d))
