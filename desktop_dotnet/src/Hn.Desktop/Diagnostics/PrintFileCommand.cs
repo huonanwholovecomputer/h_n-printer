@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using Hn.Core.Interaction;
 using Hn.Core.Pages;
@@ -185,9 +186,42 @@ public static class PrintFileCommand
         }
 
         DeviceFrameSource? deviceFrames = null;
+        FileStream? queueLock = null;
         var observedDpi = 0;
         try
         {
+            // P2-02 规则 15：可选 --queue-config 接入忙时排队。打印期间对 config 同目录的
+            // print-active.lock 持 FileShare.None 排他锁；拿不到锁（另一作业在飞）时绝不拒绝丢活，
+            // 而是把本次请求作为一个 job 落盘进 print_config.json 的 print_queue（resume=true），
+            // 不调用打印机，由操作员稍后 --queue-resume 显式放行续打。
+            var queueConfig = Value(args, "--queue-config");
+            if (queueConfig is not null)
+            {
+                if (string.IsNullOrWhiteSpace(queueConfig))
+                {
+                    writer.WriteLine("PRINT USAGE: --queue-config 不能为空白");
+                    return 2;
+                }
+
+                queueLock = TryAcquirePrintQueueLock(queueConfig);
+                if (queueLock is null)
+                {
+                    var queueId = EnqueueBusyPrint(
+                        queueConfig,
+                        fullPath,
+                        options,
+                        plan,
+                        Value(args, "--pages"),
+                        Value(args, "--profiles"));
+                    writer.WriteLine(
+                        $"PRINT QUEUED backend=queue printAttempted=False printer=\"{options.PrinterName}\" "
+                        + $"pdf=\"{Path.GetFileName(fullPath)}\" config=\"{Path.GetFullPath(queueConfig)}\" "
+                        + $"queueId={queueId} resume=True reason=busy");
+                    writer.Flush();
+                    return 0;
+                }
+            }
+
             using var backend = kind == PrintBackendKind.WinGdi
                 ? (IPrintBackend)WinGdiPrintBackend.CreateReal()
                 : new RecordOnlyBackend();
@@ -370,7 +404,74 @@ public static class PrintFileCommand
         finally
         {
             deviceFrames?.Dispose();
+            queueLock?.Dispose();
         }
+    }
+
+    /// <summary>拿同目录 print-active.lock 的独占句柄；另一作业在飞（IOException）返回 null。</summary>
+    private static FileStream? TryAcquirePrintQueueLock(string queueConfig)
+    {
+        var full = Path.GetFullPath(queueConfig);
+        var dir = Path.GetDirectoryName(full);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            dir = Directory.GetCurrentDirectory();
+        }
+
+        Directory.CreateDirectory(dir);
+        try
+        {
+            return new FileStream(
+                Path.Combine(dir, "print-active.lock"),
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>忙时把本次打印请求落盘入队（resume 强制 true；job 保留恢复所需的原参数与未知字段位）。</summary>
+    private static int EnqueueBusyPrint(
+        string queueConfig,
+        string fullPath,
+        PrintSequenceOptions options,
+        PrintSequencePlan plan,
+        string? pagesArg,
+        string? profilesArg)
+    {
+        var duplexArg = plan.Mode switch
+        {
+            "auto" => "auto",
+            "manual" => "manual",
+            _ => "off",
+        };
+        var job = new Dictionary<string, object?>
+        {
+            ["file_path"] = fullPath,
+            ["display_name"] = Path.GetFileName(fullPath),
+            ["duplex"] = duplexArg,
+            ["pages"] = pagesArg ?? string.Empty,
+            ["copies"] = options.Copies,
+            ["first"] = options.First,
+            ["printer"] = options.PrinterName,
+            ["profiles"] = profilesArg ?? string.Empty,
+            ["remedy_pending"] = string.Empty,
+            ["source"] = "csharp-print-file-queue",
+        };
+        var element = JsonSerializer.SerializeToElement(job);
+        var added = PrintQueueStore.Enqueue(
+            queueConfig,
+            new QueuedPrintBatch
+            {
+                Tab = "local",
+                Created = DateTimeOffset.Now.ToUnixTimeMilliseconds() / 1000.0,
+                Resume = true,
+                Jobs = new List<JsonElement> { element },
+            });
+        return added.Id;
     }
 
     /// <summary>解析有效后端：显式参数 &gt; HN_PRINT_BACKEND &gt; record-only。</summary>

@@ -68,6 +68,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--queue-resume"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(QueueResumeCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--reprint-remedy"))
         {
             TryUseUtf8Console();
