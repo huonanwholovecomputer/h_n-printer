@@ -234,6 +234,23 @@ public static class PrinterProfileStore
         }
     }
 
+    /// <summary>W1 设置页保存：先把现有 printer_profiles.json 复制为同目录 .bak，再原子 WriteFile。</summary>
+    public static string? WriteFileWithBackup(string path, IReadOnlyDictionary<string, PrinterProfile> profiles, IReadOnlyDictionary<string, JsonElement>? topLevelExtra = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(profiles);
+        var full = Path.GetFullPath(path);
+        string? backup = null;
+        if (File.Exists(full))
+        {
+            backup = full + ".bak";
+            File.Copy(full, backup, overwrite: true);
+        }
+
+        WriteFile(full, profiles, topLevelExtra);
+        return backup;
+    }
+
     /// <summary>load 合并：旧配置镜像兜底，独立文件同键优先；legacy 非空且文件不健康 ⇒ 迁移写盘（幂等）。</summary>
     public static Dictionary<string, PrinterProfile> MergeOnLoad(
         string configPath,

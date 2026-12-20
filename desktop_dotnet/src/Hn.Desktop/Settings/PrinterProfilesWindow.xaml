@@ -1,0 +1,147 @@
+<Window x:Class="Hn.Desktop.Settings.PrinterProfilesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="双面能力与速度标定"
+        Width="760" Height="800" MinWidth="680" MinHeight="620"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="双面能力与速度标定" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Margin="0,4,0,0" TextWrapping="Wrap"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="按打印队列名编辑 printer_profiles.json。只保存你实际改动的项；未知字段保留，保存前备份为 printer_profiles.json.bak。" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="打印队列" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <ComboBox x:Name="ProfileBox" Width="340" HorizontalAlignment="Left"
+                                  SelectionChanged="OnProfileSelectionChanged" />
+                        <TextBlock x:Name="ProfileInfoBlock" Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="选择要查看或编辑的打印队列档案。" />
+                        <TextBlock x:Name="EmptyHintBlock" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="尚未找到打印机档案。请先用「人工能力盖章」或真机测试建立队列档案后再来编辑。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="双面能力与手动页序" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <TextBlock Text="自动双面人工结论（只写人工结论，不把探测值当人工结论）" Margin="0,0,0,4" />
+                        <ComboBox x:Name="AutoCapabilityBox" Width="420" HorizontalAlignment="Left" Margin="0,0,0,8"
+                                  SelectionChanged="OnTrackedSelectionChanged">
+                            <ComboBoxItem Content="保持原值（不改人工结论）" Tag="keep" />
+                            <ComboBoxItem Content="人工确认：不支持自动双面" Tag="false" />
+                            <ComboBoxItem Content="人工确认：支持自动双面" Tag="true" />
+                        </ComboBox>
+                        <CheckBox x:Name="ManualDuplexBox" Content="支持手动双面（人工确认）" Margin="0,0,0,8"
+                                  Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="第 1 趟页序" Margin="0,0,0,4" />
+                                <ComboBox x:Name="FirstBox" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="奇数页先打" Tag="odd" />
+                                    <ComboBoxItem Content="偶数页先打" Tag="even" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8" VerticalAlignment="Bottom">
+                                <CheckBox x:Name="ReverseSecondBox" Content="第 2 趟逆序" Margin="0,0,0,6"
+                                          Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                                <CheckBox x:Name="SecondRotateBox" Content="第 2 趟旋转 180 度"
+                                          Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="人工确认自动双面支持后，档案能力来源记为 manual；探测值保留原样直到你显式选择。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="速度标定与第 2 趟闸门" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="速度 A（0 = 按样本自动，0 到 3600）" Margin="0,0,0,4" />
+                                <TextBox x:Name="SpeedManualABox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="速度 B（0 = 按样本自动，0 到 600）" Margin="0,0,0,4" />
+                                <TextBox x:Name="SpeedManualBBox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="第 2 趟闸门比例（0 到 1）" Margin="0,0,0,4" />
+                                <TextBox x:Name="GateRatioBox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="翻页准备秒（0 到 3600）" Margin="0,0,0,4" />
+                                <TextBox x:Name="FlipReadySecBox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="速度填 0 表示沿用样本自动计算；闸门比例是第 1 趟预估等待的比例（0 到 1），到点只放开按钮，不自动发第 2 趟。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="攒批与行为" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="攒批容量（10 到 400 张）" Margin="0,0,0,4" />
+                                <TextBox x:Name="StackCapacityBox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="攒批提醒（60 到 86400 秒）" Margin="0,0,0,4" />
+                                <TextBox x:Name="StackWarnAfterSecBox" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
+                            <CheckBox x:Name="LandscapeFillBox" Content="横向页自动填充" Margin="0,0,18,0"
+                                      Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                            <CheckBox x:Name="NextOrderGateBox" Content="下一单前闸门"
+                                      Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                        </StackPanel>
+                        <TextBlock Text="备注（仅记录本机信息，不要填写顾客姓名/手机号等敏感信息）" Margin="0,0,0,4" />
+                        <TextBox x:Name="NoteBox" Height="52" TextWrapping="Wrap" AcceptsReturn="True"
+                                 VerticalScrollBarVisibility="Auto" TextChanged="OnTrackedTextChanged" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="2" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FooterHint" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="保存前会备份为 printer_profiles.json.bak，再原子写入；未改动的项不写回。" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="取消" Click="OnCancelClick" IsCancel="True" Padding="16,5" Margin="0,0,8,0" />
+                <Button Content="保存" Click="OnSaveClick" IsDefault="True" Padding="16,5" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

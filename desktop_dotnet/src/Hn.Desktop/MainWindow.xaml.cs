@@ -624,6 +624,36 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnPrinterProfilesClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dialog = new PrinterProfilesWindow(AppPaths.PrintConfigPath) { Owner = this };
+            if (dialog.ShowDialog() == true)
+            {
+                if (dialog.SavedAny)
+                {
+                    PushLog($"打印队列档案：已保存 {dialog.WrittenKeys.Count} 项（{dialog.CurrentQueue}）；旧配置已备份");
+                    StatusBlock.Text = "打印队列档案已保存。";
+                }
+                else
+                {
+                    PushLog("打印队列档案：未改动任何项，未写盘。");
+                    StatusBlock.Text = "打印队列档案未改动，未写盘。";
+                }
+            }
+            else
+            {
+                PushLog("打印队列档案：已取消，未写盘。");
+            }
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            PushLog("打印队列档案：读取配置失败（原文件已保留）：" + exception.Message);
+            MessageBox.Show(this, "读取打印队列档案失败（原文件已保留）：" + exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     /// <summary>启动时加载主题与窗口状态：损坏文件保留原样并记日志，不静默覆盖。</summary>
     private void LoadUiPreferences()
     {

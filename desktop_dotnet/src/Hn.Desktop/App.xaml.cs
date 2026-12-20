@@ -171,6 +171,41 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--profiles-probe"))
+        {
+            TryUseUtf8Console();
+            var workDir = ArgumentValue(args, "--profiles-probe")
+                ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3");
+            try
+            {
+                Environment.Exit(PrinterProfilesDiagnosticsCommand.RunProbe(workDir));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("PROFILES PROBE FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
+        if (HasArgument(args, "--render-profiles"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-profiles") ?? Path.Combine("artifacts", "phase3", "w1-profiles-window.png");
+            try
+            {
+                Environment.Exit(PrinterProfilesDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("PROFILES RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);
