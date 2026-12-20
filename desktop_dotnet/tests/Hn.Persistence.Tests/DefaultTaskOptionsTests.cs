@@ -170,4 +170,59 @@ public class DefaultTaskOptionsTests
             Cleanup(dir);
         }
     }
+
+    [Fact]
+    public void Writer_per_key_only_overwrites_dirty_keys_and_keeps_gray_or_invalid_raw_values()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-task-dirtykeys-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string raw = """
+            {
+              "paper_size": "A4",
+              "root_unknown": { "x": 1 },
+              "default_task_options": {
+                "duplex": "off",
+                "fit": "zoom",
+                "scale": 500,
+                "selection": "  A1:B2 , D5:E9  ",
+                "unknown_future": { "keep": [1, 2] }
+              }
+            }
+            """;
+            var doc = ReadDoc(dir, raw, out _);
+            var options = DefaultTaskOptions.Read(doc);
+            Assert.Equal("cols", options.Fit);
+            Assert.Equal(400, options.Scale);
+            var edited = options with { Fit = "none", Scale = 120, Worksheet = "明细" };
+            var written = DefaultTaskOptionsWriter.ApplyTo(doc, edited, new[] { "fit", "scale", "worksheet", "not_a_setting" });
+            Assert.Equal(new[] { "fit", "scale", "worksheet" }, written);
+
+            using (var after = JsonDocument.Parse(doc.Root.ToJsonString()))
+            {
+                var r = after.RootElement;
+                var to = r.GetProperty("default_task_options");
+                Assert.Equal("none", to.GetProperty("fit").GetString());
+                Assert.Equal(120, to.GetProperty("scale").GetInt32());
+                Assert.Equal("明细", to.GetProperty("worksheet").GetString());
+                // 未点名的旧/坏/未归一原文与未知嵌套键原样保留
+                Assert.Equal("off", to.GetProperty("duplex").GetString());
+                Assert.Equal("  A1:B2 , D5:E9  ", to.GetProperty("selection").GetString());
+                Assert.False(to.TryGetProperty("dpi", out _));
+                Assert.Equal(2, to.GetProperty("unknown_future").GetProperty("keep")[1].GetInt32());
+                Assert.Equal(1, r.GetProperty("root_unknown").GetProperty("x").GetInt32());
+            }
+
+            // 空 dirty / 仅未知键：不写、不创建缺失的 default_task_options
+            var emptyDoc = ReadDoc(Path.Combine(dir, "empty"), "{}", out _);
+            var emptyOptions = DefaultTaskOptions.Read(emptyDoc);
+            Assert.Empty(DefaultTaskOptionsWriter.ApplyTo(emptyDoc, emptyOptions, Array.Empty<string>()));
+            Assert.Empty(DefaultTaskOptionsWriter.ApplyTo(emptyDoc, emptyOptions, new[] { "unknown_key" }));
+            Assert.False(emptyDoc.Root.ContainsKey("default_task_options"));
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
 }

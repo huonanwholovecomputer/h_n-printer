@@ -42,6 +42,7 @@
             </MenuItem>
             <MenuItem Header="选项(_S)">
                 <MenuItem Header="设置…" Click="OnSettingsClick" />
+                <MenuItem Header="默认任务参数…" Click="OnDefaultTaskOptionsClick" />
             </MenuItem>
             <MenuItem Header="主题(_M)">
                 <MenuItem x:Name="ThemeSystemMenuItem" Header="跟随系统" IsCheckable="True"

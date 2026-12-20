@@ -322,25 +322,53 @@ public sealed record DefaultTaskOptions
 /// </summary>
 public static class DefaultTaskOptionsWriter
 {
-    public static bool ApplyTo(PrintConfigDocument document, DefaultTaskOptions options, bool dirty)
+    public static readonly IReadOnlyList<string> KnownKeys = new[]
+    {
+        "duplex", "duplex_mode", "paper", "orientation",
+        "margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm",
+        "header_cm", "footer_cm", "center_h", "center_v",
+        "fit", "scale", "print_range", "selection", "worksheet", "dpi",
+        "image_orientation", "blank_tail", "simplex_enabled", "simplex_pages", "md_engine",
+    };
+
+    private static readonly HashSet<string> KnownKeySet = new(KnownKeys, StringComparer.Ordinal);
+
+    /// <summary>
+    /// 只把 dirtyKeys 点名的已知键写回归一值；未点名键（含旧版非法/越界原文）与未知嵌套键原样保留。
+    /// dirtyKeys 为空或全是未知键时不创建/不改动 default_task_options，返回空。
+    /// </summary>
+    public static IReadOnlyList<string> ApplyTo(PrintConfigDocument document, DefaultTaskOptions options, IEnumerable<string> dirtyKeys)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(options);
-        if (!dirty)
+        ArgumentNullException.ThrowIfNull(dirtyKeys);
+        var keys = dirtyKeys.Distinct(StringComparer.Ordinal).Where(KnownKeySet.Contains).ToList();
+        if (keys.Count == 0)
         {
-            return false;
+            return Array.Empty<string>();
         }
 
         var target = document.Root.TryGetPropertyValue("default_task_options", out var existing) && existing is JsonObject obj
             ? obj
             : new JsonObject();
         var normalized = options.ToJsonObject();
-        foreach (var pair in normalized.ToList())
+        foreach (var key in keys)
         {
-            target[pair.Key] = pair.Value?.DeepClone();
+            target[key] = normalized[key]?.DeepClone();
         }
 
         document.Root["default_task_options"] = target;
-        return true;
+        return keys;
+    }
+
+    /// <summary>兼容入口：dirty=true 时写全部 23 键；false 不写。</summary>
+    public static bool ApplyTo(PrintConfigDocument document, DefaultTaskOptions options, bool dirty)
+    {
+        if (!dirty)
+        {
+            return false;
+        }
+
+        return ApplyTo(document, options, KnownKeys).Count > 0;
     }
 }

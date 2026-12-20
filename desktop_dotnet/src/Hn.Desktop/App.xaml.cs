@@ -136,6 +136,41 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--task-options-probe"))
+        {
+            TryUseUtf8Console();
+            var workDir = ArgumentValue(args, "--task-options-probe")
+                ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3");
+            try
+            {
+                Environment.Exit(DefaultTaskOptionsDiagnosticsCommand.RunProbe(workDir));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("TASK OPTIONS PROBE FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
+        if (HasArgument(args, "--render-task-options"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-task-options") ?? Path.Combine("artifacts", "phase3", "w1-task-options-window.png");
+            try
+            {
+                Environment.Exit(DefaultTaskOptionsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("TASK OPTIONS RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);

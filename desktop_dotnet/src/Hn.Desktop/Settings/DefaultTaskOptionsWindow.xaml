@@ -1,0 +1,180 @@
+<Window x:Class="Hn.Desktop.Settings.DefaultTaskOptionsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="默认任务参数"
+        Width="780" Height="840" MinWidth="700" MinHeight="640"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="默认任务参数" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Margin="0,4,0,0" TextWrapping="Wrap"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="只保存你实际改动且启用的项；灰掉的控件不会写回。当前仅作用于表格/图片等默认值，PDF 与 Word 仍按文档自身页面设置。" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="双面、纸张与方向" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="双面" Margin="0,0,0,4" />
+                                <ComboBox x:Name="DuplexBox" Tag="duplex" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="双面" Tag="on" />
+                                    <ComboBoxItem Content="单面" Tag="off" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="翻转轴" Margin="0,0,0,4" />
+                                <ComboBox x:Name="DuplexModeBox" Tag="duplex_mode" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="自动（按页面方向）" Tag="" />
+                                    <ComboBoxItem Content="长边翻转" Tag="long-edge" />
+                                    <ComboBoxItem Content="短边翻转" Tag="short-edge" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="纸张" Margin="0,0,0,4" />
+                                <ComboBox x:Name="PaperBox" Tag="paper" SelectionChanged="OnTrackedSelectionChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="页面方向" Margin="0,0,0,4" />
+                                <ComboBox x:Name="OrientationBox" Tag="orientation" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="纵向" Tag="portrait" />
+                                    <ComboBoxItem Content="横向" Tag="landscape" />
+                                </ComboBox>
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="双面关闭时，翻转轴灰掉；翻转轴选自动时由页面方向推导。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="页边距与页眉页脚（厘米）" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="3">
+                            <StackPanel Margin="0,0,10,8"><TextBlock Text="上边距（0 到 20）" Margin="0,0,0,4" /><TextBox x:Name="MarginTopBox" Tag="margin_top_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                            <StackPanel Margin="10,0,10,8"><TextBlock Text="下边距（0 到 20）" Margin="0,0,0,4" /><TextBox x:Name="MarginBottomBox" Tag="margin_bottom_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                            <StackPanel Margin="10,0,0,8"><TextBlock Text="左边距（0 到 20）" Margin="0,0,0,4" /><TextBox x:Name="MarginLeftBox" Tag="margin_left_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                            <StackPanel Margin="0,0,10,8"><TextBlock Text="右边距（0 到 20）" Margin="0,0,0,4" /><TextBox x:Name="MarginRightBox" Tag="margin_right_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                            <StackPanel Margin="10,0,10,8"><TextBlock Text="页眉（0 到 10）" Margin="0,0,0,4" /><TextBox x:Name="HeaderBox" Tag="header_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                            <StackPanel Margin="10,0,0,8"><TextBlock Text="页脚（0 到 10）" Margin="0,0,0,4" /><TextBox x:Name="FooterBox" Tag="footer_cm" TextChanged="OnTrackedTextChanged" /></StackPanel>
+                        </UniformGrid>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <CheckBox x:Name="CenterHBox" Tag="center_h" Content="水平居中" Margin="0,0,18,0" Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                            <CheckBox x:Name="CenterVBox" Tag="center_v" Content="垂直居中" Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="表格版式与缩放" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="适配方式" Margin="0,0,0,4" />
+                                <ComboBox x:Name="FitBox" Tag="fit" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="不缩放（自定义缩放生效）" Tag="none" />
+                                    <ComboBoxItem Content="按页缩放" Tag="sheet" />
+                                    <ComboBoxItem Content="所有列调整为一页" Tag="cols" />
+                                    <ComboBoxItem Content="所有行调整为一页" Tag="rows" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="自定义缩放百分比（10 到 400）" Margin="0,0,0,4" />
+                                <TextBox x:Name="ScaleBox" Tag="scale" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="打印范围" Margin="0,0,0,4" />
+                                <ComboBox x:Name="PrintRangeBox" Tag="print_range" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="活动工作表" Tag="active" />
+                                    <ComboBoxItem Content="整个工作簿" Tag="workbook" />
+                                    <ComboBoxItem Content="忽略打印区域" Tag="ignore_area" />
+                                    <ComboBoxItem Content="选定区域" Tag="selection" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="DPI（0 = 跟随全局）" Margin="0,0,0,4" />
+                                <TextBox x:Name="DpiBox" Tag="dpi" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="选定区域（如 A1:F20）" Margin="0,0,0,4" />
+                                <TextBox x:Name="SelectionBox" Tag="selection" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="工作表（留空 = 活动工作表）" Margin="0,0,0,4" />
+                                <TextBox x:Name="WorksheetBox" Tag="worksheet" TextChanged="OnTrackedTextChanged" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="只有适配方式为不缩放时自定义缩放才生效；只有打印范围为选定区域时选区才生效；打印整个工作簿时工作表灰掉。" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="图片、封面单面与转换" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <UniformGrid Columns="2">
+                            <StackPanel Margin="0,0,10,8">
+                                <TextBlock Text="图片方向" Margin="0,0,0,4" />
+                                <ComboBox x:Name="ImageOrientationBox" Tag="image_orientation" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="自动" Tag="auto" />
+                                    <ComboBoxItem Content="横向" Tag="landscape" />
+                                    <ComboBoxItem Content="纵向" Tag="portrait" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Margin="10,0,0,8">
+                                <TextBlock Text="Markdown 转换引擎" Margin="0,0,0,4" />
+                                <ComboBox x:Name="MdEngineBox" Tag="md_engine" SelectionChanged="OnTrackedSelectionChanged">
+                                    <ComboBoxItem Content="自动" Tag="auto" />
+                                    <ComboBoxItem Content="wkhtmltopdf" Tag="wkhtmltopdf" />
+                                    <ComboBoxItem Content="浏览器" Tag="browser" />
+                                    <ComboBoxItem Content="pandoc" Tag="pandoc" />
+                                </ComboBox>
+                            </StackPanel>
+                        </UniformGrid>
+                        <CheckBox x:Name="BlankTailBox" Tag="blank_tail" Content="排除末尾空白页（默认开启）" Margin="0,0,0,8"
+                                  Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                        <CheckBox x:Name="SimplexEnabledBox" Tag="simplex_enabled" Content="封面单独打印（封面页走单面）" Margin="0,0,0,6"
+                                  Checked="OnTrackedBooleanChanged" Unchecked="OnTrackedBooleanChanged" />
+                        <TextBlock Text="封面单独打印的页（如 1 或 1,16-23）" Margin="0,0,0,4" />
+                        <TextBox x:Name="SimplexPagesBox" Tag="simplex_pages" Width="260" HorizontalAlignment="Left"
+                                 TextChanged="OnTrackedTextChanged" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="2" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FooterHint" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="保存前会备份为 print_config.json.bak，再原子写入；未改动的项不写回。" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="取消" Click="OnCancelClick" IsCancel="True" Padding="16,5" Margin="0,0,8,0" />
+                <Button Content="保存" Click="OnSaveClick" IsDefault="True" Padding="16,5" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
