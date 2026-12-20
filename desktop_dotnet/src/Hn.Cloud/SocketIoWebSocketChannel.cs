@@ -115,7 +115,7 @@ public sealed class SocketIoWebSocketChannel : IRealtimeChannel
                             if (packet.EventName == CloudEventNames.AuthFail)
                             {
                                 var authMessage = packet.Payload?["message"]?.GetValue<string>() ?? "token 无效";
-                                throw new RealtimeChannelException("云端认证失败：" + authMessage, 403);
+                                throw new RealtimeChannelException("云端认证失败：" + authMessage, 403, null, isAuthFailEvent: true);
                             }
 
                             pendingEvents.Add(new RealtimeEvent(packet.EventName!, packet.Payload?.DeepClone()));

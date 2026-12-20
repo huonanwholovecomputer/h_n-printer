@@ -22,11 +22,14 @@ public sealed class RealtimeChannelException : Exception
 {
     public int? HttpStatusCode { get; }
     public bool IsAuthReject => HttpStatusCode is 401 or 403;
+    /// <summary>true 表示来自服务端 auth_fail 事件（区别于普通握手 401/403）；供重连策略计 auth_fail 次数。</summary>
+    public bool IsAuthFailEvent { get; }
 
-    public RealtimeChannelException(string message, int? httpStatusCode = null, Exception? innerException = null)
+    public RealtimeChannelException(string message, int? httpStatusCode = null, Exception? innerException = null, bool isAuthFailEvent = false)
         : base(message, innerException)
     {
         HttpStatusCode = httpStatusCode;
+        IsAuthFailEvent = isAuthFailEvent;
     }
 }
 
