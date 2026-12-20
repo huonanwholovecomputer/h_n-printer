@@ -61,6 +61,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--print-stack"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(StackPrintCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--reprint-remedy"))
         {
             TryUseUtf8Console();
