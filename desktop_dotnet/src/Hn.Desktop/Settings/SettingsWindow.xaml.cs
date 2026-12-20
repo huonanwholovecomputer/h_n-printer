@@ -21,12 +21,16 @@ public partial class SettingsWindow : Window
     private readonly PrintConfigSettings _loaded;
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private bool _initializing = true;
+    private bool _startupDirty;
 
     /// <summary>上次保存实际写入的键（未改动时为空）。</summary>
     public IReadOnlyList<string> WrittenKeys { get; private set; } = Array.Empty<string>();
 
     /// <summary>保存后是否实际写过文件（false = 未改动、未写盘）。</summary>
     public bool SavedAny => WrittenKeys.Count > 0;
+
+    /// <summary>本次保存是否成功写入了开机启动项。</summary>
+    public bool StartupChanged { get; private set; }
 
     public SettingsWindow() : this(AppPaths.PrintConfigPath)
     {
@@ -59,6 +63,7 @@ public partial class SettingsWindow : Window
             ChunkThresholdBox.Text = settings.BigJobChunkThreshold.ToString(CultureInfo.InvariantCulture);
             ChunkPauseBox.Text = settings.BigJobChunkPauseMs.ToString(CultureInfo.InvariantCulture);
             HealthGateBox.IsChecked = settings.PrinterHealthGate;
+            StartupCheckBox.IsChecked = StartupRegistration.IsEnabledFor(StartupRegistration.CurrentExecutablePath());
         }
         finally
         {
@@ -94,9 +99,10 @@ public partial class SettingsWindow : Window
     private void UpdateDirtyHint()
     {
         var count = EffectiveDirtyKeys().Count;
-        FooterHint.Text = count == 0
+        var total = count + (_startupDirty ? 1 : 0);
+        FooterHint.Text = total == 0
             ? "保存前会备份为 print_config.json.bak，再原子写入；未改动的项不写回。"
-            : $"已修改 {count} 项；只保存这些修改项（保存前备份为 print_config.json.bak）。";
+            : $"已修改 {total} 项；只保存这些修改项（保存前备份为 print_config.json.bak）。";
     }
 
     private void OnPaperSizeChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => MarkDirty(SettingKeys.PaperSize);
@@ -137,6 +143,36 @@ public partial class SettingsWindow : Window
     private void OnChunkPauseChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => MarkDirty(SettingKeys.BigJobChunkPauseMs);
 
     private void OnHealthGateChanged(object sender, RoutedEventArgs e) => MarkDirty(SettingKeys.PrinterHealthGate);
+
+    private void OnStartupChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+        {
+            return;
+        }
+
+        _startupDirty = true;
+        UpdateDirtyHint();
+    }
+
+    private void ApplyStartupSetting()
+    {
+        if (!_startupDirty)
+        {
+            return;
+        }
+
+        try
+        {
+            StartupRegistration.SetEnabled(StartupCheckBox.IsChecked == true, StartupRegistration.CurrentExecutablePath());
+            _startupDirty = false;
+            StartupChanged = true;
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException("配置已保存，但开机启动设置失败：" + exception.Message);
+        }
+    }
 
     private bool TryBuildEditedSettings(out PrintConfigSettings edited, out string error)
     {
@@ -206,6 +242,7 @@ public partial class SettingsWindow : Window
         try
         {
             SaveDirtySettings();
+            ApplyStartupSetting();
             DialogResult = true;
         }
         catch (InvalidOperationException exception)

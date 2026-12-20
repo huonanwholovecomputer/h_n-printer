@@ -562,9 +562,18 @@ public partial class MainWindow : Window
             var dialog = new SettingsWindow(AppPaths.PrintConfigPath) { Owner = this };
             if (dialog.ShowDialog() == true)
             {
-                if (dialog.SavedAny)
+                if (dialog.SavedAny || dialog.StartupChanged)
                 {
-                    PushLog($"设置：已保存 {dialog.WrittenKeys.Count} 项（{string.Join("、", dialog.WrittenKeys)}）；旧配置已备份");
+                    if (dialog.SavedAny)
+                    {
+                        PushLog($"设置：已保存 {dialog.WrittenKeys.Count} 项（{string.Join("、", dialog.WrittenKeys)}）；旧配置已备份");
+                    }
+
+                    if (dialog.StartupChanged)
+                    {
+                        PushLog("设置：开机启动项已更新。");
+                    }
+
                     StatusBlock.Text = "设置已保存。";
                 }
                 else

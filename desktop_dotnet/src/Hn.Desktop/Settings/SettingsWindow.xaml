@@ -133,6 +133,19 @@
                                   Margin="0,4,0,0" Checked="OnHealthGateChanged" Unchecked="OnHealthGateChanged" />
                     </StackPanel>
                 </Border>
+
+                <Border Padding="12" Margin="0,0,0,10"
+                        Background="{DynamicResource PanelBackgroundBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel>
+                        <TextBlock Text="启动" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <CheckBox x:Name="StartupCheckBox" Content="开机启动（登录 Windows 后自动打开本程序）"
+                                  Checked="OnStartupChanged" Unchecked="OnStartupChanged" />
+                        <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                   Text="只写当前用户的开机启动项；只有你改动并保存此项时才会修改系统启动项。" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </ScrollViewer>
 
