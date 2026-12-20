@@ -54,6 +54,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--print-batch"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(BatchPrintCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--reprint-remedy"))
         {
             TryUseUtf8Console();
