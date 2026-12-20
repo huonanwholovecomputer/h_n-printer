@@ -1,0 +1,295 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Hn.Cloud;
+
+public sealed record CloudPullResult(bool Success, int Accepted, int Duplicates, int Invalid, int Requests, string? Error);
+
+public sealed record CloudPullOnceResult(bool Success, int Accepted, int Duplicates, int Invalid, string? Error);
+
+/// <summary>
+/// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
+///   · 认证统一用 CloudDeviceTokenRecovery.BuildHeaders()（X-Printer-Token/X-Client-Id 头），不拼 token 到 URL；
+///   · 每次请求都用当前最新凭据；HTTP 401/403 同样走 recovery 只救一次，成功则用新头重试一次；
+///   · PullQueuedOrdersAsync GET /api/pull_queued_orders?client_id=...&sched_proto=1 连续拉取（后端每次只给 1 条），
+///     解析 CloudPrintTask 后交 CloudTaskInbox.TryAccept 去重；单条坏数据跳过不拖垮整轮；
+///   · PostOrderActionAsync：accepted/abandoned 离线状态重放的 HTTP 侧（2xx=Delivered、4xx=Rejected、5xx/网络=Retry）；
+///   · ReplayOutboxAsync：sent/failed 走实时回调（原样 payload，仅补 task_id 如缺）；accepted/abandoned 走 HTTP。
+/// </summary>
+public sealed class CloudHttpClient
+{
+    private readonly HttpClient _http;
+    private readonly string _apiBase;
+    private readonly string _clientId;
+    private readonly CloudDeviceTokenRecovery _recovery;
+
+    public CloudHttpClient(HttpClient http, string apiBaseUrl, string clientId, CloudDeviceTokenRecovery recovery)
+    {
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+        if (!Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var baseUri)
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("云端地址必须是 http/https 绝对地址", nameof(apiBaseUrl));
+        }
+
+        if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 64)
+        {
+            throw new ArgumentException("client_id 必须非空且不超过 64 字符", nameof(clientId));
+        }
+
+        _apiBase = apiBaseUrl.TrimEnd('/');
+        _clientId = clientId;
+        _recovery = recovery ?? throw new ArgumentNullException(nameof(recovery));
+    }
+
+    /// <summary>
+    /// 连续拉取排队任务直到本轮无新接收（后端每次 LIMIT 1）；maxRounds 防止异常后端导致死循环。
+    /// 返回本批新接受条数/重复数/无效数/请求数；失败时 Success=false 并带错误文本（不抛网络异常）。
+    /// </summary>
+    public async Task<CloudPullResult> PullQueuedOrdersAsync(CloudTaskInbox inbox, int maxRounds = 20, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(inbox);
+        var rounds = Math.Max(1, maxRounds);
+        var accepted = 0;
+        var duplicates = 0;
+        var invalid = 0;
+        var requests = 0;
+        for (var round = 0; round < rounds; round++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await PullOnceAsync(inbox, cancellationToken).ConfigureAwait(false);
+            requests++;
+            accepted += result.Accepted;
+            duplicates += result.Duplicates;
+            invalid += result.Invalid;
+            if (!result.Success)
+            {
+                return new CloudPullResult(false, accepted, duplicates, invalid, requests, result.Error);
+            }
+
+            if (result.Accepted == 0)
+            {
+                break;
+            }
+        }
+
+        return new CloudPullResult(true, accepted, duplicates, invalid, requests, null);
+    }
+
+    private async Task<CloudPullOnceResult> PullOnceAsync(CloudTaskInbox inbox, CancellationToken cancellationToken)
+    {
+        var uri = _apiBase + "/api/pull_queued_orders?client_id=" + Uri.EscapeDataString(_clientId) + "&sched_proto=1";
+        var (response, sendError) = await SendAuthorizedAsync(() => new HttpRequestMessage(HttpMethod.Get, uri), cancellationToken).ConfigureAwait(false);
+        if (response is null)
+        {
+            return new CloudPullOnceResult(false, 0, 0, 0, "HTTP 拉单异常：" + sendError);
+        }
+
+        using var httpResponse = response;
+        if (!httpResponse.IsSuccessStatusCode)
+        {
+            return new CloudPullOnceResult(false, 0, 0, 0, $"HTTP 拉单失败：HTTP {(int)httpResponse.StatusCode}");
+        }
+
+        string text;
+        try
+        {
+            text = await httpResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or HttpRequestException or OperationCanceledException)
+        {
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
+            return new CloudPullOnceResult(false, 0, 0, 0, "HTTP 拉单读取失败：" + exception.Message);
+        }
+
+        JsonObject? root;
+        try
+        {
+            root = JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException exception)
+        {
+            return new CloudPullOnceResult(false, 0, 0, 0, "HTTP 拉单响应不是有效 JSON：" + exception.Message);
+        }
+
+        if (root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
+        {
+            var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : "success=false";
+            return new CloudPullOnceResult(false, 0, 0, 0, "HTTP 拉单未成功：" + message);
+        }
+
+        var accepted = 0;
+        var duplicates = 0;
+        var invalid = 0;
+        if (root["orders"] is JsonArray orders)
+        {
+            foreach (var entry in orders)
+            {
+                if (!CloudPrintTaskParser.TryParse(entry, out var task))
+                {
+                    invalid++;
+                    continue;
+                }
+
+                if (inbox.TryAccept(task!, out var reason))
+                {
+                    accepted++;
+                }
+                else if (reason == "duplicate")
+                {
+                    duplicates++;
+                }
+                else
+                {
+                    invalid++;
+                }
+            }
+        }
+
+        return new CloudPullOnceResult(true, accepted, duplicates, invalid, null);
+    }
+
+    public async Task<CloudStatusSendOutcome> PostAcceptOrderAsync(int orderId, CancellationToken cancellationToken = default) =>
+        await PostOrderActionAsync("accept_order", orderId, cancellationToken).ConfigureAwait(false);
+
+    public async Task<CloudStatusSendOutcome> PostAbandonOrderAsync(int orderId, CancellationToken cancellationToken = default) =>
+        await PostOrderActionAsync("abandon_order", orderId, cancellationToken).ConfigureAwait(false);
+
+    private async Task<CloudStatusSendOutcome> PostOrderActionAsync(string action, int orderId, CancellationToken cancellationToken)
+    {
+        if (action is not ("accept_order" or "abandon_order"))
+        {
+            throw new ArgumentException("未知订单动作：" + action, nameof(action));
+        }
+
+        if (orderId <= 0)
+        {
+            return CloudStatusSendOutcome.Rejected;
+        }
+
+        var uri = _apiBase + "/api/" + action;
+        var (response, _) = await SendAuthorizedAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, uri)
+            {
+                Content = new StringContent(new JsonObject { ["order_id"] = orderId }.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            return request;
+        }, cancellationToken).ConfigureAwait(false);
+        if (response is null)
+        {
+            return CloudStatusSendOutcome.Retry;
+        }
+
+        using var httpResponse = response;
+        var code = (int)httpResponse.StatusCode;
+        if (httpResponse.IsSuccessStatusCode)
+        {
+            return CloudStatusSendOutcome.Delivered;
+        }
+
+        if (code is >= 400 and < 500)
+        {
+            return CloudStatusSendOutcome.Rejected;
+        }
+
+        return CloudStatusSendOutcome.Retry;
+    }
+
+    /// <summary>重放离线 outbox：sent/failed 走实时通道回调（payload 原样并补 task_id），accepted/abandoned 走 HTTP。</summary>
+    public async Task<CloudStatusReplaySummary> ReplayOutboxAsync(
+        CloudStatusOutbox outbox,
+        Func<CloudStatusItem, CancellationToken, Task<bool>> sendRealtime,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(outbox);
+        ArgumentNullException.ThrowIfNull(sendRealtime);
+        return await outbox.ReplayAsync(async (item, token) =>
+        {
+            switch (item.Status)
+            {
+                case "sent":
+                case "failed":
+                {
+                    if (item.Payload is null)
+                    {
+                        return CloudStatusSendOutcome.Rejected;
+                    }
+
+                    var payload = (JsonObject)item.Payload.DeepClone();
+                    var hasTask = payload["task_id"] is JsonValue tv && tv.TryGetValue<int>(out var tid) && tid > 0;
+                    if (!hasTask)
+                    {
+                        if (item.TaskId is not > 0)
+                        {
+                            return CloudStatusSendOutcome.Rejected;
+                        }
+
+                        payload["task_id"] = item.TaskId.Value;
+                    }
+
+                    var effective = item with { Payload = payload, TaskId = payload["task_id"]!.GetValue<int>() };
+                    var delivered = await sendRealtime(effective, token).ConfigureAwait(false);
+                    return delivered ? CloudStatusSendOutcome.Delivered : CloudStatusSendOutcome.Retry;
+                }
+                case "accepted":
+                    return await PostAcceptOrderAsync(item.OrderId, token).ConfigureAwait(false);
+                case "abandoned":
+                    return await PostAbandonOrderAsync(item.OrderId, token).ConfigureAwait(false);
+                default:
+                    return CloudStatusSendOutcome.Rejected;
+            }
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 发送带当前凭据头的请求；401/403（含 403 握手/HTTP 拒绝）则 recovery 只救一次，成功后用新头重试一次。
+    /// 返回 null 响应+错误文本表示网络异常（交调用方决定 Retry）。
+    /// </summary>
+    private async Task<(HttpResponseMessage? Response, string? Error)> SendAuthorizedAsync(
+        Func<HttpRequestMessage> buildRequest,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var request = buildRequest();
+            foreach (var header in _recovery.BuildHeaders())
+            {
+                request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
+            {
+                return (null, exception.Message);
+            }
+
+            if ((int)response.StatusCode is 401 or 403 && attempt == 0)
+            {
+                var status = (int)response.StatusCode;
+                response.Dispose();
+                if (await _recovery.RecoverAsync(status, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                return (null, $"HTTP {status}（认证被拒，未重签）");
+            }
+
+            return (response, null);
+        }
+
+        return (null, "认证重签后重试仍失败");
+    }
+}
