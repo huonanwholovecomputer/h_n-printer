@@ -84,7 +84,7 @@ public class ExternalPrintIngestTests
             Assert.True(copies.Added);
             Assert.Equal(1, copies.Record!.Copies);
             Assert.Equal(0, copies.Record.Pages);
-            Assert.Equal("off", copies.Record.Duplex);
+            Assert.Equal("", copies.Record.Duplex); // 页数未知(0) 不猜单面；与 Python normalize_duplex 对齐
             Assert.Equal(ExternalPrintConstants.ColorUnknown, copies.Record.Color);
             Assert.Equal("new", copies.Record.Status);
         }

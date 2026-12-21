@@ -450,7 +450,7 @@ public sealed class PrintSprintCoordinator : IDisposable
             ReverseSecond = job.ReverseSecond,
             SecondRotate180 = job.SecondRotate180,
             PrinterName = printer,
-            JobName = "HN main print: " + (string.IsNullOrWhiteSpace(job.DisplayName) ? Path.GetFileName(path) : job.DisplayName),
+            JobName = "HN|main print: " + (string.IsNullOrWhiteSpace(job.DisplayName) ? Path.GetFileName(path) : job.DisplayName),
             Paper = job.Paper,
             Orientation = job.Orientation,
             DuplexMode = job.DuplexMode,

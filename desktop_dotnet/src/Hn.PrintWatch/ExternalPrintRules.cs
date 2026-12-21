@@ -22,7 +22,7 @@ public static class ExternalPrintConstants
 /// <summary>
 /// W4b 外部打印记账记录（字段对齐 Python print_watch.ExternalPrint 的数据模型；只做纯数据/规则，不读取 spooler、不写账本）：
 ///   · 作业身份 Identity=(Printer,JobId,Submitted)，不是 JobId 单独（spooler 重启 JobId 会从 1 重排）；
-///   · 单页硬闸门：Pages&lt;=1 时 Duplex 恒 off；PagesSource/Duplex/Color/Status/ManualStatus/ManualType 白名单兜底；
+///   · 单页硬闸门：仅 Pages==1 且 Duplex=on 时归一为 off（页数未知 0 不猜）；PagesSource/Duplex/Color/Status/ManualStatus/ManualType 白名单兜底；
 ///   · AmountFor = 与 printer_config.calc_cost 同口径：单面每页一张；双面按 manual_duplex.charge_units 的口径
 ///     把 simplex_pages 指定的页改为单面张（其余页两页一张，奇数余 1 张单面），再乘份数；
 ///     页数缺失或单双面未确认 → null（不是 0）；Amount 四舍五入 2 位；
@@ -66,7 +66,9 @@ public static class ExternalPrintRules
             text = ExternalPrintConstants.DuplexUnknown;
         }
 
-        return pages <= 1 ? ExternalPrintConstants.DuplexOff : text;
+        // 对齐 print_watch.normalize_duplex：只有「页数已知且 ==1」才把 on 降为 off；
+        // 页数未知(0)不猜（保持输入/unknown），1 页且未确认双面也保持 unknown。
+        return pages == 1 && text == ExternalPrintConstants.DuplexOn ? ExternalPrintConstants.DuplexOff : text;
     }
 
     public static ExternalPrintRecord Normalize(ExternalPrintRecord record)

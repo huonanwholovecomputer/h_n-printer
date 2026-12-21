@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO;
+using System.Net.Http;
 using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -10,6 +11,7 @@ using Hn.Desktop.Cloud;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
 using Hn.Printing;
+using Hn.PrintWatch;
 using Xunit;
 
 namespace Hn.Desktop.Tests;
@@ -24,6 +26,36 @@ public class SprintFlowEndToEndTests
             Events.Add(printEvent);
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class E2ESpoolerReader : ISpoolerReader
+    {
+        public List<string> Printers { get; } = new() { "TEST-Watch-Queue" };
+        public List<SpoolerJobInfo> Jobs { get; } = new()
+        {
+            new SpoolerJobInfo
+            {
+                Printer = "TEST-Watch-Queue",
+                JobId = 501,
+                Document = "TEST-watch-job.pdf",
+                User = "TEST-User",
+                TotalPages = 2,
+                PagesPrinted = 0,
+                SubmittedUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5,
+                SizeBytes = 2048,
+                Status = 0,
+                DevModeDuplex = 2,
+                DevModeColor = 1,
+                DevModeCopies = 1,
+            },
+        };
+        public int ListCalls { get; private set; }
+        public IReadOnlyList<string> ListPrinters()
+        {
+            ListCalls++;
+            return Printers;
+        }
+        public IReadOnlyList<SpoolerJobInfo> ListJobs(string printer) => Jobs;
     }
 
     private sealed class FakeCloudRuntime : ICloudPrintRuntime
@@ -381,6 +413,62 @@ public class SprintFlowEndToEndTests
                 stackUi.ApplyCoordinatorSnapshot(stackCollected);
                 Assert.Equal(StackRunPhase.Completed, stackUi.StackPhase);
                 Assert.False(stackCoordinator.CurrentSnapshot.LockHeld);
+
+                // 9) W4b 主窗口外部打印监视（注入只读假 spooler）：后台轮询 → ExternalPrintIngest → 账本；关闭优雅停止；
+                //    收支结算页经受控启动器打开回环 URL（注入 launcher，不真开浏览器），托管真实 finance 静态资源。
+                var watchReader = new E2ESpoolerReader();
+                localWindow.PrintWatchReaderFactory = () => watchReader;
+                localWindow.PrintWatchPollInterval = TimeSpan.FromMilliseconds(20);
+                Assert.True(localWindow.ApplyExternalWatchSetting(true, saveConfig: true));
+                Assert.True(localWindow.LastPrintWatch!.IsRunning);
+                var externalLedger = Path.Combine(dataDir, "external_prints.json");
+                var watchDeadline = DateTime.UtcNow.AddSeconds(3);
+                while (DateTime.UtcNow < watchDeadline && (!File.Exists(externalLedger) || new ExternalPrintStore(externalLedger).Count == 0)) await Task.Delay(20);
+                var watched = Assert.Single(new ExternalPrintStore(externalLedger).Load());
+                Assert.Equal(501, watched.JobId);
+                Assert.Equal("TEST-Watch-Queue", watched.Printer);
+                Assert.Equal("TEST-watch-job.pdf", watched.Document);
+                Assert.Equal((2, "on", "confirmed"), (watched.Pages, watched.Duplex, watched.Status));
+                // saveConfig:true 应写入开启状态
+                var configAfterEnable = PrintConfigStore.Read(Path.Combine(dataDir, "print_config.json"));
+                Assert.True(configAfterEnable.Root["external_watch_enabled"]!.GetValue<bool>());
+                Assert.True(localWindow.ApplyExternalWatchSetting(false, saveConfig: true));
+                Assert.Null(localWindow.LastPrintWatch);
+                var callsAfterStop = watchReader.ListCalls;
+                await Task.Delay(70);
+                Assert.Equal(callsAfterStop, watchReader.ListCalls);
+                var configAfterDisable = PrintConfigStore.Read(Path.Combine(dataDir, "print_config.json"));
+                Assert.False(configAfterDisable.Root["external_watch_enabled"]!.GetValue<bool>());
+
+                var openedSettlementUrl = "";
+                localWindow.SettlementUrlLauncher = url =>
+                {
+                    openedSettlementUrl = url;
+                    return true;
+                };
+                Assert.True(await localWindow.OpenSettlementPageAsync());
+                var settlement = localWindow.LastSettlementServer!;
+                Assert.Equal(settlement.LaunchUrl, openedSettlementUrl);
+                Assert.StartsWith("http://127.0.0.1:", openedSettlementUrl, StringComparison.Ordinal);
+                Assert.True(File.Exists(Path.Combine(settlement.StaticDirectory, "settlement.html")));
+                using (var web = new HttpClient())
+                {
+                    var pageResponse = await web.GetAsync(openedSettlementUrl);
+                    Assert.Equal(System.Net.HttpStatusCode.OK, pageResponse.StatusCode);
+                    var html = await pageResponse.Content.ReadAsStringAsync();
+                    Assert.Contains(settlement.LaunchToken, html);
+                    Assert.DoesNotContain("__LAUNCH_TOKEN__", html);
+                    using var apiRequest = new HttpRequestMessage(HttpMethod.Get, settlement.BaseUrl + "/api/local/external_prints");
+                    apiRequest.Headers.TryAddWithoutValidation("X-Launch-Token", settlement.LaunchToken);
+                    var apiResponse = await web.SendAsync(apiRequest);
+                    Assert.Equal(System.Net.HttpStatusCode.OK, apiResponse.StatusCode);
+                    var payload = JsonNode.Parse(await apiResponse.Content.ReadAsStringAsync())!.AsObject();
+                    Assert.True(payload["success"]!.GetValue<bool>());
+                    Assert.Equal(1, payload["count"]!.GetValue<int>());
+                    var externalOrder = payload["orders"]![0]!.AsObject();
+                    Assert.Equal(0.3, externalOrder["total_price"]!.GetValue<double>());
+                    Assert.Equal("TEST-watch-job.pdf", externalOrder["files"]![0]!["file_name"]!.GetValue<string>());
+                }
 
                 localWindow.DisposeForSelfTest();
                 cloudWindow.DisposeForSelfTest();

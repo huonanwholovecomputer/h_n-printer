@@ -15,6 +15,9 @@
     <ProjectReference Include="..\Hn.Agent.Client\Hn.Agent.Client.csproj" />
     <!-- Phase 3 W2：云端实时通道/任务/离线 outbox/定价与运行时。 -->
     <ProjectReference Include="..\Hn.Cloud\Hn.Cloud.csproj" />
+    <!-- 冲刺 B1：W4b 外部打印监视与本地结算 HTTP 服务。 -->
+    <ProjectReference Include="..\Hn.PrintWatch\Hn.PrintWatch.csproj" />
+    <ProjectReference Include="..\Hn.LocalServer\Hn.LocalServer.csproj" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
   </ItemGroup>
 

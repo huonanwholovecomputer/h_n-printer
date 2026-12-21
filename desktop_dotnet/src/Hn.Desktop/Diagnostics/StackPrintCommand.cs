@@ -320,7 +320,7 @@ public static class StackPrintCommand
 
     private static PrintJobSpec MakeJob(string printer, string suffix, IReadOnlyList<string> args) => new()
     {
-        JobName = "HN csharp stack" + suffix,
+        JobName = "HN|csharp stack" + suffix,
         PrinterName = printer,
         Duplex = "off",
         Copies = 1,

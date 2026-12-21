@@ -245,7 +245,7 @@ public static class BatchPrintCommand
 
                     var job = new PrintJobSpec
                     {
-                        JobName = $"HN csharp batch {blockNo}: {labels}",
+                JobName = $"HN|csharp batch {blockNo}: {labels}",
                         PrinterName = printer,
                         Duplex = "off",
                         Copies = 1,
@@ -391,7 +391,7 @@ public static class BatchPrintCommand
 
     private static PrintJobSpec MakeManualJob(string printer, string suffix, int chunkSides, int chunkThreshold, int chunkPause, int drainTimeout) => new()
     {
-        JobName = "HN csharp batch: " + suffix,
+                JobName = "HN|csharp batch: " + suffix,
         PrinterName = printer,
         Duplex = "off",
         Copies = 1,

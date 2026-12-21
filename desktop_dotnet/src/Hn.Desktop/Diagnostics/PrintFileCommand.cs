@@ -136,7 +136,7 @@ public static class PrintFileCommand
                 ReverseSecond = !HasFlag(args, "--no-reverse-second"),
                 SecondRotate180 = !HasFlag(args, "--no-second-rotate"),
                 PrinterName = string.IsNullOrWhiteSpace(printer) ? "record-only" : printer.Trim(),
-                JobName = "HN csharp print: " + Path.GetFileName(fullPath),
+            JobName = "HN|csharp print: " + Path.GetFileName(fullPath),
                 Paper = Value(args, "--paper") ?? "A4",
                 Orientation = Value(args, "--orientation") ?? "portrait",
                 DuplexMode = Value(args, "--duplex-mode") ?? string.Empty,

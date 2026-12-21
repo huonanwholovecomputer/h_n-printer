@@ -281,7 +281,7 @@ public sealed class DuplexStackCoordinator : IDisposable
         var sides = slots.Select(slot => MakeSide(slot, pass)).ToList();
         var spec = new PrintJobSpec
         {
-            JobName = $"HN stack batch {stack.BatchId} pass {pass}",
+            JobName = $"HN|stack batch {stack.BatchId} pass {pass}",
             PrinterName = printerName,
             Duplex = "off",
             Copies = 1,

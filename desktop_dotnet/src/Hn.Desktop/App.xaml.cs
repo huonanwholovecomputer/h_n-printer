@@ -103,6 +103,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--settlement-server"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(SettlementServeCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));

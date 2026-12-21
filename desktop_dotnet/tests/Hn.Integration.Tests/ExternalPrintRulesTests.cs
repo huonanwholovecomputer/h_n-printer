@@ -73,7 +73,12 @@ public class ExternalPrintRulesTests
     public void AutoConfirmable_requires_pages_and_known_duplex_and_rounding_is_two_decimals()
     {
         Assert.True(ExternalPrintRules.AutoConfirmable(new ExternalPrintRecord { Pages = 2, Duplex = "on" }));
-        Assert.True(ExternalPrintRules.AutoConfirmable(ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 1, Duplex = "" })));
+        // 对齐 print_watch.normalize_duplex：pages==1 只有 on→off；页数未知(0)与 duplex 未知保持 unknown，不猜
+        Assert.Equal("off", ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 1, Duplex = "on" }).Duplex);
+        Assert.True(ExternalPrintRules.AutoConfirmable(ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 1, Duplex = "on" })));
+        Assert.Equal("", ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 1, Duplex = "" }).Duplex);
+        Assert.Equal("on", ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 0, Duplex = "on" }).Duplex);
+        Assert.False(ExternalPrintRules.AutoConfirmable(ExternalPrintRules.Normalize(new ExternalPrintRecord { Pages = 1, Duplex = "" })));
         Assert.False(ExternalPrintRules.AutoConfirmable(new ExternalPrintRecord { Pages = 1, Duplex = "" }));
         Assert.False(ExternalPrintRules.AutoConfirmable(new ExternalPrintRecord { Pages = 2, Duplex = "" }));
         Assert.False(ExternalPrintRules.AutoConfirmable(new ExternalPrintRecord { Pages = 0, Duplex = "off" }));

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using Hn.Cloud;
@@ -22,6 +23,8 @@ using Hn.Raster;
 using Hn.Engine.Client;
 using Hn.Persistence;
 using Hn.Printing;
+using Hn.PrintWatch;
+using Hn.LocalServer;
 
 namespace Hn.Desktop;
 
@@ -107,6 +110,199 @@ public partial class MainWindow : Window
         _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog);
         PushLog("启动：主窗口受控打印（默认录单 RecordOnly；需在打印对话框显式确认才走 WinGdi 真机，绝不自动出纸）");
         PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
+        ExternalWatchMenuItem.IsChecked = ReadExternalWatchEnabled();
+        if (loadPreferences && !IsHeadlessInvocation() && ExternalWatchMenuItem.IsChecked)
+        {
+            var started = ApplyExternalWatchSetting(true, saveConfig: false);
+            if (!started) ExternalWatchMenuItem.IsChecked = false;
+        }
+    }
+
+    // ============================================================
+    // W4b：外部打印监视（WinSpool 只读轮询）与本地收支结算页
+    // ============================================================
+
+    private PrintWatchService? _printWatch;
+    private LocalSettlementServer? _settlementServer;
+    private bool _settlementOpening;
+
+    internal PrintWatchService? LastPrintWatch => _printWatch;
+    internal LocalSettlementServer? LastSettlementServer => _settlementServer;
+    internal TimeSpan PrintWatchPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+    internal Func<ISpoolerReader>? PrintWatchReaderFactory { get; set; }
+    internal Func<string, bool>? SettlementUrlLauncher { get; set; }
+
+    private static bool IsHeadlessInvocation()
+    {
+        if (string.Equals(Environment.GetEnvironmentVariable("HN_DESKTOP_HEADLESS"), "1", StringComparison.Ordinal)) return true;
+        var args = Environment.GetCommandLineArgs();
+        return args.Any(arg => arg is "--selftest" or "--self-test" or "--diagnostic" or "--engine-probe" or "--render");
+    }
+
+    private string ExternalPrintLedgerPath => Path.Combine(SprintDataDirectory, "external_prints.json");
+
+    private JsonObject? ReadPrintConfigRoot()
+    {
+        try
+        {
+            var path = Path.Combine(SprintDataDirectory, "print_config.json");
+            return File.Exists(path) ? PrintConfigStore.Read(path).Root : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private bool ReadExternalWatchEnabled()
+    {
+        var root = ReadPrintConfigRoot();
+        return root?["external_watch_enabled"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var enabled) && enabled;
+    }
+
+    private void WriteExternalWatchConfig(bool enabled)
+    {
+        try
+        {
+            var path = Path.Combine(SprintDataDirectory, "print_config.json");
+            var document = PrintConfigStore.Read(path);
+            document.SetBool("external_watch_enabled", enabled);
+            PrintConfigStore.Save(path, document);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            PushLog("外部打印监视：保存配置失败（" + exception.Message + "）");
+        }
+    }
+
+    /// <summary>开启/关闭外部打印监视：配置开启时后台只读轮询，关闭时 dispose 等后台循环优雅退出；无头自检不调用。</summary>
+    internal bool ApplyExternalWatchSetting(bool enabled, bool saveConfig = true)
+    {
+        if (enabled)
+        {
+            if (_printWatch is { IsRunning: true })
+            {
+                if (saveConfig) WriteExternalWatchConfig(true);
+                return true;
+            }
+
+            try
+            {
+                StopExternalWatch();
+                var store = new ExternalPrintStore(ExternalPrintLedgerPath);
+                var options = new PrintWatchOptions { PollInterval = PrintWatchPollInterval };
+                var reader = PrintWatchReaderFactory?.Invoke();
+                var service = new PrintWatchService(
+                    store,
+                    reader,
+                    options,
+                    message => DispatchLog(message),
+                    record => DispatchLog($"外部打印监视：已记账 #{record.JobId}（{record.Printer}，{record.Document}，{record.Pages} 页，{record.Status}）"),
+                    selfTitles: () => Files.SelectMany(row => new[] { row.Path, row.StagedPath, row.Label, Path.GetFileName(row.Path) }).Where(text => !string.IsNullOrWhiteSpace(text)).ToList());
+                if (!service.Start())
+                {
+                    service.Dispose();
+                    PushLog("外部打印监视：启动失败（未写入开启状态）。");
+                    return false;
+                }
+                _printWatch = service;
+                PushLog("外部打印监视：已开启（只读轮询本机 spooler，不提交/暂停/删除任何作业）。");
+                if (saveConfig) WriteExternalWatchConfig(true);
+                return true;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                PushLog("外部打印监视：启动异常（" + exception.Message + "）");
+                StopExternalWatch();
+                return false;
+            }
+        }
+
+        StopExternalWatch();
+        PushLog("外部打印监视：已关闭（后台循环与轮询已优雅停止；账本保留）。");
+        if (saveConfig) WriteExternalWatchConfig(false);
+        return true;
+    }
+
+    private void StopExternalWatch()
+    {
+        var service = _printWatch;
+        _printWatch = null;
+        if (service is null) return;
+        try { service.Dispose(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    private void OnExternalWatchToggle(object sender, RoutedEventArgs e)
+    {
+        var want = ExternalWatchMenuItem.IsChecked;
+        if (!ApplyExternalWatchSetting(want, saveConfig: true))
+        {
+            ExternalWatchMenuItem.IsChecked = false;
+        }
+    }
+
+    internal async Task<LocalSettlementServer> EnsureSettlementServerAsync()
+    {
+        if (_settlementServer is not null) return _settlementServer;
+        var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+        var apiUrl = "";
+        var token = "";
+        var owner = "";
+        try
+        {
+            var document = PrintConfigStore.Read(configPath);
+            var cloud = CloudClientOptions.FromConfig(document.Root, SprintDataDirectory);
+            apiUrl = cloud.ApiUrl;
+            token = cloud.HasDeviceToken ? cloud.DeviceToken : cloud.Token;
+            owner = cloud.OwnerName;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
+        {
+        }
+
+        _settlementServer = await LocalSettlementServer.StartAsync(new LocalSettlementOptions
+        {
+            Port = 0,
+            DataDirectory = SprintDataDirectory,
+            ExternalLedgerPath = ExternalPrintLedgerPath,
+            PrintConfigPath = configPath,
+            DataFile = Path.Combine(SprintDataDirectory, "print_data.json"),
+            OwnerName = owner,
+            CloudApiUrl = apiUrl,
+            CloudToken = token,
+        }).ConfigureAwait(true);
+        PushLog($"收支结算页：本地回环服务已启动 {_settlementServer.BaseUrl}（仅 127.0.0.1，启动令牌随页面注入）。");
+        return _settlementServer;
+    }
+
+    internal async Task<bool> OpenSettlementPageAsync()
+    {
+        if (_settlementOpening) return false;
+        _settlementOpening = true;
+        try
+        {
+            var server = await EnsureSettlementServerAsync().ConfigureAwait(true);
+            var launcher = SettlementUrlLauncher ?? ControlledProcessLauncher.TryOpenUrl;
+            var opened = launcher(server.LaunchUrl);
+            PushLog(opened ? "收支结算页：已通过受控启动器打开本机回环 URL。" : "收支结算页：受控启动器未能打开浏览器（本地服务仍在运行）。");
+            return opened;
+        }
+        finally
+        {
+            _settlementOpening = false;
+        }
+    }
+
+    private async void OnSettlementPageClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await OpenSettlementPageAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            PushLog("收支结算页：打开失败（" + exception.Message + "）");
+        }
     }
 
     // ============================================================
@@ -1580,7 +1776,23 @@ public partial class MainWindow : Window
             return;
         }
 
+        StopExternalWatch();
+        DisposeSettlementServer();
+
         base.OnClosing(e);
+    }
+
+    private void DisposeSettlementServer()
+    {
+        var server = _settlementServer;
+        _settlementServer = null;
+        if (server is null) return;
+        try
+        {
+            // Kestrel 停止不依赖 UI Dispatcher；放线程池等，避免在 WPF 线程同步阻塞时与宿主停止序互相等待。
+            Task.Run(async () => await server.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
     }
 
     /// <summary>关闭时保存窗口普通态位置/大小/是否最大化；损坏的 window_state.json 不覆盖。</summary>
@@ -1642,6 +1854,8 @@ public partial class MainWindow : Window
         _printCoordinator = null;
         _stackCoordinator?.Dispose();
         _stackCoordinator = null;
+        StopExternalWatch();
+        DisposeSettlementServer();
         if (_ownedCloudRuntime is not null)
         {
             try { _ = _ownedCloudRuntime.DisposeAsync().AsTask(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }

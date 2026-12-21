@@ -115,7 +115,7 @@ public static class RemedyReprintCommand
             var drainTimeout = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout");
             var job = new PrintJobSpec
             {
-                JobName = "HN remedy pass2: " + id,
+            JobName = "HN|remedy pass2: " + id,
                 PrinterName = printer,
                 Duplex = "off",
                 Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4" : record.Paper,

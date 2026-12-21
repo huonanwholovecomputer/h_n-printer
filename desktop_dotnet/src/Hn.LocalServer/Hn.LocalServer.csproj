@@ -6,4 +6,8 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\Hn.PrintWatch\Hn.PrintWatch.csproj" />
+  </ItemGroup>
 </Project>

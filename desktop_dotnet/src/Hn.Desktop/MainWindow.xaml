@@ -43,6 +43,8 @@
                 <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
                     <MenuItem Header="攒批窗（整叠操作）…" Click="OnStackWindowClick" />
                 <MenuItem Header="继续打印队列…（显式放行）" Click="OnResumeQueueClick" />
+                <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视（绕过工具的作业记账）" IsCheckable="True" Click="OnExternalWatchToggle" />
+                <MenuItem Header="收支结算页…" Click="OnSettlementPageClick" />
                 <Separator />
                 <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
             </MenuItem>
