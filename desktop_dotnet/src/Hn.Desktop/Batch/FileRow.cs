@@ -46,6 +46,15 @@ public sealed class FileRow : INotifyPropertyChanged
     /// <summary>完整路径（只用于显示/去重/送引擎，不读取文件内容）。</summary>
     public string Path { get; }
 
+    // W6 Agent 双向同步：主窗口/行编辑可直接改这些字段，下一次 Agent op 前会拉取同一份值。
+    public string AgentDuplex { get; set; } = "off";
+    public string AgentDuplexMode { get; set; } = "";
+    public string AgentRemark { get; set; } = "";
+    public string AgentEngine { get; set; } = "";
+    public int AgentDpi { get; set; }
+    public string AgentImageOrientation { get; set; } = "auto";
+    public string AgentXlsxOptionsJson { get; set; } = "{}";
+
     /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>
     public string StagedPath { get; }
 

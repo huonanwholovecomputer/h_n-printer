@@ -22,6 +22,11 @@ public sealed record AgentOpsOptions
     public int MemberCount { get; init; } = 1;
     public bool CloudEnabled { get; init; }
     public bool CloudConnected { get; init; }
+    public Func<string, IReadOnlyList<AgentHostJob>?>? ReadHostJobs { get; init; }
+    public Func<string, IReadOnlyList<AgentHostJob>, CancellationToken, Task>? ApplyHostJobsAsync { get; init; }
+    public Func<AgentHostStatus?>? ReadHostStatus { get; init; }
+    public Func<string, IReadOnlyList<AgentHostJob>, CancellationToken, Task<bool>>? PrintHostAsync { get; init; }
+    public Func<string, CancellationToken, Task<AgentPageInfo>>? InspectPageAsync { get; init; }
 }
 
 /// <summary>
@@ -68,6 +73,10 @@ public sealed class AgentOpsService
         public string BundleId = "";
         public string SourcePath = "";
         public int TaskId { get; set; }
+        public bool PagesKnown;
+        public IReadOnlyList<int> LandscapePages = Array.Empty<int>();
+        public string? InspectErrorCode;
+        public string? InspectErrorMessage;
     }
 
     private sealed class Tab
@@ -130,24 +139,16 @@ public sealed class AgentOpsService
 
     public IReadOnlyDictionary<string, AgentOpHandler> Handlers()
     {
+        AgentOpHandler Sync(Func<JsonObject, JsonNode> action) => async (p, ct) => await ExecuteAsync(action, p, ct).ConfigureAwait(false);
         var map = new Dictionary<string, AgentOpHandler>(StringComparer.Ordinal)
         {
-            ["status"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpStatus(p))),
-            ["tabs.list"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsList(p))),
-            ["tabs.get"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsGet(p))),
-            ["tabs.price_detail"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsPriceDetail(p))),
-            ["tabs.create"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsCreate(p))),
-            ["tabs.update"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsUpdate(p))),
-            ["tabs.delete"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsDelete(p))),
-            ["tabs.clear"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsClear(p))),
-            ["tabs.print"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpTabsPrint(p))),
-            ["files.add"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesAdd(p))),
-            ["files.update"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesUpdate(p))),
-            ["files.remove"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesRemove(p))),
-            ["files.reorder"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesReorder(p))),
-            ["files.bundle"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesBundle(p))),
-            ["files.unbundle"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpFilesUnbundle(p))),
-            ["bundles.list"] = (p, _) => Task.FromResult<JsonNode?>(Run(() => OpBundlesList(p))),
+            ["status"] = Sync(OpStatus), ["tabs.list"] = Sync(OpTabsList), ["tabs.get"] = Sync(OpTabsGet),
+            ["tabs.price_detail"] = Sync(OpTabsPriceDetail), ["tabs.create"] = Sync(OpTabsCreate),
+            ["tabs.update"] = Sync(OpTabsUpdate), ["tabs.delete"] = Sync(OpTabsDelete), ["tabs.clear"] = Sync(OpTabsClear),
+            ["tabs.print"] = ExecutePrintAsync, ["files.add"] = ExecuteFilesAddAsync,
+            ["files.update"] = Sync(OpFilesUpdate), ["files.remove"] = Sync(OpFilesRemove),
+            ["files.reorder"] = Sync(OpFilesReorder), ["files.bundle"] = Sync(OpFilesBundle),
+            ["files.unbundle"] = Sync(OpFilesUnbundle), ["bundles.list"] = Sync(OpBundlesList),
             ["cloud.orders"] = async (p, ct) =>
             {
                 var result = await OpCloudOrdersAsync(p, ct).ConfigureAwait(false);
@@ -160,6 +161,151 @@ public sealed class AgentOpsService
             },
         };
         return map;
+    }
+
+    private void PullHost()
+    {
+        if (_options.ReadHostJobs is null) return;
+        lock (_gate)
+        {
+            var snapshot = _options.ReadHostJobs(_current);
+            if (snapshot is null || !_tabs.TryGetValue(_current, out var tab)) return;
+            tab.Jobs = snapshot.Select(h => new Job
+            {
+                Path = h.Path, SourcePath = h.Path, Name = string.IsNullOrWhiteSpace(h.Name) ? System.IO.Path.GetFileName(h.Path) : h.Name,
+                Copies = Math.Max(1, h.Copies), Duplex = h.Duplex, DuplexMode = h.DuplexMode, PageRange = h.PageRange,
+                PageCount = h.PageCount, PagesKnown = h.PagesKnown, LandscapePages = h.LandscapePages.ToList(),
+                InspectErrorCode = h.InspectErrorCode, InspectErrorMessage = h.InspectErrorMessage,
+                SimplexEnabled = h.SimplexEnabled, SimplexPages = h.SimplexPages, Remark = h.Remark,
+                Engine = h.Engine, Dpi = h.Dpi, ImageOrientation = h.ImageOrientation, XlsxOptions = (JsonObject)h.XlsxOptions.DeepClone(),
+            }).ToList();
+        }
+    }
+
+    private List<AgentHostJob> HostSnapshot()
+    {
+        lock (_gate)
+        {
+            return (_tabs.TryGetValue(_current, out var tab) ? tab.Jobs : new List<Job>()).Select(j => new AgentHostJob
+            {
+                Path = j.Path, Name = j.Name, Copies = j.Copies, Duplex = j.Duplex, DuplexMode = j.DuplexMode, PageRange = j.PageRange,
+                PageCount = j.PageCount, PagesKnown = j.PagesKnown, LandscapePages = j.LandscapePages.ToList(),
+                InspectErrorCode = j.InspectErrorCode, InspectErrorMessage = j.InspectErrorMessage,
+                SimplexEnabled = j.SimplexEnabled, SimplexPages = j.SimplexPages, Remark = j.Remark,
+                Engine = j.Engine, Dpi = j.Dpi, ImageOrientation = j.ImageOrientation, XlsxOptions = (JsonObject)j.XlsxOptions.DeepClone(),
+            }).ToList();
+        }
+    }
+
+    private async Task<JsonNode> ExecuteAsync(Func<JsonObject, JsonNode> action, JsonObject p, CancellationToken ct)
+    {
+        PullHost();
+        JsonNode result;
+        lock (_gate)
+        {
+            result = action(p);
+        }
+        if (_options.ApplyHostJobsAsync is not null) await _options.ApplyHostJobsAsync(CurrentTab, HostSnapshot(), ct).ConfigureAwait(false);
+        _options.OnChanged?.Invoke(CurrentTab);
+        return result;
+    }
+
+    private async Task<JsonNode?> ExecuteFilesAddAsync(JsonObject p, CancellationToken ct)
+    {
+        PullHost();
+        var inspected = new Dictionary<string, AgentPageInfo>(StringComparer.OrdinalIgnoreCase);
+        if (_options.InspectPageAsync is not null && p["paths"] is JsonArray input)
+        {
+            foreach (var node in input)
+            {
+                if (node is JsonValue v && v.TryGetValue<string>(out var raw) && !string.IsNullOrWhiteSpace(raw))
+                {
+                    var path = System.IO.Path.GetFullPath(raw.Trim().Trim('"'));
+                    if (File.Exists(path) && string.Equals(System.IO.Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
+                        inspected[path] = await _options.InspectPageAsync(path, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        JsonObject result;
+        lock (_gate)
+        {
+            var node = OpFilesAdd(p).AsObject();
+            var tabKey = node["tab"]!.GetValue<string>();
+            var tab = _tabs[tabKey];
+            foreach (var job in tab.Jobs)
+            {
+                if (inspected.TryGetValue(job.Path, out var info))
+                {
+                    job.LandscapePages = info.LandscapePages.ToList();
+                    if (info.Pages is int pages && string.IsNullOrEmpty(info.ErrorCode))
+                    {
+                        job.PageCount = pages; job.PagesKnown = true; job.InspectErrorCode = null; job.InspectErrorMessage = null;
+                    }
+                    else
+                    {
+                        job.PageCount = 0; job.PagesKnown = false; job.InspectErrorCode = info.ErrorCode ?? "ERROR"; job.InspectErrorMessage = info.ErrorMessage;
+                    }
+                }
+            }
+            var addedPaths = (node["jobs"] as JsonArray)?.Select(o => o?["path"]?.GetValue<string>() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>();
+            var jobs = new JsonArray();
+            for (var i = 0; i < tab.Jobs.Count; i++) if (addedPaths.Contains(tab.Jobs[i].Path)) jobs.Add(JobBrief(i, tab.Jobs[i]));
+            node["jobs"] = jobs;
+            node["brief"] = Brief(tabKey, tab);
+            result = node;
+        }
+        if (_options.ApplyHostJobsAsync is not null) await _options.ApplyHostJobsAsync(CurrentTab, HostSnapshot(), ct).ConfigureAwait(false);
+        _options.OnChanged?.Invoke(CurrentTab);
+        return result;
+    }
+
+    private async Task<JsonNode?> ExecutePrintAsync(JsonObject p, CancellationToken ct)
+    {
+        PullHost();
+        string key; bool useHost;
+        lock (_gate)
+        {
+            if (!AsBool(p["confirm"])) throw Error("confirm_required", "开始打印必须显式传 confirm:true（会在打印机上真的出纸）");
+            var (k, tab) = RequireTab(p);
+            key = k;
+            if (tab.Frozen) throw Error("frozen", $"标签页 {key} 已打印过（冻结），不能重复打印");
+            if (tab.Jobs.Count == 0) throw Error("invalid", $"标签页 {key} 里没有文件");
+            if (_busy || tab.Printing) throw Error("busy", "打印机上还有任务在跑（或正在取号），稍后再试");
+            if (_options.MemberCount <= 0 && _options.PrintHostAsync is null) throw Error("no_member", "本机还没有成员（订单必须归属某个成员）");
+            foreach (var job in tab.Jobs)
+            {
+                var raw = (job.PageRange ?? "").Trim();
+                if (job.PageCount > 0 && raw.Length > 0 && PageRange.Count(raw, job.PageCount) <= 0) throw Error("invalid", $"文件「{job.Name}」的页码范围无效: {raw}");
+            }
+            _current = key; tab.Printing = true; useHost = _options.PrintHostAsync is not null;
+        }
+        var hostSnapshot = HostSnapshot();
+        JsonObject response;
+        if (useHost)
+        {
+            bool ok;
+            try { ok = await _options.PrintHostAsync!(key, hostSnapshot, ct).ConfigureAwait(false); }
+            catch (Exception) { ok = false; }
+            lock (_gate)
+            {
+                var tab = _tabs[key]; tab.Printing = false;
+                if (!ok) throw Error("print_blocked", "打印没有启动（可能忙/被拦），详见程序日志");
+                tab.Frozen = true;
+            }
+            response = new JsonObject { ["started"] = true, ["tab"] = key, ["files"] = hostSnapshot.Count, ["backend"] = "record-only" };
+        }
+        else
+        {
+            lock (_gate)
+            {
+                var tab = _tabs[key]; tab.Printing = false; tab.Frozen = true;
+            }
+            response = new JsonObject { ["started"] = true, ["tab"] = key, ["files"] = hostSnapshot.Count, ["backend"] = "record-only" };
+        }
+        if (_options.ApplyHostJobsAsync is not null) await _options.ApplyHostJobsAsync(key, HostSnapshot(), ct).ConfigureAwait(false);
+        _options.Log?.Invoke($"🤖 助手开始打印标签页 {key}（RecordOnly 闸门，未向实体打印机出纸；{hostSnapshot.Count} 个文件）");
+        _options.OnChanged?.Invoke(key);
+        return response;
     }
 
     private JsonNode Run(Func<JsonNode> action)
@@ -296,6 +442,7 @@ public sealed class AgentOpsService
     private JsonObject JobBrief(int index, Job job)
     {
         var calc = JobCalc(job);
+        var pages = job.PagesKnown ? job.PageCount : 0;
         return new JsonObject
         {
             ["index"] = index,
@@ -305,8 +452,12 @@ public sealed class AgentOpsService
             ["duplex"] = job.Duplex,
             ["duplex_mode"] = job.DuplexMode,
             ["page_range"] = job.PageRange,
-            ["page_count"] = job.PageCount,
-            ["pages_selected"] = calc.EffectivePages,
+            ["page_count"] = pages,
+            ["pages_selected"] = job.PagesKnown ? calc.EffectivePages : 0,
+            ["pages_known"] = job.PagesKnown,
+            ["landscape_pages"] = new JsonArray(job.LandscapePages.Select(n => (JsonNode?)n).ToArray()),
+            ["inspect_error_code"] = job.InspectErrorCode,
+            ["inspect_error"] = job.InspectErrorMessage,
             ["simplex_enabled"] = job.SimplexEnabled,
             ["simplex_pages"] = job.SimplexPages,
             ["remark"] = job.Remark,
@@ -327,7 +478,10 @@ public sealed class AgentOpsService
         return arr;
     }
 
-    private JsonObject OpStatus(JsonObject p) => new()
+    private JsonObject OpStatus(JsonObject p)
+    {
+        var host = _options.ReadHostStatus?.Invoke();
+        return new JsonObject
     {
         ["app"] = "h_n-printer",
         ["version"] = _options.AppVersion,
@@ -335,16 +489,17 @@ public sealed class AgentOpsService
         ["config_path"] = _options.ConfigPath,
         ["tab_count"] = _tabs.Count,
         ["current_tab"] = _current,
-        ["printing_tab"] = _tabs.Where(kv => kv.Value.Printing).Select(kv => kv.Key).FirstOrDefault() ?? "",
-        ["busy"] = _busy,
-        ["stack_mode"] = false,
-        ["printer_name"] = "",
-        ["members"] = _options.MemberCount,
-        ["cloud_enabled"] = _options.CloudEnabled,
-        ["cloud_connected"] = _options.CloudConnected,
+        ["printing_tab"] = host?.PrintingTab ?? (_tabs.Where(kv => kv.Value.Printing).Select(kv => kv.Key).FirstOrDefault() ?? ""),
+        ["busy"] = host?.Busy ?? _busy,
+        ["stack_mode"] = host?.StackMode ?? false,
+        ["printer_name"] = host?.PrinterName ?? "",
+        ["members"] = host?.MemberCount ?? _options.MemberCount,
+        ["cloud_enabled"] = host?.CloudEnabled ?? _options.CloudEnabled,
+        ["cloud_connected"] = host?.CloudConnected ?? _options.CloudConnected,
         ["pending_calls"] = 0,
         ["notes"] = new JsonArray(),
-    };
+        };
+    }
 
     private JsonObject OpTabsList(JsonObject p)
     {
@@ -566,6 +721,7 @@ public sealed class AgentOpsService
         {
             if (tab.Jobs.Any(j => string.Equals(j.Path, full, StringComparison.OrdinalIgnoreCase))) continue;
             var job = new Job { Path = full, SourcePath = full, Name = Path.GetFileName(full), Copies = 1, Duplex = "off", PageCount = EstimatePageCount(full) };
+            job.PagesKnown = job.PageCount > 0;
             if (options is not null) ApplyJobOptions(job, options);
             tab.Jobs.Add(job);
             added.Add(job);

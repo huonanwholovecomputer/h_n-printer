@@ -48,7 +48,11 @@ public class AgentLifecycleTests
                 Content = new StringContent("{\"op\":\"tabs.list\",\"params\":{}}", Encoding.UTF8, "application/json"),
             };
             request.Headers.TryAddWithoutValidation("X-Agent-Token", token);
-            using var response = client.SendAsync(request).GetAwaiter().GetResult();
+            var httpFrame = new DispatcherFrame();
+            var httpTask = client.SendAsync(request);
+            httpTask.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => httpFrame.Continue = false)), TaskScheduler.Default);
+            Dispatcher.PushFrame(httpFrame);
+            using var response = httpTask.GetAwaiter().GetResult();
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Contains("\"tabs\"", response.Content.ReadAsStringAsync().GetAwaiter().GetResult());
             window.DisposeForSelfTest();

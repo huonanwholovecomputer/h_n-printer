@@ -559,4 +559,25 @@ public sealed class CloudHttpClient
 
         return (null, "认证重签后重试仍失败");
     }
+
+    /// <summary>W6 Agent 云端只读/归属调用：复用设备认证头（含 403 自愈）返回 JSON。</summary>
+    public async Task<(bool Success, int Status, JsonObject? Body, string? Error)> CallAuthorizedJsonAsync(
+        HttpMethod method, string relativePathAndQuery, JsonObject? body = null, CancellationToken cancellationToken = default)
+    {
+        var (response, sendError) = await SendAuthorizedAsync(() =>
+        {
+            var message = new HttpRequestMessage(method, _apiBase + relativePathAndQuery);
+            if (body is not null) message.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            return message;
+        }, cancellationToken).ConfigureAwait(false);
+        if (response is null) return (false, 0, null, sendError ?? "网络错误");
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            JsonObject? parsed = null;
+            try { parsed = JsonNode.Parse(text) as JsonObject; }
+            catch (JsonException) { }
+            return (response.IsSuccessStatusCode, (int)response.StatusCode, parsed, response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}");
+        }
+    }
 }

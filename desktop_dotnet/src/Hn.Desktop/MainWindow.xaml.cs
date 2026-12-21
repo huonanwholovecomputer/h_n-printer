@@ -60,6 +60,11 @@ public partial class MainWindow : Window
     internal bool AgentApiEnabled { get; set; } = true;
     internal Func<AgentOpsOptions?>? AgentOpsOptionsFactory { get; set; }
     internal string? AgentApiStateFile { get; set; }
+    private string? _agentMirroredTab;
+    private string _agentPrintingTab = "";
+    private readonly Hn.Raster.PdfInspectService _agentPdfInspect = new();
+    /// <summary>归属调整操作员显式批准：返回财务密码（仅本次解锁使用），null/取消即 approval_denied。默认拒绝。</summary>
+    internal Func<string, string, string, Task<string?>>? AgentOwnerApprovalHandler { get; set; }
     private bool _trayHintShown;
     private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
     private readonly DesktopPrintSink _defaultPrintSink;
@@ -433,8 +438,30 @@ public partial class MainWindow : Window
             return;
         }
 
-        await InspectPdfPagesAsync(added).ConfigureAwait(true);
+        await InspectAgentPdfRowsAsync(added).ConfigureAwait(true);
         await CheckMissingPdfFontsAsync(added).ConfigureAwait(true);
+    }
+
+    /// <summary>主窗口加 PDF 统一走进程内 PdfInspectService（与 Agent 页数解析同一实例/同一错误码）。</summary>
+    private async Task InspectAgentPdfRowsAsync(IReadOnlyList<FileRow> rows)
+    {
+        var targets = rows.Where(r => r.IsPdf).ToList();
+        if (targets.Count == 0) return;
+        try
+        {
+            var result = await _agentPdfInspect.InspectAsync(targets.Select(r => r.Path).ToList()).ConfigureAwait(true);
+            for (var i = 0; i < targets.Count && i < result.Items.Count; i++)
+            {
+                var row = targets[i]; var item = result.Items[i];
+                if (item.Error is { } error) { row.ApplyInspectError(error.Code, error.Message); PushLog($"页数读取失败：{row.Label} → {row.InspectErrorText}"); }
+                else if (item.Pages is int pages) { row.ApplyInspect(pages, item.LandscapePages); }
+                else row.ApplyInspectError("ERROR", "PdfInspectService 返回 pages=null 且没有 error");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            foreach (var row in targets) row.ApplyInspectFailureText("页数读取失败：" + exception.Message);
+        }
     }
 
     private static readonly HashSet<string> AlwaysInstalledFontKeys = new(StringComparer.Ordinal)
@@ -1741,17 +1768,27 @@ public partial class MainWindow : Window
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
-        var opsOptions = AgentOpsOptionsFactory?.Invoke() ?? new AgentOpsOptions
+        var baseOptions = AgentOpsOptionsFactory?.Invoke() ?? new AgentOpsOptions
         {
             AppVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "3.0.0",
             ConfigPath = Path.Combine(SprintDataDirectory, "print_config.json"),
             Log = DispatchLog,
             MemberCount = 1,
-            OnChanged = tab => Dispatcher.BeginInvoke(() =>
+        };
+        var opsOptions = baseOptions with
+        {
+            ReadHostJobs = ReadAgentHostJobs,
+            ApplyHostJobsAsync = ApplyAgentHostJobsAsync,
+            ReadHostStatus = ReadAgentHostStatus,
+            PrintHostAsync = PrintAgentHostAsync,
+            InspectPageAsync = InspectAgentPageAsync,
+            CloudOrdersAsync = baseOptions.CloudOrdersAsync ?? AgentCloudOrdersAsync,
+            CloudOrderOwnerAsync = baseOptions.CloudOrderOwnerAsync ?? AgentCloudOrderOwnerAsync,
+            OnChanged = baseOptions.OnChanged ?? (tab => Dispatcher.BeginInvoke(() =>
             {
                 try { StatusBlock.Text = $"智能助手已同步标签页 {tab}（RecordOnly；共 {Files.Count} 个本地文件）"; }
                 catch (InvalidOperationException) { }
-            }),
+            })),
         };
         _agentOpsService = new AgentOpsService(opsOptions);
         _agentApiServer = await AgentApiServer.StartAsync(new AgentApiOptions
@@ -1764,6 +1801,249 @@ public partial class MainWindow : Window
             AppVersion = opsOptions.AppVersion,
         }, _agentOpsService.Handlers()).ConfigureAwait(true);
         DispatchLog($"🤖 智能助手控制口已启动：{_agentApiServer.BaseUrl}（仅本机回环，令牌不写日志）");
+    }
+
+    private static JsonObject ParseAgentXlsx(string json)
+    {
+        try { return JsonNode.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json) as JsonObject ?? new JsonObject(); }
+        catch (System.Text.Json.JsonException) { return new JsonObject(); }
+    }
+
+    private IReadOnlyList<AgentHostJob>? ReadAgentHostJobs(string tab)
+    {
+        if (_agentMirroredTab is not null && _agentMirroredTab != tab) return null;
+        IReadOnlyList<AgentHostJob> Read() => Files.Select(row =>
+        {
+            var pages = row.PageCount;
+            return new AgentHostJob
+            {
+                Path = row.Path, Name = row.Label,
+                Copies = row.Copies ?? 1,
+                Duplex = row.AgentDuplex, DuplexMode = row.AgentDuplexMode,
+                PageRange = row.PageRange,
+                PageCount = pages ?? 0,
+                PagesKnown = pages is > 0 && !row.HasInspectError,
+                LandscapePages = row.LandscapePages.ToList(),
+                InspectErrorCode = row.InspectErrorCode, InspectErrorMessage = row.InspectErrorMessage,
+                SimplexEnabled = row.FirstPageSimplex,
+                SimplexPages = row.FirstPageSimplex ? "1" : "",
+                Remark = row.AgentRemark, Engine = row.AgentEngine, Dpi = row.AgentDpi,
+                ImageOrientation = row.AgentImageOrientation,
+                XlsxOptions = ParseAgentXlsx(row.AgentXlsxOptionsJson),
+            };
+        }).ToList();
+        return Dispatcher.CheckAccess() ? Read() : Dispatcher.Invoke(Read);
+    }
+
+    private AgentHostStatus ReadAgentHostStatus()
+    {
+        AgentHostStatus Read()
+        {
+            if (_cloudRuntime is null)
+            {
+                try
+                {
+                    var opts = CloudClientOptions.FromConfig(PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json")).Root, SprintDataDirectory);
+                    return new AgentHostStatus { Busy = _agentPrintingTab.Length > 0, PrintingTab = _agentPrintingTab, CloudEnabled = opts.IsConfigured, CloudConnected = false, MemberCount = 1 };
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException) { }
+            }
+            return new AgentHostStatus { Busy = _agentPrintingTab.Length > 0, PrintingTab = _agentPrintingTab, CloudEnabled = _cloudRuntime is not null, CloudConnected = _cloudRuntime is not null, MemberCount = 1 };
+        }
+        return Dispatcher.CheckAccess() ? Read() : Dispatcher.Invoke(Read);
+    }
+
+    private async Task<AgentPageInfo> InspectAgentPageAsync(string path, CancellationToken cancellationToken)
+    {
+        var result = await _agentPdfInspect.InspectAsync(new[] { path }, PdfInspectOptions.Default, cancellationToken).ConfigureAwait(false);
+        var entry = result.Items.FirstOrDefault();
+        if (entry is null) return new AgentPageInfo(null, Array.Empty<int>(), "ERROR", "无解析结果");
+        if (entry.Error is { } error) return new AgentPageInfo(null, Array.Empty<int>(), error.Code, error.Message);
+        return new AgentPageInfo(entry.Pages, entry.LandscapePages);
+    }
+
+    private async Task ApplyAgentHostJobsAsync(string tab, IReadOnlyList<AgentHostJob> jobs, CancellationToken cancellationToken)
+    {
+        var operation = Dispatcher.InvokeAsync(async () => await ApplyAgentHostJobsOnUiAsync(tab, jobs, cancellationToken).ConfigureAwait(true));
+        await (await operation.Task.ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private async Task ApplyAgentHostJobsOnUiAsync(string tab, IReadOnlyList<AgentHostJob> jobs, CancellationToken cancellationToken)
+    {
+        var wanted = jobs.Select(j => j.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (var i = Files.Count - 1; i >= 0; i--)
+        {
+            if (wanted.Contains(Files[i].Path)) continue;
+            _rowCloudTasks.Remove(Files[i]); Files.RemoveAt(i);
+        }
+        var fresh = new List<FileRow>();
+        foreach (var job in jobs)
+        {
+            var row = Files.FirstOrDefault(r => string.Equals(r.Path, job.Path, StringComparison.OrdinalIgnoreCase));
+            if (row is null)
+            {
+                var staged = SprintStaging.StageFile(job.Path);
+                row = new FileRow(job.Path, staged);
+                Files.Add(row); fresh.Add(row);
+            }
+            row.CopiesText = Math.Max(1, job.Copies).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            row.PageRange = job.PageRange;
+            row.FirstPageSimplex = job.SimplexEnabled && job.SimplexPages.Split(',').Any(p => p.Trim() == "1");
+            row.AgentDuplex = job.Duplex; row.AgentDuplexMode = job.DuplexMode; row.AgentRemark = job.Remark;
+            row.AgentEngine = job.Engine; row.AgentDpi = job.Dpi; row.AgentImageOrientation = job.ImageOrientation;
+            row.AgentXlsxOptionsJson = job.XlsxOptions.ToJsonString();
+            if (job.PagesKnown && job.PageCount > 0) row.ApplyInspect(job.PageCount, job.LandscapePages);
+            else if (!string.IsNullOrEmpty(job.InspectErrorCode)) row.ApplyInspectError(job.InspectErrorCode, job.InspectErrorMessage);
+        }
+        for (var target = 0; target < jobs.Count; target++)
+        {
+            var current = Files.ToList().FindIndex(r => string.Equals(r.Path, jobs[target].Path, StringComparison.OrdinalIgnoreCase));
+            if (current >= 0 && current != target) Files.Move(current, target);
+        }
+        if (fresh.Count > 0) await CheckMissingPdfFontsAsync(fresh).ConfigureAwait(true);
+        _agentMirroredTab = tab;
+        ClearPreview("列表已由智能助手同步：请重新预演。");
+    }
+
+    private async Task<bool> PrintAgentHostAsync(string tab, IReadOnlyList<AgentHostJob> jobs, CancellationToken cancellationToken)
+    {
+        var operation = Dispatcher.InvokeAsync(async () =>
+        {
+            await ApplyAgentHostJobsOnUiAsync(tab, jobs, cancellationToken).ConfigureAwait(true);
+            _agentPrintingTab = tab;
+            try
+            {
+                var snapshot = await RunPrintSprintAsync(new PrintSafetyGate(), PrintSequenceMode.Simplex, cancellationToken, interactive: false).ConfigureAwait(true);
+                return snapshot.Phase != PrintJobPhase.Failed;
+            }
+            finally { _agentPrintingTab = ""; }
+        });
+        return await (await operation.Task.ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private async Task<JsonObject?> AgentCloudOrdersAsync(JsonObject query)
+    {
+        var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+        var options = CloudClientOptions.FromConfig(PrintConfigStore.Read(configPath).Root, SprintDataDirectory);
+        if (!options.IsConfigured) return null;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        string QueryText(JsonNode? node)
+        {
+            if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+            return node?.ToJsonString() ?? "";
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Get, options.ApiUrl.TrimEnd('/') + "/api/printer/orders?" + string.Join("&", query.Select(kv => Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(QueryText(kv.Value)))));
+        foreach (var header in options.ToCredentials().BuildHeaders()) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        using var response = await http.SendAsync(request).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        var root = JsonNode.Parse(text) as JsonObject;
+        if (!response.IsSuccessStatusCode || root is null) throw new AgentOpException("cloud_error", $"云端订单查询失败：HTTP {(int)response.StatusCode}", 400);
+        return root["data"] as JsonObject ?? root;
+    }
+
+    private async Task<JsonObject?> AgentCloudOrderOwnerAsync(JsonObject input)
+    {
+        var orderRef = input["order"]!.GetValue<string>();
+        var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+        var options = CloudClientOptions.FromConfig(PrintConfigStore.Read(configPath).Root, SprintDataDirectory);
+        if (!options.IsConfigured) return null;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        var headers = options.ToCredentials().BuildHeaders();
+        async Task<JsonObject> GetAsync(string path)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, options.ApiUrl.TrimEnd('/') + path);
+            foreach (var h in headers) req.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            using var resp = await http.SendAsync(req).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) throw new AgentOpException("cloud_error", $"云端查询失败：HTTP {(int)resp.StatusCode}", 400);
+            return JsonNode.Parse(text) as JsonObject ?? new JsonObject();
+        }
+        var today = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var revenue = await GetAsync($"/api/admin/statistics/revenue?start_date={today}&end_date={today}").ConfigureAwait(false);
+        var payload = revenue["data"] as JsonObject ?? revenue;
+        var users = payload["assignable_users"] as JsonArray ?? new JsonArray();
+        JsonObject? target = null;
+        if (input["openid"] is { } openNode && openNode.GetValue<string>().Length > 0)
+        {
+            var oid = openNode.GetValue<string>();
+            target = users.OfType<JsonObject>().FirstOrDefault(u => u["openid"]?.GetValue<string>() == oid) ?? new JsonObject { ["openid"] = oid, ["nickname"] = "" };
+        }
+        else if (input["user"] is { } userNode)
+        {
+            var needle = userNode.GetValue<string>();
+            var hits = users.OfType<JsonObject>().Where(u =>
+            {
+                var oid = u["openid"]?.GetValue<string>() ?? "";
+                var nick = (u["nickname"]?.GetValue<string>() ?? u["remark"]?.GetValue<string>() ?? u["owner"]?.GetValue<string>() ?? "");
+                return oid == needle || nick.Contains(needle, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+            if (hits.Count == 0) throw new AgentOpException("not_found", $"没找到用户「{needle}」", 404);
+            if (hits.Count > 1) throw new AgentOpException("invalid", $"「{needle}」匹配到多个用户，请给更完整昵称或 openid", 400);
+            target = hits[0];
+        }
+        if (target is null) throw new AgentOpException("invalid", "目标用户无效", 400);
+        var ordersRoot = await GetAsync($"/api/printer/orders?order={Uri.EscapeDataString(orderRef)}&limit=5").ConfigureAwait(false);
+        var orders = ((ordersRoot["data"] as JsonObject)?["orders"] ?? ordersRoot["orders"] ?? new JsonArray()).AsArray().OfType<JsonObject>().ToList();
+        if (orders.Count == 0) throw new AgentOpException("not_found", $"没找到订单 {orderRef}", 404);
+        var exact = orders.Where(o => o["order_number"]?.GetValue<string>() == orderRef || o["order_id"]?.GetValue<string>() == orderRef).ToList();
+        var pick = exact.Count == 1 ? exact[0] : orders.Count == 1 ? orders[0] : throw new AgentOpException("invalid", $"订单 {orderRef} 匹配到 {orders.Count} 张，请给完整订单号", 400);
+        var by = input["by"] is { } byNode ? byNode.GetValue<string>() : "智能助手";
+        var password = AgentOwnerApprovalHandler is null ? null : await AgentOwnerApprovalHandler(orderRef, target["nickname"]?.GetValue<string>() ?? target["openid"]?.GetValue<string>() ?? "", by);
+        if (string.IsNullOrEmpty(password)) throw new AgentOpException("approval_denied", "操作员未批准本次归属调整（取消或未设置批准入口）", 403);
+        try
+        {
+            var server = await EnsureSettlementServerAsync().ConfigureAwait(true);
+            using var local = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/local/finance_auth/unlock")
+            {
+                Content = new StringContent(new JsonObject { ["module"] = "orderstatus", ["password"] = password }.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            unlockReq.Headers.TryAddWithoutValidation("X-Launch-Token", server.LaunchToken);
+            using var unlockResp = await local.SendAsync(unlockReq).ConfigureAwait(false);
+            var unlockJson = JsonNode.Parse(await unlockResp.Content.ReadAsStringAsync().ConfigureAwait(false)) as JsonObject;
+            if (!unlockResp.IsSuccessStatusCode) throw new AgentOpException("wrong_password", unlockJson?["message"]?.GetValue<string>() ?? "财务密码校验失败", 403);
+            var session = unlockJson?["session"]?.GetValue<string>() ?? "";
+            try
+            {
+                var proxyReq = new HttpRequestMessage(HttpMethod.Post, "/api/proxy/admin/order_user")
+                {
+                    Content = new StringContent(new JsonObject { ["order_id"] = pick["order_id"]?.ToJsonString()?.Trim('"') ?? "", ["openid"] = target["openid"]?.GetValue<string>() ?? "", ["by"] = by }.ToJsonString(), Encoding.UTF8, "application/json"),
+                };
+                proxyReq.Headers.TryAddWithoutValidation("X-Launch-Token", server.LaunchToken);
+                proxyReq.Headers.TryAddWithoutValidation("X-Finance-Session", session);
+                using var proxyResp = await local.SendAsync(proxyReq).ConfigureAwait(false);
+                var root = JsonNode.Parse(await proxyResp.Content.ReadAsStringAsync().ConfigureAwait(false)) as JsonObject ?? new JsonObject();
+                if (!proxyResp.IsSuccessStatusCode || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
+                    throw new AgentOpException("cloud_error", root["message"]?.GetValue<string>() ?? "代理拒绝了本次调整", 400);
+                var result = root["data"] as JsonObject ?? root;
+                return new JsonObject
+                {
+                    ["order_id"] = result["order_id"]?.DeepClone() ?? pick["order_id"]?.DeepClone(),
+                    ["order_number"] = pick["order_number"]?.GetValue<string>() ?? "",
+                    ["previous_openid"] = result["previous_openid"]?.GetValue<string>() ?? "",
+                    ["openid"] = result["openid"]?.GetValue<string>() ?? target["openid"]?.GetValue<string>() ?? "",
+                    ["nickname"] = result["nickname"]?.GetValue<string>() ?? target["nickname"]?.GetValue<string>() ?? "",
+                    ["manual_user_by"] = result["manual_user_by"]?.GetValue<string>() ?? by,
+                    ["manual_user_at"] = result["manual_user_at"]?.GetValue<string>() ?? "",
+                };
+            }
+            finally
+            {
+                try
+                {
+                    var logout = new HttpRequestMessage(HttpMethod.Post, "/api/local/finance_auth/logout");
+                    logout.Headers.TryAddWithoutValidation("X-Launch-Token", server.LaunchToken);
+                    logout.Headers.TryAddWithoutValidation("X-Finance-Session", session);
+                    using var ignored = await local.SendAsync(logout).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException) { }
+            }
+        }
+        catch (AgentOpException) { throw; }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            throw new AgentOpException("finance_error", "归属调整失败：" + exception.Message, 400);
+        }
     }
 
     private void DisposeAgentApi()
