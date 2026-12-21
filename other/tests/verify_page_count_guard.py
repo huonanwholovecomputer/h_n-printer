@@ -269,6 +269,117 @@ check("提示里给了处置线索（损坏/转换失败）",
       " / ".join(LOGS[-2:])[:200])
 
 # ══════════════════════════════════════════════════════════════════════════
+print("\n=== ③b 页数未确认 ⇒ 复制价格/计费明细同样被拦（不取号、不写剪贴板、不上报） ===")
+win._worker = None
+win._print_starting = False
+_copy_jobs = [make_job(PDF, 3, "已统计好的文档.pdf"),
+              make_job(DOCX, 0, "统计中的文档.docx")]
+_copy_tab = seed(_copy_jobs)
+win._convert_workers = [FakeConvertWorker(DOCX, running=True)]
+reset_recorders()
+LOGS.clear()
+if win._copy_total_timer:
+    win._copy_total_timer.stop()
+if win._copy_detail_btn:
+    win._copy_detail_btn.setText("📋 复制计费明细")
+if win._copy_total_btn:
+    win._copy_total_btn.setText("📋 复制")
+QApplication.clipboard().setText("SENTINEL-CLIP")
+
+check("统计中：复制按钮已灰掉（防止误点）",
+      win._copy_total_btn.isEnabled() is False and win._copy_detail_btn.isEnabled() is False)
+
+win._on_copy_total()
+check("统计中：点「复制」不写剪贴板",
+      QApplication.clipboard().text() == "SENTINEL-CLIP",
+      QApplication.clipboard().text()[:80])
+check("统计中：点「复制」不取订单号/不上报",
+      all(not getattr(j, "order_number", "") for j in _copy_jobs),
+      repr([getattr(j, "order_number", "") for j in _copy_jobs]))
+check("统计中：「复制」按钮文案不变（没有假装已复制）",
+      "已复制" not in win._copy_total_btn.text(), win._copy_total_btn.text())
+check("统计中：日志写明正在统计页数且统计完再复制价格",
+      any("正在统计页数" in _m and "统计完再复制价格" in _m for _m in LOGS),
+      " / ".join(LOGS[-2:])[:200])
+check("统计中：状态栏也有提示",
+      "统计页数" in (win._status_bar.currentMessage() or ""),
+      win._status_bar.currentMessage())
+
+LOGS.clear()
+win._on_copy_detail()
+check("统计中：点「复制计费明细」不写剪贴板",
+      QApplication.clipboard().text() == "SENTINEL-CLIP")
+check("统计中：点「复制计费明细」不取订单号/不上报",
+      all(not getattr(j, "order_number", "") for j in _copy_jobs),
+      repr([getattr(j, "order_number", "") for j in _copy_jobs]))
+check("统计中：日志写明统计完再复制计费明细",
+      any("正在统计页数" in _m and "统计完再复制计费明细" in _m for _m in LOGS),
+      " / ".join(LOGS[-2:])[:200])
+check("统计中：兜底 `_price_detail_text` 也不产出文本",
+      win._price_detail_text() == ("", ""))
+
+# 统计线程结束但页数仍为 0（损坏件/转换彻底失败）：价格仍是估算值，复制仍不放行；
+# 打印则照旧允许（本条上面的 ③ 已钉住），两条口径不要互相污染。
+win._convert_workers = []
+reset_recorders()
+LOGS.clear()
+QApplication.clipboard().setText("SENTINEL-CLIP")
+win._on_copy_total()
+check("坏件（页数 0 且无统计线程）：复制仍被拦，不写剪贴板",
+      QApplication.clipboard().text() == "SENTINEL-CLIP")
+check("坏件：没有偷偷取号/落预留单",
+      all(not getattr(j, "order_number", "") for j in _copy_jobs),
+      repr([getattr(j, "order_number", "") for j in _copy_jobs]))
+check("坏件：日志写明页数未知、价格暂无法确定",
+      any("页数未知" in _m and "价格暂无法确定" in _m for _m in LOGS),
+      " / ".join(LOGS[-2:])[:200])
+check("坏件：状态栏也有提示",
+      "价格暂无法确定" in (win._status_bar.currentMessage() or ""),
+      win._status_bar.currentMessage())
+check("复制闸门不弹模态框（只靠日志 + 状态栏）",
+      sum(len(v) for v in MODALS.values()) == 0,
+      {k: len(v) for k, v in MODALS.items()})
+
+# 统计完成（页数写回 + 刷新合计）⇒ 复制恢复可用，金额不再是「≈」估算值
+print("\n=== ③c 统计完成后复制恢复可用（金额为确定价） ===")
+_copy_jobs[1].page_count = 5
+win._convert_workers = []
+win._update_total_cost()
+check("页数齐全后复制按钮恢复可用",
+      win._copy_total_btn.isEnabled() is True and win._copy_detail_btn.isEnabled() is True)
+check("合计标签不再带「≈」", "≈" not in win._total_label.text(),
+      win._total_label.text())
+reset_recorders()
+LOGS.clear()
+QApplication.clipboard().setText("SENTINEL-CLIP")
+win._on_copy_total()
+_clip_total = QApplication.clipboard().text() or ""
+check("统计完成后「复制」可写剪贴板", _clip_total != "SENTINEL-CLIP", _clip_total[:120])
+check("复制文本含确定金额（¥，且无 ≈）",
+      "¥" in _clip_total and "≈" not in _clip_total, _clip_total[:120])
+check("统计完成后会正常取号（离线 -L 号）",
+      bool(_copy_jobs[0].order_number) and "-L" in str(_copy_jobs[0].order_number),
+      str(_copy_jobs[0].order_number))
+check("「复制」按钮切换为已复制", "已复制" in win._copy_total_btn.text(),
+      win._copy_total_btn.text())
+if win._copy_total_timer:
+    win._copy_total_timer.stop()
+win._reset_copy_button()
+LOGS.clear()
+QApplication.clipboard().setText("SENTINEL-CLIP")
+win._on_copy_detail()
+_clip_detail = QApplication.clipboard().text() or ""
+check("统计完成后「复制计费明细」可写剪贴板",
+      "计费明细" in _clip_detail and "统计中的文档.docx" in _clip_detail,
+      _clip_detail.replace("\n", " | ")[:160])
+check("计费明细含确定合计（💰合计: ¥，且无 ≈）",
+      "💰合计: ¥" in _clip_detail and "≈" not in _clip_detail,
+      _clip_detail.replace("\n", " | ")[:160])
+if win._copy_total_timer:
+    win._copy_total_timer.stop()
+win._reset_copy_button()
+
+# ══════════════════════════════════════════════════════════════════════════
 print("\n=== ④ 静态接线：守卫在冻结 / files_data **之前** ===")
 spw = body_of("_start_print_worker")
 check("抓到了 _start_print_worker 正文", len(spw) > 2000, f"{len(spw)} 字符")
@@ -322,7 +433,7 @@ def _enclosing_func(pos):
     return m[-1].group(1) if m else ""
 
 
-# 2026-11-02 起允许四个调用点，且**只允许**这四个（多一处就说明又有人绕过入口自己判）：
+# 2026-11-02 起允许四个打印调用点，且**只允许**这四个（多一处就说明又有人绕过入口自己判）：
 #   · `_start_print_worker` —— 唯一的打印入口守卫（页数没统计完不开打）
 #   · `_fire_scheduled_print` —— 预约单到点才建页，Word 转换此刻才启动，必须等它转完
 #     （否则会拿 page_count=0 去算价/上报）。两者语义不同，不是重复实现。
@@ -330,11 +441,30 @@ def _enclosing_func(pos):
 #     （`⚡ 打印机正忙…` 那条日志 2026-11-02 现场把人误导过一次，见 0023 单）
 #   · `_pump_auto_print_retry` —— 重试队列定时自驱前的预检（打不了就 2 秒后再来，
 #     不反复调 `_start_print_worker` 以免刷屏日志）。见 verify_auto_print_retry_pump.py
+# 2026-12-20 再加一个复制价格的调用点：
+#   · `_price_copy_block_message` —— 复制合计 / 复制计费明细 / 助手发价共用的页数闸门
+#     （统计中或页数未知时禁止复制估算价；GUI 按钮、Ctrl+C、Ctrl+Shift+C、
+#     `tabs.price_detail` 全走这里，别在各自入口另写一份）。
 _guard_funcs = sorted(_enclosing_func(p) for p in _guards if _enclosing_func(p))
-check("_pending_page_count_stats 只在四处被调用（入口守卫 + 预约到点 + 无障碍入队判因 + 重试自驱预检）",
-      _guard_funcs == ["_fire_scheduled_print", "_process_auto_print_order",
-                       "_pump_auto_print_retry", "_start_print_worker"],
+check("_pending_page_count_stats 只在五处被调用（打印四处 + 复制价格闸门）",
+      _guard_funcs == ["_fire_scheduled_print", "_price_copy_block_message",
+                       "_process_auto_print_order", "_pump_auto_print_retry",
+                       "_start_print_worker"],
       f"{_guard_funcs}")
+
+# 复制价格守卫的静态接线：处理器里必须先拦再取号（防按钮被绕过 / 快捷键路径）
+for _fn in ("_on_copy_total", "_on_copy_detail"):
+    _body = body_of(_fn)
+    _i_block = _body.find("_block_price_copy_if_unconfirmed(")
+    _i_number = _body.find("_ensure_order_number(")
+    check(f"{_fn} 先走复制闸门再取号/拼明细",
+          _i_block >= 0 and (_i_number < 0 or _i_block < _i_number),
+          f"block={_i_block} ensure_order={_i_number}")
+check("`_price_detail_text` 自身也兜底检查页数闸门",
+      "_price_copy_block_message(jobs)" in body_of("_price_detail_text"))
+check("新文案没有 markdown 星号",
+      "**" not in "⏳ 还有 N 个文件正在统计页数，统计完再复制价格"
+      and "**" not in "⚠ 有 N 个文件页数未知，价格暂无法确定，暂时不能复制价格")
 
 print("\n" + ("PASS 全部通过" if ok_all else "FAIL 有失败项"))
 sys.exit(0 if ok_all else 1)

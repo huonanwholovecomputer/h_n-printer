@@ -318,6 +318,11 @@ class AgentOps:
             raise AgentOpError(
                 "no_member",
                 "当前没有可用成员，不能创建订单：先在打印工具「文件 → 收支统计 → 设置」添加成员")
+        # 2026-12-20：页数没确认完（统计中 / 转换失败）时不能发价 —— 否则会把「≈」估算价
+        # 取号落成 reserved 预留单，和界面「复制价格」共用同一道闸门。
+        block_msg = self.win._price_copy_block_message(tab.jobs, "发价")
+        if block_msg:
+            raise AgentOpError("pages_pending", block_msg)
         # 正在打印的页：只取现有单号拼文本，不取号也不重报 —— 上报会把云端已 sent 的单
         # 打回 reserved（记录时点/状态全错）。
         inflight: list = []

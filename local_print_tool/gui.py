@@ -17617,17 +17617,28 @@ class MainWindow(QMainWindow):
         total = base_total + extra
         prefix = "≈ " if not all_known else ""
         self._total_label.setText(f"合计: {prefix}¥{total:.2f}")
-        # 标签页无文件时不支持复制价格/明细（复制冷却期内保持禁用）
-        if not jobs:
+        # 标签页无文件 / 页数尚未全部确定时不支持复制价格/明细（复制冷却期内保持禁用）。
+        # 2026-12-20：有文件还在统计页数（或损坏件页数永远为 0）时合计带「≈」，复制会取号
+        # 并落 reserved 预留单 —— 估算价不能当正式报价发出去，所以这里也按 all_known 灰掉；
+        # 快捷键/助手入口另由 `_block_price_copy_if_unconfirmed` / `_price_copy_block_message` 兜底。
+        _copy_ready = bool(jobs) and all_known
+        if not _copy_ready:
             if self._copy_total_btn:
                 self._copy_total_btn.setEnabled(False)
+                self._copy_total_btn.setToolTip(
+                    "页数统计完成后才能复制价格" if jobs else "")
             if self._copy_detail_btn:
                 self._copy_detail_btn.setEnabled(False)
+                self._copy_detail_btn.setToolTip(
+                    "页数统计完成后才能复制计费明细" if jobs else "")
         elif not (self._copy_total_timer and self._copy_total_timer.isActive()):
             if self._copy_total_btn:
                 self._copy_total_btn.setEnabled(True)
+                self._copy_total_btn.setToolTip("复制合计金额（含订单号，快捷键 Ctrl+C）")
             if self._copy_detail_btn:
                 self._copy_detail_btn.setEnabled(True)
+                self._copy_detail_btn.setToolTip(
+                    "复制计费明细（含订单号，快捷键 Ctrl+Shift+C）")
         # 底部「空白页率」常显跟着同一批 jobs 走（加删文件 / 改单双面 / 切标签页都会重算）
         self._update_blank_rate(jobs)
         # 「耗纸 / 预估打印时间」同理（同一批 jobs，同一个刷新点，别再各挂一套信号）
@@ -23076,6 +23087,11 @@ class MainWindow(QMainWindow):
         jobs = self._get_current_jobs()
         if not jobs:
             return  # 标签页无文件时不复制价格（首页费等附加费不构成独立价格）
+        # 2026-12-20：页数没确认完（统计中 / 转换失败）时，合计只是「≈ 估算价」，
+        # 不能复制，更不能先取号把这份错价落成 reserved 预留单。按钮此时虽已灰掉，
+        # 但 Ctrl+C 与旧版/外部调用仍会走到这里，所以闸门必须放在处理器里。
+        if self._block_price_copy_if_unconfirmed(jobs, "复制价格"):
+            return
         order_number = self._ensure_order_number()
         # v4.6：预留完整上报——复制价格后即把文件明细 + 备注 + 价格同步到后端（reserved 非空占位）。
         # 后续添加/修改文件再次复制价格会覆盖；离线时仅本地 -L 号，重连后由换号流程补报。
@@ -23101,16 +23117,24 @@ class MainWindow(QMainWindow):
             pass  # 金额无效时不复制
 
     def _reset_copy_button(self):
-        """恢复复制按钮为可点击状态（无文件时保持禁用）。"""
+        """恢复复制按钮为可点击状态（无文件或页数未确认时保持禁用）。"""
         if self._copy_total_timer and self._copy_total_timer.isActive():
             self._copy_total_timer.stop()
-        has_jobs = bool(self._get_current_jobs())
+        jobs = self._get_current_jobs()
+        has_jobs = bool(jobs)
+        ready = has_jobs and not self._unknown_page_count_names(jobs)
         if self._copy_total_btn:
             self._copy_total_btn.setText("📋 复制")
-            self._copy_total_btn.setEnabled(has_jobs)
+            self._copy_total_btn.setEnabled(ready)
+            self._copy_total_btn.setToolTip(
+                "页数统计完成后才能复制价格" if (has_jobs and not ready) else
+                ("复制合计金额（含订单号，快捷键 Ctrl+C）" if ready else ""))
         if self._copy_detail_btn:
             self._copy_detail_btn.setText("📋 复制计费明细")
-            self._copy_detail_btn.setEnabled(has_jobs)
+            self._copy_detail_btn.setEnabled(ready)
+            self._copy_detail_btn.setToolTip(
+                "页数统计完成后才能复制计费明细" if (has_jobs and not ready) else
+                ("复制计费明细（含订单号，快捷键 Ctrl+Shift+C）" if ready else ""))
 
     def _on_toggle_detail(self, checked: bool):
         """展开/收起计费明细复制按钮。"""
@@ -28210,6 +28234,54 @@ class MainWindow(QMainWindow):
                 alive.add(wfp)
         return [name for fp, name in names if fp in alive]
 
+    def _unknown_page_count_names(self, flat_jobs: list) -> list:
+        """哪些文件的页数还不知道（page_count <= 0，统计线程可能还在跑，也可能已失败）。"""
+        names = []
+        for j in flat_jobs:
+            try:
+                known = int(getattr(j, "page_count", 0) or 0) > 0
+            except (TypeError, ValueError):
+                known = False
+            if known:
+                continue
+            raw = str(getattr(j, "file_path", "") or "")
+            names.append(getattr(j, "display_name", "") or os.path.basename(raw) or raw)
+        return names
+
+    def _price_copy_block_message(self, flat_jobs: list, action: str = "复制价格") -> str:
+        """复制价格 / 计费明细前的页数闸门：页数全部确定才放行，返回拦下原因（"" = 放行）。
+
+        与 `_pending_page_count_stats` 的打印守卫不同：这里不要求统计线程还在跑。
+        复制价格会取号并落 reserved 预留单，损坏件（页数永远为 0、线程早已结束）同样不能
+        把「≈ ¥0.00」的估算价当正式报价发出去；打印仍按原口径允许并提示按 0 页计费。
+        """
+        pending = self._pending_page_count_stats(flat_jobs)
+        if pending:
+            names = "、".join(pending[:3])
+            more = f" 等 {len(pending)} 个文件" if len(pending) > 3 else ""
+            return (f"⏳ 还有 {len(pending)} 个文件正在统计页数"
+                    f"（{names}{more}），统计完再{action}")
+        unknown = self._unknown_page_count_names(flat_jobs)
+        if unknown:
+            names = "、".join(unknown[:3])
+            more = f" 等 {len(unknown)} 个文件" if len(unknown) > 3 else ""
+            return (f"⚠ 有 {len(unknown)} 个文件页数未知"
+                    f"（{names}{more}，文件可能损坏或转换失败），"
+                    f"价格暂无法确定，暂时不能{action}")
+        return ""
+
+    def _block_price_copy_if_unconfirmed(self, flat_jobs: list, action: str = "复制价格") -> bool:
+        """命中页数闸门 ⇒ 日志 + 状态栏提示并返回 True（不弹模态框、不取号、不上报）。"""
+        msg = self._price_copy_block_message(flat_jobs, action)
+        if not msg:
+            return False
+        self._log(msg)
+        try:
+            self._status_bar.showMessage(msg, 8000)
+        except (AttributeError, RuntimeError):
+            pass
+        return True
+
     # ──────── 打印队列：「打印机忙」不再丢活（2026-11-23 用户需求）────────
 
     def _print_busy_state(self) -> str:
@@ -31887,6 +31959,10 @@ class MainWindow(QMainWindow):
         jobs = tab.jobs if tab else []
         if not jobs:
             return "", ""
+        # 页数没确认完（统计中 / 损坏）⇒ 不拼「≈」估算明细、不取号、不上报预留单。
+        # 界面按钮与助手 `tabs.price_detail` 都先各自提示/报错；这里再兜一层，防新调用方绕过。
+        if self._price_copy_block_message(jobs):
+            return "", ""
         if create:
             order_number = self._ensure_order_number(tab_key)
             # v4.6 同口径（与「复制」`_on_copy_total` 一致）：复制计费明细也算"确认下单"，
@@ -31930,6 +32006,8 @@ class MainWindow(QMainWindow):
         """复制当前标签页的计费明细到剪贴板（含订单号）。无成员时禁止创建订单。"""
         if not self._has_members():
             self._show_no_member_hint()
+            return
+        if self._block_price_copy_if_unconfirmed(self._get_current_jobs(), "复制计费明细"):
             return
         text, _order_number = self._price_detail_text()
         if not text:

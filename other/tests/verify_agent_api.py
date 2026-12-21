@@ -332,7 +332,19 @@ win._config.admin_names = ["测试成员"]
 ops = agent_ops.AgentOps(win, app_version="test-1.0")
 
 # 桩掉预转换线程（本脚本只验数据结构与计费，不烧 CPU 真转 PDF）
-win._start_convert_worker = lambda row, file_path, engine="word", tab_key="", **kw: None
+def _stub_start_convert(row, file_path, engine="word", tab_key="", **kw):
+    """桩掉预转换线程，但模拟 TXT 已转出 1 页（否则页数永远是 0，发价闸门会（正确地）拦住）。"""
+    if os.path.splitext(file_path)[1].lower() == ".txt":
+        for _t in win._config.tabs.values():
+            for _j in _t.jobs:
+                if (getattr(_j, "file_path", "") == file_path
+                        or os.path.basename(getattr(_j, "file_path", "") or "")
+                        == os.path.basename(file_path)):
+                    _j.page_count = 1
+                    return
+
+
+win._start_convert_worker = _stub_start_convert
 
 st = ops("status", {})
 check("②a status 带版本/标签页数/打印机名",
@@ -425,6 +437,45 @@ try:
 except agent_api.AgentOpError as e:
     check("②Z5 空页发价被拒（empty）", e.code == "empty", e.message)
 ops("tabs.delete", {"tab": empty_tab})
+
+# 发价闸门（2026-12-20）：页数统计中 / 页数未知时拒绝，且不能先取号/落预留单
+_pending_tab = ops("tabs.create", {"switch": False})["tab"]
+_pending_job = pc.PrintJob(file_path=PDF3, copies=1, duplex="off", page_count=0,
+                           orientation="portrait", engine="word",
+                           display_name="统计中的文档.pdf")
+win._config.tabs[_pending_tab].jobs = [_pending_job]
+
+
+class _FakeRunningConvert:
+    _file_path = PDF3
+
+    def isRunning(self):  # noqa: N802
+        return True
+
+
+_saved_workers = list(getattr(win, "_convert_workers", []) or [])
+win._convert_workers = [_FakeRunningConvert()]
+try:
+    ops("tabs.price_detail", {"tab": _pending_tab})
+    check("②Z7 页数统计中发价被拒", False)
+except agent_api.AgentOpError as e:
+    check("②Z7 页数统计中发价被拒（pages_pending）",
+          e.code == "pages_pending" and "正在统计页数" in e.message,
+          f"{e.code}: {e.message}")
+check("②Z8 被拒后没有取号/写回单号", not getattr(_pending_job, "order_number", ""),
+      repr(getattr(_pending_job, "order_number", "")))
+
+win._convert_workers = []          # 统计线程结束但页数仍为 0（损坏/转换失败）
+try:
+    ops("tabs.price_detail", {"tab": _pending_tab})
+    check("②Z9 页数未知（无统计线程）发价被拒", False)
+except agent_api.AgentOpError as e:
+    check("②Z9 页数未知（无统计线程）发价被拒（pages_pending）",
+          e.code == "pages_pending" and "页数未知" in e.message
+          and "价格暂无法确定" in e.message, f"{e.code}: {e.message}")
+check("②Z10 页数未知被拒后同样没有取号", not getattr(_pending_job, "order_number", ""))
+win._convert_workers = _saved_workers
+ops("tabs.delete", {"tab": _pending_tab})
 
 _saved_admins = list(win._config.admin_names)
 win._config.admin_names = []
