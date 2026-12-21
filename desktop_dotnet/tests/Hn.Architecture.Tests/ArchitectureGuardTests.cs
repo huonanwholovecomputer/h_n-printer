@@ -183,6 +183,9 @@ public class ArchitectureGuardTests
             var allowedDocuments = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Documents", "External", "ExternalProcess.cs");
             Directory.CreateDirectory(Path.GetDirectoryName(allowedDocuments)!);
             File.WriteAllText(allowedDocuments, "using System.Diagnostics;\nclass E { void F() { var p = new ProcessStartInfo(\"wkhtmltopdf\"); } }");
+            var allowedLauncher = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Desktop", "Preferences", "ControlledProcessLauncher.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(allowedLauncher)!);
+            File.WriteAllText(allowedLauncher, "using System.Diagnostics;\nclass L { void F() { var p = new ProcessStartInfo(\"explorer.exe\"); } }");
 
             var violations = SourceRules.EvaluateSources(temp);
             Assert.Contains(violations, v => v.Contains("src/Hn.Core/Bad.cs"));
@@ -192,6 +195,7 @@ public class ArchitectureGuardTests
             Assert.Contains(violations, v => v.Contains("Diagnostics/Bad.cs"));
             Assert.Contains(violations, v => v.Contains("Hn.Documents/Generation/Bad.cs"));
             Assert.DoesNotContain(violations, v => v.Contains("Hn.Documents/External/ExternalProcess.cs"));
+            Assert.DoesNotContain(violations, v => v.Contains("ControlledProcessLauncher.cs"));
             Assert.DoesNotContain(violations, v => v.Contains("Hn.Engine.Client/EngineClient.cs"));
             Assert.Contains(violations, v => v.Contains("Engine/Bad.cs"));
         }

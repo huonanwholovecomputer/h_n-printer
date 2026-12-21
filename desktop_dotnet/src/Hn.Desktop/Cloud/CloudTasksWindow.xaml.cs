@@ -66,6 +66,9 @@ public partial class CloudTasksWindow : Window
 
     public CloudDesktopRuntime? Runtime => _runtime;
 
+    /// <summary>本次窗口内成功下载到本机的文件（供主窗口接续加入文件列表；不自动打印、不伪造回执）。</summary>
+    public List<string> DownloadedPaths { get; } = new();
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (_initialized || _diagnostic)
@@ -309,6 +312,11 @@ public partial class CloudTasksWindow : Window
             StatusText.Text = result.Success
                 ? $"已下载任务 #{row.TaskId}：{result.LocalPath}（{(result.FromCache ? "缓存命中" : "新下载")}，MD5 {result.SourceMd5}）"
                 : $"任务 #{row.TaskId} 下载失败：{result.Error}";
+            if (result.Success && !string.IsNullOrWhiteSpace(result.LocalPath)
+                && !DownloadedPaths.Contains(result.LocalPath!, StringComparer.OrdinalIgnoreCase))
+            {
+                DownloadedPaths.Add(result.LocalPath!);
+            }
             RefreshRows();
         }
         catch (Exception exception)

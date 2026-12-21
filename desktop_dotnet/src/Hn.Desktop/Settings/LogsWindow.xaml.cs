@@ -89,17 +89,11 @@ public partial class LogsWindow : Window
 
     private void OnOpenFolderClick(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            var directory = DesktopLog.LogDirectory(_dataDirectory);
-            Directory.CreateDirectory(directory);
-            Clipboard.SetText(directory);
-            StatusText.Text = "已复制日志目录：" + directory;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.ExternalException)
-        {
-            StatusText.Text = "复制日志目录失败：" + exception.Message;
-        }
+        var directory = DesktopLog.LogDirectory(_dataDirectory);
+        Directory.CreateDirectory(directory);
+        StatusText.Text = ControlledProcessLauncher.TryOpenDirectory(directory)
+            ? "已打开日志目录：" + directory
+            : "打开日志目录失败：" + directory;
     }
 
     private void OnCleanupClick(object sender, RoutedEventArgs e)

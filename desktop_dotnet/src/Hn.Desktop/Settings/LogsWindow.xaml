@@ -26,7 +26,7 @@
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
-            <Button x:Name="OpenFolderButton" Content="复制日志目录" Click="OnOpenFolderClick"
+            <Button x:Name="OpenFolderButton" Content="打开日志目录" Click="OnOpenFolderClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
             <Button x:Name="CleanupButton" Content="清理 30 天前日志" Click="OnCleanupClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />

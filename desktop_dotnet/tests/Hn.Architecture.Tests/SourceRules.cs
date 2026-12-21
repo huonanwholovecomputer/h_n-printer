@@ -36,6 +36,7 @@ public static class SourceRules
             var isEngine = rel.StartsWith("src/Hn.Engine.Client/", StringComparison.Ordinal);
             var isDocumentsExternal = rel.StartsWith("src/Hn.Documents/External/", StringComparison.Ordinal);
             var isBackend = rel.StartsWith("src/Hn.Backend/", StringComparison.Ordinal);
+            var isControlledLauncher = string.Equals(rel, "src/Hn.Desktop/Preferences/ControlledProcessLauncher.cs", StringComparison.Ordinal);
             var text = File.ReadAllText(path);
             var code = StripLineComments(text);
 
@@ -55,14 +56,15 @@ public static class SourceRules
                 violations.Add($"[{rel}] 自检代码必须在独立宿主 tests/Hn.SelfTestHost，不得进入发布程序集");
             }
 
-            // P1-05：产品路径（Desktop 等）已进程内化；仅 Python 对照客户端与文档转换对外部工具目录（P1-03）允许子进程。
-            var spawnAllowed = isEngine || isDocumentsExternal;
+            // P1-05：产品路径（Desktop 等）已进程内化；仅 Python 对照客户端、文档转换对外部工具目录（P1-03）
+            // 与 Desktop 的受控外部启动器（只打开目录/URL，不接受任意命令）允许 ProcessStartInfo。
+            var spawnAllowed = isEngine || isDocumentsExternal || isControlledLauncher;
             if (!spawnAllowed && !isBackend && MutableProcessStartInfo.IsMatch(code))
             {
-                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（只允许 Hn.Engine.Client 与 Hn.Documents/External）");
+                violations.Add($"[{rel}] 产品路径出现 ProcessStartInfo（只允许 Hn.Engine.Client、Hn.Documents/External 与受控系统启动器）");
             }
 
-            if (!spawnAllowed && EngineCliReference.IsMatch(code))
+            if (!(isEngine || isDocumentsExternal) && EngineCliReference.IsMatch(code))
             {
                 violations.Add($"[{rel}] 产品路径引用 engine_cli.py");
             }

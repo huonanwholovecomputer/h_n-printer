@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,6 +14,7 @@ using Hn.Desktop.Preferences;
 using Hn.Desktop.Settings;
 using Hn.Desktop.Themes;
 using Hn.Desktop.ViewModels;
+using Hn.Documents.Fonts;
 using Hn.Engine.Client;
 using Hn.Persistence;
 using Hn.Printing;
@@ -183,6 +185,93 @@ public partial class MainWindow : Window
         }
 
         await InspectPdfPagesAsync(added).ConfigureAwait(true);
+        await CheckMissingPdfFontsAsync(added).ConfigureAwait(true);
+    }
+
+    private static readonly HashSet<string> AlwaysInstalledFontKeys = new(StringComparer.Ordinal)
+    {
+        "helvetica", "helveticaneue", "times", "timesnewroman", "timesroman", "courier", "couriernew",
+        "symbol", "zapfdingbats", "arial", "calibri", "cambria", "segoeui", "tahoma", "verdana", "georgia",
+    };
+
+    /// <summary>W4a 接入：新加入的 PDF 用 PdfFontInspector + 本机已装字体表做缺字检查；缺失时写日志并在云端已配置时自动上报。</summary>
+    private async Task CheckMissingPdfFontsAsync(IReadOnlyList<FileRow> rows)
+    {
+        var pdfs = rows.Where(row => row.IsPdf && File.Exists(row.Path)).ToList();
+        if (pdfs.Count == 0) return;
+        InstalledFontTable? table = null;
+        try { table = WindowsInstalledFonts.Collect(); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException) { }
+        bool IsInstalled(string name)
+        {
+            var key = FontName.Key(name);
+            return key.Length > 0 && (AlwaysInstalledFontKeys.Contains(key) || table?.TryGetPath(key, out _) == true);
+        }
+
+        var missing = new List<string>();
+        var failed = 0;
+        foreach (var row in pdfs.Take(20))
+        {
+            try
+            {
+                var result = PdfFontInspector.Inspect(row.Path, IsInstalled);
+                if (!result.Ok) { failed++; continue; }
+                foreach (var name in result.MissingFontNames)
+                {
+                    if (!missing.Contains(name, StringComparer.OrdinalIgnoreCase)) missing.Add(name);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+            {
+                failed++;
+            }
+        }
+
+        if (missing.Count == 0)
+        {
+            if (failed > 0) PushLog($"字体检查：{pdfs.Count} 个 PDF 中有 {failed} 个无法检查字体（其余未发现缺失）。");
+            return;
+        }
+
+        PushLog($"字体检查：{pdfs.Count} 个 PDF 发现 {missing.Count} 个缺失字体（{string.Join("、", missing)}）；可在「工具→云端字体库…」查看/安装。");
+        await TryReportMissingFontsAsync(missing).ConfigureAwait(true);
+    }
+
+    private async Task TryReportMissingFontsAsync(IReadOnlyList<string> missing)
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
+            if (!options.IsConfigured)
+            {
+                PushLog("云字体：未配置云端，仅本机提示；配置后可到云端字体库查询/上报。");
+                return;
+            }
+
+            using var http = new HttpClient();
+            var recovery = new CloudDeviceTokenRecovery(
+                new CloudCredentials(options.DeviceToken, options.Token, options.ClientId),
+                new CloudHttpDeviceTokenIssuer(http, options.ApiUrl, options.ClientId));
+            var client = new CloudFontClient(http, options.ApiUrl, options.ClientId, recovery, Path.Combine(AppPaths.DataDirectory, "font_catalog.json"));
+            var service = new CloudFontService(client,
+                new CloudFontWantQueue(Path.Combine(AppPaths.DataDirectory, "font_wants_queue.json")),
+                Path.Combine(AppPaths.DataDirectory, "font_state.json"));
+            var result = await service.LookupAsync(missing, force: false, reportMissing: true, flush: true);
+            if (!result.Success)
+            {
+                PushLog("云字体上报：清单暂不可用（" + result.Message + "）。");
+            }
+            else if (result.Flush is { } flush)
+            {
+                PushLog(flush.Ok
+                    ? $"云字体：已上报 {flush.Sent} 条缺失（队列剩余 {flush.Remaining}）。"
+                    : $"云字体：上报失败，已离线保存 {flush.Remaining} 条（{flush.Message}）。");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or HttpRequestException or System.Text.Json.JsonException or InvalidDataException)
+        {
+            PushLog("云字体上报异常（不影响添加文件）：" + exception.Message);
+        }
     }
 
     /// <summary>
@@ -602,7 +691,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnCloudTasksClick(object sender, RoutedEventArgs e)
+    private async void OnCloudTasksClick(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -611,6 +700,12 @@ public partial class MainWindow : Window
             var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory) { Owner = this };
             dialog.ShowDialog();
             PushLog("云端任务：窗口已关闭。");
+            if (dialog.DownloadedPaths.Count > 0)
+            {
+                var downloaded = dialog.DownloadedPaths.ToList();
+                PushLog($"云端任务：将已下载的 {downloaded.Count} 个文件加入主窗口列表（不自动打印）。");
+                await AddPathsAsync(downloaded);
+            }
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {

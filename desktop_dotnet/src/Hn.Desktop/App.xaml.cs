@@ -5,6 +5,7 @@ using System.Windows.Threading;
 using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
 using Hn.Desktop.Preferences;
+using Hn.Persistence;
 
 namespace Hn.Desktop;
 
@@ -346,11 +347,35 @@ public partial class App : Application
         _instanceSignal = new SingleInstanceSignal(InstanceActivateEventName);
         _instanceSignal.StartListening(ActivateMainWindow);
         DesktopLog.Cleanup(AppPaths.DataDirectory);
+        MigrateLegacyDataOnStartup();
         DesktopLog.Append(AppPaths.DataDirectory, "HN 打印工具 C# 桌面端启动");
         var window = new MainWindow();
         MainWindow = window;
         SessionEnding += (_, _) => window.AllowCloseForShutdown();
         window.Show();
+    }
+
+    /// <summary>启动时幂等迁移绿色版/程序目录旧数据到新数据目录；新数据优先，已存在文件跳过，源不删。</summary>
+    private static void MigrateLegacyDataOnStartup()
+    {
+        try
+        {
+            var destination = AppPaths.DataDirectory;
+            var source = Environment.GetEnvironmentVariable("HN_LEGACY_DATA_DIR");
+            if (string.IsNullOrWhiteSpace(source)) source = AppContext.BaseDirectory;
+            if (string.IsNullOrWhiteSpace(source) || !Directory.Exists(source)) return;
+            var sourceFull = Path.GetFullPath(source);
+            if (string.Equals(sourceFull, Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)) return;
+            var result = LegacyDataMigrator.Migrate(sourceFull, destination);
+            if (result.Copied > 0 || result.Skipped > 0)
+            {
+                DesktopLog.Append(destination, $"旧数据迁移：复制 {result.Copied} 项、已存在跳过 {result.Skipped} 项、缺失 {result.Missing} 项（源：{sourceFull}）");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            DesktopLog.Append(AppPaths.DataDirectory, "旧数据迁移失败（不影响启动）：" + exception.Message);
+        }
     }
 
     private void ActivateMainWindow()
