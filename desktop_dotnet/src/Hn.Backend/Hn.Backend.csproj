@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Hn.Contracts\Hn.Contracts.csproj" />
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
     <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
   </ItemGroup>
 </Project>

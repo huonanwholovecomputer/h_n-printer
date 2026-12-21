@@ -217,5 +217,62 @@ public static class BackendMigrations
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_device_tokens_hash ON device_tokens(token_hash) WHERE token_hash <> '';
             """),
+        new BackendMigration(3, "p4c_orders_settlement_v3", """
+            ALTER TABLE orders ADD COLUMN source TEXT DEFAULT 'wechat';
+            ALTER TABLE orders ADD COLUMN owner_name TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN is_admin_print INTEGER DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN client_request_id TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN print_started_at TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN received_client TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN target_client TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN submitted_by_client TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN duplex_stage TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN duplex_note TEXT DEFAULT '';
+            ALTER TABLE orders ADD COLUMN coverage_avg REAL DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN coverage_equiv REAL DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN coverage_pages INTEGER DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN coverage_source TEXT DEFAULT '';
+            ALTER TABLE files ADD COLUMN md5 TEXT DEFAULT '';
+            ALTER TABLE files ADD COLUMN page_count_verified INTEGER DEFAULT 0;
+            ALTER TABLE files ADD COLUMN publisher_client TEXT DEFAULT '';
+            ALTER TABLE files ADD COLUMN retention_hours INTEGER DEFAULT 0;
+            ALTER TABLE order_files ADD COLUMN page_range_original TEXT DEFAULT '';
+            ALTER TABLE order_files ADD COLUMN page_range_truncated INTEGER DEFAULT 0;
+            ALTER TABLE order_files ADD COLUMN image_orientation TEXT DEFAULT 'auto';
+            ALTER TABLE order_files ADD COLUMN simplex_pages TEXT DEFAULT '';
+            ALTER TABLE order_files ADD COLUMN blank_tail_exclude INTEGER DEFAULT 0;
+            ALTER TABLE order_files ADD COLUMN reject_reason TEXT DEFAULT '';
+            ALTER TABLE order_files ADD COLUMN locked_at TEXT DEFAULT '';
+            ALTER TABLE order_files ADD COLUMN last_operator_client TEXT DEFAULT '';
+            ALTER TABLE order_files ADD COLUMN needs_repricing INTEGER DEFAULT 0;
+            ALTER TABLE order_files ADD COLUMN page_count_verified INTEGER DEFAULT 1;
+            ALTER TABLE finance_config ADD COLUMN rev INTEGER DEFAULT 0;
+            CREATE TABLE IF NOT EXISTS print_runs (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id        INTEGER NOT NULL,
+                order_file_id   INTEGER NOT NULL DEFAULT 0,
+                file_key        TEXT    NOT NULL DEFAULT '',
+                client_run_id   TEXT    NOT NULL DEFAULT '',
+                printed_at      TEXT    NOT NULL DEFAULT '',
+                pages           INTEGER NOT NULL DEFAULT 0,
+                blanks          INTEGER NOT NULL DEFAULT 0,
+                cov_milli       TEXT    NOT NULL DEFAULT '',
+                avg_cov         REAL    NOT NULL DEFAULT 0,
+                equiv5          REAL    NOT NULL DEFAULT 0,
+                estimated_pages INTEGER NOT NULL DEFAULT 0,
+                source          TEXT    NOT NULL DEFAULT 'gdi',
+                measured_at     TEXT    NOT NULL DEFAULT '',
+                UNIQUE(order_id, order_file_id, file_key, client_run_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_print_runs_order ON print_runs(order_id);
+            CREATE INDEX IF NOT EXISTS idx_print_runs_day ON print_runs(printed_at);
+            CREATE INDEX IF NOT EXISTS idx_orders_openid_id ON orders(openid, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at, id);
+            CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders(order_number);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_req ON orders(openid, client_request_id)
+                WHERE client_request_id <> '' AND openid <> 'local';
+            CREATE INDEX IF NOT EXISTS idx_order_files_status ON order_files(status, order_id);
+            CREATE INDEX IF NOT EXISTS idx_finance_rev ON finance_config(id, rev);
+            """),
     };
 }

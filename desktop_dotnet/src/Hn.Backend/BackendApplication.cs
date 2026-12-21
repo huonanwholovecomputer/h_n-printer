@@ -5,6 +5,8 @@ using Hn.Backend.Auth;
 using Hn.Backend.Endpoints;
 using Hn.Backend.Http;
 using Hn.Backend.Pricing;
+using Hn.Backend.Orders;
+using Hn.Backend.Settlement;
 using Hn.Backend.Users;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -39,6 +41,8 @@ public static class BackendApplication
         builder.Services.AddSingleton<DeviceTokenService>();
         builder.Services.AddSingleton<AuthService>();
         builder.Services.AddSingleton<UserLicenseService>();
+        builder.Services.AddSingleton<OrderLifecycleService>();
+        builder.Services.AddSingleton<SettlementService>();
         builder.Services.AddSingleton<PricingConfigService>();
         builder.Services.AddSingleton<PublicConfigService>();
         if (weChatClient is not null)
@@ -56,6 +60,8 @@ public static class BackendApplication
         ConfigureRequestGuards(app);
         MapEndpoints(app);
         AuthUserEndpoints.Map(app);
+        OrderEndpoints.Map(app);
+        SettlementEndpoints.Map(app);
         PricingPublicEndpoints.Map(app);
         return app;
     }
