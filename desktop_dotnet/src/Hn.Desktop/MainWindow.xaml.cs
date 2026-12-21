@@ -7,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using Hn.Cloud;
+using CorePageRange = Hn.Core.Pages.PageRange;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.Engine;
@@ -14,6 +15,7 @@ using Hn.Desktop.Preferences;
 using Hn.Desktop.Settings;
 using Hn.Desktop.Themes;
 using Hn.Desktop.ViewModels;
+using Hn.Desktop.Interaction;
 using Hn.Documents.Fonts;
 using Hn.Engine.Client;
 using Hn.Persistence;
@@ -46,6 +48,25 @@ public partial class MainWindow : Window
     private TrayIconService? _tray;
     private bool _allowClose;
     private bool _trayHintShown;
+    private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
+    private readonly DesktopPrintSink _defaultPrintSink;
+    private FileStaging? _staging;
+    private CloudDesktopRuntime? _ownedCloudRuntime;
+    private ICloudPrintRuntime? _cloudRuntime;
+    private PrintSprintCoordinator? _printCoordinator;
+
+    /// <summary>冲刺 A 测试钩子：数据目录（含 file_cache/print_config.json/补救台账）；默认 AppPaths.DataDirectory。</summary>
+    internal string SprintDataDirectory { get; set; } = AppPaths.DataDirectory;
+
+    /// <summary>测试可注入假打印结果接收者（云端回执/缩略图）；默认 DesktopPrintSink。</summary>
+    internal Func<IPrintSprintSink>? PrintSinkFactory { get; set; }
+
+    internal Func<PrintSprintJob, byte[]?>? PrintThumbnailFactory { get; set; }
+    internal Func<PrintSprintJob, IPrintBackend>? PrintBackendFactory { get; set; }
+    /// <summary>测试可替换翻纸确认交互（默认弹 ManualDuplexWindow；测试可模拟操作员显式继续/跳过）。</summary>
+    internal Func<PrintSprintCoordinator, Task>? ManualFlipHandler { get; set; }
+    internal PrintSprintCoordinator? LastPrintCoordinator => _printCoordinator;
+    public PrintSprintSnapshot? LastPrintSnapshot { get; private set; }
 
     public MainWindow() : this(EngineGateway.CreateDefault(), loadPreferences: true)
     {
@@ -74,7 +95,8 @@ public partial class MainWindow : Window
             LoadUiPreferences();
         }
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
-        PushLog("启动：预演模式（无打印能力；契约 v1 apiVersion 3：ping / plan.duplex / sheets.count / price.calc / pdf.inspect / stack.inspect）");
+        _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog);
+        PushLog("启动：主窗口受控打印（默认录单 RecordOnly；需在打印对话框显式确认才走 WinGdi 真机，绝不自动出纸）");
         PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
     }
 
@@ -135,6 +157,7 @@ public partial class MainWindow : Window
     {
         var added = 0;
         var skipped = 0;
+        var stagedCount = 0;
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path) || Directory.Exists(path))
@@ -143,26 +166,38 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            if (Files.Any(row => string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
+            var staged = SprintStaging.StageFile(path);
+            if (Files.Any(row => string.Equals(row.StagedPath, staged, StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
             {
                 skipped++;
                 continue;
             }
 
-            Files.Add(new FileRow(path));
+            Files.Add(new FileRow(path, staged));
             added++;
+            if (!string.Equals(staged, path, StringComparison.OrdinalIgnoreCase)) stagedCount++;
         }
 
         if (added > 0)
         {
             FileList.SelectedIndex = Files.Count - 1;
-            PushLog($"已添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个目录/重复项）" : string.Empty));
+            PushLog($"已添加 {added} 个文件" + (stagedCount > 0 ? $"（其中 {stagedCount} 个已暂存到 file_cache）" : string.Empty)
+                    + (skipped > 0 ? $"（跳过 {skipped} 个目录/重复项）" : string.Empty));
             ClearPreview("列表已变化：请重新预演。");
         }
         else if (skipped > 0)
         {
             PushLog($"没有新增文件（跳过 {skipped} 个目录/重复项）。");
         }
+    }
+
+    private FileStaging SprintStaging => _staging ??= FileStaging.ForDataDirectory(SprintDataDirectory);
+
+    private void DispatchLog(string message)
+    {
+        if (Dispatcher.CheckAccess()) PushLog(message);
+        else Dispatcher.BeginInvoke(new Action(() => PushLog(message)));
     }
 
     /// <summary>添加文件（先同步落列表）→ 再对新增 .pdf 批量调引擎 <c>pdf.inspect</c> 取页数。</summary>
@@ -377,6 +412,7 @@ public partial class MainWindow : Window
         }
 
         var label = Files[index].Label;
+        _rowCloudTasks.Remove(Files[index]);
         Files.RemoveAt(index);
         if (Files.Count > 0)
         {
@@ -697,10 +733,30 @@ public partial class MainWindow : Window
         {
             var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
             var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
-            var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory) { Owner = this };
+            if (_ownedCloudRuntime is null && options.IsConfigured)
+            {
+                try
+                {
+                    _ownedCloudRuntime = new CloudDesktopRuntime(options, AppPaths.DataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
+                    _cloudRuntime = _ownedCloudRuntime;
+                }
+                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    PushLog("云端运行时未就绪：" + exception.Message);
+                }
+            }
+
+            var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory, _ownedCloudRuntime, autoStart: true, disposeRuntimeOnClose: false) { Owner = this };
             dialog.ShowDialog();
             PushLog("云端任务：窗口已关闭。");
-            if (dialog.DownloadedPaths.Count > 0)
+            if (dialog.DownloadedTasks.Count > 0)
+            {
+                foreach (var downloaded in dialog.DownloadedTasks)
+                {
+                    await AddCloudTaskAsync(downloaded.Task, downloaded.LocalPath);
+                }
+            }
+            else if (dialog.DownloadedPaths.Count > 0)
             {
                 var downloaded = dialog.DownloadedPaths.ToList();
                 PushLog($"云端任务：将已下载的 {downloaded.Count} 个文件加入主窗口列表（不自动打印）。");
@@ -714,10 +770,235 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task PersistCloudDeviceTokenAsync(CloudClientOptions updated)
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            document.SetString("cloud_device_token", updated.DeviceToken ?? "");
+            PrintConfigStore.Save(AppPaths.PrintConfigPath, document);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            PushLog("云端设备 token 回写失败：" + exception.Message);
+        }
+        await Task.CompletedTask;
+    }
+
+    /// <summary>把已下载的云端任务文件加入主窗口列表并绑定任务元数据（不自动打印）。</summary>
+    internal async Task<FileRow?> AddCloudTaskAsync(CloudPrintTask task, string localPath)
+    {
+        var before = Files.Count;
+        await AddPathsAsync(new[] { localPath }).ConfigureAwait(true);
+        var added = Files.Skip(before).FirstOrDefault();
+        if (added is null) return null;
+        _rowCloudTasks[added] = task;
+        PushLog($"云端任务 #{task.TaskId}（订单 {task.OrderNumber}）：已加入主窗口列表，等待操作员点击打印。");
+        return added;
+    }
+
+    private async void OnPrintClick(object sender, RoutedEventArgs e)
+    {
+        if (Files.Count == 0)
+        {
+            PushLog("打印：文件列表为空。");
+            return;
+        }
+
+        var dialog = new PrintConfirmWindow { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        try
+        {
+            await RunPrintSprintAsync(dialog.Gate, dialog.SelectedMode).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            PushLog("打印流程异常：" + exception.Message);
+            MessageBox.Show(this, "打印流程异常：" + exception.Message, "打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void OnResumeQueueClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new PrintConfirmWindow { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        try
+        {
+            await ResumePrintQueueAsync(dialog.Gate).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            PushLog("继续打印队列异常：" + exception.Message);
+        }
+    }
+
+    /// <summary>
+    /// 主窗口受控打印入口（UI 的打印按钮与无头集成测试共用）：
+    ///   · 依据当前文件列表/云端任务元数据构造任务；逐项调用 PrintSprintCoordinator.RunAsync；
+    ///   · 手动双面第 1 趟后自动弹出翻纸确认窗，只有操作员点击「继续打第 2 趟」才发第 2 趟；跳过/关窗走补救台账；
+    ///   · 忙队列返回 Queued 后不自动续打；由界面「继续队列」或测试显式调用 ResumePrintQueueAsync。
+    /// </summary>
+    internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default)
+    {
+        var jobs = BuildPrintJobs(gate, mode);
+        if (jobs.Count == 0)
+        {
+            var failed = new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, "文件列表没有可打印的 PDF（或页数未就绪）", null, 0, 0, null, null);
+            LastPrintSnapshot = failed;
+            PushLog("打印：" + failed.Error);
+            return failed;
+        }
+
+        _printCoordinator?.Dispose();
+        var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
+        var coordinator = new PrintSprintCoordinator(
+            SprintDataDirectory,
+            sink,
+            PrintThumbnailFactory,
+            PrintBackendFactory,
+            () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
+        _printCoordinator = coordinator;
+        foreach (var job in jobs)
+        {
+            if (cancellationToken.IsCancellationRequested) break;
+            LastPrintSnapshot = await coordinator.RunAsync(job, gate, cancellationToken).ConfigureAwait(true);
+            var snapshot = LastPrintSnapshot;
+            PushLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi" : "record-only")}"
+                    + (snapshot.Phase == PrintJobPhase.Queued ? $" queueId={snapshot.QueueId}（等待显式续打）" : "")
+                    + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+            if (snapshot.Phase == PrintJobPhase.AwaitingOperator)
+            {
+                await ShowManualFlipAsync(coordinator).ConfigureAwait(true);
+                LastPrintSnapshot = coordinator.CurrentSnapshot;
+            }
+        }
+
+        return LastPrintSnapshot ?? new PrintSprintSnapshot(PrintJobPhase.Pending, null, null, false, false, false, null, null, 0, 0, null, null);
+    }
+
+    internal async Task<PrintSprintSnapshot?> ResumePrintQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        if (_printCoordinator is null)
+        {
+            var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
+            _printCoordinator = new PrintSprintCoordinator(
+                SprintDataDirectory,
+                sink,
+                PrintThumbnailFactory,
+                PrintBackendFactory,
+                () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
+        }
+
+        var result = await _printCoordinator.ResumeQueueAsync(gate, cancellationToken).ConfigureAwait(true);
+        LastPrintSnapshot = result ?? LastPrintSnapshot;
+        PushLog(result is null ? "继续队列：当前有打印任务进行中，未自动续打。" : $"继续队列：{result.Label ?? "队列"} phase={result.Phase} pages={result.PagesSent}");
+        if (result?.Phase == PrintJobPhase.AwaitingOperator)
+        {
+            await ShowManualFlipAsync(_printCoordinator).ConfigureAwait(true);
+            LastPrintSnapshot = _printCoordinator.CurrentSnapshot;
+        }
+        return result;
+    }
+
+    private async Task ShowManualFlipAsync(PrintSprintCoordinator coordinator)
+    {
+        if (ManualFlipHandler is not null)
+        {
+            await ManualFlipHandler(coordinator).ConfigureAwait(true);
+            return;
+        }
+
+        var flip = new ManualDuplexWindow(coordinator) { Owner = IsVisible ? this : null };
+        flip.ShowDialog();
+    }
+
+    private List<PrintSprintJob> BuildPrintJobs(PrintSafetyGate gate, PrintSequenceMode mode)
+    {
+        var jobs = new List<PrintSprintJob>();
+        var localIndex = 0;
+        foreach (var row in Files.ToList())
+        {
+            if (!row.IsPdf || !File.Exists(row.StagedPath))
+            {
+                PushLog($"打印：跳过不可打印文件（非 PDF 或不存在）：{row.Label}");
+                continue;
+            }
+
+            var pageCount = row.PageCount ?? 0;
+            if (pageCount <= 0)
+            {
+                PushLog($"打印：跳过页数未就绪的 {row.Label}（请先添加/读取页数）。");
+                continue;
+            }
+
+            _rowCloudTasks.TryGetValue(row, out var cloudTask);
+            var pageRange = cloudTask is null ? row.PageRange : (cloudTask.PageRange ?? "");
+            List<int> pages;
+            try { pages = CorePageRange.SelectedPages(pageRange, pageCount).ToList(); }
+            catch (ArgumentException) { pages = Enumerable.Range(1, pageCount).ToList(); }
+            if (pages.Count == 0) pages = Enumerable.Range(1, pageCount).ToList();
+            var copies = cloudTask?.Copies > 0 ? cloudTask.Copies : (row.Copies ?? 1);
+            var jobMode = cloudTask is null ? mode : MapCloudDuplex(cloudTask.Duplex);
+            localIndex++;
+            var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
+                ? cloudTask.OrderNumber
+                : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}";
+            jobs.Add(new PrintSprintJob
+            {
+                SourcePath = row.Path,
+                StagedPath = row.StagedPath,
+                DisplayName = row.Label,
+                OrderNumber = orderNumber,
+                CloudTaskId = cloudTask?.TaskId,
+                CloudFileId = cloudTask is null ? null : (cloudTask.FileId ?? ""),
+                OwnerName = cloudTask?.OwnerName,
+                IsAdminPrint = cloudTask?.IsAdminPrint ?? false,
+                PageRange = pageRange ?? "",
+                Pages = pages,
+                Copies = Math.Max(1, copies),
+                Mode = jobMode,
+                First = Options.First,
+                ReverseSecond = Options.ReverseSecond,
+                SecondRotate180 = PlanRequestBuilder.RotateSecondFor(Options),
+                PrinterName = gate.PrinterName,
+                Paper = "A4",
+                Orientation = "portrait",
+                DuplexMode = Options.Binding,
+                Monochrome = true,
+                RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
+            });
+        }
+
+        return jobs;
+    }
+
+    private static PrintSequenceMode MapCloudDuplex(string? duplex)
+    {
+        var text = (duplex ?? "").Trim().ToLowerInvariant();
+        return text switch
+        {
+            "manual" or "manual-duplex" => PrintSequenceMode.ManualDuplex,
+            "auto" or "auto-duplex" or "on" or "1" or "true" => PrintSequenceMode.AutoDuplex,
+            _ => PrintSequenceMode.Simplex,
+        };
+    }
+
     private void OnLogsClick(object sender, RoutedEventArgs e)
     {
         var dialog = new LogsWindow(AppPaths.DataDirectory) { Owner = this };
         dialog.ShowDialog();
+    }
+
+    private void OnPublisherSubmitClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new PublisherSubmitWindow(SprintDataDirectory, Files.ToList(), Options.Clone()) { Owner = this };
+        dialog.ShowDialog();
+    }
+
+    private void OnPublisherTrackerClick(object sender, RoutedEventArgs e)
+    {
+        var window = new PublisherTrackerWindow(SprintDataDirectory) { Owner = this };
+        window.Show();
     }
 
     private void OnCloudFontsClick(object sender, RoutedEventArgs e)
@@ -887,6 +1168,7 @@ public partial class MainWindow : Window
 
         var count = Files.Count;
         Files.Clear();
+        _rowCloudTasks.Clear();
         ClearPreview("列表已清空：请重新添加文件并预演。");
         StatusBlock.Text = "已清空文件列表。";
         PushLog($"清空列表：移除 {count} 个文件。");
@@ -1153,6 +1435,14 @@ public partial class MainWindow : Window
         }
 
         _gatewayDisposed = true;
+        _printCoordinator?.Dispose();
+        _printCoordinator = null;
+        if (_ownedCloudRuntime is not null)
+        {
+            try { _ = _ownedCloudRuntime.DisposeAsync().AsTask(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+            _ownedCloudRuntime = null;
+            _cloudRuntime = null;
+        }
         _tray?.Dispose();
         _tray = null;
         _gateway.Dispose();

@@ -19,6 +19,9 @@ public sealed record CloudTaskRow
     public string Status { get; init; } = "";
 }
 
+/// <summary>成功下载并带完整云端任务元数据的交接项（主窗口据此建打印任务/回执；不自动打印）。</summary>
+public sealed record DownloadedCloudTask(CloudPrintTask Task, string LocalPath);
+
 /// <summary>
 /// W2 云端任务窗：显示云端连接状态与任务收件箱（来源/份数/双面/页码范围原样），
 /// 支持刷新（HTTP 拉取待打印任务，按 task_id 去重）与下载选中任务文件（MD5 校验/缓存去重，只下载不自动打印）。
@@ -68,6 +71,8 @@ public partial class CloudTasksWindow : Window
 
     /// <summary>本次窗口内成功下载到本机的文件（供主窗口接续加入文件列表；不自动打印、不伪造回执）。</summary>
     public List<string> DownloadedPaths { get; } = new();
+
+    public List<DownloadedCloudTask> DownloadedTasks { get; } = new();
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -316,6 +321,11 @@ public partial class CloudTasksWindow : Window
                 && !DownloadedPaths.Contains(result.LocalPath!, StringComparer.OrdinalIgnoreCase))
             {
                 DownloadedPaths.Add(result.LocalPath!);
+                if (_runtime is not null && _runtime.TryGetPending(row.TaskId, out var downloadedTask) && downloadedTask is not null
+                    && !DownloadedTasks.Any(item => item.Task.TaskId == downloadedTask.TaskId))
+                {
+                    DownloadedTasks.Add(new DownloadedCloudTask(downloadedTask, result.LocalPath!));
+                }
             }
             RefreshRows();
         }

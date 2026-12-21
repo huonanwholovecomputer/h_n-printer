@@ -1,0 +1,618 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Hn.Core.Interaction;
+using Hn.Persistence;
+using Hn.Printing;
+using Hn.Printing.Capabilities;
+using Hn.Printing.ManualDuplex;
+using Hn.Raster;
+
+namespace Hn.Desktop.ViewModels;
+
+/// <summary>
+/// 主窗口受控打印状态机（无 WPF；纯编排/状态机，可无头 xUnit）：
+///   · 默认 RecordOnly；只有调用方传 PrintSafetyGate(WinGdi, PhysicalPrintConfirmed=true, 队列名) 才创建 WinGdiPrintBackend，
+///     否则一律 RecordOnlyBackend（即使注入的 backendFactory 返回 WinGdi 也拒绝，防绕过）；
+///   · 手动双面：RunAsync 只发第 1 趟并停在 AwaitingOperator；ContinuePass2Async 仅在操作员显式调用且
+///     ManualDuplexPrintController.Continue() 成功后才发第 2 趟；SkipCurrentAsync/Dispose 走 DuplexRemedyOutcomeSink 写补救台账（不计失败）；
+///   · 桥接 DuplexRemedyLedger.KeepPdf（只保存独立快照，不指向源文件），补救记录字段与 PrintFileCommand 同口径；
+///   · 忙时不丢活：print-active.lock 被占用或已有活动任务时，把任务（含完整 sprint_job 描述与 file_path/remedy_pending）写入 print_config.json
+///     的 print_queue（resume=true），返回 Queued；ResumeQueueAsync 只在显式调用时按磁盘队列续打（不自动触发）；
+///   · 成功后回调 IPrintSprintSink（主窗口接云端回执/缩略图上传）；失败/Skip 也通知；
+///   · 终态后调用 FileRetention.SweepFileCache（keepPathsProvider 保留当前列表/活动任务；默认保留当前任务）；
+///   · 自动双面真机：队列能力档案必须 source=manual 且 auto_duplex=true（硬规矩 20），虚拟打印机豁免；单页硬闸门由 PrintSequencePlanner。
+/// </summary>
+public sealed class PrintSprintCoordinator : IDisposable
+{
+    private readonly string _dataDirectory;
+    private readonly string _configPath;
+    private readonly string _fileCacheRoot;
+    private readonly IPrintSprintSink _sink;
+    private readonly Func<PrintSprintJob, byte[]?> _thumbnailFactory;
+    private readonly Func<PrintSprintJob, IPrintBackend>? _backendFactory;
+    private readonly Func<IEnumerable<string>>? _keepPathsProvider;
+    private readonly Func<DateTime> _clock;
+    private readonly object _notifyGate = new();
+
+    private FileStream? _activeLock;
+    private PrintSprintJob? _currentJob;
+    private PrintSafetyGate? _currentGate;
+    private PrintSequencePlan? _currentPlan;
+    private PrintWorker? _currentWorker;
+    private DuplexRemedyOutcomeSink? _currentRemedySink;
+    private DeviceFrameRenderer? _currentRenderer;
+    private ManualDuplexSession? _currentSession;
+    private PrintJobPhase _currentPhase = PrintJobPhase.Pending;
+    private PrintJobRunResult? _lastResult;
+    private string? _lastError;
+    private string? _lastRemedyId;
+    private int _lastQueueId;
+    private PrintSprintSnapshot? _lastTerminal;
+    private bool _disposed;
+
+    public PrintSprintCoordinator(
+        string dataDirectory,
+        IPrintSprintSink sink,
+        Func<PrintSprintJob, byte[]?>? thumbnailFactory = null,
+        Func<PrintSprintJob, IPrintBackend>? backendFactory = null,
+        Func<IEnumerable<string>>? keepPathsProvider = null,
+        Func<DateTime>? clock = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        _dataDirectory = Path.GetFullPath(dataDirectory);
+        _configPath = Path.Combine(_dataDirectory, "print_config.json");
+        _fileCacheRoot = Path.Combine(_dataDirectory, "file_cache");
+        _sink = sink ?? throw new ArgumentNullException(nameof(sink));
+        _thumbnailFactory = thumbnailFactory ?? DefaultThumbnail;
+        _backendFactory = backendFactory;
+        _keepPathsProvider = keepPathsProvider;
+        _clock = clock ?? (() => DateTime.UtcNow);
+    }
+
+    public string LastSinkError { get; private set; } = "";
+    public string ConfigPath => _configPath;
+    public string FileCacheRoot => _fileCacheRoot;
+
+    public PrintSprintSnapshot CurrentSnapshot
+    {
+        get
+        {
+            if (_currentJob is null)
+            {
+                return _lastTerminal ?? new PrintSprintSnapshot(PrintJobPhase.Pending, null, null, false, false, false, null, null, 0, 0, null, null);
+            }
+
+            var manual = _currentWorker?.Snapshot;
+            var continueEnabled = _currentPhase == PrintJobPhase.AwaitingOperator && manual is { IsManualDuplex: true, ContinueEnabled: true };
+            return new PrintSprintSnapshot(
+                _currentPhase,
+                _currentJob.Id,
+                _currentJob.DisplayName,
+                manual?.IsManualDuplex == true,
+                continueEnabled,
+                manual?.Skipped == true || _currentPhase == PrintJobPhase.Skipped,
+                _lastError,
+                _lastRemedyId,
+                _lastResult?.PagesSent ?? 0,
+                _lastQueueId,
+                _currentPlan,
+                _lastResult);
+        }
+    }
+
+    public async Task<PrintSprintSnapshot> RunAsync(PrintSprintJob job, PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(gate);
+        if (_currentJob is not null)
+        {
+            return await EnqueueAsync(job, "已有打印任务进行中").ConfigureAwait(false);
+        }
+
+        var lockHandle = TryAcquireLock();
+        if (lockHandle is null)
+        {
+            return await EnqueueAsync(job, "另一进程正在打印").ConfigureAwait(false);
+        }
+
+        _activeLock = lockHandle;
+        _currentJob = job;
+        _currentGate = gate;
+        _lastError = null;
+        _lastRemedyId = null;
+        _lastQueueId = 0;
+        _lastResult = null;
+        _lastTerminal = null;
+        _currentPlan = null;
+        IPrintBackend? backend = null;
+        try
+        {
+            ValidateJob(job);
+            var options = BuildSequenceOptions(job, gate);
+            var plan = PrintSequencePlanner.Build(options);
+            _currentPlan = plan;
+            var capabilityError = CheckAutoDuplexCapability(gate, plan, options.PrinterName);
+            if (capabilityError is not null) throw new PrintFlowException(capabilityError);
+            if (gate.IsPhysical && !gate.PhysicalAllowed)
+            {
+                throw new PrintFlowException("真实出纸被安全闸门拒绝：必须显式勾选确认并填写打印机队列名");
+            }
+
+            backend = gate.IsPhysical
+                ? WinGdiPrintBackend.CreateReal()
+                : (_backendFactory?.Invoke(job) ?? new RecordOnlyBackend());
+            if (backend is WinGdiPrintBackend && !gate.PhysicalAllowed)
+            {
+                throw new PrintFlowException("真实 WinGdi 后端被安全闸门拒绝：未获显式出纸确认");
+            }
+
+            Func<PrintSide, RenderedPrintFrame?>? frameProvider = null;
+            if (backend is WinGdiPrintBackend real)
+            {
+                _currentRenderer = new DeviceFrameRenderer(real, job.StagedPath, job.Monochrome);
+                frameProvider = side => _currentRenderer.GetFrame(side);
+            }
+
+            if (plan.SingleJob is not null)
+            {
+                var worker = PrintWorker.ForSinglePass(backend, plan.SingleJob, plan.SingleSides!, frameProvider);
+                _currentWorker = worker;
+                _currentPhase = PrintJobPhase.Running;
+                backend = null; // worker 接管释放
+                PrintJobRunResult result;
+                try
+                {
+                    result = await Task.Run(() => worker.Run(cancellationToken), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (IsPrintException(exception))
+                {
+                    return await FailCurrentAsync(exception).ConfigureAwait(false);
+                }
+
+                return await CompleteCurrentAsync(result).ConfigureAwait(false);
+            }
+
+            var ledger = DuplexRemedyLedger.ForConfigDirectory(_dataDirectory);
+            var remedySink = new DuplexRemedyOutcomeSink(
+                ledger,
+                outcome => BuildRemedyRecord(outcome, options, plan, job.StagedPath, ledger),
+                (id, _) => _lastRemedyId = id);
+            _currentRemedySink = remedySink;
+            var session = new ManualDuplexSession();
+            _currentSession = session;
+            var manualPlan = new ManualDuplexJobPlan(
+                new ManualDuplexPassJob(plan.Pass1Job!, plan.Pass1Sides!),
+                new ManualDuplexPassJob(plan.Pass2Job!, plan.Pass2Sides!),
+                EstimateSeconds: 0.0,
+                GateRatio: null,
+                GateExtra: 0.0,
+                Sheets: plan.Sheets,
+                FlipTimeoutSeconds: FlipGate.DefaultFlipTimeoutSeconds);
+            var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, remedySink, frameProvider);
+            _currentWorker = manualWorker;
+            _currentPhase = PrintJobPhase.Running;
+            backend = null; // worker 接管释放
+            try
+            {
+                var pass1 = await Task.Run(() => manualWorker.Run(cancellationToken), cancellationToken).ConfigureAwait(false);
+                _lastResult = pass1;
+                _currentPhase = PrintJobPhase.AwaitingOperator;
+                return CurrentSnapshot;
+            }
+            catch (Exception exception) when (IsPrintException(exception))
+            {
+                return await FailCurrentAsync(exception).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (exception is PrintFlowException or ArgumentException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException or InvalidOperationException or PrintBackendException)
+        {
+            _lastError = exception.Message;
+            _lastRemedyId = _currentRemedySink?.LastRecordId;
+            _currentPhase = PrintJobPhase.Failed;
+            backend?.Dispose();
+            var snapshot = CurrentSnapshot;
+            _lastTerminal = snapshot;
+            await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Failed, job, snapshot, _currentPlan, _lastResult, null, exception.Message, _lastRemedyId), cancellationToken).ConfigureAwait(false);
+            SweepRetention(job);
+            ReleaseActive();
+            return snapshot;
+        }
+    }
+
+    /// <summary>只由操作员显式点击「继续打第 2 趟」调用：先过核心闸门，成功后发第 2 趟；绝不自动调用。</summary>
+    public async Task<PrintSprintSnapshot> ContinuePass2Async(CancellationToken cancellationToken = default)
+    {
+        var worker = _currentWorker;
+        var job = _currentJob;
+        if (worker is null || job is null || !worker.IsManualDuplex || _currentPhase != PrintJobPhase.AwaitingOperator)
+        {
+            return CurrentSnapshot;
+        }
+
+        if (!worker.Continue())
+        {
+            return CurrentSnapshot;
+        }
+
+        _currentPhase = PrintJobPhase.ReadyForPass2;
+        try
+        {
+            var result = await Task.Run(() => worker.RunPass2(cancellationToken), cancellationToken).ConfigureAwait(false);
+            return await CompleteCurrentAsync(result).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsPrintException(exception))
+        {
+            return await FailCurrentAsync(exception).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>跳过/关闭翻纸窗：交补救台账（不计失败），不发第 2 趟；通知 sink 后释放锁。</summary>
+    public async Task<PrintSprintSnapshot> SkipCurrentAsync(CancellationToken cancellationToken = default)
+    {
+        var worker = _currentWorker;
+        var job = _currentJob;
+        if (worker is null || job is null || !worker.IsManualDuplex || _currentPhase != PrintJobPhase.AwaitingOperator)
+        {
+            return CurrentSnapshot;
+        }
+
+        worker.Skip();
+        _lastRemedyId = _currentRemedySink?.LastRecordId ?? _lastRemedyId;
+        _currentPhase = PrintJobPhase.Skipped;
+        var snapshot = CurrentSnapshot;
+        _lastTerminal = snapshot;
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Skipped, job, snapshot, _currentPlan, _lastResult, null, "翻纸未继续/已跳过，已入补救台账", _lastRemedyId), cancellationToken).ConfigureAwait(false);
+        SweepRetention(job);
+        ReleaseActive();
+        return snapshot;
+    }
+
+    private async Task<PrintSprintSnapshot> CompleteCurrentAsync(PrintJobRunResult result)
+    {
+        var job = _currentJob!;
+        _lastResult = result;
+        _currentPhase = PrintJobPhase.Completed;
+        byte[]? thumbnail = null;
+        try { thumbnail = _thumbnailFactory(job); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or PdfRasterException) { }
+        var snapshot = CurrentSnapshot;
+        _lastTerminal = snapshot;
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Printed, job, snapshot, _currentPlan, result, thumbnail), CancellationToken.None).ConfigureAwait(false);
+        SweepRetention(job);
+        ReleaseActive();
+        return snapshot;
+    }
+
+    private async Task<PrintSprintSnapshot> FailCurrentAsync(Exception exception)
+    {
+        var job = _currentJob!;
+        _currentPhase = PrintJobPhase.Failed;
+        _lastError = exception.Message;
+        _lastRemedyId = _currentRemedySink?.LastRecordId ?? _lastRemedyId;
+        var snapshot = CurrentSnapshot;
+        _lastTerminal = snapshot;
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Failed, job, snapshot, _currentPlan, _lastResult, null, exception.Message, _lastRemedyId), CancellationToken.None).ConfigureAwait(false);
+        SweepRetention(job);
+        ReleaseActive();
+        return snapshot;
+    }
+
+    private async Task<PrintSprintSnapshot> EnqueueAsync(PrintSprintJob job, string reason)
+    {
+        var queueId = EnqueueBusyPrint(job);
+        _lastQueueId = queueId;
+        var snapshot = new PrintSprintSnapshot(PrintJobPhase.Queued, job.Id, job.DisplayName, job.Mode == PrintSequenceMode.ManualDuplex, false, false, null, null, 0, queueId, null, null);
+        _lastTerminal = snapshot;
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Queued, job, snapshot, null, null, null, reason, null, queueId), CancellationToken.None).ConfigureAwait(false);
+        return snapshot;
+    }
+
+    public async Task<PrintSprintSnapshot?> ResumeQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_currentJob is not null) return null;
+        var queue = PrintQueueStore.Read(_configPath);
+        var view = PrintQueueStore.BuildResumeView(queue);
+        PrintSprintSnapshot? last = null;
+        foreach (var batchState in view.Where(state => state.CanResume))
+        {
+            var jobs = new List<PrintSprintJob>();
+            foreach (var element in batchState.Batch.Jobs)
+            {
+                if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty("sprint_job", out var descriptor) || descriptor.ValueKind != JsonValueKind.String) continue;
+                try
+                {
+                    if (JsonSerializer.Deserialize<PrintSprintJob>(descriptor.GetString() ?? "") is { } job) jobs.Add(job);
+                }
+                catch (JsonException)
+                {
+                }
+            }
+
+            if (jobs.Count == 0) continue;
+            PrintQueueStore.Remove(_configPath, batchState.Batch.Id);
+            foreach (var job in jobs)
+            {
+                last = await RunAsync(job, gate, cancellationToken).ConfigureAwait(false);
+                if (last.Phase == PrintJobPhase.AwaitingOperator) return last;
+            }
+        }
+
+        return last;
+    }
+
+    private int EnqueueBusyPrint(PrintSprintJob job)
+    {
+        var descriptor = JsonSerializer.Serialize(job);
+        var payload = new JsonObject
+        {
+            ["file_path"] = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath,
+            ["display_name"] = job.DisplayName,
+            ["duplex"] = job.Mode switch { PrintSequenceMode.AutoDuplex => "auto", PrintSequenceMode.ManualDuplex => "manual", _ => "off" },
+            ["copies"] = job.Copies,
+            ["first"] = job.First,
+            ["printer"] = job.PrinterName,
+            ["remedy_pending"] = "",
+            ["source"] = "csharp-main-print-queue",
+            ["sprint_job"] = descriptor,
+        };
+        var element = JsonSerializer.SerializeToElement(payload);
+        var added = PrintQueueStore.Enqueue(
+            _configPath,
+            new QueuedPrintBatch
+            {
+                Tab = "local",
+                Created = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0,
+                Resume = true,
+                Jobs = new List<JsonElement> { element },
+            });
+        return added.Id;
+    }
+
+    private static void ValidateJob(PrintSprintJob job)
+    {
+        var path = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) throw new PrintFlowException("打印文件不存在：" + path);
+        if (job.Pages is null || job.Pages.Count == 0) throw new PrintFlowException("没有可打印页：" + job.DisplayName);
+        if (job.Copies < 1) throw new PrintFlowException("份数必须 ≥ 1");
+        if (!path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) throw new PrintFlowException("主窗口打印只支持 PDF：" + job.DisplayName);
+    }
+
+    private PrintSequenceOptions BuildSequenceOptions(PrintSprintJob job, PrintSafetyGate gate)
+    {
+        var printer = gate.IsPhysical ? gate.PrinterName.Trim() : (string.IsNullOrWhiteSpace(job.PrinterName) ? "record-only" : job.PrinterName);
+        var path = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath;
+        return new PrintSequenceOptions
+        {
+            Label = string.IsNullOrWhiteSpace(job.DisplayName) ? Path.GetFileName(path) : job.DisplayName,
+            Pages = job.Pages,
+            Copies = job.Copies,
+            Mode = job.Mode,
+            First = job.First,
+            ReverseSecond = job.ReverseSecond,
+            SecondRotate180 = job.SecondRotate180,
+            PrinterName = printer,
+            JobName = "HN main print: " + (string.IsNullOrWhiteSpace(job.DisplayName) ? Path.GetFileName(path) : job.DisplayName),
+            Paper = job.Paper,
+            Orientation = job.Orientation,
+            DuplexMode = job.DuplexMode,
+            Monochrome = job.Monochrome,
+            ChunkSides = job.ChunkSides,
+            ChunkThreshold = job.ChunkThreshold,
+            ChunkPauseMs = job.ChunkPauseMs,
+            DrainTimeoutSeconds = job.DrainTimeoutSeconds,
+        };
+    }
+
+    private string? CheckAutoDuplexCapability(PrintSafetyGate gate, PrintSequencePlan plan, string printer)
+    {
+        if (!gate.IsPhysical || plan.Mode != "auto") return null;
+        if (CapabilityResolver.IsVirtualPrinter(printer)) return null;
+        var profilesPath = PrinterProfileStore.ProfilesPathFor(_configPath);
+        var read = PrinterProfileStore.ReadFile(profilesPath);
+        if (!read.Healthy) return $"能力档案不可读或损坏：{profilesPath}；auto 真机打印被拒绝";
+        if (!read.Profiles.TryGetValue(printer, out var profile)) return $"能力档案中没有队列 \"{printer}\" 的条目；auto 真机打印被拒绝";
+        var (verdict, source) = CapabilityResolver.Effective(profile);
+        if (!string.Equals(source, CapabilityResolver.Manual, StringComparison.Ordinal))
+        {
+            return $"队列 \"{printer}\" 的自动双面能力来源为 {source}（auto_duplex={verdict?.ToString() ?? "null"}），未人工盖章；auto 真机打印被拒绝";
+        }
+
+        if (verdict != true) return $"队列 \"{printer}\" 的人工能力档案为不支持自动双面（source=manual, auto_duplex=false）；请改用 manual 或 off";
+        return null;
+    }
+
+    private FileStream? TryAcquireLock()
+    {
+        try
+        {
+            Directory.CreateDirectory(_dataDirectory);
+            return new FileStream(Path.Combine(_dataDirectory, "print-active.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private DuplexRemedyRecord? BuildRemedyRecord(ManualDuplexOutcomeEvent outcome, PrintSequenceOptions options, PrintSequencePlan plan, string pdfPath, DuplexRemedyLedger ledger)
+    {
+        var recordId = DuplexRemedyLedger.GenerateId(ledger.LoadAll().Select(record => record.Id));
+        var ledgerPdf = ledger.KeepPdf(pdfPath, recordId);
+        var reason = outcome.Kind switch
+        {
+            ManualDuplexOutcomeKind.Skipped => "翻纸未确认/被跳过",
+            ManualDuplexOutcomeKind.Pass1Failed => "第 1 趟失败且已出纸",
+            ManualDuplexOutcomeKind.Pass2Failed => "第 2 趟失败",
+            _ => "手动双面半成品补救",
+        };
+        var record = DuplexRemedyLedger.MakeRecord(
+            stage: DuplexRemedyLedger.StagePass1Done,
+            reason: reason,
+            printer: options.PrinterName,
+            paper: options.Paper,
+            dpi: 600,
+            first: options.First,
+            reverseSecond: options.ReverseSecond,
+            secondRotate180: options.SecondRotate180,
+            sheetCount: plan.Sheets,
+            totalSides: plan.TotalSides,
+            filePlans: new[]
+            {
+                new DuplexRemedyFilePlan
+                {
+                    Label = options.Label,
+                    Pages = options.Pages.ToList(),
+                    Duplex = true,
+                },
+            },
+            items: new[]
+            {
+                new DuplexRemedyItem
+                {
+                    Idx = 0,
+                    DisplayName = options.Label,
+                    FilePath = pdfPath,
+                    Copies = options.Copies,
+                    Duplex = "on",
+                },
+            },
+            pdf: ledgerPdf);
+        if (recordId.Length > 0) record.Id = recordId;
+        return record;
+    }
+
+    private static bool IsPrintException(Exception exception) =>
+        exception is PrintBackendException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or PdfRasterException or ObjectDisposedException;
+
+    private async Task NotifyAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _sink.HandleAsync(printEvent, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LastSinkError = exception.Message;
+        }
+    }
+
+    private void SweepRetention(PrintSprintJob job)
+    {
+        try
+        {
+            var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_keepPathsProvider is not null)
+            {
+                foreach (var path in _keepPathsProvider())
+                {
+                    if (!string.IsNullOrWhiteSpace(path)) keep.Add(path);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(job.SourcePath)) keep.Add(job.SourcePath);
+            if (!string.IsNullOrWhiteSpace(job.StagedPath)) keep.Add(job.StagedPath);
+            FileRetention.SweepFileCache(_fileCacheRoot, keep, job.RetentionHours ?? FileRetention.DefaultRetentionHours);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+    }
+
+    private static byte[]? DefaultThumbnail(PrintSprintJob job)
+    {
+        var path = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || !path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return null;
+        var temp = Path.Combine(Path.GetTempPath(), "hn-main-thumb-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            PdfRasterizer.RenderPageToPng(path, 1, 72, temp);
+            return File.ReadAllBytes(temp);
+        }
+        catch (Exception exception) when (exception is PdfRasterException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { }
+        }
+    }
+
+    private void ReleaseActive()
+    {
+        try { _currentWorker?.Dispose(); } catch (Exception exception) when (exception is ObjectDisposedException or IOException) { }
+        try { _currentRenderer?.Dispose(); } catch (Exception exception) when (exception is ObjectDisposedException) { }
+        try { _currentSession?.Finish(); } catch (Exception exception) when (exception is ObjectDisposedException) { }
+        try { _activeLock?.Dispose(); } catch (Exception exception) when (exception is IOException) { }
+        _activeLock = null;
+        _currentJob = null;
+        _currentGate = null;
+        _currentPlan = null;
+        _currentWorker = null;
+        _currentRemedySink = null;
+        _currentRenderer = null;
+        _currentSession = null;
+        _currentPhase = PrintJobPhase.Pending;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_currentJob is not null && _currentWorker is { IsManualDuplex: true } && _currentPhase == PrintJobPhase.AwaitingOperator)
+        {
+            try
+            {
+                _currentWorker.Skip();
+                _lastRemedyId = _currentRemedySink?.LastRecordId ?? _lastRemedyId;
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+            {
+            }
+        }
+
+        ReleaseActive();
+    }
+
+    private sealed class PrintFlowException : Exception
+    {
+        public PrintFlowException(string message) : base(message) { }
+    }
+
+    private sealed class DeviceFrameRenderer : IDisposable
+    {
+        private readonly WinGdiPrintBackend _backend;
+        private readonly string _pdfPath;
+        private readonly bool _monochrome;
+        private RasterFrameSource? _frames;
+
+        public DeviceFrameRenderer(WinGdiPrintBackend backend, string pdfPath, bool monochrome)
+        {
+            _backend = backend;
+            _pdfPath = pdfPath;
+            _monochrome = monochrome;
+        }
+
+        public RenderedPrintFrame? GetFrame(PrintSide side)
+        {
+            if (side.BlankPlaceholder) return null;
+            if (_frames is null)
+            {
+                var metrics = _backend.DeviceMetrics ?? throw new PrintBackendException(PrintErrorCodes.RenderFailed, "设备度量在 BeginJob 之后仍不可用");
+                if (metrics.DpiX != metrics.DpiY) throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"设备 X/Y DPI 不一致（{metrics.DpiX}/{metrics.DpiY}），当前渲染器只支持等比 DPI");
+                _frames = new RasterFrameSource(_pdfPath, new PrintRasterSettings
+                {
+                    Dpi = metrics.DpiX,
+                    PrintableWidth = metrics.PrintableWidth,
+                    PrintableHeight = metrics.PrintableHeight,
+                    MonochromeDevice = _monochrome,
+                });
+            }
+
+            return _frames.Render(side);
+        }
+
+        public void Dispose() => _frames?.Dispose();
+    }
+}

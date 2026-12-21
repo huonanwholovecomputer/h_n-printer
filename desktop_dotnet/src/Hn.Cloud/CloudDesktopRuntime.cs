@@ -15,7 +15,7 @@ namespace Hn.Cloud;
 ///   · DownloadTaskAsync：按 taskId 从任务箱取任务，经 CloudTaskDownloader 下载/缓存；记录结果；
 ///   · 所有网络/时钟/通道/延迟可注入，单测不触真实网络。
 /// </summary>
-public sealed class CloudDesktopRuntime : IAsyncDisposable
+public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -379,6 +379,12 @@ public sealed class CloudDesktopRuntime : IAsyncDisposable
 
         return await _reporter.ReportFailureAsync(taskId, error, _session.State == RealtimeChannelState.Connected, cancellationToken).ConfigureAwait(false);
     }
+
+    public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, CancellationToken cancellationToken = default) =>
+        _httpApi.UploadCloudThumbAsync(fileId, page, size, fmt, data, cancellationToken);
+
+    public Task<CloudThumbnailResult> UploadLocalOrderThumbAsync(string orderNumber, string fileName, int page, string fmt, byte[] data, CancellationToken cancellationToken = default) =>
+        _httpApi.UploadLocalOrderThumbAsync(orderNumber, fileName, page, fmt, data, cancellationToken);
 
     public async ValueTask DisposeAsync()
     {

@@ -1,7 +1,7 @@
 <Window x:Class="Hn.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HN 打印工具 · C# 桌面壳（预演模式）"
+        Title="HN 打印工具 · C# 桌面端"
         Height="900" Width="1220" MinHeight="680" MinWidth="1000"
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True"
@@ -36,10 +36,13 @@
             <MenuItem Header="工具(_T)">
                 <MenuItem Header="操作端（连接主程序）…" Click="OnAgentWindowClick" />
                 <MenuItem Header="云端任务…" Click="OnCloudTasksClick" />
+                <MenuItem Header="提交到云端设备…" Click="OnPublisherSubmitClick" />
+                <MenuItem Header="我提交的云端订单…" Click="OnPublisherTrackerClick" />
                 <MenuItem Header="云端字体库…" Click="OnCloudFontsClick" />
                 <MenuItem Header="日志管理…" Click="OnLogsClick" />
                 <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
                 <MenuItem Header="攒批窗（只读）…" Click="OnStackWindowClick" />
+                <MenuItem Header="继续打印队列…（显式放行）" Click="OnResumeQueueClick" />
                 <Separator />
                 <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
             </MenuItem>
@@ -429,11 +432,15 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Button Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="104" />
                 <Button x:Name="PreviewButton" Grid.Column="2" Content="▶ 预演页序" Click="OnPreviewClick"
-                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="140"
+                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="140" Margin="0,0,8,0"
                         ToolTip="只调引擎 plan.duplex 算页序，不打印、不渲染、不写配置" />
+                <Button x:Name="PrintButton" Grid.Column="3" Content="🖨 打印…" Click="OnPrintClick"
+                        MinWidth="120"
+                        ToolTip="打开受控打印对话框：默认只录单 RecordOnly；必须显式确认才向实体打印机出纸" />
             </Grid>
 
             <!-- 日志（Python 版 logTextEdit 的位置：按钮栏下方、状态栏上方） -->
@@ -474,7 +481,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="StatusBlock" Grid.Column="0" Text="就绪" TextWrapping="Wrap"
                            FontSize="12" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Text="预演模式 · 不打印 / 不渲染 / 不写配置"
+                <TextBlock Grid.Column="1" Text="默认录单 · 显式确认才真出纸"
                            Style="{StaticResource CaptionTextStyle}"
                            VerticalAlignment="Center" Margin="12,0,0,0" />
             </Grid>

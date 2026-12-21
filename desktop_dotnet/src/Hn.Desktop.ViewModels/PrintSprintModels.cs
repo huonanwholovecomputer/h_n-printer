@@ -1,0 +1,105 @@
+using Hn.Printing;
+
+namespace Hn.Desktop.ViewModels;
+
+/// <summary>主窗口打印后端：默认 RecordOnly（只录单不出纸）；WinGdi 必须同时 PhysicalPrintConfirmed=true。</summary>
+public enum PrintExecutionBackend
+{
+    RecordOnly,
+    WinGdi,
+}
+
+public sealed record PrintSafetyGate(
+    PrintExecutionBackend Backend = PrintExecutionBackend.RecordOnly,
+    bool PhysicalPrintConfirmed = false,
+    string PrinterName = "")
+{
+    public bool IsPhysical => Backend == PrintExecutionBackend.WinGdi;
+    public bool PhysicalAllowed => IsPhysical && PhysicalPrintConfirmed && !string.IsNullOrWhiteSpace(PrinterName);
+}
+
+public enum PrintJobPhase
+{
+    Pending,
+    Running,
+    AwaitingOperator,
+    ReadyForPass2,
+    Completed,
+    Skipped,
+    Failed,
+    Queued,
+}
+
+/// <summary>一个主窗口打印任务的纯数据描述（不依赖 WPF/Engine DTO；本地单与云任务共用）。</summary>
+public sealed record PrintSprintJob
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string SourcePath { get; init; } = "";
+    public string StagedPath { get; init; } = "";
+    /// <summary>order_files.file_name / 列表展示名；本地单缩略图键只能用它（硬规矩 16）。</summary>
+    public string DisplayName { get; init; } = "";
+    public string? OrderNumber { get; init; }
+    public int? CloudTaskId { get; init; }
+    public string? CloudFileId { get; init; }
+    public string? OwnerName { get; init; }
+    public bool IsAdminPrint { get; init; }
+    public string PageRange { get; init; } = "";
+    public IReadOnlyList<int> Pages { get; init; } = Array.Empty<int>();
+    public int Copies { get; init; } = 1;
+    public PrintSequenceMode Mode { get; init; } = PrintSequenceMode.Simplex;
+    public string First { get; init; } = "odd";
+    public bool ReverseSecond { get; init; } = true;
+    public bool SecondRotate180 { get; init; } = true;
+    public string PrinterName { get; init; } = "";
+    public string Paper { get; init; } = "A4";
+    public string Orientation { get; init; } = "portrait";
+    public string DuplexMode { get; init; } = "";
+    public bool Monochrome { get; init; } = true;
+    public int ChunkSides { get; init; } = 40;
+    public int ChunkThreshold { get; init; } = 60;
+    public int ChunkPauseMs { get; init; } = 400;
+    public int DrainTimeoutSeconds { get; init; } = 180;
+    public int? RetentionHours { get; init; }
+}
+
+public sealed record PrintSprintSnapshot(
+    PrintJobPhase Phase,
+    string? JobId,
+    string? Label,
+    bool IsManualDuplex,
+    bool ContinueEnabled,
+    bool Skipped,
+    string? Error,
+    string? RemedyId,
+    int PagesSent,
+    int QueueId,
+    PrintSequencePlan? Plan,
+    PrintJobRunResult? LastResult)
+{
+    public bool IsTerminal => Phase is PrintJobPhase.Completed or PrintJobPhase.Skipped or PrintJobPhase.Failed or PrintJobPhase.Queued;
+}
+
+public enum PrintSprintEventKind
+{
+    Printed,
+    Failed,
+    Skipped,
+    Queued,
+}
+
+public sealed record PrintSprintEvent(
+    PrintSprintEventKind Kind,
+    PrintSprintJob Job,
+    PrintSprintSnapshot Snapshot,
+    PrintSequencePlan? Plan = null,
+    PrintJobRunResult? Result = null,
+    byte[]? ThumbnailPng = null,
+    string? Error = null,
+    string? RemedyId = null,
+    int QueueId = 0);
+
+/// <summary>打印结果接收者：主窗口实现接云端回执/缩略图上传；测试用假实现记录事件。</summary>
+public interface IPrintSprintSink
+{
+    Task HandleAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken = default);
+}

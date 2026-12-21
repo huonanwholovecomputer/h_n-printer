@@ -35,15 +35,19 @@ public sealed class FileRow : INotifyPropertyChanged
     private bool _pagesManualOverride;
     private bool _suppressManualOverride;
 
-    public FileRow(string path)
+    public FileRow(string path, string? stagedPath = null)
     {
         Path = path ?? string.Empty;
+        StagedPath = string.IsNullOrWhiteSpace(stagedPath) ? Path : stagedPath;
         Label = string.IsNullOrWhiteSpace(Path) ? "(未命名)" : System.IO.Path.GetFileName(Path);
         Revalidate();
     }
 
     /// <summary>完整路径（只用于显示/去重/送引擎，不读取文件内容）。</summary>
     public string Path { get; }
+
+    /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>
+    public string StagedPath { get; }
 
     /// <summary>文件名（列表标签）。</summary>
     public string Label { get; }
