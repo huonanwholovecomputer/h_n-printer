@@ -617,7 +617,7 @@ public sealed class SettlementService
         return Ok(new JsonObject { ["success"] = true, ["limit"] = limit, ["range"] = new JsonArray(1, 100), ["message"] = $"已更新为最近 {limit} 条" });
     }
 
-    // ==================== 本地单缩略图边界（P4-C 不迁图片生成） ====================
+    // ==================== 本地单缩略图（P4-D 落库：键=(order_number, name_key=md5(name.strip().lower())[:16])） ====================
 
     public async Task<ServiceResult> LocalThumbInfoAsync(AuthenticatedUser user, string? orderNumberRaw, string? nameRaw, CancellationToken ct = default)
     {
@@ -637,12 +637,7 @@ public sealed class SettlementService
 
     private static async Task<int> CountLocalThumbsAsync(SqliteConnection conn, string orderNumber, string name, CancellationToken ct)
     {
-        // 缩略图缓存文件在独立上传目录（未迁）；本版本只确认订单对当前用户可见且协议返回 0 页而不是伪造图。
-        await using var q = conn.CreateCommand();
-        q.CommandText = "SELECT id FROM orders WHERE order_number=$n LIMIT 1";
-        q.Parameters.AddWithValue("$n", orderNumber);
-        await q.ExecuteScalarAsync(ct);
-        return 0;
+        return await Hn.Backend.Files.ThumbnailService.CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
     }
 
     private static async Task<ServiceResult> CheckLocalVisibilityAsync(SqliteConnection conn, AuthenticatedUser user, string orderNumber, CancellationToken ct)
@@ -666,16 +661,26 @@ public sealed class SettlementService
         return Fail(403, "无权查看该订单");
     }
 
-    public async Task<ServiceResult> GetLocalThumbAsync(AuthenticatedUser user, string? orderNumberRaw, string? nameRaw, string? pageRaw, CancellationToken ct = default)
+    public sealed record LocalThumbFetch(ServiceResult? Error, byte[]? Data, string Mime, int Page, int Pages);
+
+    public async Task<LocalThumbFetch> FetchLocalThumbAsync(AuthenticatedUser user, string? orderNumberRaw, string? nameRaw, string? pageRaw, CancellationToken ct = default)
     {
         var orderNumber = (orderNumberRaw ?? "").Trim(); if (orderNumber.Length > 64) orderNumber = orderNumber[..64];
         var name = (nameRaw ?? "").Trim(); if (name.Length > 200) name = name[..200];
-        if (orderNumber.Length == 0 || name.Length == 0) return Fail(400, "缺少 order_number 或 name");
+        if (orderNumber.Length == 0 || name.Length == 0) return new LocalThumbFetch(Fail(400, "缺少 order_number 或 name"), null, "", 1, 0);
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
         var vis = await CheckLocalVisibilityAsync(conn, user, orderNumber, ct);
-        if (vis.Status != 200) return vis;
-        // 依赖尚未迁入的缩略图生成/存储管线（P4-D 文件域）；此版本 fail-closed 返回 404，绝不读取任意路径。
-        _ = pageRaw;
-        return Fail(404, "该页没有缩略图");
+        if (vis.Status != 200) return new LocalThumbFetch(vis, null, "", 1, 0);
+        var page = int.TryParse((pageRaw ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? Math.Clamp(parsed, 1, 999) : 1;
+        var key = Hn.Backend.Files.ThumbnailService.NameKey(name);
+        var pages = await CountLocalThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
+        await using var q = conn.CreateCommand();
+        q.CommandText = "SELECT fmt, data FROM local_order_thumbs WHERE order_number=$o AND name_key=$k AND page=$p";
+        q.Parameters.AddWithValue("$o", orderNumber); q.Parameters.AddWithValue("$k", key); q.Parameters.AddWithValue("$p", page);
+        await using var r = await q.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await r.ReadAsync(ct).ConfigureAwait(false))
+            return new LocalThumbFetch(Fail(404, "该页没有缩略图"), null, "", page, pages);
+        var fmt = r.IsDBNull(0) ? "jpeg" : r.GetString(0);
+        return new LocalThumbFetch(null, (byte[])r[1], fmt == "webp" ? "image/webp" : "image/jpeg", page, pages);
     }
 }

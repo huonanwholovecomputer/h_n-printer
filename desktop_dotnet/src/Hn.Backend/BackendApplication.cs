@@ -8,6 +8,9 @@ using Hn.Backend.Pricing;
 using Hn.Backend.Orders;
 using Hn.Backend.Settlement;
 using Hn.Backend.Users;
+using Hn.Backend.Files;
+using Hn.Backend.Fonts;
+using Hn.Backend.Downloads;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -20,7 +23,9 @@ public static class BackendApplication
         string[] args,
         BackendOptions? options = null,
         IWeChatSessionClient? weChatClient = null,
-        IEnumerable<ILoggerProvider>? loggerProviders = null)
+        IEnumerable<ILoggerProvider>? loggerProviders = null,
+        IPreviewConverter? previewConverter = null,
+        IDownloadUrlSigner? downloadSigner = null)
     {
         var effective = BackendOptions.FromEnvironment(options).NormalizeDerivedPaths();
         var builder = WebApplication.CreateBuilder(args);
@@ -45,6 +50,15 @@ public static class BackendApplication
         builder.Services.AddSingleton<SettlementService>();
         builder.Services.AddSingleton<PricingConfigService>();
         builder.Services.AddSingleton<PublicConfigService>();
+        builder.Services.AddSingleton<FileAuditService>();
+        builder.Services.AddSingleton<FileStorageService>();
+        builder.Services.AddSingleton<ThumbnailService>();
+        builder.Services.AddSingleton<IPreviewConverter>(sp => previewConverter ?? new NullPreviewConverter());
+        builder.Services.AddSingleton<FilePreviewService>();
+        builder.Services.AddSingleton<FontLibraryService>();
+        builder.Services.AddSingleton<IDownloadUrlSigner>(sp => downloadSigner ?? new NullDownloadUrlSigner());
+        builder.Services.AddSingleton<DownloadTokenService>();
+        builder.Services.AddSingleton<SignedDownloadService>();
         if (weChatClient is not null)
             builder.Services.AddSingleton(weChatClient);
         else
@@ -63,6 +77,7 @@ public static class BackendApplication
         OrderEndpoints.Map(app);
         SettlementEndpoints.Map(app);
         PricingPublicEndpoints.Map(app);
+        FileFontEndpoints.Map(app);
         return app;
     }
 

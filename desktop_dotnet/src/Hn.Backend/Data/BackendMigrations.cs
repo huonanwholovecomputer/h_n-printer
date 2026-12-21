@@ -274,5 +274,94 @@ public static class BackendMigrations
             CREATE INDEX IF NOT EXISTS idx_order_files_status ON order_files(status, order_id);
             CREATE INDEX IF NOT EXISTS idx_finance_rev ON finance_config(id, rev);
             """),
+        new BackendMigration(4, "p4d_files_fonts_downloads_v4", """
+            ALTER TABLE files ADD COLUMN deleted_at TEXT DEFAULT '';
+            ALTER TABLE files ADD COLUMN mime TEXT DEFAULT '';
+            CREATE TABLE IF NOT EXISTS file_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                action TEXT NOT NULL DEFAULT '',
+                result TEXT NOT NULL DEFAULT '',
+                file_id TEXT NOT NULL DEFAULT '',
+                openid TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '',
+                task_id INTEGER,
+                ip TEXT NOT NULL DEFAULT '',
+                ext TEXT NOT NULL DEFAULT '',
+                count INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_file_audit_ts ON file_audit(ts DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_file_audit_file ON file_audit(file_id, id DESC);
+            CREATE TABLE IF NOT EXISTS local_order_thumbs (
+                order_number TEXT NOT NULL,
+                name_key TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                fmt TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(order_number, name_key, page)
+            );
+            CREATE TABLE IF NOT EXISTS cloud_file_thumbs (
+                file_id TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                fmt TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(file_id, page)
+            );
+            CREATE TABLE IF NOT EXISTS file_previews (
+                file_id TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                size_tier TEXT NOT NULL DEFAULT 'z',
+                fmt TEXT NOT NULL DEFAULT 'jpeg',
+                bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(file_id, page, size_tier, fmt)
+            );
+            CREATE TABLE IF NOT EXISTS file_preview_meta (
+                file_id TEXT PRIMARY KEY,
+                pages INTEGER NOT NULL DEFAULT 0,
+                rendered INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS download_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                family TEXT NOT NULL DEFAULT 'temp',
+                note TEXT NOT NULL DEFAULT '',
+                permanent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL DEFAULT '',
+                max_uses INTEGER NOT NULL DEFAULT 0,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                max_devices INTEGER NOT NULL DEFAULT 0,
+                device_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                revoked_at TEXT NOT NULL DEFAULT '',
+                last_used_at TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'temp',
+                grace_expires_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS download_grants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_hash TEXT NOT NULL UNIQUE,
+                code_id INTEGER NOT NULL,
+                version TEXT NOT NULL DEFAULT '',
+                hwid TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                ua TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                consumed_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_download_grants_code ON download_grants(code_id, hwid);
+            CREATE INDEX IF NOT EXISTS idx_download_grants_created ON download_grants(created_at);
+            """),
     };
 }

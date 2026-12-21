@@ -38,7 +38,12 @@ public static class SettlementEndpoints
         {
             var (user, failure) = await auth.AuthenticateUserAsync(context).ConfigureAwait(false);
             if (user is null) return WebJson.AuthFailure(failure!);
-            return WebJson.Result(await svc.GetLocalThumbAsync(user, context.Request.Query["order_number"], context.Request.Query["name"], context.Request.Query["page"], context.RequestAborted).ConfigureAwait(false));
+            var fetch = await svc.FetchLocalThumbAsync(user, context.Request.Query["order_number"], context.Request.Query["name"], context.Request.Query["page"], context.RequestAborted).ConfigureAwait(false);
+            if (fetch.Error is not null) return WebJson.Result(fetch.Error);
+            context.Response.Headers["X-Preview-Page"] = fetch.Page.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            context.Response.Headers["X-Preview-Pages"] = fetch.Pages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            context.Response.Headers.CacheControl = "private, max-age=86400";
+            return Results.Bytes(fetch.Data!, fetch.Mime);
         });
 
         app.MapGet("/api/admin/recent_orders", async (HttpContext context) =>

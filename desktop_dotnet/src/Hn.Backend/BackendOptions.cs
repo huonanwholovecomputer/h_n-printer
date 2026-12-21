@@ -27,6 +27,18 @@ public sealed record BackendOptions
     public string LegacyPrinterToken { get; init; } = "";
     public string WeChatAppId { get; init; } = "";
     public string WeChatAppSecret { get; init; } = "";
+    public string UploadDirectory { get; init; } = "";
+    public string FontDirectory { get; init; } = "";
+    public long MaxUploadBytes { get; init; } = 64L * 1024 * 1024;
+    public long UserQuotaBytes { get; init; } = 2048L * 1024 * 1024;
+    public long PublisherQuotaBytes { get; init; } = 2048L * 1024 * 1024;
+    public bool DownloadCosReady { get; init; }
+    public bool DownloadChannelEnabled { get; init; } = true;
+    public int DownloadDailyQuota { get; init; } = 30;
+    public int DownloadTokenTtlSeconds { get; init; } = 600;
+    public int DownloadTokenMaxHits { get; init; } = 12;
+    public string DownloadBaseUrl { get; init; } = "";
+    public string DownloadGithubUrl { get; init; } = "";
 
     public static BackendOptions FromEnvironment(BackendOptions? baseline = null)
     {
@@ -62,6 +74,12 @@ public sealed record BackendOptions
             LegacyPrinterToken = Env("HN_BACKEND_LEGACY_PRINTER_TOKEN") is { Length: > 0 } lp ? lp : o.LegacyPrinterToken,
             WeChatAppId = Env("HN_BACKEND_WECHAT_APPID") is { Length: > 0 } wa ? wa : o.WeChatAppId,
             WeChatAppSecret = Env("HN_BACKEND_WECHAT_SECRET") is { Length: > 0 } ws ? ws : o.WeChatAppSecret,
+            UploadDirectory = Env("HN_BACKEND_UPLOAD_DIR") is { Length: > 0 } ud ? ud : o.UploadDirectory,
+            FontDirectory = Env("HN_BACKEND_FONT_DIR") is { Length: > 0 } fd ? fd : o.FontDirectory,
+            DownloadCosReady = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HN_BACKEND_DL_COS_READY")) ? o.DownloadCosReady : BoolLoose(Environment.GetEnvironmentVariable("HN_BACKEND_DL_COS_READY")),
+            DownloadChannelEnabled = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HN_BACKEND_DL_ENABLED")) ? o.DownloadChannelEnabled : BoolLoose(Environment.GetEnvironmentVariable("HN_BACKEND_DL_ENABLED")),
+            DownloadBaseUrl = Env("HN_BACKEND_DL_BASE_URL") is { Length: > 0 } du ? du : o.DownloadBaseUrl,
+            DownloadGithubUrl = Env("HN_BACKEND_DL_GITHUB_URL") is { Length: > 0 } dg ? dg : o.DownloadGithubUrl,
         };
     }
 
@@ -74,6 +92,8 @@ public sealed record BackendOptions
             PricingPath = string.IsNullOrWhiteSpace(PricingPath) ? Path.Combine(dbDir, "pricing.json") : Path.GetFullPath(PricingPath),
             RetentionConfigPath = string.IsNullOrWhiteSpace(RetentionConfigPath) ? Path.Combine(dbDir, "retention_config.json") : Path.GetFullPath(RetentionConfigPath),
             AvatarDirectory = string.IsNullOrWhiteSpace(AvatarDirectory) ? Path.Combine(dbDir, "avatars") : Path.GetFullPath(AvatarDirectory),
+            UploadDirectory = string.IsNullOrWhiteSpace(UploadDirectory) ? Path.Combine(dbDir, "uploads") : Path.GetFullPath(UploadDirectory),
+            FontDirectory = string.IsNullOrWhiteSpace(FontDirectory) ? Path.Combine(dbDir, "fonts") : Path.GetFullPath(FontDirectory),
             PublicBaseUrl = (PublicBaseUrl ?? "").TrimEnd('/'),
             SuperAdminOpenId = (SuperAdminOpenId ?? "").Trim(),
             AdminOpenIds = (AdminOpenIds ?? Array.Empty<string>()).Select(x => (x ?? "").Trim()).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
