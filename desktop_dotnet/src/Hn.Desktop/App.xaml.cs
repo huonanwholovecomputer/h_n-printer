@@ -206,6 +206,41 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--cloud-tasks-probe"))
+        {
+            TryUseUtf8Console();
+            var workDir = ArgumentValue(args, "--cloud-tasks-probe")
+                ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3");
+            try
+            {
+                Environment.Exit(CloudTasksDiagnosticsCommand.RunProbe(workDir));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("CLOUD TASKS PROBE FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
+        if (HasArgument(args, "--render-cloud-tasks"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-cloud-tasks") ?? Path.Combine("artifacts", "phase3", "w2-cloud-tasks-window.png");
+            try
+            {
+                Environment.Exit(CloudTasksDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("CLOUD TASKS RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);

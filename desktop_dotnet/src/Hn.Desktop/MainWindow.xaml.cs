@@ -5,7 +5,9 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using Hn.Cloud;
 using Hn.Desktop.Batch;
+using Hn.Desktop.Cloud;
 using Hn.Desktop.Engine;
 using Hn.Desktop.Preferences;
 using Hn.Desktop.Settings;
@@ -591,6 +593,23 @@ public partial class MainWindow : Window
         {
             PushLog("设置：读取配置失败（原文件已保留）：" + exception.Message);
             MessageBox.Show(this, "读取设置失败（原文件已保留）：" + exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnCloudTasksClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
+            var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory) { Owner = this };
+            dialog.ShowDialog();
+            PushLog("云端任务：窗口已关闭。");
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            PushLog("云端任务：读取配置失败（原文件已保留）：" + exception.Message);
+            MessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端任务", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
