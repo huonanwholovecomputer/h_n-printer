@@ -19,6 +19,7 @@ public sealed record CloudUploadResult(
     int PageCount,
     long ServerTs,
     string? Error);
+public sealed record CloudThumbnailResult(bool Success, string? Error);
 
 /// <summary>
 /// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
@@ -363,6 +364,106 @@ public sealed class CloudHttpClient
         if (value.TryGetValue<double>(out var d) && double.IsFinite(d)) return (long)d;
         if (value.TryGetValue<string>(out var text) && long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed)) return parsed;
         return null;
+    }
+
+    /// <summary>
+    /// 云端单文件缩略图回传（POST /api/local/file_thumb，body {file_id,page,size,fmt,data(base64)}）；
+    /// size 档位：p=640（下载后首页，仅首页）/ z=1024（打印收尾多页）；fmt 由渲染结果决定（如 png/jpeg）；
+    /// 认证走最新头（401/403 自愈重试一次）；返回 success=true 才算成功，失败带后端 message/HTTP 码，不抛网络异常。
+    /// </summary>
+    public async Task<CloudThumbnailResult> UploadCloudThumbAsync(
+        string fileId,
+        int page,
+        string size,
+        string fmt,
+        byte[] data,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(fileId)) return new CloudThumbnailResult(false, "缺少 file_id");
+        if (page <= 0) return new CloudThumbnailResult(false, "page 必须为正整数");
+        if (size is not ("p" or "z")) return new CloudThumbnailResult(false, "缩略图档位只能为 p 或 z");
+        if (string.IsNullOrWhiteSpace(fmt)) return new CloudThumbnailResult(false, "缺少缩略图格式");
+        if (data is null || data.Length == 0) return new CloudThumbnailResult(false, "缩略图数据为空");
+        var payload = new JsonObject
+        {
+            ["file_id"] = fileId,
+            ["page"] = page,
+            ["size"] = size,
+            ["fmt"] = fmt,
+            ["data"] = Convert.ToBase64String(data),
+        };
+        return await PostThumbnailAsync("/api/local/file_thumb", payload, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 本地单缩略图回传（POST /api/local/order_thumb，body {order_number,name,page,fmt,data(base64)}）；
+    /// 键只能是 (order_number, order_files.file_name)：不发 file_id、不发订单行 id、不发 original_name；
+    /// name 原样交给服务端按 md5(name.strip().lower()) 归一，调用方必须传任务展示名（display_name / file_name）。
+    /// </summary>
+    public async Task<CloudThumbnailResult> UploadLocalOrderThumbAsync(
+        string orderNumber,
+        string fileName,
+        int page,
+        string fmt,
+        byte[] data,
+        CancellationToken cancellationToken = default)
+    {
+        var order = (orderNumber ?? "").Trim();
+        if (order.Length == 0) return new CloudThumbnailResult(false, "缺少订单号");
+        if (string.IsNullOrWhiteSpace(fileName)) return new CloudThumbnailResult(false, "缺少文件名（必须是 order_files.file_name）");
+        if (page <= 0) return new CloudThumbnailResult(false, "page 必须为正整数");
+        if (string.IsNullOrWhiteSpace(fmt)) return new CloudThumbnailResult(false, "缺少缩略图格式");
+        if (data is null || data.Length == 0) return new CloudThumbnailResult(false, "缩略图数据为空");
+        var payload = new JsonObject
+        {
+            ["order_number"] = order,
+            ["name"] = fileName,
+            ["page"] = page,
+            ["fmt"] = fmt,
+            ["data"] = Convert.ToBase64String(data),
+        };
+        return await PostThumbnailAsync("/api/local/order_thumb", payload, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<CloudThumbnailResult> PostThumbnailAsync(string path, JsonObject payload, CancellationToken cancellationToken)
+    {
+        var uri = _apiBase + path;
+        var (response, sendError) = await SendAuthorizedAsync(() =>
+            new HttpRequestMessage(HttpMethod.Post, uri)
+            {
+                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
+            }, cancellationToken).ConfigureAwait(false);
+        if (response is null)
+        {
+            return new CloudThumbnailResult(false, "HTTP 缩略图上传异常：" + sendError);
+        }
+
+        using (response)
+        {
+            string text;
+            try
+            {
+                text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is IOException or HttpRequestException or TaskCanceledException)
+            {
+                return new CloudThumbnailResult(false, "HTTP 缩略图响应读取失败：" + exception.Message);
+            }
+
+            JsonObject? root = null;
+            try { root = JsonNode.Parse(text) as JsonObject; } catch (JsonException) { }
+            if (!response.IsSuccessStatusCode || root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
+            {
+                var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : $"HTTP {(int)response.StatusCode}";
+                return new CloudThumbnailResult(false, "HTTP 缩略图上传失败：" + message);
+            }
+
+            return new CloudThumbnailResult(true, null);
+        }
     }
 
     /// <summary>重放离线 outbox：sent/failed 走实时通道回调（payload 原样并补 task_id），accepted/abandoned 走 HTTP。</summary>
