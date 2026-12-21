@@ -28,8 +28,14 @@ public sealed record LocalSettlementOptions
     public string LaunchToken { get; init; } = "";
     public string CloudApiUrl { get; init; } = "";
     public string CloudToken { get; init; } = "";
-    public int MaxRequestBodyBytes { get; init; } = 2 * 1024 * 1024;
+    public int MaxRequestBodyBytes { get; init; } = 10 * 1024 * 1024;
     public string PrintModelJson { get; init; } = "{\"boot\":8.0,\"sheet\":3.5,\"flip\":0.0,\"manual\":1,\"source\":\"default\"}";
+    public string LocalDbPath { get; init; } = "";
+    public string BindingsFile { get; init; } = "";
+    public string LogsDirectory { get; init; } = "";
+    public string ClientId { get; init; } = "";
+    public string DeviceName { get; init; } = "";
+    public bool TakeOrders { get; init; }
 }
 
 /// <summary>
@@ -66,6 +72,10 @@ public sealed class LocalSettlementServer : IAsyncDisposable
     private readonly string _ledgerPath;
     private readonly string _printConfigPath;
     private readonly string _dataFile;
+    private readonly string _bindingsFile;
+    private readonly string _localDbFile;
+    private readonly FinanceSecurity _finance;
+    private readonly LocalThumbStore _thumbs;
 
     private LocalSettlementServer(LocalSettlementOptions options, LocalHttpHost host, string launchToken)
     {
@@ -78,6 +88,10 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         _ledgerPath = Path.GetFullPath(options.ExternalLedgerPath ?? Path.Combine(_dataDirectory, "external_prints.json"));
         _printConfigPath = Path.GetFullPath(options.PrintConfigPath ?? Path.Combine(_dataDirectory, "print_config.json"));
         _dataFile = Path.GetFullPath(options.DataFile ?? Path.Combine(_dataDirectory, "print_data.json"));
+        _bindingsFile = Path.GetFullPath(string.IsNullOrWhiteSpace(options.BindingsFile) ? Path.Combine(_dataDirectory, "user_bindings.json") : options.BindingsFile);
+        _localDbFile = Path.GetFullPath(string.IsNullOrWhiteSpace(options.LocalDbPath) ? Path.Combine(_dataDirectory, "printer-local.db") : options.LocalDbPath);
+        _finance = new FinanceSecurity(_dataFile, string.IsNullOrWhiteSpace(options.LogsDirectory) ? Path.Combine(_dataDirectory, "logs") : options.LogsDirectory, options.FinanceMode);
+        _thumbs = new LocalThumbStore(_dataDirectory);
     }
 
     public LocalHttpHost Host => _host;
@@ -104,6 +118,19 @@ public sealed class LocalSettlementServer : IAsyncDisposable
                     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                     return Task.CompletedTask;
                 });
+                if (HttpMethods.IsOptions(context.Request.Method))
+                {
+                    context.Response.StatusCode = 204;
+                    var origin = context.Request.Headers.Origin.ToString();
+                    if (string.Equals(origin, server?.BaseUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.Headers["Access-Control-Allow-Origin"] = origin;
+                        context.Response.Headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS";
+                        context.Response.Headers["Access-Control-Allow-Headers"] = "X-Launch-Token, X-Finance-Session, Content-Type";
+                        context.Response.Headers["Access-Control-Max-Age"] = "600";
+                    }
+                    return;
+                }
                 await next().ConfigureAwait(false);
             });
             // raw proxy middleware: inspect original encoded target before routing normalizes it
@@ -147,6 +174,7 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             app.MapPost("/api/local/external_prints/status", async (HttpContext context) =>
             {
                 if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, "orderstatus").ConfigureAwait(false)) return;
                 var (body, bad) = await ReadJsonObjectAsync(context, server._options.MaxRequestBodyBytes).ConfigureAwait(false);
                 if (body is null) { await WriteJsonAsync(context, bad, new JsonObject { ["success"] = false, ["code"] = "bad_json", ["message"] = bad == 413 ? "请求体过大" : "请求体不是合法 JSON 对象" }).ConfigureAwait(false); return; }
                 try
@@ -166,6 +194,7 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             app.MapPost("/api/local/external_prints/meta", async (HttpContext context) =>
             {
                 if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, "orderstatus").ConfigureAwait(false)) return;
                 var (body, bad) = await ReadJsonObjectAsync(context, server._options.MaxRequestBodyBytes).ConfigureAwait(false);
                 if (body is null) { await WriteJsonAsync(context, bad, new JsonObject { ["success"] = false, ["code"] = "bad_json", ["message"] = bad == 413 ? "请求体过大" : "请求体不是合法 JSON 对象" }).ConfigureAwait(false); return; }
                 var hasOwner = body.ContainsKey("owner_name");
@@ -195,6 +224,92 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             {
                 if (!server!.RequireToken(context)) return;
                 await server.ServeLocalDataAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/data", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, null).ConfigureAwait(false)) return;
+                await server.HandlePostLocalDataAsync(context).ConfigureAwait(false);
+            });
+            app.MapDelete("/api/local/data", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, null).ConfigureAwait(false)) return;
+                await server.HandleDeleteLocalDataAsync(context).ConfigureAwait(false);
+            });
+            app.MapGet("/api/local/finance_auth/status", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.HandleFinanceStatusAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_auth/status", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.HandleFinanceStatusAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_auth/unlock", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.HandleFinanceUnlockAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_auth/setup", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.HandleFinanceSetupAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_auth/password", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.HandleFinancePasswordAsync(context).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_auth/logout", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                var revoked = server._finance.RevokeSession(context.Request.Headers["X-Finance-Session"].ToString());
+                await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["revoked"] = revoked }).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/finance_integrity/ack", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, null).ConfigureAwait(false)) return;
+                await server.HandleFinanceIntegrityAckAsync(context).ConfigureAwait(false);
+            });
+            app.MapGet("/api/local/bindings", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["bindings"] = server.LoadBindings() }).ConfigureAwait(false);
+            });
+            app.MapPost("/api/local/bindings", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                if (!await server.RequireFinanceWriteAsync(context, null).ConfigureAwait(false)) return;
+                await server.HandlePostBindingsAsync(context).ConfigureAwait(false);
+            });
+            app.MapGet("/api/local/device", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await WriteJsonAsync(context, 200, new JsonObject
+                {
+                    ["success"] = true,
+                    ["device"] = new JsonObject
+                    {
+                        ["client_id"] = server._options.ClientId ?? "",
+                        ["device_name"] = server._options.DeviceName ?? Environment.MachineName,
+                        ["take_orders"] = server._options.TakeOrders,
+                    },
+                }).ConfigureAwait(false);
+            });
+            app.MapGet("/api/local/orders", async (HttpContext context) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                var query = context.Request.Query;
+                var (payload, ok, _) = LocalOrdersProjection.Project(server._localDbFile, query["owner"].ToString(), query["start_date"].ToString(), query["end_date"].ToString());
+                await WriteJsonAsync(context, ok ? 200 : 500, payload).ConfigureAwait(false);
+            });
+            app.MapGet("/api/local/order_thumb/{order}", async (HttpContext context, string order) =>
+            {
+                if (!server!.RequireToken(context)) return;
+                await server.ServeOrderThumbAsync(context, order).ConfigureAwait(false);
             });
             app.MapGet("/api/local/file_preview/{id}", async (HttpContext context, string id) =>
             {
@@ -295,6 +410,220 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         }
     }
 
+    private static string? RequiredFinanceModuleForWrite(string path) => path switch
+    {
+        "/api/local/external_prints/status" or "/api/local/external_prints/meta" => "orderstatus",
+        "/api/proxy/admin/order_status" or "/api/proxy/admin/order_type" or "/api/proxy/admin/order_user" => "orderstatus",
+        "/api/proxy/pricing" => "settings",
+        "/api/proxy/printer/bind_owner" or "/api/proxy/printer/devices/delete" or "/api/proxy/printer/devices/cleanup" or "/api/proxy/printer/capability" => "auth",
+        _ => null,
+    };
+
+    private async Task<bool> RequireFinanceWriteAsync(HttpContext context, string? module)
+    {
+        var token = context.Request.Headers["X-Finance-Session"].ToString();
+        var (ok, code, message, _) = _finance.VerifyWriteSession(token, module);
+        if (ok) return true;
+        var status = code == "finance_session_expired" ? 401 : 403;
+        _finance.Audit("write_denied", module ?? "-", new JsonObject { ["path"] = context.Request.Path.Value ?? "", ["code"] = code });
+        await WriteJsonAsync(context, status, new JsonObject { ["success"] = false, ["code"] = code, ["message"] = message }).ConfigureAwait(false);
+        return false;
+    }
+
+    private JsonNode LoadBindings()
+    {
+        try
+        {
+            if (!File.Exists(_bindingsFile)) return new JsonObject();
+            return JsonNode.Parse(File.ReadAllText(_bindingsFile, Encoding.UTF8)) ?? new JsonObject();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return new JsonObject();
+        }
+    }
+
+    private async Task HandlePostBindingsAsync(HttpContext context)
+    {
+        var (body, bad) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        if (body is null)
+        {
+            await WriteJsonAsync(context, bad == 413 ? 413 : 400, new JsonObject { ["success"] = false, ["message"] = bad == 413 ? "请求体过大" : "绑定配置必须是 JSON 对象" }).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var directory = Path.GetDirectoryName(_bindingsFile);
+            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+            var temp = _bindingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, body.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(temp, _bindingsFile, overwrite: true);
+            _finance.Audit("bindings_write", "bindings", new JsonObject { ["keys"] = body.Count });
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["message"] = "绑定已保存" }).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["message"] = exception.Message }).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandlePostLocalDataAsync(HttpContext context)
+    {
+        var (body, bad) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        if (body is null)
+        {
+            await WriteJsonAsync(context, bad == 413 ? 413 : 400, new JsonObject { ["success"] = false, ["code"] = "bad_request", ["message"] = "请求体不是合法 JSON" }).ConfigureAwait(false);
+            return;
+        }
+        var dataNode = body.ContainsKey("data") ? body["data"] : body;
+        if (dataNode is not JsonObject data)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["code"] = "bad_data", ["message"] = "data 必须是对象" }).ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            _finance.WriteData(data);
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["message"] = "数据已保存" }).ConfigureAwait(false);
+        }
+        catch (FinanceReadOnlyException exception)
+        {
+            await WriteJsonAsync(context, 423, new JsonObject { ["success"] = false, ["code"] = "integrity_readonly", ["read_only"] = true, ["message"] = exception.Message }).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            await WriteJsonAsync(context, 500, new JsonObject { ["success"] = false, ["message"] = "保存失败: " + exception.GetType().Name + "（" + Path.GetFileName(_dataFile) + "）" }).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleDeleteLocalDataAsync(HttpContext context)
+    {
+        try
+        {
+            _finance.DeleteData();
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["message"] = "本地数据已清空" }).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            await WriteJsonAsync(context, 500, new JsonObject { ["success"] = false, ["message"] = "删除失败: " + exception.GetType().Name }).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleFinanceStatusAsync(HttpContext context)
+    {
+        if (_finance.Integrity == "unknown") _finance.CheckIntegrity();
+        var payload = _finance.StatusPayload(context.Request.Headers["X-Finance-Session"].ToString());
+        var output = new JsonObject { ["success"] = true };
+        foreach (var pair in payload) output[pair.Key] = pair.Value?.DeepClone();
+        await WriteJsonAsync(context, 200, output).ConfigureAwait(false);
+    }
+
+    private async Task HandleFinanceUnlockAsync(HttpContext context)
+    {
+        var (body, _) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        if (body is null)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["code"] = "bad_request", ["message"] = "请求体不是合法 JSON" }).ConfigureAwait(false);
+            return;
+        }
+        var module = body["module"] is JsonValue mv && mv.TryGetValue<string>(out var moduleText) ? moduleText : "";
+        var password = body["password"] is JsonValue pv && pv.TryGetValue<string>(out var passwordText) ? passwordText : "";
+        var (ok, code, info) = _finance.Unlock(module, password);
+        if (ok)
+        {
+            var output = new JsonObject { ["success"] = true };
+            foreach (var pair in info) output[pair.Key] = pair.Value?.DeepClone();
+            await WriteJsonAsync(context, 200, output).ConfigureAwait(false);
+            return;
+        }
+        var status = code is "needs_setup" or "default_password" or "wrong_password" ? 403 : 400;
+        await WriteJsonAsync(context, status, new JsonObject { ["success"] = false, ["code"] = code, ["message"] = info["message"]?.ToString() ?? "解锁失败" }).ConfigureAwait(false);
+    }
+
+    private async Task HandleFinanceSetupAsync(HttpContext context)
+    {
+        var (body, _) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        if (body is null)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["code"] = "bad_request", ["message"] = "请求体不是合法 JSON" }).ConfigureAwait(false);
+            return;
+        }
+        var module = body["module"] is JsonValue mv && mv.TryGetValue<string>(out var mt) && !string.IsNullOrWhiteSpace(mt) ? mt : "all";
+        var password = body["new_password"] is JsonValue pv && pv.TryGetValue<string>(out var pt) ? pt : "";
+        var (ok, code, info) = _finance.Setup(module, password);
+        if (ok)
+        {
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["modules"] = info?["modules"]?.DeepClone(), ["stored"] = info?["stored"]?.DeepClone() }).ConfigureAwait(false);
+            return;
+        }
+        var status = code is "already_configured" or "read_only" ? 403 : 400;
+        await WriteJsonAsync(context, status, new JsonObject { ["success"] = false, ["code"] = code, ["message"] = info?["message"]?.ToString() ?? "设置密码失败" }).ConfigureAwait(false);
+    }
+
+    private async Task HandleFinancePasswordAsync(HttpContext context)
+    {
+        var (body, _) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        if (body is null)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["code"] = "bad_request", ["message"] = "请求体不是合法 JSON" }).ConfigureAwait(false);
+            return;
+        }
+        var module = body["module"] is JsonValue mv && mv.TryGetValue<string>(out var mt) ? mt : "";
+        var newPassword = body["new_password"] is JsonValue pv && pv.TryGetValue<string>(out var pt) ? pt : "";
+        var token = context.Request.Headers["X-Finance-Session"].ToString();
+        var (ok, code, info) = _finance.ChangePassword(module, newPassword, token);
+        if (ok)
+        {
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["module"] = module, ["stored_hash"] = info["stored_hash"]?.ToString() ?? "" }).ConfigureAwait(false);
+            return;
+        }
+        var status = code == "finance_session_expired" ? 401 : code == "finance_session_forbidden" ? 403 : 400;
+        var message = code == "finance_session_forbidden" ? "修改密码需要先解锁「设置」模块" : info["message"]?.ToString() ?? "改密失败";
+        await WriteJsonAsync(context, status, new JsonObject { ["success"] = false, ["code"] = code, ["message"] = message }).ConfigureAwait(false);
+    }
+
+    private async Task HandleFinanceIntegrityAckAsync(HttpContext context)
+    {
+        var (body, _) = await ReadJsonObjectAsync(context, _options.MaxRequestBodyBytes).ConfigureAwait(false);
+        var confirm = body?["confirm"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+        var (ok, code, info) = _finance.AcknowledgeIntegrity(confirm);
+        if (ok)
+        {
+            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["integrity"] = info["integrity"]?.ToString() ?? "resealed" }).ConfigureAwait(false);
+            return;
+        }
+        await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["code"] = code, ["message"] = info["message"]?.ToString() ?? "确认失败" }).ConfigureAwait(false);
+    }
+
+    private async Task ServeOrderThumbAsync(HttpContext context, string order)
+    {
+        var orderNumber = (order ?? "").Trim().Trim('/');
+        if (orderNumber.Length == 0)
+        {
+            await WriteJsonAsync(context, 400, new JsonObject { ["success"] = false, ["message"] = "订单号不能为空" }).ConfigureAwait(false);
+            return;
+        }
+        var name = context.Request.Query["name"].ToString().Trim();
+        var page = int.TryParse(context.Request.Query["page"].ToString(), out var parsed) ? parsed : 1;
+        page = Math.Clamp(page, 1, 999);
+        var result = _thumbs.Read(orderNumber, name, page);
+        if (result is null || result.Value.Data is null)
+        {
+            var message = result?.Error is { Length: > 0 } error ? error : "这一单还没有本地缩略图（换新版本地工具重打一次即可生成）";
+            await WriteJsonAsync(context, 404, new JsonObject { ["success"] = false, ["message"] = message }).ConfigureAwait(false);
+            return;
+        }
+        var data = result.Value.Data;
+        context.Response.StatusCode = 200;
+        context.Response.ContentType = result.Value.ContentType;
+        context.Response.ContentLength = data.Length;
+        context.Response.Headers["X-Preview-Page"] = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        context.Response.Headers["X-Preview-Pages"] = result.Value.Pages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        context.Response.Headers["Cache-Control"] = "no-store";
+        await context.Response.Body.WriteAsync(data, context.RequestAborted).ConfigureAwait(false);
+    }
+
     private static async Task WriteJsonAsync(HttpContext context, int status, JsonNode payload)
     {
         context.Response.StatusCode = status;
@@ -323,6 +652,8 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             await WriteJsonAsync(context, 405, new JsonObject { ["success"] = false, ["message"] = "不支持的方法" }).ConfigureAwait(false);
             return;
         }
+
+        if (HttpMethods.IsPost(method) && !await RequireFinanceWriteAsync(context, RequiredFinanceModuleForWrite(target)).ConfigureAwait(false)) return;
 
         if (string.IsNullOrWhiteSpace(_options.CloudApiUrl))
         {
@@ -380,11 +711,56 @@ public sealed class LocalSettlementServer : IAsyncDisposable
                 await WriteJsonAsync(context, 502, new JsonObject { ["success"] = false, ["message"] = "云端响应格式错误" }).ConfigureAwait(false);
                 return;
             }
+            if (HttpMethods.IsPost(method) && target == "/api/pricing" && parsed is JsonObject okObject && okObject["success"] is JsonValue okValue && okValue.TryGetValue<bool>(out var success) && success && requestBody is not null)
+            {
+                try
+                {
+                    var requestObject = JsonNode.Parse(Encoding.UTF8.GetString(requestBody)) as JsonObject;
+                    if (requestObject?["pricing"] is JsonObject pricing && pricing.Count > 0) MirrorCloudPricing(pricing);
+                }
+                catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException or ArgumentException) { }
+            }
             await WriteJsonAsync(context, (int)response.StatusCode, parsed).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException)
         {
             await WriteJsonAsync(context, 502, new JsonObject { ["success"] = false, ["message"] = "请求云端失败: 网络错误" }).ConfigureAwait(false);
+        }
+    }
+
+    private void MirrorCloudPricing(JsonObject pricing)
+    {
+        try
+        {
+            var cachePath = Path.Combine(_dataDirectory, "pricing_cache.json");
+            var cache = new JsonObject
+            {
+                ["pricing"] = pricing.DeepClone(),
+                ["source"] = "cloud",
+                ["fetched_at"] = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+            };
+            AtomicWriteTextLocal(cachePath, cache.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true }));
+            AtomicWriteTextLocal(Path.Combine(_dataDirectory, "pricing_touch.json"), DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            _finance.Audit("pricing_write", "settings", new JsonObject { ["keys"] = new JsonArray(pricing.Select(pair => (JsonNode?)pair.Key).OrderBy(k => k?.ToString(), StringComparer.Ordinal).ToArray()) }, new JsonObject { ["success"] = true });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+    }
+
+    private static void AtomicWriteTextLocal(string path, string text)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, text, new UTF8Encoding(false));
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { }
         }
     }
 
@@ -424,21 +800,34 @@ public sealed class LocalSettlementServer : IAsyncDisposable
 
     private async Task ServeLocalDataAsync(HttpContext context)
     {
-        if (!File.Exists(_dataFile))
+        _finance.CheckIntegrity();
+        var (data, exists) = _finance.LoadData();
+        if (!exists)
         {
             await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["data"] = null, ["exists"] = false, ["integrity"] = "absent", ["read_only"] = false }).ConfigureAwait(false);
             return;
         }
-        try
+        if (data is null)
         {
-            var node = JsonNode.Parse(File.ReadAllText(_dataFile));
-            if (node is JsonObject obj) obj.Remove("_finance_credentials");
-            await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["data"] = node, ["exists"] = true, ["integrity"] = "unchecked", ["read_only"] = false }).ConfigureAwait(false);
+            await WriteJsonAsync(context, 500, new JsonObject { ["success"] = false, ["message"] = "读取失败: JsonException" }).ConfigureAwait(false);
+            return;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        var node = data.DeepClone().AsObject();
+        node.Remove("_finance_credentials");
+        var payload = new JsonObject
         {
-            await WriteJsonAsync(context, 500, new JsonObject { ["success"] = false, ["message"] = "读取失败: " + exception.GetType().Name }).ConfigureAwait(false);
+            ["success"] = true,
+            ["data"] = node,
+            ["exists"] = true,
+            ["integrity"] = _finance.Integrity,
+            ["read_only"] = _finance.ReadOnly,
+        };
+        if (_finance.ReadOnly)
+        {
+            var mac = _finance.CurrentMac();
+            payload["current_mac"] = mac.Length > 16 ? mac[..16] : mac;
         }
+        await WriteJsonAsync(context, 200, payload).ConfigureAwait(false);
     }
 
     private async Task ServeStaticAsync(HttpContext context)

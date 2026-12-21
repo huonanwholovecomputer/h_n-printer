@@ -8,6 +8,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
     <ProjectReference Include="..\Hn.PrintWatch\Hn.PrintWatch.csproj" />
   </ItemGroup>
 </Project>

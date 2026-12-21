@@ -73,12 +73,24 @@ public class LocalSettlementServerTests
         return staticDir;
     }
 
-    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, string? token = null, string? body = null)
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, string? token = null, string? body = null, string? financeSession = null)
     {
         using var request = new HttpRequestMessage(method, path);
         if (token is not null) request.Headers.TryAddWithoutValidation("X-Launch-Token", token);
+        if (financeSession is not null) request.Headers.TryAddWithoutValidation("X-Finance-Session", financeSession);
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return await client.SendAsync(request);
+    }
+
+    private static async Task<string> UnlockModuleAsync(HttpClient client, LocalSettlementServer server, string module, string password = "TEST-Pass-123")
+    {
+        var setup = await SendAsync(client, HttpMethod.Post, "/api/local/finance_auth/setup", server.LaunchToken,
+            $"{{\"module\":\"{module}\",\"new_password\":\"{password}\"}}");
+        Assert.Equal(HttpStatusCode.OK, setup.StatusCode);
+        var unlock = await SendAsync(client, HttpMethod.Post, "/api/local/finance_auth/unlock", server.LaunchToken,
+            $"{{\"module\":\"{module}\",\"password\":\"{password}\"}}");
+        Assert.Equal(HttpStatusCode.OK, unlock.StatusCode);
+        return JsonNode.Parse(await unlock.Content.ReadAsStringAsync())!["session"]!.GetValue<string>();
     }
 
     [Fact]
@@ -200,9 +212,10 @@ public class LocalSettlementServerTests
             CreateLedger(dir);
             await using var server = await LocalSettlementServer.StartAsync(MakeOptions(dir, staticDir, ledger));
             using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var session = await UnlockModuleAsync(client, server, "orderstatus");
 
             var ok = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken,
-                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"status\":\"failed\",\"by\":\"TEST-Member\"}");
+                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"status\":\"failed\",\"by\":\"TEST-Member\"}", session);
             Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
             var okRoot = JsonNode.Parse(await ok.Content.ReadAsStringAsync())!.AsObject();
             Assert.True(okRoot["success"]!.GetValue<bool>());
@@ -218,28 +231,31 @@ public class LocalSettlementServerTests
             Assert.Equal("TEST-Member", order["manual_status_by"]!.GetValue<string>());
 
             var badStatus = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken,
-                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"status\":\"printing\"}");
+                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"status\":\"printing\"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, badStatus.StatusCode);
             Assert.Equal("bad_status", JsonNode.Parse(await badStatus.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
 
             var notConfirmed = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken,
-                "{\"order_id\":\"ext:3:2026-12-21T11:00:00\",\"status\":\"failed\"}");
+                "{\"order_id\":\"ext:3:2026-12-21T11:00:00\",\"status\":\"failed\"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, notConfirmed.StatusCode);
             Assert.Equal("not_confirmed", JsonNode.Parse(await notConfirmed.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
 
             var badId = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken,
-                "{\"order_id\":\"ext:abc:2026\",\"status\":\"failed\"}");
+                "{\"order_id\":\"ext:abc:2026\",\"status\":\"failed\"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, badId.StatusCode);
             Assert.Equal("bad_order_id", JsonNode.Parse(await badId.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
 
             var missing = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken,
-                "{\"order_id\":\"ext:99:2026-12-20T10:00:00\",\"status\":\"failed\"}");
+                "{\"order_id\":\"ext:99:2026-12-20T10:00:00\",\"status\":\"failed\"}", session);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
             Assert.Equal("not_found", JsonNode.Parse(await missing.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
 
             var noToken = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", null, "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"status\":\"failed\"}");
             Assert.Equal(HttpStatusCode.Forbidden, noToken.StatusCode);
-            var badJson = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken, "{bad");
+            var noSession = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken, "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"status\":\"failed\"}");
+            Assert.Equal(HttpStatusCode.Forbidden, noSession.StatusCode);
+            Assert.Equal("finance_session_required", JsonNode.Parse(await noSession.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
+            var badJson = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/status", server.LaunchToken, "{bad", session);
             Assert.Equal(HttpStatusCode.BadRequest, badJson.StatusCode);
             Assert.Equal("bad_json", JsonNode.Parse(await badJson.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
         }
@@ -257,16 +273,17 @@ public class LocalSettlementServerTests
             CreateLedger(dir);
             await using var server = await LocalSettlementServer.StartAsync(MakeOptions(dir, staticDir, ledger));
             using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var session = await UnlockModuleAsync(client, server, "orderstatus");
 
             var owner = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"owner_name\":\"TEST-Member\"}");
+                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"owner_name\":\"TEST-Member\"}", session);
             Assert.Equal(HttpStatusCode.OK, owner.StatusCode);
             var ownerInfo = JsonNode.Parse(await owner.Content.ReadAsStringAsync())!.AsObject();
             Assert.Equal("TEST-Member", ownerInfo["owner_name"]!.GetValue<string>());
             Assert.Equal("", ownerInfo["order_type"]!.GetValue<string>());
 
             var type = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"self\"}");
+                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"self\"}", session);
             Assert.Equal(HttpStatusCode.OK, type.StatusCode);
             var payload = JsonNode.Parse(await (await SendAsync(client, HttpMethod.Get, "/api/local/external_prints", server.LaunchToken)).Content.ReadAsStringAsync())!.AsObject();
             var orders = payload["orders"]!.AsArray().Select(n => n!.AsObject()).ToList();
@@ -278,18 +295,18 @@ public class LocalSettlementServerTests
             Assert.True(r2["is_admin_print"]!.GetValue<bool>());
 
             var badType = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"receive\"}");
+                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"receive\"}", session);
             Assert.Equal(HttpStatusCode.OK, badType.StatusCode); // receive 合法，改回非自打
             var badType2 = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"free\"}");
+                "{\"order_id\":\"ext:2:2026-12-21T09:00:00\",\"order_type\":\"free\"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, badType2.StatusCode);
             Assert.Equal("bad_type", JsonNode.Parse(await badType2.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
             var emptyOwner = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"owner_name\":\"  \"}");
+                "{\"order_id\":\"ext:1:2026-12-20T10:00:00\",\"owner_name\":\"  \"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, emptyOwner.StatusCode);
             Assert.Equal("bad_owner", JsonNode.Parse(await emptyOwner.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
             var notConfirmed = await SendAsync(client, HttpMethod.Post, "/api/local/external_prints/meta", server.LaunchToken,
-                "{\"order_id\":\"ext:3:2026-12-21T11:00:00\",\"owner_name\":\"TEST-Member\"}");
+                "{\"order_id\":\"ext:3:2026-12-21T11:00:00\",\"owner_name\":\"TEST-Member\"}", session);
             Assert.Equal(HttpStatusCode.BadRequest, notConfirmed.StatusCode);
             Assert.Equal("not_confirmed", JsonNode.Parse(await notConfirmed.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
         }
@@ -376,9 +393,12 @@ public class LocalSettlementServerTests
             File.WriteAllText(dataFile, "{\"orders\":[],\"_finance_credentials\":{\"hash\":\"TEST-SECRET\"},\"note\":\"TEST-DATA\"}");
             await using var server = await LocalSettlementServer.StartAsync(MakeOptions(dir, staticDir, ledger, "TEST-LAUNCH-TOKEN", upstream.BaseUrl, "TEST-CLOUD-TOKEN") with { DataFile = dataFile });
             using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var session = await UnlockModuleAsync(client, server, "settings");
 
             var post = await SendAsync(client, HttpMethod.Post, "/api/proxy/admin/order_status", server.LaunchToken, "{\"id\":1,\"status\":\"failed\"}");
-            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, post.StatusCode);
+            var postOk = await SendAsync(client, HttpMethod.Post, "/api/proxy/admin/order_status", server.LaunchToken, "{\"id\":1,\"status\":\"failed\"}", session);
+            Assert.Equal(HttpStatusCode.OK, postOk.StatusCode);
             var seen = Assert.Single(received);
             Assert.Equal("{\"id\":1,\"status\":\"failed\"}", seen.Body);
             Assert.Equal("TEST-CLOUD-TOKEN", seen.Token);
