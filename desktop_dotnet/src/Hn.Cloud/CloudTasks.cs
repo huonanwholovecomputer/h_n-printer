@@ -359,6 +359,23 @@ public sealed class CloudTaskInbox
         }
     }
 
+    /// <summary>查看待处理任务（不移出队列；供下载/界面读取）。</summary>
+    public bool TryGetPending(int taskId, out CloudPrintTask? task)
+    {
+        lock (_gate)
+        {
+            return _pending.TryGetValue(taskId, out task);
+        }
+    }
+
+    public IReadOnlyList<CloudPrintTask> SnapshotPending()
+    {
+        lock (_gate)
+        {
+            return _pending.Values.ToList();
+        }
+    }
+
     /// <summary>记录成功终态并生成 print_success 载荷；若已终态返回 null（幂等：重复上报不重复生成）。</summary>
     public CloudTaskTerminalRecord? ReportSuccess(int taskId, CloudTaskSuccessData data)
     {
