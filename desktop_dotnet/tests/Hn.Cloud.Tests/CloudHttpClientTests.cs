@@ -20,6 +20,14 @@ public class CloudHttpClientTests
                 headers[h.Key] = string.Join(",", h.Value);
             }
 
+            if (request.Content is not null)
+            {
+                foreach (var h in request.Content.Headers)
+                {
+                    headers.TryAdd(h.Key, string.Join(",", h.Value));
+                }
+            }
+
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             Requests.Add((request.Method.Method, request.RequestUri!.AbsoluteUri, headers, body));
             if (Responses.Count == 0)
@@ -379,6 +387,117 @@ public class CloudHttpClientTests
             Assert.False(failed.Cached);
             Assert.Contains("网络断开", failed.Error);
             Assert.Equal(0.35, cache.Load()!["simplex_price"]!.GetValue<double>(), 9);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task UploadFile_posts_multipart_with_auth_headers_and_parses_result()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-upload-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "TEST-upload.txt");
+            await File.WriteAllTextAsync(path, "TEST-UPLOAD-CONTENT");
+            var handler = new ScriptedHandler();
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK,
+                "{\"success\":true,\"file_id\":\"file-001\",\"original_name\":\"报告.pdf\",\"size\":19,\"page_count\":3,\"server_ts\":1766000001}"));
+            var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev-token", "legacy", "client-1"), new StubIssuer());
+            var client = Create(handler, recovery);
+
+            var result = await client.UploadFileAsync(path, "报告.pdf", retentionHours: 24, targetClientId: "pc-9");
+
+            Assert.True(result.Success, result.Error);
+            Assert.Equal("file-001", result.FileId);
+            Assert.Equal("报告.pdf", result.OriginalName);
+            Assert.Equal(19, result.Size);
+            Assert.Equal(3, result.PageCount);
+            Assert.Equal(1766000001, result.ServerTs);
+            var request = Assert.Single(handler.Requests);
+            Assert.Equal("POST", request.Method);
+            Assert.Equal("https://cloud.example.test/api/publisher/upload", request.Url);
+            Assert.Equal("dev-token", request.Headers[CloudCredentials.PrinterTokenHeader]);
+            Assert.Equal("client-1", request.Headers[CloudCredentials.ClientIdHeader]);
+            Assert.StartsWith("multipart/form-data", request.Headers["Content-Type"]);
+            Assert.Contains("name=file", request.Body);
+            Assert.Contains("name=file_name", request.Body);
+            Assert.Contains("name=retention_hours", request.Body);
+            Assert.Contains("24", request.Body);
+            Assert.Contains("name=target_client_id", request.Body);
+            Assert.Contains("pc-9", request.Body);
+            Assert.Contains("TEST-UPLOAD-CONTENT", request.Body);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task UploadFile_heals_403_once_with_fresh_header_and_reopens_file_stream()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-upload403-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "TEST-retry.txt");
+            await File.WriteAllTextAsync(path, "TEST-RETRY-UPLOAD-BODY");
+            var handler = new ScriptedHandler();
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.Forbidden, "Forbidden"));
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"file_id\":\"file-002\",\"size\":21,\"page_count\":1}"));
+            var issuer = new StubIssuer();
+            var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dead-token", "legacy", "client-1"), issuer);
+            var client = Create(handler, recovery);
+
+            var result = await client.UploadFileAsync(path);
+
+            Assert.True(result.Success, result.Error);
+            Assert.Equal("file-002", result.FileId);
+            Assert.Equal(2, handler.Requests.Count);
+            Assert.Equal("dead-token", handler.Requests[0].Headers[CloudCredentials.PrinterTokenHeader]);
+            Assert.Equal("fresh-token", handler.Requests[1].Headers[CloudCredentials.PrinterTokenHeader]);
+            Assert.Equal(1, issuer.Calls);
+            Assert.Contains("TEST-RETRY-UPLOAD-BODY", handler.Requests[0].Body);
+            Assert.Contains("TEST-RETRY-UPLOAD-BODY", handler.Requests[1].Body);
+            Assert.Equal(2, handler.Requests.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task UploadFile_reports_business_error_network_error_and_missing_file()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-uploadfail-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "TEST-bad.txt");
+            await File.WriteAllTextAsync(path, "TEST-BAD");
+            var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev", "legacy", "client-1"), new StubIssuer());
+            var handler = new ScriptedHandler();
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.BadRequest, "{\"success\":false,\"message\":\"文件扩展名无效\"}"));
+            var rejected = await Create(handler, recovery).UploadFileAsync(path);
+            Assert.False(rejected.Success);
+            Assert.Contains("文件扩展名无效", rejected.Error);
+            Assert.Single(handler.Requests);
+
+            handler.Responses.Enqueue(_ => throw new HttpRequestException("上传链路断开"));
+            var failed = await Create(handler, recovery).UploadFileAsync(path);
+            Assert.False(failed.Success);
+            Assert.Contains("上传链路断开", failed.Error);
+            Assert.Equal(2, handler.Requests.Count);
+
+            var missing = await Create(handler, recovery).UploadFileAsync(Path.Combine(dir, "TEST-不存在.txt"));
+            Assert.False(missing.Success);
+            Assert.Contains("上传文件不存在", missing.Error);
+            Assert.Equal(2, handler.Requests.Count); // 缺文件不发请求
         }
         finally
         {

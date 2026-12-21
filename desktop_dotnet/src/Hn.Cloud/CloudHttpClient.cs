@@ -11,6 +11,14 @@ public sealed record CloudPullResult(bool Success, int Accepted, int Duplicates,
 public sealed record CloudPullOnceResult(bool Success, int Accepted, int Duplicates, int Invalid, string? Error);
 public sealed record CloudPricingFetchResult(bool Success, JsonObject? Pricing, string? Error);
 public sealed record CloudPricingSyncResult(bool Success, JsonObject? Pricing, bool Cached, string? Error);
+public sealed record CloudUploadResult(
+    bool Success,
+    string? FileId,
+    string? OriginalName,
+    long Size,
+    int PageCount,
+    long ServerTs,
+    string? Error);
 
 /// <summary>
 /// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
@@ -262,6 +270,99 @@ public sealed class CloudHttpClient
         }
 
         return CloudStatusSendOutcome.Retry;
+    }
+
+    /// <summary>
+    /// 本机设备上传文件到云端（POST /api/publisher/upload，multipart：file + 可选 file_name/retention_hours/target_client_id）；
+    /// 认证走 X-Printer-Token + X-Client-Id（publisher 路径，admin scope）；401/403 按统一规则自愈重试一次（重新开流）。
+    /// </summary>
+    public async Task<CloudUploadResult> UploadFileAsync(
+        string filePath,
+        string? displayName = null,
+        int retentionHours = 0,
+        string? targetClientId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return new CloudUploadResult(false, null, null, 0, 0, 0, "上传文件不存在");
+        }
+
+        var fileName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(filePath) : displayName;
+        var uri = _apiBase + "/api/publisher/upload";
+        var (response, sendError) = await SendAuthorizedAsync(() =>
+        {
+            var form = new MultipartFormDataContent();
+            var stream = new StreamContent(File.OpenRead(filePath));
+            form.Add(stream, "file", fileName);
+            form.Add(new StringContent(fileName, Encoding.UTF8), "file_name");
+            if (retentionHours > 0)
+            {
+                form.Add(new StringContent(retentionHours.ToString(System.Globalization.CultureInfo.InvariantCulture)), "retention_hours");
+            }
+
+            if (!string.IsNullOrWhiteSpace(targetClientId))
+            {
+                form.Add(new StringContent(targetClientId), "target_client_id");
+            }
+
+            return new HttpRequestMessage(HttpMethod.Post, uri) { Content = form };
+        }, cancellationToken).ConfigureAwait(false);
+        if (response is null)
+        {
+            return new CloudUploadResult(false, null, null, 0, 0, 0, "HTTP 上传异常：" + sendError);
+        }
+
+        using (response)
+        {
+            string text;
+            try
+            {
+                text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is IOException or HttpRequestException or TaskCanceledException)
+            {
+                return new CloudUploadResult(false, null, null, 0, 0, 0, "HTTP 上传读取失败：" + exception.Message);
+            }
+
+            JsonObject? root = null;
+            try
+            {
+                root = JsonNode.Parse(text) as JsonObject;
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (!response.IsSuccessStatusCode || root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
+            {
+                var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : $"HTTP {(int)response.StatusCode}";
+                return new CloudUploadResult(false, null, null, 0, 0, 0, "HTTP 上传失败：" + message);
+            }
+
+            return new CloudUploadResult(
+                true,
+                root["file_id"] is JsonValue fv && fv.TryGetValue<string>(out var fileId) ? fileId : null,
+                root["original_name"] is JsonValue ov && ov.TryGetValue<string>(out var originalName) ? originalName : null,
+                ReadLong(root["size"]) ?? 0,
+                (int)(ReadLong(root["page_count"]) ?? 0),
+                ReadLong(root["server_ts"]) ?? 0,
+                null);
+        }
+    }
+
+    private static long? ReadLong(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        if (value.TryGetValue<long>(out var l)) return l;
+        if (value.TryGetValue<int>(out var i)) return i;
+        if (value.TryGetValue<double>(out var d) && double.IsFinite(d)) return (long)d;
+        if (value.TryGetValue<string>(out var text) && long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed)) return parsed;
+        return null;
     }
 
     /// <summary>重放离线 outbox：sent/failed 走实时通道回调（payload 原样并补 task_id），accepted/abandoned 走 HTTP。</summary>
