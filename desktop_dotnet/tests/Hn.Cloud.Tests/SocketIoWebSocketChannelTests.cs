@@ -283,5 +283,20 @@ public class SocketIoWebSocketChannelTests
         });
         Assert.Equal("https://cloud.example.test/socket.io/?EIO=4&transport=websocket&client_id=client%20one&device_name=PC%2001", uri.AbsoluteUri);
         Assert.DoesNotContain("token", uri.Query, StringComparison.OrdinalIgnoreCase);
+
+        var deduped = ClientWebSocketTransport.BuildUri(
+            new Uri("https://cloud.example.test/socket.io/?EIO=4&transport=websocket&client_id=old"),
+            new Dictionary<string, string> { ["client_id"] = "new", ["EIO"] = "4", ["transport"] = "websocket" });
+        Assert.Equal("https://cloud.example.test/socket.io/?EIO=4&transport=websocket&client_id=new", deduped.AbsoluteUri);
+    }
+
+    [Fact]
+    public void ToWebSocketUri_converts_http_and_https_api_schemes_for_ClientWebSocket()
+    {
+        Assert.Equal("ws://cloud.example.test:1234/socket.io/", ClientWebSocketTransport.ToWebSocketUri(new Uri("http://cloud.example.test:1234/socket.io/")).ToString());
+        Assert.Equal("wss://cloud.example.test/socket.io/", ClientWebSocketTransport.ToWebSocketUri(new Uri("https://cloud.example.test/socket.io/")).ToString());
+        var already = new Uri("wss://cloud.example.test/socket.io/");
+        Assert.Same(already, ClientWebSocketTransport.ToWebSocketUri(already));
+        Assert.Throws<InvalidOperationException>(() => ClientWebSocketTransport.ToWebSocketUri(new Uri("ftp://cloud.example.test/")));
     }
 }

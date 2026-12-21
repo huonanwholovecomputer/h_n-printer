@@ -17,4 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Cloud\Hn.Cloud.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="Fixtures\fake_socketio_server.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

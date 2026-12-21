@@ -42,7 +42,7 @@ public sealed class ClientWebSocketTransport : IRealtimeWebSocket
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var uri = BuildUri(endpoint, query);
+        var uri = BuildUri(ToWebSocketUri(endpoint), query);
         foreach (var pair in headers)
         {
             if (!string.IsNullOrWhiteSpace(pair.Key) && !string.IsNullOrWhiteSpace(pair.Value))
@@ -138,15 +138,57 @@ public sealed class ClientWebSocketTransport : IRealtimeWebSocket
     public static Uri BuildUri(Uri endpoint, IReadOnlyDictionary<string, string> query)
     {
         var builder = new UriBuilder(endpoint);
-        var parts = new List<string>();
+        var merged = new List<KeyValuePair<string, string>>();
         if (!string.IsNullOrEmpty(builder.Query))
         {
-            parts.Add(builder.Query.TrimStart('?'));
+            foreach (var segment in builder.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var index = segment.IndexOf('=');
+                var key = Uri.UnescapeDataString(index >= 0 ? segment[..index] : segment);
+                var value = index >= 0 ? Uri.UnescapeDataString(segment[(index + 1)..]) : string.Empty;
+                merged.Add(new KeyValuePair<string, string>(key, value));
+            }
         }
 
-        parts.AddRange(query.Select(pair => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value ?? string.Empty)));
-        builder.Query = string.Join("&", parts.Where(p => !string.IsNullOrEmpty(p)));
+        foreach (var pair in query)
+        {
+            var existing = merged.FindIndex(entry => string.Equals(entry.Key, pair.Key, StringComparison.OrdinalIgnoreCase));
+            var item = new KeyValuePair<string, string>(pair.Key, pair.Value ?? string.Empty);
+            if (existing >= 0)
+            {
+                merged[existing] = item; // 同键覆盖，绝不重复拼 EIO/transport/client_id
+            }
+            else
+            {
+                merged.Add(item);
+            }
+        }
+
+        builder.Query = string.Join("&", merged
+            .Where(p => !string.IsNullOrEmpty(p.Key))
+            .Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value ?? string.Empty)));
         return builder.Uri;
+    }
+
+    /// <summary>http/https API 基址转为 ClientWebSocket 要求的 ws/wss（System.Net.WebSockets.ClientWebSocket 只接受 ws/wss）。</summary>
+    public static Uri ToWebSocketUri(Uri endpoint)
+    {
+        if (endpoint.Scheme == Uri.UriSchemeWs || endpoint.Scheme == Uri.UriSchemeWss)
+        {
+            return endpoint;
+        }
+
+        if (endpoint.Scheme == Uri.UriSchemeHttp)
+        {
+            return new UriBuilder(endpoint) { Scheme = Uri.UriSchemeWs }.Uri;
+        }
+
+        if (endpoint.Scheme == Uri.UriSchemeHttps)
+        {
+            return new UriBuilder(endpoint) { Scheme = Uri.UriSchemeWss }.Uri;
+        }
+
+        throw new InvalidOperationException("不支持的 WebSocket 地址协议：" + endpoint.Scheme);
     }
 
     private static int? TryExtractStatus(string? message)
