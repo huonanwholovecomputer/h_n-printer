@@ -3,4 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Hn.Agent</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.LocalServer\Hn.LocalServer.csproj" />
+  </ItemGroup>
 </Project>
