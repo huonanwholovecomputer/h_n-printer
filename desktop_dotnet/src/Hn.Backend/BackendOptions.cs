@@ -17,6 +17,16 @@ public sealed record BackendOptions
     public long MemoryLimitBytes { get; init; } = DefaultMemoryLimitBytes;
     public int MaxConcurrentConversions { get; init; } = 1;
     public string ServiceVersion { get; init; } = ResolveVersion();
+    public string PricingPath { get; init; } = "";
+    public string RetentionConfigPath { get; init; } = "";
+    public string AvatarDirectory { get; init; } = "";
+    public string PublicBaseUrl { get; init; } = "";
+    public string LoginTokenSecret { get; init; } = "";
+    public string SuperAdminOpenId { get; init; } = "";
+    public IReadOnlyList<string> AdminOpenIds { get; init; } = Array.Empty<string>();
+    public string LegacyPrinterToken { get; init; } = "";
+    public string WeChatAppId { get; init; } = "";
+    public string WeChatAppSecret { get; init; } = "";
 
     public static BackendOptions FromEnvironment(BackendOptions? baseline = null)
     {
@@ -28,6 +38,9 @@ public sealed record BackendOptions
         var mem = Environment.GetEnvironmentVariable("HN_BACKEND_MEMORY_LIMIT_MB");
         var interval = Environment.GetEnvironmentVariable("HN_BACKEND_SCHEDULER_INTERVAL_SECONDS");
         var busy = Environment.GetEnvironmentVariable("HN_BACKEND_SQLITE_BUSY_TIMEOUT_MS");
+        static string Env(string name) => Environment.GetEnvironmentVariable(name)?.Trim() ?? "";
+        static IReadOnlyList<string> Csv(string raw) => raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal).ToArray();
         return o with
         {
             DatabasePath = string.IsNullOrWhiteSpace(db) ? o.DatabasePath : db.Trim(),
@@ -39,6 +52,32 @@ public sealed record BackendOptions
             SchedulerInterval = double.TryParse(interval, NumberStyles.Float, CultureInfo.InvariantCulture, out var sec) && sec > 0
                 ? TimeSpan.FromSeconds(sec) : o.SchedulerInterval,
             BusyTimeoutMs = int.TryParse(busy, NumberStyles.Integer, CultureInfo.InvariantCulture, out var bt) && bt > 0 ? bt : o.BusyTimeoutMs,
+            PricingPath = Env("HN_BACKEND_PRICING_PATH") is { Length: > 0 } pp ? pp : o.PricingPath,
+            RetentionConfigPath = Env("HN_BACKEND_RETENTION_CONFIG_PATH") is { Length: > 0 } rp ? rp : o.RetentionConfigPath,
+            AvatarDirectory = Env("HN_BACKEND_AVATAR_DIR") is { Length: > 0 } ad ? ad : o.AvatarDirectory,
+            PublicBaseUrl = Env("HN_BACKEND_PUBLIC_BASE_URL") is { Length: > 0 } pb ? pb : o.PublicBaseUrl,
+            LoginTokenSecret = Env("HN_BACKEND_TOKEN_SECRET") is { Length: > 0 } ts ? ts : o.LoginTokenSecret,
+            SuperAdminOpenId = Env("HN_BACKEND_SUPER_ADMIN_OPENID") is { Length: > 0 } sa ? sa : o.SuperAdminOpenId,
+            AdminOpenIds = Csv(Env("HN_BACKEND_ADMIN_OPENIDS")) is { Count: > 0 } admins ? admins : o.AdminOpenIds,
+            LegacyPrinterToken = Env("HN_BACKEND_LEGACY_PRINTER_TOKEN") is { Length: > 0 } lp ? lp : o.LegacyPrinterToken,
+            WeChatAppId = Env("HN_BACKEND_WECHAT_APPID") is { Length: > 0 } wa ? wa : o.WeChatAppId,
+            WeChatAppSecret = Env("HN_BACKEND_WECHAT_SECRET") is { Length: > 0 } ws ? ws : o.WeChatAppSecret,
+        };
+    }
+
+    /// <summary>空路径按数据库同级目录补齐（仅本地/测试目录；密钥配置项绝不进入 health 输出）。</summary>
+    public BackendOptions NormalizeDerivedPaths()
+    {
+        var dbDir = Path.GetDirectoryName(Path.GetFullPath(DatabasePath)) ?? AppContext.BaseDirectory;
+        return this with
+        {
+            PricingPath = string.IsNullOrWhiteSpace(PricingPath) ? Path.Combine(dbDir, "pricing.json") : Path.GetFullPath(PricingPath),
+            RetentionConfigPath = string.IsNullOrWhiteSpace(RetentionConfigPath) ? Path.Combine(dbDir, "retention_config.json") : Path.GetFullPath(RetentionConfigPath),
+            AvatarDirectory = string.IsNullOrWhiteSpace(AvatarDirectory) ? Path.Combine(dbDir, "avatars") : Path.GetFullPath(AvatarDirectory),
+            PublicBaseUrl = (PublicBaseUrl ?? "").TrimEnd('/'),
+            SuperAdminOpenId = (SuperAdminOpenId ?? "").Trim(),
+            AdminOpenIds = (AdminOpenIds ?? Array.Empty<string>()).Select(x => (x ?? "").Trim()).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
+            LoginTokenSecret = string.IsNullOrEmpty(LoginTokenSecret) ? Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)) : LoginTokenSecret,
         };
     }
 

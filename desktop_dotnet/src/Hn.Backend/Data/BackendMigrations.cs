@@ -172,5 +172,50 @@ public static class BackendMigrations
             CREATE INDEX IF NOT EXISTS idx_fonts_status ON fonts(status);
             CREATE INDEX IF NOT EXISTS idx_font_wants_status ON font_wants(status, last_seen);
             """),
+        new BackendMigration(2, "p4b_auth_users_pricing", """
+            ALTER TABLE users ADD COLUMN bound_openid TEXT DEFAULT '';
+            ALTER TABLE users ADD COLUMN removed_at TEXT DEFAULT NULL;
+            ALTER TABLE users ADD COLUMN removed_by TEXT DEFAULT NULL;
+            ALTER TABLE files ADD COLUMN openid TEXT DEFAULT '';
+            CREATE TABLE IF NOT EXISTS license_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT UNIQUE NOT NULL,
+                created_by TEXT NOT NULL,
+                used_by TEXT DEFAULT NULL,
+                validity_minutes INTEGER NOT NULL DEFAULT 5,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT DEFAULT NULL,
+                type TEXT DEFAULT 'temp',
+                order_id INTEGER DEFAULT NULL,
+                status TEXT DEFAULT 'unused'
+            );
+            CREATE INDEX IF NOT EXISTS idx_license_created_by ON license_keys(created_by, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_license_used_by ON license_keys(used_by, id DESC);
+            CREATE TABLE IF NOT EXISTS user_removal_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                openid TEXT NOT NULL,
+                removed_by TEXT NOT NULL,
+                removed_at TEXT NOT NULL,
+                previous_role TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_removal_openid ON user_removal_records(openid, id DESC);
+            CREATE TABLE IF NOT EXISTS device_credentials (
+                device_id_hash TEXT PRIMARY KEY,
+                secret_hash TEXT NOT NULL,
+                issued_at TEXT NOT NULL,
+                last_used_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS device_tokens (
+                client_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL DEFAULT '',
+                scopes TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                issued_at TEXT NOT NULL,
+                revoked_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_device_tokens_hash ON device_tokens(token_hash) WHERE token_hash <> '';
+            """),
     };
 }
