@@ -141,7 +141,9 @@ public sealed class RealtimeHub
                         await SendFrameAsync(connection, Ack("print_success", null, false, "error", "缺少 task_id", ct), ct).ConfigureAwait(false);
                         break;
                     }
-                    var (result, orderId, previous) = await _orders.ApplyDevicePrintSuccessAsync((int)taskId.Value, connection.ClientId, null, null, ct).ConfigureAwait(false);
+                    // 不丢设备实际上报的 copies/duplex/page_range/page_count/owner_name/is_admin_print/coverage：
+                    // 完整 payload 交给订单生命周期落库（重算价格快照、覆盖率；绝不改写 source，终裁覆盖不变）。
+                    var (result, orderId, previous) = await _orders.ApplyDevicePrintSuccessAsync((int)taskId.Value, connection.ClientId, data, ct: ct).ConfigureAwait(false);
                     var ok = result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true;
                     var status = result.Body["status"]?.ToString() ?? (ok ? "sent" : "error");
                     var message = result.Body["message"]?.ToString() ?? "";

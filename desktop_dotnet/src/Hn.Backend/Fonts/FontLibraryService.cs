@@ -483,10 +483,11 @@ public sealed class FontLibraryService
         try { return JsonNode.Parse(raw); } catch (System.Text.Json.JsonException) { return null; }
     }
 
-    private async Task<JsonArray> QueryFontsAsync(SqliteConnection conn, string sql, CancellationToken ct)
+    private async Task<JsonArray> QueryFontsAsync(SqliteConnection conn, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
     {
         var array = new JsonArray();
         await using var cmd = conn.CreateCommand(); cmd.CommandText = sql;
+        foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value);
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
@@ -664,8 +665,8 @@ public sealed class FontLibraryService
             total += count;
             byDay.Add(new JsonObject { ["date"] = day, ["count"] = count });
         }
-        var byFont = await QueryFontsAsync(conn, $"SELECT f.id, f.family, COUNT(*) AS count FROM font_downloads d JOIN fonts f ON f.id=d.font_id WHERE d.ok=1 AND d.at>='{sinceDay}' GROUP BY f.id ORDER BY count DESC, f.family LIMIT 20", ct).ConfigureAwait(false);
-        var byDevice = await QueryFontsAsync(conn, $"SELECT client_id, COUNT(*) AS count FROM font_downloads WHERE ok=1 AND at>='{sinceDay}' GROUP BY client_id ORDER BY count DESC LIMIT 20", ct).ConfigureAwait(false);
+        var byFont = await QueryFontsAsync(conn, "SELECT f.id, f.family, COUNT(*) AS count FROM font_downloads d JOIN fonts f ON f.id=d.font_id WHERE d.ok=1 AND d.at>=$s GROUP BY f.id ORDER BY count DESC, f.family LIMIT 20", ct, ("$s", sinceDay)).ConfigureAwait(false);
+        var byDevice = await QueryFontsAsync(conn, "SELECT client_id, COUNT(*) AS count FROM font_downloads WHERE ok=1 AND at>=$s GROUP BY client_id ORDER BY count DESC LIMIT 20", ct, ("$s", sinceDay)).ConfigureAwait(false);
         var wantsByStatus = new JsonObject();
         // top wants
         var topWants = await QueryFontsAsync(conn, "SELECT key, raw, status, request_count, device_count, last_seen FROM font_wants ORDER BY request_count DESC, device_count DESC LIMIT 20", ct).ConfigureAwait(false);

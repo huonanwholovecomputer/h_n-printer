@@ -148,8 +148,12 @@ public sealed class DeviceRegistryService
         await using var tx = conn.BeginTransaction(deferred: false);
         long taskId = 0; long orderId = 0; string fileId = "", fileName = "", copies = "1", pageRange = "", status = "", createdAt = "", duplex = "on", orientation = "auto";
         string orderNumber = "", openid = "", ownerName = "", source = "", remark = "", deliveryLocation = "", urgency = "低", scheduleMode = "now", scheduledAt = "";
-        long deliveryEnabled = 0, coverPage = 0, autoPrint = 0, scheduleFrozen = 0, isAdminPrint = 0, retentionHours = 0, pageCount = 1, coverPagePrice = 0;
-        string sourceMd5 = "";
+        long deliveryEnabled = 0, coverPage = 0, autoPrint = 0, scheduleFrozen = 0, isAdminPrint = 0, retentionHours = 0, pageCount = 1;
+        decimal coverPagePrice = 0;
+        string sourceMd5 = "", fileOpenid = "", publisherClient = "", deviceOwner = "";
+        bool uploaderIsAdmin = false;
+        string boundOwnerName = "";
+        long scheduledTs = 0;
         await using (var pick = conn.CreateCommand())
         {
             pick.Transaction = tx;
@@ -159,8 +163,11 @@ public sealed class DeviceRegistryService
                        COALESCE(o.order_number,''), COALESCE(o.openid,''), COALESCE(o.owner_name,''), COALESCE(o.source,''), COALESCE(o.remark,''),
                        COALESCE(o.delivery_enabled,0), COALESCE(o.delivery_location,''), COALESCE(o.urgency,'低'), COALESCE(o.cover_page,0),
                        COALESCE(o.auto_print,0), COALESCE(o.schedule_mode,'now'), COALESCE(o.scheduled_at,''), COALESCE(o.schedule_frozen,0),
-                       COALESCE(o.is_admin_print,0), COALESCE(f.retention_hours,0), COALESCE(of.page_count,1), COALESCE(of.price_per_page,0), COALESCE(f.md5,'')
-                FROM order_files of JOIN orders o ON o.id = of.order_id LEFT JOIN files f ON f.id = of.file_id
+                       COALESCE(o.is_admin_print,0), COALESCE(f.retention_hours,0), COALESCE(of.page_count,1), COALESCE(o.cover_page_price,0), COALESCE(f.md5,''),
+                       COALESCE(f.openid,''), COALESCE(f.publisher_client,''), COALESCE(d.owner_name,'')
+                FROM order_files of JOIN orders o ON o.id = of.order_id
+                LEFT JOIN files f ON f.id = of.file_id
+                LEFT JOIN devices d ON d.client_id = $cid
                 WHERE of.status IN ('queued','scheduled') AND COALESCE(of.locked_at,'')=''
                   AND o.status IN ('queued','scheduled','printing')
                   AND (COALESCE(o.target_client,'')='' OR o.target_client=$cid)
@@ -176,7 +183,8 @@ public sealed class DeviceRegistryService
                 status = Col(r, 6); createdAt = Col(r, 7); duplex = Col(r, 8); orientation = Col(r, 9); orderNumber = Col(r, 10); openid = Col(r, 11);
                 ownerName = Col(r, 12); source = Col(r, 13); remark = Col(r, 14); deliveryEnabled = Long(r, 15); deliveryLocation = Col(r, 16);
                 urgency = Col(r, 17); coverPage = Long(r, 18); autoPrint = Long(r, 19); scheduleMode = Col(r, 20); scheduledAt = Col(r, 21);
-                scheduleFrozen = Long(r, 22); isAdminPrint = Long(r, 23); retentionHours = Long(r, 24); pageCount = Long(r, 25); coverPagePrice = Long(r, 26); sourceMd5 = Col(r, 27);
+                scheduleFrozen = Long(r, 22); isAdminPrint = Long(r, 23); retentionHours = Long(r, 24); pageCount = Long(r, 25); coverPagePrice = r.IsDBNull(26) ? 0 : r.GetDecimal(26); sourceMd5 = Col(r, 27);
+                fileOpenid = Col(r, 28); publisherClient = Col(r, 29); deviceOwner = Col(r, 30);
             }
         }
         if (taskId == 0)
@@ -193,6 +201,19 @@ public sealed class DeviceRegistryService
         }
         await tx.CommitAsync(ct).ConfigureAwait(false);
 
+        // COM 来源判定（86f498b / verify_cloud_word_implicit）：看文件上传者，不看可变的 is_admin_print。
+        uploaderIsAdmin = await IsAdminUploaderAsync(conn, fileOpenid, publisherClient, ct).ConfigureAwait(false);
+        // 归属成员口径对齐 Python _get_bound_owner_name（finance_config 成员绑定）；无绑定时回退设备绑定 owner_name。
+        boundOwnerName = await BoundOwnerNameAsync(conn, openid, ct).ConfigureAwait(false);
+        if (boundOwnerName.Length == 0) boundOwnerName = deviceOwner.Trim();
+        if (boundOwnerName.Length > 100) boundOwnerName = boundOwnerName[..100];
+        // 预约时间（北京时间字符串 → epoch 秒）；非法/空为 0。
+        scheduledTs = ParseBeijingTimestamp(scheduledAt);
+        // 封面页费：订单快照优先，其次 pricing.json 配置，缺失/非正回退 0.10（绝不再读 of.price_per_page）。
+        if (coverPagePrice <= 0) coverPagePrice = ReadCoverPageDefault();
+        if (coverPagePrice <= 0) coverPagePrice = 0.10m;
+        coverPagePrice = Math.Round(coverPagePrice, 2, MidpointRounding.AwayFromZero);
+
         var item = new JsonObject
         {
             ["id"] = taskId, ["task_id"] = taskId, ["order_id"] = orderId, ["order_number"] = orderNumber, ["file_id"] = fileId,
@@ -201,10 +222,10 @@ public sealed class DeviceRegistryService
             ["image_orientation"] = orientation,
             ["options"] = new JsonObject { ["copies"] = int.TryParse(copies, out var cp2) ? cp2 : 1, ["duplex"] = duplex, ["page_range"] = pageRange, ["image_orientation"] = orientation },
             ["delivery_enabled"] = deliveryEnabled != 0, ["delivery_location"] = deliveryLocation, ["urgency"] = urgency,
-            ["cover_page"] = coverPage != 0, ["cover_page_price"] = coverPagePrice > 0 ? (double)coverPagePrice : 0.10, ["remark"] = remark,
+            ["cover_page"] = coverPage != 0, ["cover_page_price"] = (double)coverPagePrice, ["remark"] = remark,
             ["auto_print"] = autoPrint != 0, ["owner_name"] = ownerName, ["is_admin_print"] = isAdminPrint != 0,
-            ["uploader_is_admin"] = false, ["bound_owner_name"] = "", ["source"] = source.Length > 0 ? source : "wechat",
-            ["schedule_mode"] = scheduleMode, ["scheduled_at"] = scheduledAt, ["scheduled_ts"] = 0, ["schedule_frozen"] = scheduleFrozen,
+            ["uploader_is_admin"] = uploaderIsAdmin, ["bound_owner_name"] = boundOwnerName, ["source"] = source.Length > 0 ? source : "wechat",
+            ["schedule_mode"] = scheduleMode, ["scheduled_at"] = scheduledAt, ["scheduled_ts"] = scheduledTs, ["schedule_frozen"] = scheduleFrozen,
             ["server_ts"] = Now.ToUnixTimeSeconds(), ["retention_hours"] = retentionHours,
         };
         if (fileId.Length > 0)
@@ -214,6 +235,83 @@ public sealed class DeviceRegistryService
             item["download_url"] = $"{baseUrl}/api/download/{fileId}?t={Uri.EscapeDataString(token)}";
         }
         return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(item), ["count"] = 1, ["take_orders"] = true, ["active_client_id"] = cid });
+    }
+
+    private async Task<bool> IsAdminUploaderAsync(SqliteConnection conn, string fileOpenid, string publisherClient, CancellationToken ct)
+    {
+        // publisher 上传（files.publisher_client 非空）内部文件按管理员内容处理；files.openid='local' 不算管理员。
+        if (!string.IsNullOrWhiteSpace(publisherClient)) return true;
+        var openid = (fileOpenid ?? "").Trim();
+        if (openid.Length == 0) return false;
+        if (string.Equals(openid, _options.SuperAdminOpenId, StringComparison.Ordinal)) return true;
+        if (_options.AdminOpenIds.Contains(openid, StringComparer.Ordinal)) return true;
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COALESCE(role,'') FROM users WHERE openid=$o";
+        cmd.Parameters.AddWithValue("$o", openid);
+        var role = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string ?? "";
+        return string.Equals(role.Trim(), "admin", StringComparison.Ordinal);
+    }
+
+    private async Task<string> BoundOwnerNameAsync(SqliteConnection conn, string orderOpenid, CancellationToken ct)
+    {
+        var openid = (orderOpenid ?? "").Trim();
+        if (openid.Length == 0) return "";
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT data FROM finance_config WHERE id=1";
+            var raw = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            if (JsonNode.Parse(raw) is not JsonObject root || root["config"] is not JsonObject cfg) return "";
+            var members = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (cfg["members"] is JsonArray marr)
+                foreach (var m in marr.OfType<JsonObject>())
+                {
+                    var id = m["id"]?.ToString()?.Trim() ?? "";
+                    if (id.Length == 0) continue;
+                    members[id] = (m["name"]?.ToString() ?? "").Trim();
+                }
+            if (cfg["memberBindings"] is JsonArray barr)
+                foreach (var b in barr.OfType<JsonObject>())
+                {
+                    if (!string.Equals((b["openid"]?.ToString() ?? "").Trim(), openid, StringComparison.Ordinal)) continue;
+                    var memberId = (b["memberId"]?.ToString() ?? "").Trim();
+                    if (memberId.Length > 0 && members.TryGetValue(memberId, out var name)) return name;
+                }
+            return "";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return "";
+        }
+    }
+
+    private decimal ReadCoverPageDefault()
+    {
+        try
+        {
+            var path = _options.PricingPath;
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject cfg)
+            {
+                var raw = cfg["cover_page_price"]?.ToJsonString().Trim('"') ?? "";
+                if (decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var value) && value > 0 && value <= 1000) return value;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+        return 0.10m;
+    }
+
+    private static long ParseBeijingTimestamp(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return 0;
+        if (DateTime.TryParseExact(text, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
+            return new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), TimeSpan.FromHours(8)).ToUnixTimeSeconds();
+        if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
+            return dto.ToUnixTimeSeconds();
+        return 0;
     }
 
     public async Task<ServiceResult> ClaimAsync(JsonObject data, CancellationToken ct = default)
@@ -300,12 +398,25 @@ public sealed class DeviceRegistryService
         return (true, rows, Aggregate(rows));
     }
 
-    private static bool? ReadDuplex(JsonNode? node)
+    private static bool TryStrictDuplex(JsonNode? node, out bool value)
     {
-        if (node is null) return null;
-        var raw = node.ToJsonString().Trim('"').Trim().ToLowerInvariant();
-        return raw is "1" or "true" or "yes" or "on";
+        value = false;
+        if (node is null) return false;
+        if (node is not JsonValue jv) return false;
+        if (jv.TryGetValue<bool>(out var b)) { value = b; return true; }
+        if (jv.TryGetValue<int>(out var i)) { if (i is 0 or 1) { value = i == 1; return true; } return false; }
+        if (jv.TryGetValue<long>(out var l)) { if (l is 0 or 1) { value = l == 1; return true; } return false; }
+        if (jv.TryGetValue<double>(out var d)) { if (d is 0d or 1d) { value = d == 1d; return true; } return false; }
+        if (jv.TryGetValue<string>(out var s))
+        {
+            var raw = s.Trim().ToLowerInvariant();
+            if (raw is "1" or "true" or "yes" or "on") { value = true; return true; }
+            if (raw is "0" or "false" or "no" or "off") { value = false; return true; }
+        }
+        return false;
     }
+
+    private static bool? ReadDuplex(JsonNode? node) => TryStrictDuplex(node, out var value) ? value : null;
 
     private async Task<bool> WriteManualAsync(SqliteConnection conn, SqliteTransaction tx, string cid, string queue, string printerName, bool value, string by, CancellationToken ct)
     {
@@ -381,8 +492,11 @@ public sealed class DeviceRegistryService
                 var queue = QueueKey(item["printer_name"]?.ToString() is { Length: > 0 } pn && pn.Trim().Length > 0 ? pn : item["queue"]?.ToString());
                 if (itemSource == "manual")
                 {
-                    if (!item.ContainsKey("auto_duplex")) continue;
-                    var value = ReadDuplex(item["auto_duplex"]) ?? false;
+                    if (!TryStrictDuplex(item["auto_duplex"], out var value))
+                    {
+                        await tx.RollbackAsync(ct).ConfigureAwait(false);
+                        return Fail(400, "manual 必须提供合法 auto_duplex（true/false）");
+                    }
                     if (await WriteManualAsync(conn, tx, cid, queue, (item["printer_name"]?.ToString() ?? "").Trim(), value, (item["by"]?.ToString() ?? "").Trim(), ct).ConfigureAwait(false)) written++;
                 }
                 else
@@ -408,8 +522,13 @@ public sealed class DeviceRegistryService
         else
         {
             var queue = QueueKey(data["printer_name"]?.ToString() is { Length: > 0 } p2 ? p2 : data["queue"]?.ToString());
-            var nullable = ReadDuplex(data["auto_duplex"]);
-            await WriteManualAsync(conn, tx, cid, queue, (data["printer_name"]?.ToString() ?? "").Trim(), nullable ?? false, (data["by"]?.ToString() ?? "").Trim(), ct).ConfigureAwait(false);
+            // 硬规矩 20：manual 是权威盖章，缺字段/非法值必须 400，绝不把 null ?? false 静默写成「不支持自动双面」。
+            if (!TryStrictDuplex(data["auto_duplex"], out var manualValue))
+            {
+                await tx.RollbackAsync(ct).ConfigureAwait(false);
+                return Fail(400, "manual 必须提供合法 auto_duplex（true/false）");
+            }
+            await WriteManualAsync(conn, tx, cid, queue, (data["printer_name"]?.ToString() ?? "").Trim(), manualValue, (data["by"]?.ToString() ?? "").Trim(), ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
         }
         var (exists, rows, agg) = await LoadDeviceCapsAsync(cid, ct).ConfigureAwait(false);
@@ -424,7 +543,7 @@ public sealed class DeviceRegistryService
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
         var online = new HashSet<string>(await OnlineClientsAsync(conn, ct).ConfigureAwait(false), StringComparer.Ordinal);
         var claiming = new HashSet<string>(await ClaimingClientsAsync(conn, ct).ConfigureAwait(false), StringComparer.Ordinal);
-        var rows = new List<(string Cid, string Name, bool Online, string Owner, string First, string Last, bool Claiming, int Sched, bool StackPending, bool? StackDesired, bool StackMode, string Queue, bool? AutoDuplex, string Source, string PrinterName)>();
+        var rows = new List<(string Cid, string Name, bool Online, string Owner, string First, string Last, bool Claiming, int Sched, bool StackPending, bool? StackDesired, bool StackMode)>();
         int hiddenTest = 0;
         await using (var cmd = conn.CreateCommand())
         {
@@ -435,7 +554,7 @@ public sealed class DeviceRegistryService
                 var cid = Col(r, 0);
                 if (IsTestDeviceId(cid)) { hiddenTest++; continue; }
                 var onlineFlag = online.Contains(cid);
-                rows.Add((cid, Col(r, 1).Length > 0 ? Col(r, 1) : cid, onlineFlag, Col(r, 4), Col(r, 2), Col(r, 3), claiming.Contains(cid), (int)Long(r, 5), Long(r, 7) != 0, r.IsDBNull(8) ? null : Long(r, 8) != 0, Long(r, 6) != 0, "", null, "unknown", ""));
+                rows.Add((cid, Col(r, 1).Length > 0 ? Col(r, 1) : cid, onlineFlag, Col(r, 4), Col(r, 2), Col(r, 3), claiming.Contains(cid), (int)Long(r, 5), Long(r, 7) != 0, r.IsDBNull(8) ? null : Long(r, 8) != 0, Long(r, 6) != 0));
             }
         }
         var devices = new JsonArray();

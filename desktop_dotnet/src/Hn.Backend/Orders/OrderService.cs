@@ -770,23 +770,38 @@ public sealed class OrderLifecycleService
 
     /// <summary>
     /// 设备成功回报（硬规矩 6）：仅任务归属设备可调用；sent/failed/timeout/canceled/abandoned/rejected 等任何终态均可被覆盖为 sent。
-    /// 人工订正痕迹在「救回」时清空；本地单/云端单均走同一真实事务。返回结构化结果供 SocketIO 层复用/测试。
+    /// 人工状态订正痕迹在「救回」时清空（manual_user_* 属于人工归属调整，绝不清）；本地单/云端单均走同一真实事务。
     /// </summary>
-    public async Task<(ServiceResult Result, long OrderId, string PreviousStatus)> ApplyDevicePrintSuccessAsync(int taskId, string clientId, string? ownerName = null, int? isAdminPrint = null, CancellationToken ct = default)
+    public Task<(ServiceResult Result, long OrderId, string PreviousStatus)> ApplyDevicePrintSuccessAsync(int taskId, string clientId, string? ownerName = null, int? isAdminPrint = null, CancellationToken ct = default)
+        => ApplyDevicePrintSuccessAsync(taskId, clientId, report: null, ownerName, isAdminPrint, ct);
+
+    /// <summary>
+    /// 带完整设备回报载荷的成功回报（RealtimeHub/Station 共用）：同步实际打印参数、重算父子单价格快照、
+    /// 落覆盖率明细并刷新订单缓存；绝不改写 source（硬规矩 5），终裁覆盖保持不变（硬规矩 6）。
+    /// </summary>
+    public async Task<(ServiceResult Result, long OrderId, string PreviousStatus)> ApplyDevicePrintSuccessAsync(int taskId, string clientId, JsonObject? report, string? ownerName = null, int? isAdminPrint = null, CancellationToken ct = default)
     {
         await using var conn = await _factory.OpenAsync(readOnly: false, cancellationToken: ct).ConfigureAwait(false);
         await using var tx = conn.BeginTransaction(deferred: false);
         long orderId;
         string fileId, fileName, status, claimed, last;
+        int copies, pageCount; string duplex, pageRange, simplexPages;
         await using (var q = conn.CreateCommand())
         {
             q.Transaction = tx;
-            q.CommandText = "SELECT order_id, COALESCE(file_id,''), file_name, COALESCE(status,''), COALESCE(operator_client,''), COALESCE(last_operator_client,'') FROM order_files WHERE id=$id";
+            q.CommandText = """
+                SELECT order_id, COALESCE(file_id,''), file_name, COALESCE(status,''), COALESCE(operator_client,''), COALESCE(last_operator_client,''),
+                       COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,'')
+                FROM order_files WHERE id=$id
+                """;
             q.Parameters.AddWithValue("$id", taskId);
             await using var r = await q.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) return (Fail(404, "任务不存在"), 0, "");
             orderId = r.GetInt64(0); fileId = r.GetString(1); fileName = r.GetString(2); status = r.GetString(3);
             claimed = r.GetString(4).Trim(); last = r.GetString(5).Trim();
+            copies = r.IsDBNull(6) ? 1 : r.GetInt32(6); pageCount = r.IsDBNull(7) ? 0 : r.GetInt32(7);
+            duplex = r.IsDBNull(8) ? "on" : r.GetString(8); pageRange = r.IsDBNull(9) ? "" : r.GetString(9);
+            simplexPages = r.IsDBNull(10) ? "" : r.GetString(10);
         }
         if (!OrderStatusRules.DeviceSuccessCanOverride(status))
             return (Fail(403, "任务不归属本设备或状态不可裁决"), orderId, status);
@@ -794,6 +809,33 @@ public sealed class OrderLifecycleService
         var owner = claimed.Length > 0 ? claimed : last;
         if (owner.Length == 0 || !string.Equals(owner, clientId, StringComparison.Ordinal))
             return (Fail(403, "任务不归属本设备"), orderId, status);
+
+        // 解析设备上报的实际打印参数（非法/缺省字段与 Python _sync_subtask_config 一样跳过，绝不让成功回报失败）。
+        var configChanged = false; var pageCountReported = false;
+        if (report is not null)
+        {
+            if (report.TryGetPropertyValue("owner_name", out var ownNode) && ownNode is not null)
+            {
+                var repOwner = NodeText(ownNode).Trim();
+                if (repOwner.Length > 0) ownerName = repOwner.Length > 100 ? repOwner[..100] : repOwner;
+            }
+            if (report.TryGetPropertyValue("is_admin_print", out var apNode) && apNode is not null && TryBool(apNode, out var apBool))
+                isAdminPrint = apBool ? 1 : 0;
+            if (report.TryGetPropertyValue("copies", out var copiesNode) && copiesNode is not null && TryInt(copiesNode, out var reportedCopies) && reportedCopies is >= 1 and <= 999)
+            { copies = reportedCopies; configChanged = true; }
+            if (report.TryGetPropertyValue("duplex", out var dxNode) && dxNode is JsonValue dxv && dxv.TryGetValue<string>(out var reportedDuplex)
+                && reportedDuplex is "on" or "off")
+            { duplex = reportedDuplex; configChanged = true; }
+            if (report.TryGetPropertyValue("page_range", out var prNode) && prNode is not null)
+            {
+                var reportedRange = NodeText(prNode);
+                if (reportedRange.Length > 500) reportedRange = reportedRange[..500];
+                pageRange = reportedRange; configChanged = true;
+            }
+            if (report.TryGetPropertyValue("page_count", out var pcNode) && pcNode is not null && TryInt(pcNode, out var reportedPages) && reportedPages > 0)
+            { pageCount = reportedPages; pageCountReported = true; configChanged = true; }
+        }
+
         var rescuing = status is "failed" or "timeout" or "canceled" or "abandoned" or "rejected";
         await using (var u = conn.CreateCommand())
         {
@@ -806,7 +848,8 @@ public sealed class OrderLifecycleService
         {
             await using var m = conn.CreateCommand();
             m.Transaction = tx;
-            m.CommandText = "UPDATE orders SET manual_status_by='', manual_status_at='', manual_user_by='', manual_user_at='' WHERE id=$id";
+            // 只清人工状态订正痕迹；manual_user_by/manual_user_at 是归属调整证据，必须保留。
+            m.CommandText = "UPDATE orders SET manual_status_by='', manual_status_at='' WHERE id=$id";
             m.Parameters.AddWithValue("$id", orderId);
             await m.ExecuteNonQueryAsync(ct);
         }
@@ -820,9 +863,150 @@ public sealed class OrderLifecycleService
             o.Parameters.AddWithValue("$id", orderId);
             await o.ExecuteNonQueryAsync(ct);
         }
+        if (configChanged)
+        {
+            var prices = ReadPrices();
+            var perCopy = OrderMath.Compute(Math.Max(1, pageCount), 1, duplex, pageRange, simplexPages, prices.Simplex, prices.Duplex).TotalPrice;
+            var newTotal = Math.Round(perCopy * Math.Max(1, copies), 2, MidpointRounding.AwayFromZero);
+            await using (var uf = conn.CreateCommand())
+            {
+                uf.Transaction = tx;
+                uf.CommandText = """
+                    UPDATE order_files SET copies=$copies, page_count=$pc, duplex=$dx, page_range=$pr,
+                        page_count_verified=CASE WHEN $pcv=1 THEN 1 ELSE page_count_verified END, total_price=$tp
+                    WHERE id=$id
+                    """;
+                uf.Parameters.AddWithValue("$copies", Math.Max(1, copies));
+                uf.Parameters.AddWithValue("$pc", Math.Max(1, pageCount));
+                uf.Parameters.AddWithValue("$dx", duplex);
+                uf.Parameters.AddWithValue("$pr", pageRange);
+                uf.Parameters.AddWithValue("$pcv", pageCountReported ? 1 : 0);
+                uf.Parameters.AddWithValue("$tp", (double)newTotal);
+                uf.Parameters.AddWithValue("$id", taskId);
+                await uf.ExecuteNonQueryAsync(ct);
+            }
+            // 父订单总额重算（基础打印费 + 加急 + 封面页费 + 配送费，与 submit_order 同口径）；页数同步 SUM(page_count*copies)。
+            decimal subSum = 0, deliveryPercent = 0, urgencyPrice = 0, coverPrice = 0; int deliveryEnabled = 0, coverPage = 0;
+            await using (var oq = conn.CreateCommand())
+            {
+                oq.Transaction = tx;
+                oq.CommandText = """
+                    SELECT (SELECT COALESCE(SUM(total_price),0) FROM order_files WHERE order_id=$id),
+                           COALESCE(delivery_enabled,0), COALESCE(delivery_percentage,0), COALESCE(urgency_price,0),
+                           COALESCE(cover_page,0), COALESCE(cover_page_price,0)
+                    FROM orders WHERE id=$id
+                    """;
+                oq.Parameters.AddWithValue("$id", orderId);
+                await using var r = await oq.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    subSum = ToDecimal(r.IsDBNull(0) ? null : r.GetValue(0));
+                    deliveryEnabled = r.IsDBNull(1) ? 0 : Convert.ToInt32(r.GetValue(1), CultureInfo.InvariantCulture);
+                    deliveryPercent = ToDecimal(r.IsDBNull(2) ? null : r.GetValue(2));
+                    urgencyPrice = ToDecimal(r.IsDBNull(3) ? null : r.GetValue(3));
+                    coverPage = r.IsDBNull(4) ? 0 : Convert.ToInt32(r.GetValue(4), CultureInfo.InvariantCulture);
+                    coverPrice = ToDecimal(r.IsDBNull(5) ? null : r.GetValue(5));
+                }
+            }
+            var deliveryFee = deliveryEnabled != 0 ? Math.Round(subSum * deliveryPercent / 100m, 2, MidpointRounding.AwayFromZero) : 0m;
+            var coverFee = coverPage != 0 ? Math.Round(coverPrice * coverPage, 2, MidpointRounding.AwayFromZero) : 0m;
+            var parentTotal = Math.Round(subSum + urgencyPrice + coverFee + deliveryFee, 2, MidpointRounding.AwayFromZero);
+            long rawPages = 0;
+            await using (var pq = conn.CreateCommand())
+            {
+                pq.Transaction = tx;
+                pq.CommandText = "SELECT COALESCE(SUM(page_count * copies),0) FROM order_files WHERE order_id=$id";
+                pq.Parameters.AddWithValue("$id", orderId);
+                rawPages = Convert.ToInt64(await pq.ExecuteScalarAsync(ct) ?? 0, CultureInfo.InvariantCulture);
+            }
+            await using var up = conn.CreateCommand();
+            up.Transaction = tx;
+            up.CommandText = "UPDATE orders SET total_price=$tp, page_count=$pc WHERE id=$id";
+            up.Parameters.AddWithValue("$tp", (double)parentTotal);
+            up.Parameters.AddWithValue("$pc", rawPages);
+            up.Parameters.AddWithValue("$id", orderId);
+            await up.ExecuteNonQueryAsync(ct);
+        }
+        if (report?["coverage"] is JsonObject coverage)
+            await ApplyReportCoverageAsync(conn, tx, orderId, taskId, fileName, coverage, ct).ConfigureAwait(false);
+
         var newStatus = await RefreshStatusAsync(conn, tx, orderId, ct) ?? "sent";
         await tx.CommitAsync(ct);
         return (Ok(new JsonObject { ["success"] = true, ["changed"] = true, ["order_id"] = orderId, ["order_file_id"] = taskId, ["previous_status"] = status, ["status"] = newStatus, ["message"] = "设备成功回报已记录" }), orderId, status);
+    }
+
+    private static string NodeText(JsonNode? node)
+    {
+        if (node is null) return "";
+        if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        return node.ToJsonString().Trim('"');
+    }
+
+    private static decimal ToDecimal(object? value)
+    {
+        if (value is null or DBNull) return 0m;
+        try { return Convert.ToDecimal(value, CultureInfo.InvariantCulture); }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException) { return 0m; }
+    }
+
+    private static int CoverageMilli(JsonNode? node)
+    {
+        double d = 0;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var dv)) d = dv;
+            else if (v.TryGetValue<string>(out var s) && double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)) d = parsed;
+        }
+        if (double.IsNaN(d) || double.IsInfinity(d)) return 0;
+        return Math.Clamp((int)d, 0, 1000);
+    }
+
+    /// <summary>设备回报 coverage 载荷：与 Python _record_coverage 同口径（run_id 幂等、只插不改、刷新聚合）。</summary>
+    private async Task ApplyReportCoverageAsync(SqliteConnection conn, SqliteTransaction tx, long orderId, long taskId, string fileName, JsonObject coverage, CancellationToken ct)
+    {
+        try
+        {
+            var runId = NodeText(coverage["run_id"]).Trim();
+            if (runId.Length == 0 || runId.Length > 128) return;
+            if (coverage["pages"] is not JsonArray pagesArr || pagesArr.Count == 0) return;
+            var milli = pagesArr.Select(CoverageMilli).ToList();
+            var pages = milli.Count;
+            var sum = milli.Sum(v => (double)v);
+            var avg = Math.Round(sum / pages / 10.0, 2, MidpointRounding.AwayFromZero);
+            var equiv = Math.Round(sum / 50.0, 2, MidpointRounding.AwayFromZero);
+            var blanks = 0;
+            if (coverage["blanks"] is not null && TryInt(coverage["blanks"], out var parsedBlanks)) blanks = Math.Max(0, parsedBlanks);
+            var printedAt = NodeText(coverage["printed_at"]).Trim();
+            if (printedAt.Length == 0) printedAt = NowText;
+            if (printedAt.Length > 64) printedAt = printedAt[..64];
+            var now = NowText;
+            await using (var ins = conn.CreateCommand())
+            {
+                ins.Transaction = tx;
+                ins.CommandText = """
+                    INSERT INTO print_runs (order_id, order_file_id, file_key, client_run_id, printed_at, pages, blanks, cov_milli, avg_cov, equiv5, estimated_pages, source, measured_at)
+                    VALUES ($oid, $ofid, $fk, $rid, $pat, $pg, $bl, $cm, $avg, $eq, 0, 'gdi', $now)
+                    ON CONFLICT(order_id, order_file_id, file_key, client_run_id) DO NOTHING
+                    """;
+                ins.Parameters.AddWithValue("$oid", orderId);
+                ins.Parameters.AddWithValue("$ofid", taskId);
+                ins.Parameters.AddWithValue("$fk", CoverageKey(fileName));
+                ins.Parameters.AddWithValue("$rid", runId);
+                ins.Parameters.AddWithValue("$pat", printedAt);
+                ins.Parameters.AddWithValue("$pg", pages);
+                ins.Parameters.AddWithValue("$bl", blanks);
+                ins.Parameters.AddWithValue("$cm", string.Join(',', milli.Select(v => v.ToString(CultureInfo.InvariantCulture))));
+                ins.Parameters.AddWithValue("$avg", avg);
+                ins.Parameters.AddWithValue("$eq", equiv);
+                ins.Parameters.AddWithValue("$now", now);
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+            await RefreshCoverageAsync(conn, tx, orderId, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SqliteException or FormatException or InvalidOperationException or OverflowException)
+        {
+            _logger.LogWarning("print_success coverage skipped type={Type}", ex.GetType().Name);
+        }
     }
 
     // ==================== admin 人工订正（硬规矩 6） ====================
