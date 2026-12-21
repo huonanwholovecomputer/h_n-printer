@@ -9,6 +9,8 @@ namespace Hn.Cloud;
 public sealed record CloudPullResult(bool Success, int Accepted, int Duplicates, int Invalid, int Requests, string? Error);
 
 public sealed record CloudPullOnceResult(bool Success, int Accepted, int Duplicates, int Invalid, string? Error);
+public sealed record CloudPricingFetchResult(bool Success, JsonObject? Pricing, string? Error);
+public sealed record CloudPricingSyncResult(bool Success, JsonObject? Pricing, bool Cached, string? Error);
 
 /// <summary>
 /// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
@@ -77,6 +79,69 @@ public sealed class CloudHttpClient
         }
 
         return new CloudPullResult(true, accepted, duplicates, invalid, requests, null);
+    }
+
+    /// <summary>
+    /// 读取云端定价 GET /api/pricing（公开接口，对齐 Python GUI _sync_pricing：不带 token）。
+    /// 成功返回服务端原始 pricing 对象（深拷贝）；失败返回 Success=false + 可读错误，不抛网络异常（取消照抛）。
+    /// </summary>
+    public async Task<CloudPricingFetchResult> FetchPricingAsync(CancellationToken cancellationToken = default)
+    {
+        var uri = _apiBase + "/api/pricing";
+        try
+        {
+            using var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return new CloudPricingFetchResult(false, null, $"HTTP 定价拉取失败：HTTP {(int)response.StatusCode}");
+            }
+
+            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            JsonObject? root;
+            try
+            {
+                root = JsonNode.Parse(text) as JsonObject;
+            }
+            catch (JsonException exception)
+            {
+                return new CloudPricingFetchResult(false, null, "HTTP 定价响应不是有效 JSON：" + exception.Message);
+            }
+
+            if (root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
+            {
+                var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : "success=false";
+                return new CloudPricingFetchResult(false, null, "HTTP 定价拉取未成功：" + message);
+            }
+
+            if (root["pricing"] is not JsonObject pricing)
+            {
+                return new CloudPricingFetchResult(false, null, "HTTP 定价响应缺少 pricing 对象");
+            }
+
+            return new CloudPricingFetchResult(true, (JsonObject)pricing.DeepClone(), null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
+        {
+            return new CloudPricingFetchResult(false, null, "HTTP 定价拉取异常：" + exception.Message);
+        }
+    }
+
+    /// <summary>拉取云端定价并写入本地兜底缓存（无有效计价字段时保留旧缓存，Cached=false）。</summary>
+    public async Task<CloudPricingSyncResult> FetchAndSavePricingAsync(CloudPricingCache cache, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        var fetched = await FetchPricingAsync(cancellationToken).ConfigureAwait(false);
+        if (!fetched.Success || fetched.Pricing is null)
+        {
+            return new CloudPricingSyncResult(false, fetched.Pricing, false, fetched.Error);
+        }
+
+        var saved = cache.Save(fetched.Pricing, "cloud");
+        return new CloudPricingSyncResult(true, fetched.Pricing, saved is not null, null);
     }
 
     private async Task<CloudPullOnceResult> PullOnceAsync(CloudTaskInbox inbox, CancellationToken cancellationToken)

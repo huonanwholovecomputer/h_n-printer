@@ -280,4 +280,109 @@ public class CloudHttpClientTests
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task FetchPricing_gets_public_endpoint_without_auth_headers_and_returns_raw_pricing()
+    {
+        var handler = new ScriptedHandler();
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, """
+        {"success":true,"pricing":{"simplex_price":0.3,"duplex_price":0.4,"cover_page_price":0.0,
+          "delivery_locations":["A楼","B楼"],"delivery_percentages":{"A楼":5.5},"urgency_levels":["低","高"],
+          "urgency_prices":{"高":0.15},"pickup_address":"测试地址","future_field":{"keep":1}}}
+        """));
+        var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev", "legacy", "client-1"), new StubIssuer());
+        var result = await Create(handler, recovery).FetchPricingAsync();
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(0.3, result.Pricing!["simplex_price"]!.GetValue<double>(), 9);
+        Assert.Equal("A楼", result.Pricing["delivery_locations"]![0]!.GetValue<string>());
+        Assert.Equal("测试地址", result.Pricing["pickup_address"]!.GetValue<string>());
+        Assert.Equal(1, result.Pricing["future_field"]!["keep"]!.GetValue<int>());
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("GET", request.Method);
+        Assert.Equal("https://cloud.example.test/api/pricing", request.Url);
+        Assert.False(request.Headers.ContainsKey(CloudCredentials.PrinterTokenHeader));
+        Assert.False(request.Headers.ContainsKey(CloudCredentials.ClientIdHeader));
+    }
+
+    [Fact]
+    public async Task FetchPricing_reports_http_json_and_missing_payload_failures()
+    {
+        var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev", "legacy", "client-1"), new StubIssuer());
+        var h1 = new ScriptedHandler();
+        h1.Responses.Enqueue(_ => Json(HttpStatusCode.InternalServerError, "{}"));
+        var r1 = await Create(h1, recovery).FetchPricingAsync();
+        Assert.False(r1.Success);
+        Assert.Contains("500", r1.Error);
+
+        var h2 = new ScriptedHandler();
+        h2.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "not-json"));
+        var r2 = await Create(h2, recovery).FetchPricingAsync();
+        Assert.False(r2.Success);
+        Assert.Contains("JSON", r2.Error);
+
+        var h3 = new ScriptedHandler();
+        h3.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":false,\"message\":\"定价配置不可用\"}"));
+        var r3 = await Create(h3, recovery).FetchPricingAsync();
+        Assert.False(r3.Success);
+        Assert.Contains("定价配置不可用", r3.Error);
+
+        var h4 = new ScriptedHandler();
+        h4.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true}"));
+        var r4 = await Create(h4, recovery).FetchPricingAsync();
+        Assert.False(r4.Success);
+        Assert.Contains("缺少 pricing", r4.Error);
+
+        var h5 = new ScriptedHandler();
+        h5.Responses.Enqueue(_ => throw new HttpRequestException("网络不可达"));
+        var r5 = await Create(h5, recovery).FetchPricingAsync();
+        Assert.False(r5.Success);
+        Assert.Contains("网络不可达", r5.Error);
+    }
+
+    [Fact]
+    public async Task FetchAndSavePricing_writes_normalized_cache_and_invalid_pricing_does_not_overwrite_old_cache()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-http-pricing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var cache = new CloudPricingCache(dir);
+            var handler = new ScriptedHandler();
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, """
+            {"success":true,"pricing":{"simplex_price":0.35,"duplex_price":0.45,"cover_page_price":0.1,
+              "delivery_percentages":{"A楼":5.5,"坏":"x"},"urgency_prices":{"高":0.15},"junk":1}}
+            """));
+            var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev", "legacy", "client-1"), new StubIssuer());
+            var client = Create(handler, recovery);
+
+            var synced = await client.FetchAndSavePricingAsync(cache);
+            Assert.True(synced.Success, synced.Error);
+            Assert.True(synced.Cached);
+            Assert.Equal(0.35, synced.Pricing!["simplex_price"]!.GetValue<double>(), 9);
+            var cached = cache.LoadWithMeta()!;
+            Assert.Equal("cloud", cached.Source);
+            Assert.Equal(0.35, cached.Pricing["simplex_price"]!.GetValue<double>(), 9);
+            Assert.Equal(0.45, cached.Pricing["duplex_price"]!.GetValue<double>(), 9);
+            Assert.Equal(5.5, cached.Pricing["delivery_percentages"]!["A楼"]!.GetValue<double>(), 9);
+            Assert.False(cached.Pricing["delivery_percentages"]!.AsObject().ContainsKey("坏"));
+            Assert.False(cached.Pricing.ContainsKey("junk"));
+
+            handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"pricing\":{\"simplex_price\":0}}"));
+            var invalid = await client.FetchAndSavePricingAsync(cache);
+            Assert.True(invalid.Success);
+            Assert.False(invalid.Cached); // 无有效字段：不覆盖旧缓存
+            Assert.Equal(0.35, cache.Load()!["simplex_price"]!.GetValue<double>(), 9);
+
+            handler.Responses.Enqueue(_ => throw new HttpRequestException("网络断开"));
+            var failed = await client.FetchAndSavePricingAsync(cache);
+            Assert.False(failed.Success);
+            Assert.False(failed.Cached);
+            Assert.Contains("网络断开", failed.Error);
+            Assert.Equal(0.35, cache.Load()!["simplex_price"]!.GetValue<double>(), 9);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
 }
