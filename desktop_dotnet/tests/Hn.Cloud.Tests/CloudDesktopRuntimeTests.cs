@@ -235,7 +235,10 @@ public class CloudDesktopRuntimeTests
             Assert.Equal(0, runtime.Outbox.Count);
 
             now = now.AddSeconds(15);
-            await WaitUntilAsync(() => runtime.Outbox.Count == 1 && runtime.AckTracker.PendingCount == 0, "15s 超时 Sweep 转 outbox");
+            // 根因（P4-B 偶发）：SweepLoopAsync 先入 outbox 再触发 OfflineItemsQueued 事件；
+            // 旧等待条件只看 Outbox/AckTracker，可能在事件回调把 queued 加一之前就放行 → 下一行断言偶发失败。
+            // 等待条件必须同时观察到队列落盘、ACK 清空与事件已送达（不放宽断言）。
+            await WaitUntilAsync(() => runtime.Outbox.Count == 1 && runtime.AckTracker.PendingCount == 0 && Volatile.Read(ref queued) >= 1, "15s 超时 Sweep 转 outbox 并通知 OfflineItemsQueued");
             Assert.True(Volatile.Read(ref queued) >= 1);
             var item = runtime.Outbox.ReadAll().Single();
             Assert.Equal(0, item.OrderId);

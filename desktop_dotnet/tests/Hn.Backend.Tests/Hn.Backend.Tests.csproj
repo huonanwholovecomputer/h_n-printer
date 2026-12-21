@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Backend\Hn.Backend.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Cloud\Hn.Cloud.csproj" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
