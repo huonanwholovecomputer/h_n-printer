@@ -67,6 +67,13 @@ public partial class MainWindow : Window
     internal Func<PrintSprintJob, IPrintBackend>? PrintBackendFactory { get; set; }
     /// <summary>测试可替换翻纸确认交互（默认弹 ManualDuplexWindow；测试可模拟操作员显式继续/跳过）。</summary>
     internal Func<PrintSprintCoordinator, Task>? ManualFlipHandler { get; set; }
+    /// <summary>测试可替换空白率拆单/取走确认（默认 MessageBox YesNo）。</summary>
+    internal Func<BlankSplitPrompt, Task<bool>>? BlankSplitPromptHandler { get; set; }
+    internal string? TrayLedgerPath { get; set; }
+    public BlankSplitBatchResult? LastBlankSplitResult { get; private set; }
+    private DuplexStackCoordinator? _stackCoordinator;
+    internal DuplexStackCoordinator? LastStackCoordinator => _stackCoordinator;
+    public DuplexStackSnapshot? LastStackSnapshot { get; private set; }
     internal PrintSprintCoordinator? LastPrintCoordinator => _printCoordinator;
     public PrintSprintSnapshot? LastPrintSnapshot { get; private set; }
 
@@ -840,7 +847,7 @@ public partial class MainWindow : Window
     ///   · 手动双面第 1 趟后自动弹出翻纸确认窗，只有操作员点击「继续打第 2 趟」才发第 2 趟；跳过/关窗走补救台账；
     ///   · 忙队列返回 Queued 后不自动续打；由界面「继续队列」或测试显式调用 ResumePrintQueueAsync。
     /// </summary>
-    internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default)
+    internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default, bool? interactive = null)
     {
         var jobs = await BuildPrintJobsAsync(gate, mode, cancellationToken).ConfigureAwait(true);
         if (jobs.Count == 0)
@@ -860,22 +867,54 @@ public partial class MainWindow : Window
             PrintBackendFactory,
             () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
         _printCoordinator = coordinator;
-        foreach (var job in jobs)
+        var allowInteractive = interactive ?? ReadBlankSplitInteractive();
+        var trayPath = TrayLedgerPath ?? Path.Combine(SprintDataDirectory, "tray_sheets.json");
+        var batch = new BlankSplitBatchCoordinator(async (job, token) =>
         {
-            if (cancellationToken.IsCancellationRequested) break;
-            LastPrintSnapshot = await coordinator.RunAsync(job, gate, cancellationToken).ConfigureAwait(true);
+            LastPrintSnapshot = await coordinator.RunAsync(job, gate, token).ConfigureAwait(true);
             var snapshot = LastPrintSnapshot;
-            PushLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi" : "record-only")}"
+            DispatchLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi" : "record-only")}"
                     + (snapshot.Phase == PrintJobPhase.Queued ? $" queueId={snapshot.QueueId}（等待显式续打）" : "")
                     + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
             if (snapshot.Phase == PrintJobPhase.AwaitingOperator)
             {
                 await ShowManualFlipAsync(coordinator).ConfigureAwait(true);
-                LastPrintSnapshot = coordinator.CurrentSnapshot;
+                snapshot = coordinator.CurrentSnapshot;
+                LastPrintSnapshot = snapshot;
             }
+            return snapshot;
+        });
+        async Task<bool> ConfirmBlankAsync(BlankSplitPrompt prompt)
+        {
+            if (BlankSplitPromptHandler is not null) return await BlankSplitPromptHandler(prompt).ConfigureAwait(true);
+            if (!IsVisible) return false;
+            var result = MessageBox.Show(this, prompt.Message, prompt.Kind == "pickup" ? "空白率拆单 · 确认取走单面纸" : "空白率拆单", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            return result == MessageBoxResult.Yes;
         }
 
-        return LastPrintSnapshot ?? new PrintSprintSnapshot(PrintJobPhase.Pending, null, null, false, false, false, null, null, 0, 0, null, null);
+        LastBlankSplitResult = await batch.RunAsync(jobs, allowInteractive, ConfirmBlankAsync, trayPath, cancellationToken).ConfigureAwait(true);
+        if (LastBlankSplitResult.UntendedLog is { Length: > 0 } untended) DispatchLog(untended);
+        if (LastBlankSplitResult.Error is { Length: > 0 } splitError) DispatchLog("空白拆单/批量打印：" + splitError);
+        else if (LastBlankSplitResult.SplitApplied)
+        {
+            DispatchLog($"空白拆单：单面块 {LastBlankSplitResult.SimplexBlockCount} 个先打，取走 {LastBlankSplitResult.SheetsTaken} 张；出纸槽台账 {LastBlankSplitResult.TrayBefore}→{LastBlankSplitResult.TrayAfter}；随后双面/整单块，共 {LastBlankSplitResult.PrintedCount} 个任务。");
+        }
+
+        if (LastBlankSplitResult.LastSnapshot is not null) LastPrintSnapshot = LastBlankSplitResult.LastSnapshot;
+        return LastPrintSnapshot ?? new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, LastBlankSplitResult.Error ?? "没有任务完成", null, 0, 0, null, null);
+    }
+
+    private bool ReadBlankSplitInteractive()
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            if (document.Root["blank_split_interactive"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var enabled)) return enabled;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+        return true;
     }
 
     internal async Task<PrintSprintSnapshot?> ResumePrintQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
@@ -1322,11 +1361,117 @@ public partial class MainWindow : Window
         PushLog("翻纸窗预演：状态机演示结束（未送纸、未调打印机）。");
     }
 
-    private void OnStackWindowClick(object sender, RoutedEventArgs e)
+    private async void OnStackWindowClick(object sender, RoutedEventArgs e)
     {
-        var stackWindow = new Interaction.StackWindow(_gateway) { Owner = this };
+        if (_stackCoordinator is null || _stackCoordinator.Phase is StackRunPhase.Completed or StackRunPhase.Empty or StackRunPhase.Failed)
+        {
+            if (Files.Count == 0)
+            {
+                PushLog("攒批：文件列表为空，未入叠。");
+                return;
+            }
+
+            try
+            {
+                var started = await RunStackBatchAsync(new PrintSafetyGate()).ConfigureAwait(true);
+                PushLog($"攒批启动：phase={started.Phase} 单数={started.EntryCount} 张数={started.TotalSheets}/{started.Capacity} 第1趟面数={started.LastPass1Sides}" + (started.Error is null ? "" : " error=" + started.Error));
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                PushLog("攒批启动异常：" + exception.Message);
+                return;
+            }
+        }
+
+        if (_stackCoordinator is null)
+        {
+            PushLog("攒批窗：没有活动纸叠（启动未成功或整叠已清空）。");
+            return;
+        }
+
+        var stackWindow = new Interaction.StackWindow(_stackCoordinator, () => new PrintSafetyGate(), PushLog) { Owner = this };
         stackWindow.ShowDialog();
-        PushLog("攒批窗：只读查看结束（未打印、未改账本）。");
+        PushLog("攒批窗已关闭（纸叠清单保留：第 2 趟仍只由操作员显式点击；崩溃/重启后可点「读取续打」）。");
+    }
+
+    /// <summary>主窗口整叠攒批入口（菜单与无头 E2E 共用）：Jobs 来自当前列表，使用同一套 RecordOnly/WinGdi 闸门与云端 sink。</summary>
+    internal async Task<DuplexStackSnapshot> RunStackBatchAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        if (_stackCoordinator is not null && _stackCoordinator.Phase is StackRunPhase.AwaitingFlip or StackRunPhase.Running or StackRunPhase.AwaitingPickup or StackRunPhase.Tainted)
+        {
+            var active = _stackCoordinator.CurrentSnapshot;
+            var busy = active with { Phase = StackRunPhase.Busy, Error = "已有活动纸叠（出纸槽独占），不自动开启第二叠。", LockHeld = true };
+            LastStackSnapshot = busy;
+            return busy;
+        }
+
+        var jobs = await BuildPrintJobsAsync(gate, PrintSequenceMode.ManualDuplex, cancellationToken).ConfigureAwait(true);
+        if (jobs.Count == 0)
+        {
+            var none = new DuplexStackSnapshot(StackRunPhase.Failed, "", 0, 0, 0, 0, 0, false, false, false, "文件列表没有可入叠的 PDF", "没有可攒批任务");
+            LastStackSnapshot = none;
+            return none;
+        }
+
+        var previous = _stackCoordinator;
+        _stackCoordinator = null;
+        previous?.Dispose();
+        var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
+        var coordinator = new DuplexStackCoordinator(
+            SprintDataDirectory,
+            sink,
+            backendFactory: PrintBackendFactory,
+            thumbnailFactory: PrintThumbnailFactory);
+        var snapshot = await coordinator.StartBatchAsync(jobs, gate, cancellationToken).ConfigureAwait(true);
+        if (snapshot.Phase is StackRunPhase.AwaitingFlip)
+        {
+            _stackCoordinator = coordinator;
+        }
+        else
+        {
+            coordinator.Dispose();
+            PushLog("攒批入叠失败：" + snapshot.Error);
+        }
+
+        LastStackSnapshot = snapshot;
+        return snapshot;
+    }
+
+    /// <summary>仅显式调用：整叠第 2 趟；不提供任何定时自动触发的路径。</summary>
+    internal async Task<DuplexStackSnapshot> ContinueStackPass2Async(PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        if (_stackCoordinator is null)
+        {
+            var none = new DuplexStackSnapshot(StackRunPhase.Failed, "", 0, 0, 0, 0, 0, false, false, false, "当前没有活动纸叠", "没有活动纸叠");
+            LastStackSnapshot = none;
+            return none;
+        }
+
+        var snapshot = await _stackCoordinator.ContinuePass2Async(gate, cancellationToken).ConfigureAwait(true);
+        LastStackSnapshot = snapshot;
+        PushLog($"攒批第 2 趟（显式）：phase={snapshot.Phase} 面数={snapshot.LastPass2Sides}" + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+        return snapshot;
+    }
+
+    /// <summary>操作员确认已取走整叠后：Reconcile + 清空清单 + 释放锁；此时才对云端任务报 print_success。</summary>
+    internal async Task<DuplexStackSnapshot> CollectStackAndReconcileAsync(CancellationToken cancellationToken = default)
+    {
+        if (_stackCoordinator is null)
+        {
+            var none = new DuplexStackSnapshot(StackRunPhase.Failed, "", 0, 0, 0, 0, 0, false, false, false, "当前没有活动纸叠", "没有活动纸叠");
+            LastStackSnapshot = none;
+            return none;
+        }
+
+        var snapshot = await _stackCoordinator.CollectAndReconcileAsync(cancellationToken).ConfigureAwait(true);
+        LastStackSnapshot = snapshot;
+        DispatchLog($"攒批取走对账：phase={snapshot.Phase} {snapshot.Message}" + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+        if (snapshot.Phase == StackRunPhase.Completed)
+        {
+            _stackCoordinator.Dispose();
+            _stackCoordinator = null;
+        }
+        return snapshot;
     }
 
     private void OnBatchDuplexChanged(object sender, RoutedEventArgs e)
@@ -1495,6 +1640,8 @@ public partial class MainWindow : Window
         _gatewayDisposed = true;
         _printCoordinator?.Dispose();
         _printCoordinator = null;
+        _stackCoordinator?.Dispose();
+        _stackCoordinator = null;
         if (_ownedCloudRuntime is not null)
         {
             try { _ = _ownedCloudRuntime.DisposeAsync().AsTask(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }

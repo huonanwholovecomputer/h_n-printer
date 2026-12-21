@@ -2,7 +2,9 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using Hn.Desktop.Engine;
+using Hn.Desktop.ViewModels;
 using Hn.Engine.Client;
+using Hn.Printing;
 
 namespace Hn.Desktop.Interaction;
 
@@ -14,7 +16,11 @@ namespace Hn.Desktop.Interaction;
 /// </summary>
 public partial class StackWindow : Window
 {
-    private readonly EngineGateway _gateway;
+    private readonly EngineGateway? _gateway;
+    private readonly DuplexStackCoordinator? _coordinator;
+    private readonly Func<PrintSafetyGate>? _gateProvider;
+    private readonly Action<string>? _log;
+    private DuplexStackSnapshot? _snapshot;
 
     public StackWindow(EngineGateway gateway)
     {
@@ -24,6 +30,89 @@ public partial class StackWindow : Window
         PlanList.ItemsSource = Plans;
         QueueList.ItemsSource = QueueItems;
         Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>可操作攒批窗：读/续打/继续第 2 趟/确认取走对账全部落到 DuplexStackCoordinator（无自动第 2 趟）。</summary>
+    public StackWindow(DuplexStackCoordinator coordinator, Func<PrintSafetyGate>? gateProvider = null, Action<string>? log = null)
+    {
+        _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _gateProvider = gateProvider;
+        _log = log;
+        InitializeComponent();
+        Title = "攒批窗（整叠操作；第 2 趟仅由操作员点击）";
+        HeaderText.Text = "攒批模式 · 整叠操作（复用 DuplexStack 落盘清单）";
+        ReloadButton.Visibility = Visibility.Visible;
+        ContinuePass2Button.Visibility = Visibility.Visible;
+        CollectButton.Visibility = Visibility.Visible;
+        EntryList.ItemsSource = Entries;
+        PlanList.ItemsSource = Plans;
+        QueueList.ItemsSource = QueueItems;
+        Loaded += async (_, _) => await RefreshStackAsync().ConfigureAwait(true);
+    }
+
+    public StackRunPhase StackPhase => _snapshot?.Phase ?? StackRunPhase.Empty;
+    public bool CanContinuePass2 => _coordinator is not null && _snapshot?.Phase == StackRunPhase.AwaitingFlip;
+    public bool CanCollect => _coordinator is not null && _snapshot?.Phase == StackRunPhase.AwaitingPickup;
+    public bool IsOperableMode => _coordinator is not null;
+
+    public async Task RefreshStackAsync()
+    {
+        if (_coordinator is null) return;
+        var snapshot = _coordinator.Stack is null ? _coordinator.Resume() : _coordinator.CurrentSnapshot;
+        ApplyCoordinatorSnapshot(snapshot);
+        await Task.CompletedTask;
+    }
+
+    public void ApplyCoordinatorSnapshot(DuplexStackSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        _snapshot = snapshot;
+        LastError = snapshot.Phase is StackRunPhase.Failed or StackRunPhase.Busy or StackRunPhase.Tainted ? snapshot.Error : null;
+        ContinuePass2Button.IsEnabled = snapshot.Phase == StackRunPhase.AwaitingFlip && snapshot.LockHeld;
+        CollectButton.IsEnabled = snapshot.Phase == StackRunPhase.AwaitingPickup && snapshot.LockHeld;
+        var stack = _coordinator?.Stack;
+        var lines = stack is null ? string.Empty : Environment.NewLine + string.Join(Environment.NewLine, stack.DescribeLines(20));
+        SummaryBlock.Text =
+            $"阶段：{snapshot.Phase} · 批次 {snapshot.BatchId} · {snapshot.EntryCount} 单 / 在叠 {snapshot.PresentSheets} 张 / 原始 {snapshot.TotalSheets} 张 / 已取走 {snapshot.TakenSheets} 张"
+            + $" · 容量 {snapshot.Capacity} · 锁 {(snapshot.LockHeld ? "持有" : "未持有")} · 第 2 趟 {(snapshot.SecondPassCompleted ? "已完成" : "未完成")}"
+            + (snapshot.Error is null ? string.Empty : Environment.NewLine + "⚠ " + snapshot.Error)
+            + lines;
+        Entries.Clear();
+        Plans.Clear();
+    }
+
+    private async void OnContinuePass2Click(object sender, RoutedEventArgs e)
+    {
+        if (_coordinator is null) return;
+        try
+        {
+            var snapshot = await _coordinator.ContinuePass2Async(_gateProvider?.Invoke() ?? new PrintSafetyGate()).ConfigureAwait(true);
+            ApplyCoordinatorSnapshot(snapshot);
+            _log?.Invoke(snapshot.Phase == StackRunPhase.AwaitingPickup
+                ? $"攒批窗：操作员显式点击继续第 2 趟完成（{snapshot.LastPass2Sides} 面）→ 等待确认取走整叠。"
+                : $"攒批窗：继续第 2 趟未完成 phase={snapshot.Phase} error={snapshot.Error}");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            SummaryBlock.Text = "继续第 2 趟异常：" + exception.Message;
+        }
+    }
+
+    private async void OnCollectClick(object sender, RoutedEventArgs e)
+    {
+        if (_coordinator is null) return;
+        try
+        {
+            var snapshot = await _coordinator.CollectAndReconcileAsync().ConfigureAwait(true);
+            ApplyCoordinatorSnapshot(snapshot);
+            _log?.Invoke(snapshot.Phase == StackRunPhase.Completed
+                ? "攒批窗：操作员确认取走整叠 → 对账清空并释放出纸槽锁。"
+                : $"攒批窗：确认取走未完成 phase={snapshot.Phase} error={snapshot.Error}");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            SummaryBlock.Text = "确认取走异常：" + exception.Message;
+        }
     }
 
     public ObservableCollection<StackEntryRow> Entries { get; } = new();
@@ -55,6 +144,13 @@ public partial class StackWindow : Window
     /// </summary>
     public async Task RefreshAsync(string? storeRoot = null, string? queueConfigPath = null)
     {
+        if (_coordinator is not null)
+        {
+            await RefreshStackAsync().ConfigureAwait(true);
+            return;
+        }
+
+        if (_gateway is null) return;
         try
         {
             var result = await _gateway.InspectStackAsync(storeRoot).ConfigureAwait(true);
@@ -197,7 +293,8 @@ public partial class StackWindow : Window
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
-        await RefreshAsync().ConfigureAwait(true);
+        if (_coordinator is not null) await RefreshStackAsync().ConfigureAwait(true);
+        else await RefreshAsync().ConfigureAwait(true);
     }
 
     private void OnEntrySelectionChanged(object sender, SelectionChangedEventArgs e)

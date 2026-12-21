@@ -41,7 +41,7 @@
                 <MenuItem Header="云端字体库…" Click="OnCloudFontsClick" />
                 <MenuItem Header="日志管理…" Click="OnLogsClick" />
                 <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
-                <MenuItem Header="攒批窗（只读）…" Click="OnStackWindowClick" />
+                    <MenuItem Header="攒批窗（整叠操作）…" Click="OnStackWindowClick" />
                 <MenuItem Header="继续打印队列…（显式放行）" Click="OnResumeQueueClick" />
                 <Separator />
                 <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />

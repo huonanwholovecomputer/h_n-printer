@@ -270,6 +270,118 @@ public class SprintFlowEndToEndTests
                 Assert.True(File.Exists(convertedEvent.Job.StagedPath));
                 Assert.True(convertedSnapshot.PagesSent >= 1);
 
+                // 7) 空白率拆单接入主窗口：单面块先打 → 确认取走扣出纸槽 → 双面块后打；拆单块在整单并批前
+                localWindow.RemoveFileAt(0);
+                localSink.Events.Clear();
+                var blankDir = Path.Combine(sourceDir, "blank-split");
+                Directory.CreateDirectory(blankDir);
+                var duplexSource = Path.Combine(blankDir, "TEST-D.pdf");
+                var simplexOne = Path.Combine(blankDir, "TEST-S1.pdf");
+                var simplexTwo = Path.Combine(blankDir, "TEST-S2.pdf");
+                File.Copy(fixture, duplexSource);
+                File.Copy(fixture, simplexOne);
+                File.Copy(fixture, simplexTwo);
+                localWindow.AddPaths(new[] { duplexSource, simplexOne, simplexTwo });
+                var blankRows = localWindow.Files.TakeLast(3).ToList();
+                Assert.Equal(3, blankRows.Count);
+                blankRows[0].PageCountText = "4";
+                blankRows[1].PageCountText = "1";
+                blankRows[2].PageCountText = "1";
+                var trayPath = Path.Combine(dataDir, "tray-ledger.json");
+                File.WriteAllText(trayPath, "{\"sheets\":10}");
+                localWindow.TrayLedgerPath = trayPath;
+                var prompts = new List<string>();
+                localWindow.BlankSplitPromptHandler = prompt =>
+                {
+                    prompts.Add(prompt.Kind);
+                    if (prompt.Kind == "pickup") Assert.Equal(10, System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(trayPath))!["sheets"]!.GetValue<int>());
+                    return Task.FromResult(true);
+                };
+                localWindow.ManualFlipHandler = async coordinator =>
+                {
+                    Assert.Equal(PrintJobPhase.AwaitingOperator, coordinator.CurrentSnapshot.Phase);
+                    await coordinator.ContinuePass2Async();
+                };
+                var batchSnapshot = await localWindow.RunPrintSprintAsync(new PrintSafetyGate(), PrintSequenceMode.ManualDuplex, interactive: true);
+                Assert.Equal(PrintJobPhase.Completed, batchSnapshot.Phase);
+                var batch = localWindow.LastBlankSplitResult!;
+                Assert.True(batch.Success, batch.Error);
+                Assert.True(batch.SplitApplied);
+                Assert.Equal(2, batch.SimplexBlockCount);
+                Assert.Equal(2, batch.SheetsTaken);
+                Assert.Equal(10, batch.TrayBefore);
+                Assert.Equal(8, batch.TrayAfter);
+                Assert.Equal(new[] { "split", "pickup" }, prompts.ToArray());
+                Assert.Equal(new[] { "TEST-S1.pdf", "TEST-S2.pdf", "TEST-D.pdf" }, localSink.Events.Select(evt => evt.Job.DisplayName).ToArray());
+                Assert.All(localSink.Events, evt => Assert.Equal(PrintSprintEventKind.Printed, evt.Kind));
+                var tray = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(trayPath))!.AsObject();
+                Assert.Equal(8, tray["sheets"]!.GetValue<int>());
+                Assert.Equal(2, tray["last_deducted"]!.GetValue<int>());
+
+                // 8) 攒批四铁律接入主窗口 + StackWindow：出纸槽独占、第 1 趟不报完成、无自动第 2 趟、
+                //    整叠逐张走第 2 趟、操作员确认取走对账后才报云端 print_success 并清空清单。
+                while (cloudWindow.Files.Count > 0) cloudWindow.RemoveFileAt(0);
+                const int completedBeforeStack = 2; // 本轮此前已有 77、79 两条云端成功回执
+                Assert.Equal(completedBeforeStack, fakeRuntime.Completed.Count);
+                var stackTaskA = CloudTask(81, "HN20261221-0081", "stack-a.pdf", "TEST-FILE-81", copies: 1, duplex: "manual", pageRange: "1-4");
+                var stackTaskB = CloudTask(82, "HN20261221-0082", "stack-b.pdf", "TEST-FILE-82", copies: 1, duplex: "on", pageRange: "1");
+                var stackPathA = Path.Combine(dataDir, "file_cache", "cloud_81", "stack-a.pdf");
+                var stackPathB = Path.Combine(dataDir, "file_cache", "cloud_82", "stack-b.pdf");
+                Directory.CreateDirectory(Path.GetDirectoryName(stackPathA)!);
+                Directory.CreateDirectory(Path.GetDirectoryName(stackPathB)!);
+                File.Copy(fixture, stackPathA);
+                File.Copy(fixture, stackPathB);
+                var stackRowA = await cloudWindow.AddCloudTaskAsync(stackTaskA, stackPathA);
+                var stackRowB = await cloudWindow.AddCloudTaskAsync(stackTaskB, stackPathB);
+                Assert.NotNull(stackRowA);
+                Assert.NotNull(stackRowB);
+                stackRowA!.PageCountText = "4";
+                stackRowB!.PageCountText = "1";
+                var stackStarted = await cloudWindow.RunStackBatchAsync(new PrintSafetyGate());
+                Assert.Equal(StackRunPhase.AwaitingFlip, stackStarted.Phase);
+                Assert.True(stackStarted.LockHeld);
+                Assert.Equal(2, stackStarted.EntryCount);
+                Assert.Equal(3, stackStarted.TotalSheets); // 4 页双面 2 张 + 1 页单面 1 张
+                Assert.Equal(3, stackStarted.LastPass1Sides);
+                Assert.False(stackStarted.SecondPassCompleted);
+                Assert.Equal(completedBeforeStack, fakeRuntime.Completed.Count); // 第 1 趟不算完成，不提前 print_success
+                var stackCoordinator = cloudWindow.LastStackCoordinator!;
+                Assert.True(File.Exists(stackCoordinator.ManifestPath));
+                var stackUi = new Hn.Desktop.Interaction.StackWindow(stackCoordinator, () => new PrintSafetyGate(), _ => { });
+                stackUi.ApplyCoordinatorSnapshot(stackStarted);
+                Assert.True(stackUi.IsOperableMode);
+                Assert.True(stackUi.CanContinuePass2);
+                Assert.False(stackUi.CanCollect);
+
+                var busyStack = await cloudWindow.RunStackBatchAsync(new PrintSafetyGate());
+                Assert.Equal(StackRunPhase.Busy, busyStack.Phase);
+                Assert.Equal(completedBeforeStack, fakeRuntime.Completed.Count);
+                await Task.Delay(60);
+                Assert.Equal(StackRunPhase.AwaitingFlip, stackCoordinator.CurrentSnapshot.Phase); // 超时/等待不自动跳过也不自动发第 2 趟
+                Assert.Equal(completedBeforeStack, fakeRuntime.Completed.Count);
+
+                var stackPass2 = await cloudWindow.ContinueStackPass2Async(new PrintSafetyGate());
+                Assert.Equal(StackRunPhase.AwaitingPickup, stackPass2.Phase);
+                Assert.True(stackPass2.SecondPassCompleted);
+                Assert.Equal(3, stackPass2.LastPass2Sides); // 整叠每张纸都走第 2 趟（含单面单空白占位）
+                Assert.Equal(completedBeforeStack, fakeRuntime.Completed.Count); // 第 2 趟后尚未取走，仍不报完成
+                stackUi.ApplyCoordinatorSnapshot(stackPass2);
+                Assert.False(stackUi.CanContinuePass2);
+                Assert.True(stackUi.CanCollect);
+
+                var stackCollected = await cloudWindow.CollectStackAndReconcileAsync();
+                Assert.Equal(StackRunPhase.Completed, stackCollected.Phase);
+                Assert.Equal(completedBeforeStack + 2, fakeRuntime.Completed.Count); // 确认取走对账后才报 print_success
+                Assert.Equal(new[] { 81, 82 }, fakeRuntime.Completed.Skip(completedBeforeStack).Select(item => item.TaskId).OrderBy(id => id).ToArray());
+                Assert.Equal("on", fakeRuntime.Completed.First(item => item.TaskId == 81).Data.Duplex);
+                Assert.Equal("off", fakeRuntime.Completed.First(item => item.TaskId == 82).Data.Duplex);
+                Assert.Empty(fakeRuntime.Failed);
+                var stackManifestAfterCollect = Hn.Persistence.DuplexStackStore.LoadManifestFile(stackCoordinator.ManifestPath);
+                Assert.True(stackManifestAfterCollect is null || stackManifestAfterCollect.Count == 0);
+                stackUi.ApplyCoordinatorSnapshot(stackCollected);
+                Assert.Equal(StackRunPhase.Completed, stackUi.StackPhase);
+                Assert.False(stackCoordinator.CurrentSnapshot.LockHeld);
+
                 localWindow.DisposeForSelfTest();
                 cloudWindow.DisposeForSelfTest();
             }

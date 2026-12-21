@@ -1,7 +1,7 @@
 <Window x:Class="Hn.Desktop.Interaction.StackWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="攒批窗（只读，不打印）"
+        Title="攒批窗（整叠操作；第 2 趟仅由操作员点击）"
         Height="700" Width="980" MinHeight="460" MinWidth="760"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBackgroundBrush}"
@@ -22,9 +22,17 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="攒批模式 · 当前纸叠（只读）" FontSize="18" FontWeight="SemiBold" />
-            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
-                    Padding="14,4" Margin="0,0,8,0" />
+            <TextBlock x:Name="HeaderText" Text="攒批模式 · 当前纸叠" FontSize="18" FontWeight="SemiBold" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="ReloadButton" Content="读取续打" Click="OnRefreshClick" Padding="10,4" Margin="0,0,6,0"
+                        Visibility="Collapsed" />
+                <Button x:Name="ContinuePass2Button" Content="翻纸完成：继续第 2 趟" Click="OnContinuePass2Click"
+                        Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed" />
+                <Button x:Name="CollectButton" Content="已取走整叠：确认对账清空" Click="OnCollectClick"
+                        Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed" />
+                <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
+                        Padding="14,4" Margin="0,0,8,0" />
+            </StackPanel>
         </Grid>
 
         <Border Grid.Row="1" Padding="12" Margin="0,0,0,8"
@@ -114,6 +122,6 @@
         </Border>
 
         <TextBlock Grid.Row="4" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap"
-                   Text="只读：页面不打印、不改账本、不写配置。数据全部来自引擎 stack.inspect / queue.inspect（Python 侧真相）；第 2 趟仍要人在机器前确认，程序不会自动补打。" />
+                   Text="只读模式只查看引擎 stack.inspect；整叠操作模式复用 C# DuplexStack 清单与出纸槽锁：第 1 趟不算完成、超时不自动跳过、第 2 趟只由操作员点击「继续第 2 趟」、确认取走对账后才报完成并清空。" />
     </Grid>
 </Window>
