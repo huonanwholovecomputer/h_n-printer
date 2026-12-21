@@ -39,6 +39,7 @@ public sealed record BackendOptions
     public int DownloadTokenMaxHits { get; init; } = 12;
     public string DownloadBaseUrl { get; init; } = "";
     public string DownloadGithubUrl { get; init; } = "";
+    public int DeviceOnlineTimeoutSeconds { get; init; } = 120;
 
     public static BackendOptions FromEnvironment(BackendOptions? baseline = null)
     {

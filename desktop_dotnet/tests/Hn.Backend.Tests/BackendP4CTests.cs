@@ -870,6 +870,6 @@ public class BackendP4CTests : IDisposable
         foreach (var c in new[] { "order_id", "order_file_id", "file_key", "client_run_id", "pages", "cov_milli", "avg_cov", "equiv5", "estimated_pages", "source" }) Assert.Contains(c, runs);
         await using var vq = conn.CreateCommand();
         vq.CommandText = "SELECT MAX(version) FROM _hn_schema_migrations";
-        Assert.Equal(4L, Convert.ToInt64(await vq.ExecuteScalarAsync()));
+        Assert.Equal(5L, Convert.ToInt64(await vq.ExecuteScalarAsync()));
     }
 }

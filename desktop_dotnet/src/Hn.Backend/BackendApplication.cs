@@ -11,6 +11,9 @@ using Hn.Backend.Users;
 using Hn.Backend.Files;
 using Hn.Backend.Fonts;
 using Hn.Backend.Downloads;
+using Hn.Backend.Devices;
+using Hn.Backend.Publisher;
+using Hn.Backend.Realtime;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -59,6 +62,9 @@ public static class BackendApplication
         builder.Services.AddSingleton<IDownloadUrlSigner>(sp => downloadSigner ?? new NullDownloadUrlSigner());
         builder.Services.AddSingleton<DownloadTokenService>();
         builder.Services.AddSingleton<SignedDownloadService>();
+        builder.Services.AddSingleton<DeviceRegistryService>();
+        builder.Services.AddSingleton<RealtimeHub>();
+        builder.Services.AddSingleton<PublisherService>();
         if (weChatClient is not null)
             builder.Services.AddSingleton(weChatClient);
         else
@@ -78,6 +84,8 @@ public static class BackendApplication
         SettlementEndpoints.Map(app);
         PricingPublicEndpoints.Map(app);
         FileFontEndpoints.Map(app);
+        DeviceSyncEndpoints.Map(app);
+        RealtimeEndpoints.Map(app);
         return app;
     }
 

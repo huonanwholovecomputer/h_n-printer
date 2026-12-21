@@ -363,5 +363,40 @@ public static class BackendMigrations
             CREATE INDEX IF NOT EXISTS idx_download_grants_code ON download_grants(code_id, hwid);
             CREATE INDEX IF NOT EXISTS idx_download_grants_created ON download_grants(created_at);
             """),
+        new BackendMigration(5, "p4e_devices_publisher_v5", """
+            CREATE TABLE IF NOT EXISTS devices (
+                client_id     TEXT PRIMARY KEY,
+                device_name   TEXT NOT NULL DEFAULT '',
+                first_seen    TEXT NOT NULL,
+                last_seen     TEXT NOT NULL,
+                claiming      INTEGER NOT NULL DEFAULT 0,
+                claimed_at    TEXT NOT NULL DEFAULT '',
+                owner_name    TEXT NOT NULL DEFAULT '',
+                sched_proto   INTEGER NOT NULL DEFAULT 0,
+                stack_mode    INTEGER NOT NULL DEFAULT 0,
+                stack_pending INTEGER NOT NULL DEFAULT 0,
+                stack_desired INTEGER,
+                deleted_at    TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_devices_claiming ON devices(claiming, last_seen);
+            CREATE TABLE IF NOT EXISTS device_capabilities (
+                client_id    TEXT NOT NULL,
+                queue_name   TEXT NOT NULL DEFAULT '',
+                auto_duplex  INTEGER,
+                source       TEXT NOT NULL DEFAULT 'unknown',
+                printer_name TEXT NOT NULL DEFAULT '',
+                driver       TEXT NOT NULL DEFAULT '',
+                port         TEXT NOT NULL DEFAULT '',
+                updated_by   TEXT NOT NULL DEFAULT '',
+                updated_at   TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(client_id, queue_name)
+            );
+            CREATE TABLE IF NOT EXISTS order_claims (
+                order_file_id INTEGER PRIMARY KEY,
+                client_id     TEXT NOT NULL,
+                claimed_at    TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_claims_client ON order_claims(client_id);
+            """),
     };
 }

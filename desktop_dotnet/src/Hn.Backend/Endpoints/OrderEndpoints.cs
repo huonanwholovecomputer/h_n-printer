@@ -33,6 +33,7 @@ public static class OrderEndpoints
         var auth = app.Services.GetRequiredService<AuthService>();
         var orders = app.Services.GetRequiredService<OrderLifecycleService>();
         var limiter = app.Services.GetRequiredService<InMemoryRateLimiter>();
+        var realtime = app.Services.GetRequiredService<Hn.Backend.Realtime.RealtimeHub>();
 
         app.MapGet("/api/next_order_number", async (HttpContext context) =>
         {
@@ -49,7 +50,10 @@ public static class OrderEndpoints
                 return WebJson.Fail(429, "提交过于频繁，请稍后再试");
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false);
             if (data is null) return WebJson.Fail(400, "请提供 JSON 数据");
-            return WebJson.Result(await orders.CreateOrderAsync(user, data, context.RequestAborted).ConfigureAwait(false));
+            var result = await orders.CreateOrderAsync(user, data, context.RequestAborted).ConfigureAwait(false);
+            try { await realtime.PushOrderCreatedAsync(result, data, context.RequestAborted).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException) { }
+            return WebJson.Result(result);
         });
 
         app.MapGet("/api/orders", async (HttpContext context) =>
