@@ -89,6 +89,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--abandon-remedy"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(RemedyAbandonCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--stamp-capability"))
         {
             TryUseUtf8Console();

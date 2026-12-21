@@ -74,6 +74,14 @@ public static class DocumentConversionService
         ".gif", ".webp", ".tif", ".tiff",
     };
 
+    /// <summary>主窗口可先转换再打印的输入扩展名（HTML 仍永久拒绝；Office 依赖本机 LibreOffice，.txt/.csv/图片/Markdown 走既有管线）。</summary>
+    public static bool IsPrintableSource(string? path)
+    {
+        var ext = Path.GetExtension(path ?? "");
+        return ext is ".pdf" or ".txt" or ".csv" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".md" or ".gif" or ".webp" or ".tif" or ".tiff"
+            || OfficeExtensions.Contains(ext);
+    }
+
     public static async Task<DocumentConversionResult> ConvertFileAsync(
         string inputPath,
         string outputPdfPath,

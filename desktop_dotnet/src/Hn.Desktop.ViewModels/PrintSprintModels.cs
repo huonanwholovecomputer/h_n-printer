@@ -1,4 +1,5 @@
 using Hn.Printing;
+using Hn.Persistence;
 
 namespace Hn.Desktop.ViewModels;
 
@@ -85,6 +86,8 @@ public enum PrintSprintEventKind
     Failed,
     Skipped,
     Queued,
+    RemedyAbandoned,
+    RemedyReprintCompleted,
 }
 
 public sealed record PrintSprintEvent(
@@ -96,7 +99,8 @@ public sealed record PrintSprintEvent(
     byte[]? ThumbnailPng = null,
     string? Error = null,
     string? RemedyId = null,
-    int QueueId = 0);
+    int QueueId = 0,
+    DuplexRemedyRecord? Remedy = null);
 
 /// <summary>打印结果接收者：主窗口实现接云端回执/缩略图上传；测试用假实现记录事件。</summary>
 public interface IPrintSprintSink

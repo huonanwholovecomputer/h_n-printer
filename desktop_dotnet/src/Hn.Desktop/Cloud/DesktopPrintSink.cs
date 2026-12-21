@@ -33,13 +33,27 @@ public sealed class DesktopPrintSink : IPrintSprintSink
                     await HandlePrintedAsync(printEvent, cancellationToken).ConfigureAwait(false);
                     break;
                 case PrintSprintEventKind.Failed:
-                    await HandleFailedAsync(printEvent, printEvent.Error ?? "打印失败", cancellationToken).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(printEvent.RemedyId) || printEvent.Remedy is not null)
+                    {
+                        _log($"打印未完成但已入补救台账（{printEvent.RemedyId}）：暂不提交云端失败回执，等待补救台账显式作废或补打第 2 趟成功。");
+                    }
+                    else
+                    {
+                        await HandleFailedAsync(printEvent, printEvent.Error ?? "打印失败", cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 case PrintSprintEventKind.Skipped:
-                    await HandleFailedAsync(printEvent, printEvent.Error ?? "手动双面已跳过，已入补救台账", cancellationToken).ConfigureAwait(false);
+                    // 硬规矩 13：跳过/关窗只入补救台账并记日志——不报 print_fail、不报 print_success。
+                    _log($"手动双面已跳过/关窗（{printEvent.RemedyId}）：已入补救台账，等待操作员显式作废或补打第 2 趟；不提交云端失败回执。");
                     break;
                 case PrintSprintEventKind.Queued:
                     _log($"打印排队：{printEvent.Job.DisplayName}（队列 #{printEvent.QueueId}）等待操作员显式续打，未调用打印机。");
+                    break;
+                case PrintSprintEventKind.RemedyAbandoned:
+                    await HandleRemedyAbandonedAsync(printEvent, cancellationToken).ConfigureAwait(false);
+                    break;
+                case PrintSprintEventKind.RemedyReprintCompleted:
+                    await HandleRemedyReprintCompletedAsync(printEvent, cancellationToken).ConfigureAwait(false);
                     break;
             }
         }
@@ -62,7 +76,10 @@ public sealed class DesktopPrintSink : IPrintSprintSink
             else
             {
                 var plan = printEvent.Plan;
-                var duplex = plan?.Mode == "manual" ? "manual" : plan?.Mode == "auto" ? "on" : plan?.SingleJob?.Duplex == "on" ? "on" : "off";
+                // 与 Python/后端 on_print_success 的 _sync_subtask_config 一致：duplex 只发 effective "on"/"off"；
+                // "manual" 不是后端认可的值（会被忽略，账面仍是原值）。手动双面真正打完两趟 = 双面成品 → "on"；
+                // 单面或单页硬闸门降级的 plan.Mode=simplex → "off"。
+                var duplex = string.Equals(plan?.Mode, "auto", StringComparison.Ordinal) || string.Equals(plan?.Mode, "manual", StringComparison.Ordinal) ? "on" : "off";
                 var data = new CloudTaskSuccessData(
                     Copies: job.Copies,
                     Duplex: duplex,
@@ -116,5 +133,57 @@ public sealed class DesktopPrintSink : IPrintSprintSink
 
         var submission = await runtime.FailTaskAsync(taskId, error, cancellationToken).ConfigureAwait(false);
         _log(submission is null ? $"云端失败回执：任务 #{taskId} 已是终态。" : $"云端失败回执已提交：任务 #{taskId}（{submission.Result}）");
+    }
+
+    private async Task HandleRemedyAbandonedAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken)
+    {
+        var record = printEvent.Remedy;
+        if (record is null) return;
+        var item = record.Items.FirstOrDefault(entry => entry.TaskId > 0);
+        if (item is null)
+        {
+            _log($"补救台账已作废：{record.Id}（无云端任务，不提交失败回执）。");
+            return;
+        }
+
+        var runtime = _runtimeAccessor();
+        if (runtime is null)
+        {
+            _log($"补救台账已作废：{record.Id}；云端运行时未就绪，未发送任务 #{item.TaskId} 的失败回执。");
+            return;
+        }
+
+        var error = string.IsNullOrWhiteSpace(printEvent.Error) ? "补救台账显式作废" : "补救台账显式作废：" + printEvent.Error;
+        var submission = await runtime.ReportTaskFailureUncheckedAsync(item.TaskId, error, cancellationToken).ConfigureAwait(false);
+        _log($"补救台账 {record.Id} 作废：已提交任务 #{item.TaskId} 失败回执（{submission.Result}）。");
+    }
+
+    private async Task HandleRemedyReprintCompletedAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken)
+    {
+        var record = printEvent.Remedy;
+        if (record is null) return;
+        var item = record.Items.FirstOrDefault(entry => entry.TaskId > 0);
+        if (item is null)
+        {
+            _log($"补救台账补打第 2 趟成功：{record.Id}（无云端任务，不提交成功回执）。");
+            return;
+        }
+
+        var runtime = _runtimeAccessor();
+        if (runtime is null)
+        {
+            _log($"补救台账 {record.Id} 补打第 2 趟成功，但云端运行时未就绪，未发送任务 #{item.TaskId} 的成功回执。");
+            return;
+        }
+
+        var data = new CloudTaskSuccessData(
+            Copies: Math.Max(1, item.Copies),
+            Duplex: "on",
+            PageRange: item.PageRange ?? "",
+            PageCount: item.PageCount > 0 ? item.PageCount : record.TotalSides,
+            OwnerName: string.IsNullOrWhiteSpace(item.OwnerName) ? null : item.OwnerName,
+            IsAdminPrint: item.IsAdminPrint);
+        var submission = await runtime.ReportTaskSuccessUncheckedAsync(item.TaskId, data, cancellationToken).ConfigureAwait(false);
+        _log($"补救台账 {record.Id} 补打第 2 趟成功：已提交任务 #{item.TaskId} 成功回执（{submission.Result}）。");
     }
 }

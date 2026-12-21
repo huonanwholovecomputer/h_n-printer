@@ -30,6 +30,8 @@ public class SprintFlowEndToEndTests
     {
         public List<(int TaskId, CloudTaskSuccessData Data)> Completed { get; } = new();
         public List<(int TaskId, string Error)> Failed { get; } = new();
+        public List<(int TaskId, CloudTaskSuccessData Data)> UncheckedCompleted { get; } = new();
+        public List<(int TaskId, string Error)> UncheckedFailed { get; } = new();
         public List<(string FileId, int Page, string Size, string Fmt, byte[] Data)> CloudThumbs { get; } = new();
         public List<(string OrderNumber, string FileName, int Page, string Fmt, byte[] Data)> LocalThumbs { get; } = new();
 
@@ -43,6 +45,18 @@ public class SprintFlowEndToEndTests
         {
             Failed.Add((taskId, error));
             return Task.FromResult<CloudReportSubmission?>(new CloudReportSubmission(CloudReportResult.QueuedOffline, new JsonObject()));
+        }
+
+        public Task<CloudReportSubmission> ReportTaskSuccessUncheckedAsync(int taskId, CloudTaskSuccessData data, CancellationToken cancellationToken = default)
+        {
+            UncheckedCompleted.Add((taskId, data));
+            return Task.FromResult(new CloudReportSubmission(CloudReportResult.QueuedOffline, new JsonObject()));
+        }
+
+        public Task<CloudReportSubmission> ReportTaskFailureUncheckedAsync(int taskId, string error, CancellationToken cancellationToken = default)
+        {
+            UncheckedFailed.Add((taskId, error));
+            return Task.FromResult(new CloudReportSubmission(CloudReportResult.QueuedOffline, new JsonObject()));
         }
 
         public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, CancellationToken cancellationToken = default)
@@ -204,12 +218,12 @@ public class SprintFlowEndToEndTests
                 Assert.Equal(PrintJobPhase.Completed, manualSnapshot.Phase);
                 Assert.Equal(2, fakeRuntime.Completed.Count);
                 Assert.Equal(79, fakeRuntime.Completed[^1].TaskId);
-                Assert.Equal("manual", fakeRuntime.Completed[^1].Data.Duplex);
+                Assert.Equal("on", fakeRuntime.Completed[^1].Data.Duplex); // 后端只认 effective on/off，manual→on
                 Assert.Equal(2, fakeRuntime.CloudThumbs.Count);
                 Assert.Equal(2, fakeRuntime.LocalThumbs.Count);
                 cloudWindow.RemoveFileAt(0);
 
-                // 4) 云端手动双面：翻纸窗跳过 → 补救台账 + FailTaskAsync（不进 Completed、不伪造缩略图）
+                // 4) 云端手动双面：翻纸窗跳过 → 只入补救台账（硬规矩 13：不调 FailTaskAsync/CompleteTaskAsync、不伪造缩略图）
                 var skipTask = CloudTask(80, "HN20261221-0080", "cloud-skip.pdf", "TEST-FILE-80", copies: 1, duplex: "manual", pageRange: "1-4");
                 var skipPath = Path.Combine(dataDir, "file_cache", "cloud_80", "cloud-skip.pdf");
                 Directory.CreateDirectory(Path.GetDirectoryName(skipPath)!);
@@ -221,11 +235,40 @@ public class SprintFlowEndToEndTests
                 var skipSnapshot = await cloudWindow.RunPrintSprintAsync(new PrintSafetyGate(), PrintSequenceMode.Simplex);
                 Assert.Equal(PrintJobPhase.Skipped, skipSnapshot.Phase);
                 Assert.Equal(2, fakeRuntime.Completed.Count);
-                var failed = Assert.Single(fakeRuntime.Failed);
-                Assert.Equal(80, failed.TaskId);
-                Assert.Contains("跳过", failed.Error);
+                Assert.Empty(fakeRuntime.Failed);
+                Assert.Empty(fakeRuntime.UncheckedFailed);
                 Assert.Equal(2, fakeRuntime.CloudThumbs.Count);
                 Assert.Equal(2, fakeRuntime.LocalThumbs.Count);
+                var skipRemedy = Assert.Single(DuplexRemedyLedger.ForConfigDirectory(dataDir).Pending(), record => record.Id == skipSnapshot.RemedyId);
+                Assert.Equal(80, Assert.Single(skipRemedy.Items).TaskId);
+
+                // 5) 补救台账显式「作废」才报失败（print_fail，unchecked 支持重启后无 inbox）
+                var abandoned = await cloudWindow.LastPrintCoordinator!.AbandonRemedyAsync(skipSnapshot.RemedyId!, "TEST 操作员作废");
+                Assert.NotNull(abandoned);
+                Assert.Equal(DuplexRemedyLedger.StateAbandoned, abandoned!.State);
+                var uncheckedFailure = Assert.Single(fakeRuntime.UncheckedFailed);
+                Assert.Equal(80, uncheckedFailure.TaskId);
+                Assert.Contains("作废", uncheckedFailure.Error);
+                Assert.Empty(fakeRuntime.Failed);
+                Assert.Equal(2, fakeRuntime.Completed.Count);
+
+                // 6) 主窗口打印前文档转换：TXT → Hn.Documents 纯 C# 转 PDF → RecordOnly 送打 → Printed 事件
+                localWindow.RemoveFileAt(0);
+                localSink.Events.Clear();
+                var txt = Path.Combine(sourceDir, "TEST-note.txt");
+                File.WriteAllText(txt, "TEST document conversion before print\n第二行：打印前转换。");
+                localWindow.AddPaths(new[] { txt });
+                var txtRow = Assert.Single(localWindow.Files);
+                Assert.False(txtRow.IsPdf);
+                var convertedSnapshot = await localWindow.RunPrintSprintAsync(new PrintSafetyGate(), PrintSequenceMode.Simplex);
+                Assert.Equal(PrintJobPhase.Completed, convertedSnapshot.Phase);
+                var convertedEvent = Assert.Single(localSink.Events);
+                Assert.Equal(PrintSprintEventKind.Printed, convertedEvent.Kind);
+                Assert.Equal("TEST-note.txt", convertedEvent.Job.DisplayName);
+                Assert.EndsWith(".pdf", convertedEvent.Job.StagedPath, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains(Path.Combine(dataDir, "converted"), convertedEvent.Job.StagedPath, StringComparison.OrdinalIgnoreCase);
+                Assert.True(File.Exists(convertedEvent.Job.StagedPath));
+                Assert.True(convertedSnapshot.PagesSent >= 1);
 
                 localWindow.DisposeForSelfTest();
                 cloudWindow.DisposeForSelfTest();

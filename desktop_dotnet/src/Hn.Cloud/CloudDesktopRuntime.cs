@@ -380,6 +380,12 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         return await _reporter.ReportFailureAsync(taskId, error, _session.State == RealtimeChannelState.Connected, cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<CloudReportSubmission> ReportTaskSuccessUncheckedAsync(int taskId, CloudTaskSuccessData data, CancellationToken cancellationToken = default) =>
+        _reporter.ReportSuccessAsync(taskId, data, _session.State == RealtimeChannelState.Connected, cancellationToken);
+
+    public Task<CloudReportSubmission> ReportTaskFailureUncheckedAsync(int taskId, string error, CancellationToken cancellationToken = default) =>
+        _reporter.ReportFailureAsync(taskId, error, _session.State == RealtimeChannelState.Connected, cancellationToken);
+
     public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, CancellationToken cancellationToken = default) =>
         _httpApi.UploadCloudThumbAsync(fileId, page, size, fmt, data, cancellationToken);
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using Hn.Desktop.Cloud;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
 using Hn.Printing;
@@ -172,6 +173,17 @@ public static class RemedyReprintCommand
             {
                 writer.WriteLine("REPRINT FAILED code=PRINT_FAILED error=第 2 趟已发送但台账状态写回失败");
                 return 1;
+            }
+
+            try
+            {
+                // 硬规矩 13：只有补打第 2 趟成功并 Resolve 后才允许向云端报成功；无云端 task_id/未配置时只记日志。
+                RemedyCloudOutcome.ReportResolvedAsync(stateDir, saved, log: message => writer.WriteLine("REPRINT CLOUD: " + message)).GetAwaiter().GetResult();
+                if (saved.Items.Any(item => item.TaskId > 0)) writer.WriteLine("REPRINT CLOUD: 已处理补救台账关联云端任务回执。");
+            }
+            catch (Exception cloudException) when (cloudException is not OutOfMemoryException)
+            {
+                writer.WriteLine("REPRINT CLOUD: 回执发送异常（不影响打印成功状态）：" + Clean(cloudException.Message));
             }
 
             writer.WriteLine(

@@ -32,6 +32,7 @@ public sealed class PrintSprintCoordinator : IDisposable
     private readonly Func<PrintSprintJob, IPrintBackend>? _backendFactory;
     private readonly Func<IEnumerable<string>>? _keepPathsProvider;
     private readonly Func<DateTime> _clock;
+    private readonly Func<double>? _sessionClock;
     private readonly object _notifyGate = new();
 
     private FileStream? _activeLock;
@@ -56,7 +57,8 @@ public sealed class PrintSprintCoordinator : IDisposable
         Func<PrintSprintJob, byte[]?>? thumbnailFactory = null,
         Func<PrintSprintJob, IPrintBackend>? backendFactory = null,
         Func<IEnumerable<string>>? keepPathsProvider = null,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        Func<double>? monotonicClock = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         _dataDirectory = Path.GetFullPath(dataDirectory);
@@ -67,11 +69,13 @@ public sealed class PrintSprintCoordinator : IDisposable
         _backendFactory = backendFactory;
         _keepPathsProvider = keepPathsProvider;
         _clock = clock ?? (() => DateTime.UtcNow);
+        _sessionClock = monotonicClock;
     }
 
     public string LastSinkError { get; private set; } = "";
     public string ConfigPath => _configPath;
     public string FileCacheRoot => _fileCacheRoot;
+    public ManualDuplexTimingPolicy.Timing? LastManualTiming { get; private set; }
 
     public PrintSprintSnapshot CurrentSnapshot
     {
@@ -176,17 +180,19 @@ public sealed class PrintSprintCoordinator : IDisposable
             var ledger = DuplexRemedyLedger.ForConfigDirectory(_dataDirectory);
             var remedySink = new DuplexRemedyOutcomeSink(
                 ledger,
-                outcome => BuildRemedyRecord(outcome, options, plan, job.StagedPath, ledger),
+                outcome => BuildRemedyRecord(outcome, options, plan, job, job.StagedPath, ledger),
                 (id, _) => _lastRemedyId = id);
             _currentRemedySink = remedySink;
-            var session = new ManualDuplexSession();
+            var timing = ResolveManualTiming(options.PrinterName, plan.Sheets);
+            LastManualTiming = timing;
+            var session = new ManualDuplexSession(_sessionClock);
             _currentSession = session;
             var manualPlan = new ManualDuplexJobPlan(
                 new ManualDuplexPassJob(plan.Pass1Job!, plan.Pass1Sides!),
                 new ManualDuplexPassJob(plan.Pass2Job!, plan.Pass2Sides!),
-                EstimateSeconds: 0.0,
-                GateRatio: null,
-                GateExtra: 0.0,
+                EstimateSeconds: timing.EstimateSeconds,
+                GateRatio: timing.GateRatio,
+                GateExtra: timing.GateExtra,
                 Sheets: plan.Sheets,
                 FlipTimeoutSeconds: FlipGate.DefaultFlipTimeoutSeconds);
             var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, remedySink, frameProvider);
@@ -266,6 +272,58 @@ public sealed class PrintSprintCoordinator : IDisposable
         SweepRetention(job);
         ReleaseActive();
         return snapshot;
+    }
+
+    /// <summary>补救台账显式「作废」：仅 pending 记录可作废；通知 sink（RemedyAbandoned）后由云端桥发 print_fail。</summary>
+    public async Task<DuplexRemedyRecord?> AbandonRemedyAsync(string remedyId, string note = "", CancellationToken cancellationToken = default)
+    {
+        var ledger = DuplexRemedyLedger.ForConfigDirectory(_dataDirectory);
+        var existing = ledger.Get(remedyId);
+        if (existing is null) return null;
+        if (!string.Equals(existing.State, DuplexRemedyLedger.StatePending, StringComparison.Ordinal)) return existing;
+        var record = ledger.Abandon(remedyId, note);
+        if (record is null) return null;
+        var job = JobFromRemedy(record);
+        var snapshot = new PrintSprintSnapshot(PrintJobPhase.Skipped, record.Id, job.DisplayName, true, false, true,
+            "补救台账已作废：" + note, record.Id, 0, 0, null, null);
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.RemedyAbandoned, job, snapshot, Error: note, RemedyId: record.Id, Remedy: record), cancellationToken).ConfigureAwait(false);
+        return record;
+    }
+
+    /// <summary>补救台账补打第 2 趟并 Resolve 成功后通知 sink（RemedyReprintCompleted），由云端桥发 print_success；不改台账。</summary>
+    public async Task NotifyRemedyReprintCompletedAsync(DuplexRemedyRecord record, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (!string.Equals(record.State, DuplexRemedyLedger.StateResolved, StringComparison.Ordinal)) return;
+        var job = JobFromRemedy(record);
+        var snapshot = new PrintSprintSnapshot(PrintJobPhase.Completed, record.Id, job.DisplayName, true, false, false, null, record.Id, 0, 0, null, null);
+        await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.RemedyReprintCompleted, job, snapshot, RemedyId: record.Id, Remedy: record), cancellationToken).ConfigureAwait(false);
+    }
+
+    public static PrintSprintJob JobFromRemedy(DuplexRemedyRecord record)
+    {
+        var item = record.Items.FirstOrDefault() ?? new DuplexRemedyItem();
+        var plan = record.FilePlans.FirstOrDefault();
+        var pages = plan?.Pages is { Count: > 0 } listed ? listed.ToList() : (item.PageCount > 0 ? Enumerable.Range(1, item.PageCount).ToList() : new List<int>());
+        return new PrintSprintJob
+        {
+            Id = record.Id,
+            SourcePath = item.FilePath,
+            StagedPath = item.FilePath,
+            DisplayName = string.IsNullOrWhiteSpace(item.DisplayName) ? item.FilePath : item.DisplayName,
+            OrderNumber = string.IsNullOrWhiteSpace(item.OrderNumber) ? null : item.OrderNumber,
+            CloudTaskId = item.TaskId > 0 ? item.TaskId : null,
+            OwnerName = string.IsNullOrWhiteSpace(item.OwnerName) ? null : item.OwnerName,
+            IsAdminPrint = item.IsAdminPrint,
+            PageRange = item.PageRange,
+            Pages = pages,
+            Copies = Math.Max(1, item.Copies),
+            Mode = PrintSequenceMode.ManualDuplex,
+            First = string.IsNullOrWhiteSpace(record.First) ? "odd" : record.First,
+            ReverseSecond = record.ReverseSecond,
+            SecondRotate180 = record.SecondRotate180,
+            PrinterName = record.Printer,
+        };
     }
 
     private async Task<PrintSprintSnapshot> CompleteCurrentAsync(PrintJobRunResult result)
@@ -435,7 +493,15 @@ public sealed class PrintSprintCoordinator : IDisposable
         }
     }
 
-    private DuplexRemedyRecord? BuildRemedyRecord(ManualDuplexOutcomeEvent outcome, PrintSequenceOptions options, PrintSequencePlan plan, string pdfPath, DuplexRemedyLedger ledger)
+    private ManualDuplexTimingPolicy.Timing ResolveManualTiming(string printerName, int sheets)
+    {
+        var profilesPath = PrinterProfileStore.ProfilesPathFor(_configPath);
+        var read = PrinterProfileStore.ReadFile(profilesPath);
+        read.Profiles.TryGetValue(printerName ?? "", out var profile);
+        return ManualDuplexTimingPolicy.Resolve(profile, sheets);
+    }
+
+    private DuplexRemedyRecord? BuildRemedyRecord(ManualDuplexOutcomeEvent outcome, PrintSequenceOptions options, PrintSequencePlan plan, PrintSprintJob job, string pdfPath, DuplexRemedyLedger ledger)
     {
         var recordId = DuplexRemedyLedger.GenerateId(ledger.LoadAll().Select(record => record.Id));
         var ledgerPdf = ledger.KeepPdf(pdfPath, recordId);
@@ -471,10 +537,17 @@ public sealed class PrintSprintCoordinator : IDisposable
                 new DuplexRemedyItem
                 {
                     Idx = 0,
+                    TabKey = job.CloudTaskId is null ? "local" : "cloud",
+                    TaskId = job.CloudTaskId ?? 0,
                     DisplayName = options.Label,
                     FilePath = pdfPath,
                     Copies = options.Copies,
                     Duplex = "on",
+                    OrderNumber = job.OrderNumber ?? "",
+                    PageRange = job.PageRange,
+                    PageCount = job.Pages.Count,
+                    OwnerName = job.OwnerName ?? "",
+                    IsAdminPrint = job.IsAdminPrint,
                 },
             },
             pdf: ledgerPdf);

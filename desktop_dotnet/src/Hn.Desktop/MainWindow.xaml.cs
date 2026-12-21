@@ -17,6 +17,8 @@ using Hn.Desktop.Themes;
 using Hn.Desktop.ViewModels;
 using Hn.Desktop.Interaction;
 using Hn.Documents.Fonts;
+using Hn.Documents.Conversion;
+using Hn.Raster;
 using Hn.Engine.Client;
 using Hn.Persistence;
 using Hn.Printing;
@@ -840,7 +842,7 @@ public partial class MainWindow : Window
     /// </summary>
     internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default)
     {
-        var jobs = BuildPrintJobs(gate, mode);
+        var jobs = await BuildPrintJobsAsync(gate, mode, cancellationToken).ConfigureAwait(true);
         if (jobs.Count == 0)
         {
             var failed = new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, "文件列表没有可打印的 PDF（或页数未就绪）", null, 0, 0, null, null);
@@ -912,26 +914,51 @@ public partial class MainWindow : Window
         flip.ShowDialog();
     }
 
-    private List<PrintSprintJob> BuildPrintJobs(PrintSafetyGate gate, PrintSequenceMode mode)
+    private async Task<List<PrintSprintJob>> BuildPrintJobsAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken)
     {
         var jobs = new List<PrintSprintJob>();
         var localIndex = 0;
         foreach (var row in Files.ToList())
         {
-            if (!row.IsPdf || !File.Exists(row.StagedPath))
+            if (!File.Exists(row.StagedPath))
             {
-                PushLog($"打印：跳过不可打印文件（非 PDF 或不存在）：{row.Label}");
-                continue;
-            }
-
-            var pageCount = row.PageCount ?? 0;
-            if (pageCount <= 0)
-            {
-                PushLog($"打印：跳过页数未就绪的 {row.Label}（请先添加/读取页数）。");
+                PushLog($"打印：跳过不存在文件：{row.Label}");
                 continue;
             }
 
             _rowCloudTasks.TryGetValue(row, out var cloudTask);
+            var printablePath = row.StagedPath;
+            int pageCount;
+            if (!row.IsPdf)
+            {
+                if (!DocumentConversionService.IsPrintableSource(printablePath))
+                {
+                    PushLog($"打印：跳过不支持转换的文件类型：{row.Label}");
+                    continue;
+                }
+
+                var converted = await ConvertToPdfAsync(row, cloudTask is not null, localIndex, cancellationToken).ConfigureAwait(true);
+                if (converted is null) continue;
+                printablePath = converted;
+                pageCount = 0;
+            }
+            else
+            {
+                pageCount = row.PageCount ?? 0;
+            }
+
+            if (pageCount <= 0)
+            {
+                try { pageCount = PdfRasterizer.GetPageCount(printablePath); }
+                catch (Exception exception) when (exception is PdfRasterException or IOException or UnauthorizedAccessException or ArgumentException) { pageCount = 0; }
+            }
+
+            if (pageCount <= 0)
+            {
+                PushLog($"打印：跳过页数未就绪的 {row.Label}（请先添加/读取页数，或转换后重试）。");
+                continue;
+            }
+
             var pageRange = cloudTask is null ? row.PageRange : (cloudTask.PageRange ?? "");
             List<int> pages;
             try { pages = CorePageRange.SelectedPages(pageRange, pageCount).ToList(); }
@@ -946,7 +973,7 @@ public partial class MainWindow : Window
             jobs.Add(new PrintSprintJob
             {
                 SourcePath = row.Path,
-                StagedPath = row.StagedPath,
+                StagedPath = printablePath,
                 DisplayName = row.Label,
                 OrderNumber = orderNumber,
                 CloudTaskId = cloudTask?.TaskId,
@@ -970,6 +997,37 @@ public partial class MainWindow : Window
         }
 
         return jobs;
+    }
+
+    /// <summary>打印前文档转换：Word/Excel/WPS/Markdown/图片等经 Hn.Documents 统一管线转 PDF 后再送打印；云端任务禁用 COM。</summary>
+    private async Task<string?> ConvertToPdfAsync(FileRow row, bool fromCloud, int index, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var directory = Path.Combine(SprintDataDirectory, "converted");
+            Directory.CreateDirectory(directory);
+            var stem = FileStaging.SafeBaseName(Path.GetFileNameWithoutExtension(row.Label));
+            var output = Path.Combine(directory, $"{index:D3}_{Guid.NewGuid():N}_{stem}.pdf");
+            var result = await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, new DocumentConversionOptions
+            {
+                ImageOrientation = "auto",
+                FromCloud = fromCloud,
+                AllowCloudCom = false,
+            }, cancellationToken: cancellationToken).ConfigureAwait(true);
+            if (!result.Ok)
+            {
+                PushLog($"打印：{row.Label} 转换 PDF 失败（{result.Code ?? "UNKNOWN"}）：{result.Error}");
+                return null;
+            }
+
+            PushLog($"打印：{row.Label} 已转换 PDF（engine={result.Engine}, pages={result.PageCount}）");
+            return result.OutputPath;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            PushLog($"打印：{row.Label} 转换 PDF 异常：{exception.Message}");
+            return null;
+        }
     }
 
     private static PrintSequenceMode MapCloudDuplex(string? duplex)

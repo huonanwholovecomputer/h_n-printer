@@ -204,4 +204,44 @@ public class PrintSprintCoordinatorTests
         }
         finally { Cleanup(dataDir); }
     }
+
+    [Fact]
+    public async Task Manual_duplex_gate_reads_queue_profile_speed_and_blocks_continue_until_unlock_without_auto_pass2()
+    {
+        var (dataDir, pdf) = TempSetup();
+        try
+        {
+            File.WriteAllText(Path.Combine(dataDir, "printer_profiles.json"),
+                "{\"version\":1,\"profiles\":{\"TEST-Queue\":{\"manual_duplex\":true,\"speed_manual_a\":2,\"speed_manual_b\":1,\"gate_ratio\":0.5,\"flip_ready_sec\":3}}}");
+            var sink = new Sink();
+            var now = 0.0;
+            using var coordinator = new PrintSprintCoordinator(dataDir, sink, _ => new byte[] { 1 }, _ => new RecordOnlyBackend(), () => new[] { pdf }, monotonicClock: () => now);
+            var snapshot = await coordinator.RunAsync(Job(pdf, 4, PrintSequenceMode.ManualDuplex) with { PrinterName = "TEST-Queue" }, new PrintSafetyGate());
+            Assert.Equal(PrintJobPhase.AwaitingOperator, snapshot.Phase);
+            Assert.Equal(2, snapshot.PagesSent);
+            Assert.False(snapshot.ContinueEnabled);
+            var timing = coordinator.LastManualTiming!;
+            Assert.Equal("profile-manual-override", timing.Source);
+            Assert.Equal(4.0, timing.EstimateSeconds, 3); // 2 + 1×2 张
+            Assert.Equal(0.5, timing.GateRatio!.Value, 3);
+            Assert.Equal(3.0, timing.GateExtra, 3);
+
+            var early = await coordinator.ContinuePass2Async();
+            Assert.Equal(PrintJobPhase.AwaitingOperator, early.Phase);
+            Assert.Equal(2, early.PagesSent);
+            Assert.Empty(sink.Events);
+
+            now = 4.9;
+            Assert.False(coordinator.CurrentSnapshot.ContinueEnabled);
+            now = 5.0; // 4×0.5 + 3 = 5.0 秒闸门
+            Assert.Equal(PrintJobPhase.AwaitingOperator, coordinator.CurrentSnapshot.Phase); // 到点只解锁，不自动发第 2 趟
+            Assert.True(coordinator.CurrentSnapshot.ContinueEnabled);
+            Assert.Empty(sink.Events);
+
+            var continued = await coordinator.ContinuePass2Async();
+            Assert.Equal(PrintJobPhase.Completed, continued.Phase);
+            Assert.Equal(PrintSprintEventKind.Printed, Assert.Single(sink.Events).Kind);
+        }
+        finally { Cleanup(dataDir); }
+    }
 }
