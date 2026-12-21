@@ -255,8 +255,10 @@ public sealed class OrderLifecycleService
             deliveryPercent = ClampDecimal(data["delivery_percentage"], 0m, 100m);
             urgency = Text(data, "urgency", "低");
             urgencyPrice = ClampDecimal(data["urgency_price"], 0m, 100m);
+            // cover_page 是「首页数量」整数，不是布尔：仅真正 JSON 布尔 true/false 映射 1/0，
+            // 数字（含 2、3…）必须原样交给 TryInt，不能被 TryBool 的「非零即真」压成 1。
             coverPage = data["cover_page"] is null ? 0
-                : TryBool(data["cover_page"], out var cpb) ? (cpb ? 1 : 0)
+                : data["cover_page"] is JsonValue cpv && cpv.TryGetValue<bool>(out var cpb) ? (cpb ? 1 : 0)
                 : TryInt(data["cover_page"], out var cpi) ? cpi
                 : throw new FormatException();
             coverPagePrice = ClampDecimal(data["cover_page_price"], 0m, 100m);

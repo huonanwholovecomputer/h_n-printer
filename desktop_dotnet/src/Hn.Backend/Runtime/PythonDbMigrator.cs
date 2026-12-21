@@ -13,7 +13,7 @@ namespace Hn.Backend.Runtime;
 /// 源文件只读且绝不改写；未知旧列/缺失可选源只在 warnings 汇报。
 /// 用法：Hn.Backend --migrate-python-db &lt;python-backend-dir|orders.db&gt; &lt;dest.db&gt;
 ///       [--orders path] [--users path] [--fonts path] [--devices path]
-///       [--secrets path] [--security path] [--claim path]
+///       [--secrets path] [--security path] [--retention path] [--claim path]
 /// </summary>
 public static class PythonDbMigrator
 {
@@ -22,7 +22,7 @@ public static class PythonDbMigrator
     private sealed class Options
     {
         public string SourceArg = "", Destination = "";
-        public string OrdersPath = "", UsersPath = "", FontsPath = "", DevicesPath = "", SecretsPath = "", SecurityPath = "", ClaimPath = "";
+        public string OrdersPath = "", UsersPath = "", FontsPath = "", DevicesPath = "", SecretsPath = "", SecurityPath = "", RetentionPath = "", ClaimPath = "";
         public string Root = "";
         public List<string> Warnings = new();
     }
@@ -166,7 +166,7 @@ public static class PythonDbMigrator
         stderr ??= Console.Error;
         if (args.Length < 3 || args[0] != "--migrate-python-db")
         {
-            await stderr.WriteLineAsync("用法: --migrate-python-db <python-backend-dir|orders.db> <dest.db> [--orders|--users|--fonts|--devices|--secrets|--security|--claim <path>]").ConfigureAwait(false);
+            await stderr.WriteLineAsync("用法: --migrate-python-db <python-backend-dir|orders.db> <dest.db> [--orders|--users|--fonts|--devices|--secrets|--security|--retention|--claim <path>]").ConfigureAwait(false);
             return 2;
         }
         try
@@ -199,6 +199,7 @@ public static class PythonDbMigrator
                 case "--devices": o.DevicesPath = val; break;
                 case "--secrets": o.SecretsPath = val; break;
                 case "--security": o.SecurityPath = val; break;
+                case "--retention": o.RetentionPath = val; break;
                 case "--claim": o.ClaimPath = val; break;
                 default: throw new ArgumentException($"未知参数 {flag}");
             }
@@ -236,11 +237,14 @@ public static class PythonDbMigrator
         var securityCandidate = File.Exists(Path.Combine(root, "uploads", "security_config.json"))
             ? Path.Combine(root, "uploads", "security_config.json") : Path.Combine(root, "security_config.json");
         var security = Existing(o.SecurityPath, securityCandidate, o, "security_config.json", !string.IsNullOrEmpty(o.SecurityPath));
+        var retentionCandidate = File.Exists(Path.Combine(root, "uploads", "retention_config.json"))
+            ? Path.Combine(root, "uploads", "retention_config.json") : Path.Combine(root, "retention_config.json");
+        var retention = Existing(o.RetentionPath, retentionCandidate, o, "retention_config.json", !string.IsNullOrEmpty(o.RetentionPath));
         var claim = Existing(o.ClaimPath, Path.Combine(root, "printer_claim.json"), o, "printer_claim.json", !string.IsNullOrEmpty(o.ClaimPath));
 
         var dst = Path.GetFullPath(o.Destination);
         if (dst.EndsWith(Path.DirectorySeparatorChar) || Directory.Exists(dst)) throw new ArgumentException($"目标路径是目录: {dst}");
-        foreach (var src in new[] { orders, users, fonts, devices, secrets, security, claim })
+        foreach (var src in new[] { orders, users, fonts, devices, secrets, security, retention, claim })
             if (src is not null && string.Equals(Path.GetFullPath(src), dst, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("目标数据库不能覆盖任何源文件");
         var dstDir = Path.GetDirectoryName(dst);
@@ -268,7 +272,7 @@ public static class PythonDbMigrator
             else warnings.Add("users.db 不存在，跳过 users/license_keys/download_*");
             if (fonts is not null) await ImportFontsDbAsync(fonts, writer, warnings).ConfigureAwait(false);
             else warnings.Add("fonts.db 不存在，跳过云端字体库");
-            await ImportJsonSourcesAsync(devices, secrets, claim, security, writer, warnings).ConfigureAwait(false);
+            await ImportJsonSourcesAsync(devices, secrets, claim, security, retention, writer, warnings).ConfigureAwait(false);
 
             await tx.CommitAsync().ConfigureAwait(false);
             // 逐表行数校验（app_flags 使用 OR REPLACE，按唯一键计数单列 expected 不适用，跳过严格等值）。
@@ -297,7 +301,7 @@ public static class PythonDbMigrator
                 tables[t] = await CountAsync(check, t).ConfigureAwait(false);
             }
 
-            File.Move(temp, dst, overwrite: true);
+            ReplaceDestinationCleanupSidecars(temp, dst);
             return new Dictionary<string, object>
             {
                 ["success"] = true,
@@ -331,6 +335,53 @@ public static class PythonDbMigrator
     private static void TryDelete(string path)
     {
         try { if (File.Exists(path)) File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// 覆盖已有目标库时先备份并移走旧主库及其 -wal/-shm/-journal 边车，再原子移入新库；
+    /// 避免旧 WAL 回放到新库导致损坏；任何一步失败都恢复旧主库与边车，保留原目标。
+    /// </summary>
+    private static void ReplaceDestinationCleanupSidecars(string temp, string dst)
+    {
+        var sidecars = new[] { "-wal", "-shm", "-journal" };
+        var token = Guid.NewGuid().ToString("N");
+        var backupMain = dst + ".prevmove-" + token;
+        var backups = new Dictionary<string, string>(StringComparer.Ordinal);
+        var movedMain = false;
+        try
+        {
+            if (File.Exists(dst)) { File.Move(dst, backupMain); movedMain = true; }
+            foreach (var suffix in sidecars)
+            {
+                var srcSide = dst + suffix;
+                if (!File.Exists(srcSide)) continue;
+                var bak = dst + ".prevmove-" + token + suffix;
+                File.Move(srcSide, bak);
+                backups[srcSide] = bak;
+            }
+            File.Move(temp, dst, overwrite: false);
+            // 新目标已落位后，不允许旧边车名字残留（正常已在备份里；再防御性清理）。
+            foreach (var suffix in sidecars) TryDelete(dst + suffix);
+            TryDelete(backupMain);
+            foreach (var bak in backups.Values) TryDelete(bak);
+        }
+        catch
+        {
+            // 回滚到旧目标：先清掉可能已落位的新主库（仅当它来自本次 temp 已是新库且旧主库存在备份时），恢复旧主库/边车。
+            try
+            {
+                if (movedMain && File.Exists(backupMain))
+                {
+                    if (File.Exists(dst)) TryDelete(dst);
+                    foreach (var suffix in sidecars) TryDelete(dst + suffix);
+                    File.Move(backupMain, dst);
+                }
+                foreach (var kv in backups)
+                    if (File.Exists(kv.Value)) File.Move(kv.Value, kv.Key, overwrite: true);
+            }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private static async Task ExecAsync(SqliteConnection conn, SqliteTransaction? tx, string sql)
@@ -503,16 +554,19 @@ public static class PythonDbMigrator
         await src.CopyTableAsync("orders", "orders", ordersCols, row =>
         {
             if (Raw(row, "id") is null) return (Array.Empty<string>(), Array.Empty<object?>(), false);
+            var rowOpenid = Str(row, "openid");
+            var rowSource = Str(row, "source").Trim();
+            if (rowSource.Length == 0) rowSource = string.Equals(rowOpenid.Trim(), "local", StringComparison.Ordinal) ? "local" : "wechat";
             return (ordersCols, new object?[]
             {
                 Long(row, "id"), NText(row, "file_id"), Str(row, "file"), Int(row, "copies", 1), Str(row, "status", "printing"),
-                Str(row, "created_at"), Str(row, "openid"), Str(row, "duplex", "on"), Int(row, "page_count", 1),
+                Str(row, "created_at"), rowOpenid, Str(row, "duplex", "on"), Int(row, "page_count", 1),
                 Dbl(row, "price_per_page", 0.25), Dbl(row, "total_price"), BoolInt(row, "is_free"), Str(row, "manual_status_by"),
                 Str(row, "manual_status_at"), Str(row, "order_number"), Str(row, "remark"), BoolInt(row, "delivery_enabled"),
                 Str(row, "delivery_location"), Dbl(row, "delivery_percentage"), Str(row, "urgency", "低"), Dbl(row, "urgency_price"),
                 Int(row, "cover_page"), Dbl(row, "cover_page_price", 0.10), Str(row, "pickup_address"), BoolInt(row, "auto_print"),
                 Str(row, "schedule_mode", "now"), Str(row, "scheduled_at"), BoolInt(row, "schedule_frozen"), Str(row, "schedule_frozen_at"),
-                Str(row, "manual_user_by"), Str(row, "manual_user_at"), Str(row, "source"), Str(row, "owner_name"),
+                Str(row, "manual_user_by"), Str(row, "manual_user_at"), rowSource, Str(row, "owner_name"),
                 BoolInt(row, "is_admin_print"), Str(row, "client_request_id"), Str(row, "print_started_at"),
                 Str(row, "received_client"), Str(row, "target_client"), Str(row, "submitted_by_client"),
                 Str(row, "duplex_stage"), Str(row, "duplex_note"), Dbl(row, "coverage_avg"), Dbl(row, "coverage_equiv"),
@@ -542,7 +596,7 @@ public static class PythonDbMigrator
                 Raw(row, "page_range_original") is not null ? Str(row, "page_range_original") : pageRange,
                 BoolInt(row, "page_range_truncated"), Str(row, "image_orientation", "auto"), Str(row, "simplex_pages"),
                 BoolInt(row, "blank_tail_exclude"), Str(row, "reject_reason"), Str(row, "locked_at"),
-                Str(row, "last_operator_client"), BoolInt(row, "needs_repricing"), BoolInt(row, "page_count_verified"),
+                Str(row, "last_operator_client"), BoolInt(row, "needs_repricing"), BoolInt(row, "page_count_verified", 1),
             }, false);
         }, required: true).ConfigureAwait(false);
 
@@ -838,7 +892,7 @@ public static class PythonDbMigrator
         return raw;
     }
 
-    private static async Task ImportJsonSourcesAsync(string? devicesPath, string? secretsPath, string? claimPath, string? securityPath, DestWriter w, List<string> warnings)
+    private static async Task ImportJsonSourcesAsync(string? devicesPath, string? secretsPath, string? claimPath, string? securityPath, string? retentionPath, DestWriter w, List<string> warnings)
     {
         if (securityPath is not null)
         {
@@ -849,6 +903,19 @@ public static class PythonDbMigrator
             var ts = File.GetLastWriteTimeUtc(securityPath);
             var tsText = new DateTimeOffset(DateTime.SpecifyKind(ts, DateTimeKind.Utc)).ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             await w.PutAsync("app_flags", new[] { "key", "value", "updated_at" }, new object?[] { "security_config", text, tsText }, orReplace: true).ConfigureAwait(false);
+        }
+        if (retentionPath is not null)
+        {
+            var text = await File.ReadAllTextAsync(retentionPath, Encoding.UTF8).ConfigureAwait(false);
+            JsonNode? parsed;
+            try { parsed = JsonNode.Parse(text); } catch (JsonException ex) { throw new InvalidDataException($"retention_config.json 不是合法 JSON: {ex.Message}", ex); }
+            if (parsed is not JsonObject rc) throw new InvalidDataException("retention_config.json 必须是 JSON 对象");
+            var days = Math.Max(0, JInt(rc, "days", 0));
+            var hours = Math.Max(0, JInt(rc, "hours", 0));
+            var ts = File.GetLastWriteTimeUtc(retentionPath);
+            var tsText = new DateTimeOffset(DateTime.SpecifyKind(ts, DateTimeKind.Utc)).ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await w.PutAsync("app_flags", new[] { "key", "value", "updated_at" }, new object?[] { "storage_retention_days", days.ToString(CultureInfo.InvariantCulture), tsText }, orReplace: true).ConfigureAwait(false);
+            await w.PutAsync("app_flags", new[] { "key", "value", "updated_at" }, new object?[] { "storage_retention_hours", hours.ToString(CultureInfo.InvariantCulture), tsText }, orReplace: true).ConfigureAwait(false);
         }
 
         var claimMap = new Dictionary<string, (string ClaimedAt, string Owner)>(StringComparer.Ordinal);

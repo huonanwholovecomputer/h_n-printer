@@ -386,6 +386,45 @@ public class BackendProcessPreviewTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Direct_jpeg_and_webp_preview_page1_only_and_reject_bad_magic()
+    {
+        var tempRoot = TempRootFor("direct-image-temp");
+        var gate = new MemoryBudgetGate(128L * 1024 * 1024, maxConcurrent: 1);
+        var locks = new CrossProcessConversionLock(Path.Combine(_root, "direct-image-locks"));
+        var renderer = new FakePdfRenderer();
+        var converter = MakeConverter(tempRoot, null, gate, locks, renderer);
+        var jpegPath = Path.Combine(_root, "direct-photo.JPG");
+        var jpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4 };
+        await File.WriteAllBytesAsync(jpegPath, jpeg);
+        var okJpeg = await converter.RenderAsync(jpegPath, ".jpg", 1);
+        Assert.NotNull(okJpeg);
+        Assert.Equal("jpeg", okJpeg!.Format);
+        Assert.Equal(1, okJpeg.TotalPages);
+        Assert.Equal(jpeg, okJpeg.Bytes);
+        Assert.Null(await converter.RenderAsync(jpegPath, ".jpg", 2)); // 图片仅第 1 页
+
+        var webpPath = Path.Combine(_root, "direct-photo.webp");
+        var webp = new byte[20];
+        "RIFF"u8.ToArray().CopyTo(webp, 0);
+        "WEBP"u8.ToArray().CopyTo(webp, 8);
+        await File.WriteAllBytesAsync(webpPath, webp);
+        var okWebp = await converter.RenderAsync(webpPath, ".webp", 1);
+        Assert.NotNull(okWebp);
+        Assert.Equal("webp", okWebp!.Format);
+        Assert.Equal(webp, okWebp.Bytes);
+
+        var badPath = Path.Combine(_root, "fake.jpg");
+        await File.WriteAllBytesAsync(badPath, Encoding.UTF8.GetBytes("RIFFxxxxWAVE"));
+        Assert.Null(await converter.RenderAsync(badPath, ".jpg", 1));
+        var fakeWebp = Path.Combine(_root, "fake.webp");
+        await File.WriteAllBytesAsync(fakeWebp, Encoding.UTF8.GetBytes("RIFFxxxxWAVE"));
+        Assert.Null(await converter.RenderAsync(fakeWebp, ".webp", 1));
+        Assert.Equal(0, renderer.Calls);
+        Assert.Equal(0, gate.Active);
+        Assert.True(File.Exists(locks.LockFilePath(ProcessPreviewConverter.PreviewLockKey)));
+    }
+
     private sealed class FakeWeChat : IWeChatSessionClient
     {
         public Task<WeChatSessionResult> ExchangeAsync(string code, string appId, string appSecret, CancellationToken cancellationToken = default)

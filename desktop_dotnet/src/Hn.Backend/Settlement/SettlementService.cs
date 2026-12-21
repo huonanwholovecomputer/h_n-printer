@@ -187,7 +187,7 @@ public sealed class SettlementService
                    CASE WHEN COALESCE(file_id,'')<>'' AND (EXISTS(SELECT 1 FROM file_previews p WHERE p.file_id=order_files.file_id)
                                                              OR EXISTS(SELECT 1 FROM cloud_file_thumbs t WHERE t.file_id=order_files.file_id)) THEN 1
                         WHEN COALESCE(file_id,'')='' AND EXISTS(SELECT 1 FROM local_order_thumbs lt JOIN orders o2 ON o2.order_number=lt.order_number
-                                                                WHERE o2.id=order_files.order_id AND lt.file_name=order_files.file_name) THEN 1
+                                                                WHERE o2.id=order_files.order_id AND lower(trim(lt.file_name))=lower(trim(order_files.file_name))) THEN 1
                         ELSE 0 END
             FROM order_files WHERE order_id IN ({placeholders}) ORDER BY order_id, id
             """;

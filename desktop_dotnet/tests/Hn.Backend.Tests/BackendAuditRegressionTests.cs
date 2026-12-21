@@ -404,13 +404,14 @@ public class BackendAuditRegressionTests : IDisposable
 
         var body = new JsonObject
         {
-            ["client"] = "wechat", ["is_admin_print"] = true,
+            ["client"] = "wechat", ["is_admin_print"] = true, ["cover_page"] = 2,
             ["files"] = new JsonArray(new JsonObject { ["file_name"] = "TEST-audit-temp.pdf", ["page_count"] = 2, ["copies"] = 1, ["duplex"] = "on" }),
         };
         var created = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", body, bearer: user);
         Assert.True(created["success"]?.GetValue<bool>() == true, created.ToJsonString());
         var orderId = created["order_id"]!.GetValue<long>();
         Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT is_admin_print FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", orderId)));
+        Assert.Equal(2L, await ScalarAsync<long>(host, "SELECT cover_page FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", orderId)));
         Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM users WHERE openid='TEST-AUDIT-TEMP-USER' AND temp_until IS NOT NULL"));
         Assert.Equal("used", await ScalarAsync<string>(host, "SELECT status FROM license_keys WHERE key=$k", c => c.Parameters.AddWithValue("$k", key)));
         Assert.Equal(orderId, await ScalarAsync<long>(host, "SELECT order_id FROM license_keys WHERE key=$k", c => c.Parameters.AddWithValue("$k", key)));
@@ -422,13 +423,14 @@ public class BackendAuditRegressionTests : IDisposable
         // 管理员仍可按 payload 设置 is_admin_print=true（仅非管理员被强制归零），也允许重复下单。
         var adminBody = new JsonObject
         {
-            ["client"] = "wechat", ["is_admin_print"] = true,
+            ["client"] = "wechat", ["is_admin_print"] = true, ["cover_page"] = true,
             ["files"] = new JsonArray(new JsonObject { ["file_name"] = "TEST-audit-admin.pdf", ["page_count"] = 2, ["copies"] = 1, ["duplex"] = "on" }),
         };
         var adminCreated = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", adminBody, bearer: super);
         Assert.True(adminCreated["success"]?.GetValue<bool>() == true, adminCreated.ToJsonString());
         var adminOrderId = adminCreated["order_id"]!.GetValue<long>();
         Assert.Equal(1L, await ScalarAsync<long>(host, "SELECT is_admin_print FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", adminOrderId)));
+        Assert.Equal(1L, await ScalarAsync<long>(host, "SELECT cover_page FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", adminOrderId)));
     }
 
     [Fact]
@@ -488,7 +490,9 @@ public class BackendAuditRegressionTests : IDisposable
         var userToken = await LoginAsync(host, "TEST-AUDIT-BOUND");
         var otherToken = await LoginAsync(host, "TEST-AUDIT-OTHER");
         var adminToken = await LoginAsync(host, "TEST-ADMIN-A");
+        var adminDeviceToken = await IssueDeviceTokenAsync(host, "dev-audit-stats", "admin");
         await ExecSqlAsync(host, "INSERT INTO orders(id,file,copies,status,created_at,openid,owner_name,order_number,source) VALUES(9901,'audit-local.pdf',1,'sent','2026-12-21 10:00:00','local','成员甲','HN-LOCAL-AUDIT','local')");
+        await ExecSqlAsync(host, "INSERT INTO order_files(order_id,file_id,file_name,copies,page_count,price_per_page,total_price,is_free,status,created_at) VALUES(9901,'','audit-local.pdf',1,1,0.2,0.2,0,'sent','2026-12-21 10:00:00')");
         var finance = new JsonObject
         {
             ["config"] = new JsonObject
@@ -529,6 +533,11 @@ public class BackendAuditRegressionTests : IDisposable
         var adminRaw = await SendRawAsync(host, HttpMethod.Get, fetchUrl, bearer: adminToken);
         Assert.Equal(HttpStatusCode.OK, adminRaw.Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendRawAsync(host, HttpMethod.Get, fetchUrl)).Status);
+        // 结算页 has_preview 对本地单文件名大小写/空白归一后命中缩略图（硬规矩 16）。
+        var revenue = await SendJsonAsync(host, HttpMethod.Get, "/api/admin/statistics/revenue?start_date=2026-12-21&end_date=2026-12-21", printerToken: adminDeviceToken);
+        Assert.True(revenue["success"]?.GetValue<bool>() == true, revenue.ToJsonString());
+        var localStat = revenue["data"]!["orders"]!.AsArray().OfType<JsonObject>().Single(o => o["order_number"]!.GetValue<string>() == "HN-LOCAL-AUDIT");
+        Assert.True(localStat["files"]![0]!["has_preview"]!.GetValue<bool>());
     }
 
     [Fact]

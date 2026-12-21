@@ -29,6 +29,7 @@ public sealed class ProcessPreviewConverter : IPreviewConverter
 {
     private static readonly HashSet<string> OfficeExts = new(StringComparer.Ordinal) { ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx" };
     private static readonly HashSet<string> MarkdownExts = new(StringComparer.Ordinal) { ".md", ".markdown" };
+    private static readonly HashSet<string> DirectImageExts = new(StringComparer.Ordinal) { ".jpg", ".jpeg", ".webp" };
     private static readonly (string Label, Regex Pattern)[] UnsafeMarkdown =
     {
         ("script", new Regex(@"<\s*script", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
@@ -112,7 +113,30 @@ public sealed class ProcessPreviewConverter : IPreviewConverter
         if (ext == ".pdf") return RenderPdfAsync(sourcePath, pageNo, token);
         if (OfficeExts.Contains(ext)) return RenderOfficeAsync(sourcePath, ext, pageNo, token);
         if (MarkdownExts.Contains(ext)) return RenderMarkdownAsync(sourcePath, pageNo, token);
+        if (DirectImageExts.Contains(ext)) return RenderDirectImageAsync(sourcePath, ext, pageNo, token);
         return Task.FromResult<PreviewPage?>(null);
+    }
+
+    private async Task<PreviewPage?> RenderDirectImageAsync(string sourcePath, string ext, int pageNo, CancellationToken ct)
+    {
+        // 已上传的 JPEG/WebP 在 page==1 直接返回原字节预览，避免顾客照片被当成未知格式 415；
+        // 仍受 FilePreviewService 的资源槽/预算/跨进程锁约束，超限或魔数不匹配一律 null。
+        if (pageNo != 1) return null;
+        var info = new FileInfo(sourcePath);
+        if (!info.Exists || info.Length <= 0) return null;
+        var maxBytes = Math.Min(Math.Max(1, _options.PreviewMemoryBytes), Math.Max(1, _options.MaxUploadBytes));
+        if (info.Length > maxBytes || info.Length > int.MaxValue) return null;
+        var bytes = await File.ReadAllBytesAsync(sourcePath, ct).ConfigureAwait(false);
+        if (ext is ".jpg" or ".jpeg")
+        {
+            if (bytes.Length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF) return null;
+            return new PreviewPage(bytes, "jpeg", 1);
+        }
+        if (bytes.Length >= 12
+            && bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
+            && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P')
+            return new PreviewPage(bytes, "webp", 1);
+        return null;
     }
 
     private TimeSpan QueueWait => TimeSpan.FromSeconds(Math.Max(1, _options.PreviewQueueWaitSeconds));

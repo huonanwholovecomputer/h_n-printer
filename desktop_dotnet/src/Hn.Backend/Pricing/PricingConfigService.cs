@@ -3,8 +3,10 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Hn.Backend.Data;
 using Hn.Backend.Users;
 using Hn.Contracts.Json;
+using Microsoft.Data.Sqlite;
 
 namespace Hn.Backend.Pricing;
 
@@ -231,20 +233,50 @@ public sealed class PublicConfigService
     public const int ImmediateDeleteHours = -1;
     public const int DefaultFileRetentionHours = 0;
     private readonly string _retentionPath;
-    public PublicConfigService(BackendOptions options) => _retentionPath = options.RetentionConfigPath;
+    private readonly SqliteConnectionFactory? _factory;
+    public PublicConfigService(BackendOptions options, SqliteConnectionFactory? factory = null)
+    { _retentionPath = options.RetentionConfigPath; _factory = factory; }
 
     public JsonObject GetRetentionConfig()
     {
         var days = 7; var hours = 0;
-        try
+        int? dbDays = null, dbHours = null;
+        if (_factory is not null)
         {
-            if (File.Exists(_retentionPath) && JsonNode.Parse(File.ReadAllText(_retentionPath, Encoding.UTF8)) is JsonObject cfg)
+            try
             {
-                days = Math.Max(0, JsonRead.Int(cfg, "days", 7));
-                hours = Math.Max(0, JsonRead.Int(cfg, "hours", 0));
+                using var conn = _factory.Open(readOnly: true);
+                using var q = conn.CreateCommand();
+                q.CommandText = "SELECT key, value FROM app_flags WHERE key IN ('storage_retention_days','storage_retention_hours')";
+                using var r = q.ExecuteReader();
+                while (r.Read())
+                {
+                    var k = r.IsDBNull(0) ? "" : r.GetString(0);
+                    var v = r.IsDBNull(1) ? "" : r.GetString(1);
+                    if (k == "storage_retention_days" && int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d)) dbDays = Math.Max(0, d);
+                    else if (k == "storage_retention_hours" && int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var h)) dbHours = Math.Max(0, h);
+                }
             }
+            catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException) { }
         }
-        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException) { }
+        if (dbDays is not null || dbHours is not null)
+        {
+            // 与 /api/admin/storage 单一真相源：管理员改保留期后公开配置即时一致。
+            days = dbDays ?? 0;
+            hours = dbHours ?? 0;
+        }
+        else
+        {
+            try
+            {
+                if (File.Exists(_retentionPath) && JsonNode.Parse(File.ReadAllText(_retentionPath, Encoding.UTF8)) is JsonObject cfg)
+                {
+                    days = Math.Max(0, JsonRead.Int(cfg, "days", 7));
+                    hours = Math.Max(0, JsonRead.Int(cfg, "hours", 0));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException) { }
+        }
         return new JsonObject
         {
             ["success"] = true,

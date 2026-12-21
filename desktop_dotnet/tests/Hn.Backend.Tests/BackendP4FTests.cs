@@ -287,6 +287,8 @@ public class BackendP4FTests : IDisposable
         Assert.Equal(2, st1["samples"]!.AsArray().Count);
         var saved = await SendJsonAsync(host, HttpMethod.Post, "/api/admin/storage", new JsonObject { ["retention_days"] = 2, ["retention_hours"] = 5 }, bearer: admin);
         Assert.Equal(2, saved["retention_days"]!.GetValue<int>()); Assert.Equal(5, saved["retention_hours"]!.GetValue<int>());
+        var pubRetention = await SendJsonAsync(host, HttpMethod.Get, "/api/retention_config");
+        Assert.Equal(2 * 24 + 5, pubRetention["server_retention_hours"]!.GetValue<int>());
         Assert.Equal(HttpStatusCode.BadRequest, (await SendRawFullAsync(host, HttpMethod.Post, "/api/admin/storage", new StringContent("{\"retention_days\":99}", Encoding.UTF8, "application/json"), bearer: admin)).Status);
         Assert.Equal(HttpStatusCode.BadRequest, (await SendRawFullAsync(host, HttpMethod.Post, "/api/admin/storage", new StringContent("{}", Encoding.UTF8, "application/json"), bearer: admin)).Status);
         // 回拨一个文件时间 → DELETE 清理过期文件（活跃订单引用不删）

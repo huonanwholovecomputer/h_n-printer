@@ -213,6 +213,8 @@ public class BackendP4GMigrationTests : IDisposable
         {
             ["claiming_devices"] = new JsonObject { [devId] = new JsonObject { ["claimed_at"] = "2026-12-21 09:59:00", ["owner_name"] = "门店甲" } },
         }.ToJsonString(), new UTF8Encoding(false));
+        var retentionFile = Path.Combine(root, "uploads", "retention_config.json");
+        File.WriteAllText(retentionFile, "{\"days\":5,\"hours\":6}", new UTF8Encoding(false));
         return new Dictionary<string, JsonObject>();
     }
 
@@ -253,6 +255,11 @@ public class BackendP4GMigrationTests : IDisposable
                 profReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 using var prof = await http.SendAsync(profReq);
                 Assert.Equal(System.Net.HttpStatusCode.OK, prof.StatusCode);
+                using var retReq = new HttpRequestMessage(HttpMethod.Get, "/api/retention_config");
+                using var ret = await http.SendAsync(retReq);
+                var retText = await ret.Content.ReadAsStringAsync();
+                Assert.True(ret.StatusCode == System.Net.HttpStatusCode.OK, retText);
+                Assert.Equal(126, JsonNode.Parse(retText)!["server_retention_hours"]!.GetValue<int>());
             }
             return app.Services.GetRequiredService<SqliteConnectionFactory>();
         }
@@ -345,6 +352,8 @@ public class BackendP4GMigrationTests : IDisposable
             Assert.Equal("2026-12-21 09:30:00", await Text("SELECT consumed_at FROM download_grants WHERE id=302"));
             Assert.Equal("1", await Text("SELECT value FROM app_flags WHERE key='download_channel_enabled'"));
             Assert.Equal("12", await Text("SELECT json_extract(value,'$.queued_timeout_hours') FROM app_flags WHERE key='security_config'"));
+            Assert.Equal("5", await Text("SELECT value FROM app_flags WHERE key='storage_retention_days'"));
+            Assert.Equal("6", await Text("SELECT value FROM app_flags WHERE key='storage_retention_hours'"));
             Assert.Equal("7", await Text("SELECT version FROM token_versions WHERE openid='TEST-MIG-USER-A'"));
             Assert.Equal("used", await Text("SELECT status FROM bind_keys WHERE id=2"));
             Assert.Equal("思源黑体", await Text("SELECT family FROM fonts WHERE id='font1'"));
@@ -385,11 +394,12 @@ public class BackendP4GMigrationTests : IDisposable
         var src = Path.Combine(_root, "old-src"); Directory.CreateDirectory(src);
         await ExecAsync(Path.Combine(src, "orders.db"), """
             CREATE TABLE files (id TEXT PRIMARY KEY, original_name TEXT NOT NULL, saved_name TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
-            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT, file TEXT NOT NULL, copies INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'printing', created_at TEXT NOT NULL);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT, file TEXT NOT NULL, copies INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'printing', created_at TEXT NOT NULL, openid TEXT DEFAULT '');
             CREATE TABLE order_files (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, file_id TEXT, file_name TEXT NOT NULL, copies INTEGER DEFAULT 1, page_count INTEGER DEFAULT 1,
                 price_per_page REAL DEFAULT 0.25, total_price REAL DEFAULT 0, is_free INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'printing', created_at TEXT NOT NULL);
             INSERT INTO files VALUES('old-f1','旧文件.pdf','old-f1.pdf','uploads/old-f1.pdf',100,'2025-01-01 00:00:00');
             INSERT INTO orders(id,file_id,file,copies,status,created_at) VALUES(11,'old-f1','旧文件.pdf',2,'sent','2025-01-01 00:00:00');
+            INSERT INTO orders(id,file_id,file,copies,status,created_at,openid) VALUES(12,'old-f1','旧本地.pdf',1,'sent','2025-01-01 00:00:00','local');
             INSERT INTO order_files(id,order_id,file_id,file_name,copies,page_count,price_per_page,total_price,is_free,status,created_at)
                 VALUES(21,11,'old-f1','旧文件.pdf',2,4,0.25,2.0,0,'sent','2025-01-01 00:00:00');
             """);
@@ -412,13 +422,15 @@ public class BackendP4GMigrationTests : IDisposable
         {
             await conn.OpenAsync();
             async Task<string> Text(string sql) { await using var q = conn.CreateCommand(); q.CommandText = sql; return Convert.ToString(await q.ExecuteScalarAsync(), CultureInfo.InvariantCulture) ?? ""; }
-            Assert.Equal("", await Text("SELECT source FROM orders WHERE id=11"));
+            Assert.Equal("wechat", await Text("SELECT source FROM orders WHERE id=11"));
+            Assert.Equal("local", await Text("SELECT source FROM orders WHERE id=12"));
             Assert.Equal("now", await Text("SELECT schedule_mode FROM orders WHERE id=11"));
             Assert.Equal("on", await Text("SELECT duplex FROM orders WHERE id=11"));
             Assert.Equal("", await Text("SELECT owner_name FROM orders WHERE id=11"));
             Assert.Equal("0", await Text("SELECT page_count FROM files WHERE id='old-f1'"));
             Assert.Equal("0", await Text("SELECT page_count_verified FROM files WHERE id='old-f1'"));
             Assert.Equal("0", await Text("SELECT sort_index FROM order_files WHERE id=21"));
+            Assert.Equal("1", await Text("SELECT page_count_verified FROM order_files WHERE id=21"));
             Assert.Equal("guest", await Text("SELECT role FROM users WHERE openid='OLD-USER'"));
             Assert.Equal("auto", await Text("SELECT theme_mode FROM users WHERE openid='OLD-USER'"));
             Assert.Equal("", await Text("SELECT COALESCE(temp_until,'') FROM users WHERE openid='OLD-USER'"));
@@ -460,5 +472,46 @@ public class BackendP4GMigrationTests : IDisposable
         exit = await PythonDbMigrator.RunAsync(new[] { "--migrate-python-db", src2, Path.Combine(src2, "orders.db") }, stdout, stderr);
         Assert.Equal(1, exit);
         Assert.Equal(srcHash, HashFile(Path.Combine(src2, "orders.db")));
+    }
+
+    [Fact]
+    public async Task Overwrites_existing_wal_destination_removing_stale_sidecars_keeps_integrity()
+    {
+        var src = Path.Combine(_root, "wal-src"); Directory.CreateDirectory(src);
+        await ExecAsync(Path.Combine(src, "orders.db"), """
+            CREATE TABLE files (id TEXT PRIMARY KEY, original_name TEXT, saved_name TEXT, path TEXT, size INTEGER, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT, file TEXT NOT NULL, copies INTEGER DEFAULT 1, status TEXT NOT NULL DEFAULT 'queued', created_at TEXT NOT NULL);
+            CREATE TABLE order_files (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, file_id TEXT, file_name TEXT NOT NULL, copies INTEGER DEFAULT 1, page_count INTEGER DEFAULT 1, price_per_page REAL DEFAULT 0.25, total_price REAL DEFAULT 0, is_free INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'queued', created_at TEXT NOT NULL);
+            INSERT INTO orders(id,file,status,created_at) VALUES(1,'TEST-new-order.pdf','queued','2026-12-21 10:00:00');
+            """);
+        var dstDir = Path.Combine(_root, "wal-out"); Directory.CreateDirectory(dstDir);
+        var dst = Path.Combine(dstDir, "backend.db");
+        await SqliteDatabase.InitializeAsync(new SqliteConnectionFactory(dst));
+        await ExecAsync(dst, "INSERT INTO app_flags(key,value,updated_at) VALUES('old_marker','1','2026-12-01 00:00:00'); PRAGMA wal_checkpoint(TRUNCATE);");
+        SqliteConnection.ClearAllPools();
+        // 模拟已有 WAL 库留下的边车（若旧库关闭后未清理/断电恢复残留），替换必须移走而不能让旧页回放到新库。
+        await File.WriteAllTextAsync(dst + "-wal", "STALE-WAL-MUST-NOT-SURVIVE");
+        await File.WriteAllTextAsync(dst + "-shm", "STALE-SHM-MUST-NOT-SURVIVE");
+        await File.WriteAllTextAsync(dst + "-journal", "STALE-JOURNAL-MUST-NOT-SURVIVE");
+        var stdout = new StringWriter(); var stderr = new StringWriter();
+        var exit = await PythonDbMigrator.RunAsync(new[] { "--migrate-python-db", src, dst }, stdout, stderr);
+        Assert.True(exit == 0, $"exit={exit} stderr={stderr} stdout={stdout}");
+        Assert.False(File.Exists(dst + "-wal"));
+        Assert.False(File.Exists(dst + "-shm"));
+        Assert.False(File.Exists(dst + "-journal"));
+        Assert.Empty(Directory.GetFiles(dstDir, "*.prevmove-*"));
+        await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dst, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        await conn.OpenAsync();
+        await using (var ic = conn.CreateCommand()) { ic.CommandText = "PRAGMA integrity_check"; Assert.Equal("ok", (string?)await ic.ExecuteScalarAsync()); }
+        await using (var cnt = conn.CreateCommand())
+        {
+            cnt.CommandText = "SELECT COUNT(*) FROM orders WHERE id=1 AND file='TEST-new-order.pdf'";
+            Assert.Equal(1L, Convert.ToInt64(await cnt.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+        await using (var old = conn.CreateCommand())
+        {
+            old.CommandText = "SELECT COUNT(*) FROM app_flags WHERE key='old_marker'";
+            Assert.Equal(0L, Convert.ToInt64(await old.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
     }
 }
