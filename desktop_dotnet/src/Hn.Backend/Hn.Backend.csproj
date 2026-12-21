@@ -4,4 +4,8 @@
     <RootNamespace>Hn.Backend</RootNamespace>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Contracts\Hn.Contracts.csproj" />
+    <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
+  </ItemGroup>
 </Project>

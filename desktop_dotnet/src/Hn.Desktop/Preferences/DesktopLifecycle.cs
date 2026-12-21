@@ -4,23 +4,27 @@ using System.Text.RegularExpressions;
 
 namespace Hn.Desktop.Preferences;
 
-/// <summary>单实例互斥守卫（命名 Mutex，按当前会话 Local\ 命名空间隔离）；TryAcquire 失败返回 null，不抛。</summary>
+/// <summary>
+/// 单实例互斥守卫（当前会话 Local\ 命名空间）：使用命名 Semaphore 而非 Mutex。
+/// Windows Mutex 所有权绑定获取线程，async 续体换线程 Dispose 时无法释放；Semaphore 获取/释放均任意线程，
+/// 进程崩溃关闭句柄后对象自动回收。TryAcquire 失败返回 null，不抛。
+/// </summary>
 public sealed class SingleInstanceGuard : IDisposable
 {
-    private Mutex? _mutex;
+    private Semaphore? _semaphore;
 
-    private SingleInstanceGuard(Mutex mutex)
+    private SingleInstanceGuard(Semaphore semaphore)
     {
-        _mutex = mutex;
+        _semaphore = semaphore;
     }
 
     public static SingleInstanceGuard? TryAcquire(string mutexName)
     {
         if (string.IsNullOrWhiteSpace(mutexName)) throw new ArgumentException("mutex 名称不能为空", nameof(mutexName));
-        Mutex mutex;
+        Semaphore semaphore;
         try
         {
-            mutex = new Mutex(initiallyOwned: false, mutexName);
+            semaphore = new Semaphore(1, 1, mutexName);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException or ArgumentException)
         {
@@ -28,46 +32,33 @@ public sealed class SingleInstanceGuard : IDisposable
         }
 
         var acquired = false;
-        try
-        {
-            try
-            {
-                acquired = mutex.WaitOne(0, false);
-            }
-            catch (AbandonedMutexException)
-            {
-                acquired = true; // 上一个实例崩溃：接管互斥体
-            }
-        }
-        catch (Exception exception) when (exception is ObjectDisposedException or UnauthorizedAccessException)
-        {
-            acquired = false;
-        }
+        try { acquired = semaphore.WaitOne(0, false); }
+        catch (Exception exception) when (exception is ObjectDisposedException or UnauthorizedAccessException) { acquired = false; }
 
         if (!acquired)
         {
-            mutex.Dispose();
+            semaphore.Dispose();
             return null;
         }
 
-        return new SingleInstanceGuard(mutex);
+        return new SingleInstanceGuard(semaphore);
     }
 
     public void Dispose()
     {
-        var mutex = Interlocked.Exchange(ref _mutex, null);
-        if (mutex is null) return;
+        var semaphore = Interlocked.Exchange(ref _semaphore, null);
+        if (semaphore is null) return;
         try
         {
-            mutex.ReleaseMutex();
+            semaphore.Release();
         }
         catch (ApplicationException)
         {
-            // 不是持有线程（例如跨线程 Dispose）：仍释放句柄，进程退出会释放所有权。
+            // 信号计数已由别处恢复：仍释放句柄。
         }
         finally
         {
-            mutex.Dispose();
+            semaphore.Dispose();
         }
     }
 }

@@ -1,9 +1,13 @@
-var builder = WebApplication.CreateBuilder(args);
-var app = builder.Build();
+using Hn.Backend;
+using Hn.Backend.Runtime;
 
-// Phase 0 骨架：Phase 4 才承载真实路由；先给出最小健康探针，保证独立 sln 可 build/run。
-app.MapGet("/healthz", () => Results.Ok(new { status = "ok", role = "hn-backend-skeleton" }));
+if (args.Length > 0 && args[0] == "--conversion-lock-holder")
+{
+    return await ConversionLockHolder.RunAsync(args).ConfigureAwait(false);
+}
 
-app.Run();
+var app = BackendApplication.Create(args);
+await app.RunAsync().ConfigureAwait(false);
+return 0;
 
 public partial class Program;

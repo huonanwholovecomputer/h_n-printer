@@ -5,6 +5,7 @@ using Hn.Documents.External;
 
 namespace Hn.Documents.Tests;
 
+[Collection("ExternalConverterTempIsolation")]
 public class ExternalConverterTests
 {
     private sealed class FakeRunner : IExternalProcessRunner
