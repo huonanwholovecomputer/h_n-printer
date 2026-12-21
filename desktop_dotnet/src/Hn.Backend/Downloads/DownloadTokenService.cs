@@ -55,7 +55,6 @@ public sealed partial class DownloadTokenService
         if (!Ready) return Fail("cos_not_configured", "COS 下载通道未配置，请改从 GitHub Release 下载", 503);
         if (!_limiter.TryAcquire("dl_grant:" + (ip ?? remoteIp ?? "unknown"), 20, TimeSpan.FromSeconds(600)))
             return Fail("rate_limited", "请求过于频繁，请稍后再试", 429);
-        if (!_options.DownloadChannelEnabled) return Fail("channel_closed", "下载通道已关闭，请改从 GitHub Release 下载", 403);
         data ??= new JsonObject();
         var code = NormalizeCode(data["code"]?.ToString());
         var version = (data["version"]?.ToString() ?? "").Trim();
@@ -65,6 +64,7 @@ public sealed partial class DownloadTokenService
         if (!VersionRegex().IsMatch(version)) return Fail("bad_version", "版本号不正确", 400);
         var now = Now; var nowText = NowText();
         await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
+        if (!await ChannelEnabledAsync(conn, ct).ConfigureAwait(false)) return Fail("channel_closed", "下载通道已关闭，请改从 GitHub Release 下载", 403);
         if (_options.DownloadDailyQuota > 0)
         {
             await using var quota = conn.CreateCommand();
@@ -138,8 +138,8 @@ public sealed partial class DownloadTokenService
     public async Task<DownloadFetch> FetchAsync(string token, CancellationToken ct = default)
     {
         if (!Ready) return new DownloadFetch(503, null, "COS 下载通道未配置");
-        if (!_options.DownloadChannelEnabled) return new DownloadFetch(403, null, "下载通道已关闭，请改从 GitHub Release 下载");
         await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
+        if (!await ChannelEnabledAsync(conn, ct).ConfigureAwait(false)) return new DownloadFetch(403, null, "下载通道已关闭，请改从 GitHub Release 下载");
         long id, codeId; string expiresAt; int hits, maxHits = _options.DownloadTokenMaxHits; string version;
         await using (var cmd = conn.CreateCommand())
         {
@@ -169,5 +169,15 @@ public sealed partial class DownloadTokenService
         var url = _signer.Presign(version, ttl);
         if (string.IsNullOrEmpty(url)) return new DownloadFetch(503, null, "COS 下载通道未配置");
         return new DownloadFetch(302, url, null);
+    }
+
+    /// <summary>下载总闸：app_flags `dl_channel_enabled` 有值时优先（管理端 switch 持久化），否则取配置默认。</summary>
+    private async Task<bool> ChannelEnabledAsync(Microsoft.Data.Sqlite.SqliteConnection conn, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM app_flags WHERE key='dl_channel_enabled'";
+        var raw = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+        if (raw is null) return _options.DownloadChannelEnabled;
+        return raw.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
     }
 }

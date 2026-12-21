@@ -14,6 +14,9 @@ using Hn.Backend.Downloads;
 using Hn.Backend.Devices;
 using Hn.Backend.Publisher;
 using Hn.Backend.Realtime;
+using Hn.Backend.Admin;
+using Hn.Backend.Logs;
+using Hn.Backend.Station;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -65,6 +68,16 @@ public static class BackendApplication
         builder.Services.AddSingleton<DeviceRegistryService>();
         builder.Services.AddSingleton<RealtimeHub>();
         builder.Services.AddSingleton<PublisherService>();
+        builder.Services.AddSingleton<DownloadCodeAdminService>();
+        builder.Services.AddSingleton<StorageSecurityService>();
+        builder.Services.AddSingleton<LogService>();
+        builder.Services.AddSingleton<StationCompatService>();
+        builder.Services.AddSingleton<TimeoutTasksReclaimJob>();
+        builder.Services.AddSingleton<ExpiredFilesCleanupJob>();
+        builder.Services.AddSingleton<ExpiredDownloadTokensCleanupJob>();
+        builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<TimeoutTasksReclaimJob>());
+        builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<ExpiredFilesCleanupJob>());
+        builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<ExpiredDownloadTokensCleanupJob>());
         if (weChatClient is not null)
             builder.Services.AddSingleton(weChatClient);
         else
@@ -86,6 +99,7 @@ public static class BackendApplication
         FileFontEndpoints.Map(app);
         DeviceSyncEndpoints.Map(app);
         RealtimeEndpoints.Map(app);
+        AdminLogStationEndpoints.Map(app);
         return app;
     }
 

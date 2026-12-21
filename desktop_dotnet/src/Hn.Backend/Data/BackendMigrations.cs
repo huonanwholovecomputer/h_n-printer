@@ -398,5 +398,49 @@ public static class BackendMigrations
             );
             CREATE INDEX IF NOT EXISTS idx_order_claims_client ON order_claims(client_id);
             """),
+        new BackendMigration(6, "p4f_admin_logs_station_v6", """
+            CREATE TABLE IF NOT EXISTS app_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info',
+                message TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'backend',
+                client_id TEXT NOT NULL DEFAULT '',
+                openid TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_app_logs_at ON app_logs(at DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS stations (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT '',
+                duplex TEXT NOT NULL DEFAULT 'none',
+                capabilities TEXT NOT NULL DEFAULT '{}',
+                auto_start INTEGER NOT NULL DEFAULT 0,
+                panel INTEGER NOT NULL DEFAULT 0,
+                paused INTEGER NOT NULL DEFAULT 0,
+                pause_mode TEXT NOT NULL DEFAULT '',
+                pause_reason TEXT NOT NULL DEFAULT '',
+                registered_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS station_events (
+                station_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                applied INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT '',
+                response TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY(station_id, event_id)
+            );
+            CREATE TABLE IF NOT EXISTS station_task_progress (
+                station_id TEXT NOT NULL,
+                task_id INTEGER NOT NULL,
+                stage TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(station_id, task_id)
+            );
+            """),
     };
 }

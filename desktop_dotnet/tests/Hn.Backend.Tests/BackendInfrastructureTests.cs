@@ -43,7 +43,7 @@ public class BackendInfrastructureTests : IDisposable
         Assert.Equal("wal", info.JournalMode);
         Assert.Equal(5000, info.BusyTimeoutMs);
         Assert.True(info.ForeignKeys);
-        Assert.Equal(5, info.SchemaVersion);
+        Assert.Equal(6, info.SchemaVersion);
         Assert.Contains("_hn_scheduler_lease", info.Tables);
         Assert.Contains("orders", info.Tables);
         Assert.Contains("order_files", info.Tables);
@@ -51,7 +51,7 @@ public class BackendInfrastructureTests : IDisposable
 
         Assert.Equal(0, await SqliteMigrator.ApplyAsync(factory, BackendMigrations.All));
         var again = await SqliteDatabase.InitializeAsync(factory);
-        Assert.Equal(5, again.SchemaVersion);
+        Assert.Equal(6, again.SchemaVersion);
         Assert.Contains("license_keys", again.Tables);
         Assert.Contains("device_tokens", again.Tables);
         Assert.Contains("user_removal_records", again.Tables);
@@ -301,7 +301,7 @@ public class BackendInfrastructureTests : IDisposable
             Assert.True(db.GetProperty("wal_active").GetBoolean());
             Assert.Equal(5000, db.GetProperty("busy_timeout_ms").GetInt32());
             Assert.True(db.GetProperty("foreign_keys").GetBoolean());
-        Assert.Equal(5, db.GetProperty("schema_version").GetInt32());
+        Assert.Equal(6, db.GetProperty("schema_version").GetInt32());
             var sched = root.GetProperty("scheduler");
             Assert.False(sched.GetProperty("enabled").GetBoolean());
             Assert.False(sched.GetProperty("lease_held").GetBoolean());
