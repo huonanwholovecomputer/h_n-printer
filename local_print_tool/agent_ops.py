@@ -42,13 +42,16 @@ op 清单（params 都是 JSON 对象）
                                         → 解绑整个集合（成员全部松开）
     bundles.list    {tab?}              → 列出该标签页的集合与成员
 
-files.add / files.update 的 options（除 xlsx_options 外都是顶层字段）
+files.add / files.update 的 options（除 xlsx_options / ppt_options 外都是顶层字段）
 --------------------------------------------------------------------
     copies  duplex  duplex_mode  page_range  simplex_enabled  simplex_pages
     display_name  remark  engine  dpi  image_orientation
     xlsx_options    {…表格版式…}，只对 .xls/.xlsx 有效；键见 docs/智能助手控制接口.md。
                     「选定区域」= {"print_range": "selection", "selection": "A1:F20"}，
-                    地址可带工作表名（Sheet1!A1:F20）或多块（A1:B2,D5:E9）。
+                   地址可带工作表名（Sheet1!A1:F20）或多块（A1:B2,D5:E9）。
+    ppt_options     {…演示文稿版式…}，只对 .ppt/.pptx 有效；键：
+                    layout(slides/handouts/notes/outline)、slides_per_page(1/2/3/4/6/9)、
+                    handout_order(horizontal/vertical)、frame_slides、print_hidden。
     cloud.orders    {order?, status?, source?, owner?, file?, since?, until?, limit?, offset?}
                                      → 云端订单数据（只读、不限时间；走设备 token）
     cloud.order_owner {order, user?/openid?, by?}
@@ -94,9 +97,13 @@ JOB_FIELDS = ("copies", "duplex", "duplex_mode", "page_range", "simplex_enabled"
               # 为什么收成一包而不是拍平成 15 个顶层字段：这 15 个键的合法值与界面面板
               # 一一对应、还会一起进 PDF 缓存 key，合成一包才能「要么全对要么全拒」，
               # 也避免与 page_range（页码范围）在名字上被模型混淆。
-              "xlsx_options")
+              "xlsx_options",
+              # 演示文稿版式（2026-12）：同样整包一个 dict，键就是 pc.PPT_OPTION_KEYS。
+              "ppt_options")
 # 只有表格文件吃 xlsx_options；其它格式给了就报错，不做静默忽略（模型会以为自己设成了）
 XLSX_EXTS = (".xls", ".xlsx", ".et")
+# 只有演示文稿吃 ppt_options
+PPT_EXTS = (".ppt", ".pptx")
 
 
 def _as_int(value, name: str) -> int:
@@ -249,6 +256,12 @@ class AgentOps:
             "xlsx_print_options": pc.resolve_xlsx_print_options(
                 getattr(self.cfg, "default_task_options", None),
                 getattr(job, "xlsx_options", None)),
+            # 演示文稿版式：ppt_options = 任务自己的覆盖（空 = 跟随全局默认）；
+            # ppt_print_options = 真正给引擎的那一套（含默认值），没有配置时 None。
+            "ppt_options": dict(getattr(job, "ppt_options", None) or {}),
+            "ppt_print_options": pc.resolve_ppt_print_options(
+                getattr(self.cfg, "default_task_options", None),
+                getattr(job, "ppt_options", None)),
             "cost": round(cost, 2),
             "order_id": getattr(job, "order_id", None),
         }
@@ -593,6 +606,7 @@ class AgentOps:
         self._check_job_options(options)
         job = tab.jobs[index]
         self._require_xlsx_job(job, options)
+        self._require_ppt_job(job, options)
         self._apply_job_options(job, options)
         self._save(key, tab.jobs)
         self._refresh_rows(key, tab.jobs, [index])
@@ -1235,6 +1249,53 @@ class AgentOps:
                                f"「{name}」不是表格文件（{ext or '无扩展名'}），"
                                f"xlsx_options 只对 .xls/.xlsx 生效")
 
+    def _check_ppt_options(self, value) -> None:
+        """校验演示文稿版式参数（`job.ppt_options` 那一套，5 个键）。
+
+        与 xlsx_options 同一原则：先按声明类型/枚举逐项挡，再交给
+        `printer_config._coerce_ppt_options` 归一 —— 非法值绝不静默变默认。
+        """
+        if value in (None, {}):
+            return
+        if not isinstance(value, dict):
+            raise AgentOpError("invalid", "ppt_options 必须是 JSON 对象（键见文档）")
+        unknown = set(value) - set(pc.PPT_OPTION_KEYS)
+        if unknown:
+            raise AgentOpError("invalid",
+                               f"ppt_options 里有未知键: {', '.join(sorted(unknown))}"
+                               f"（可用: {', '.join(pc.PPT_OPTION_KEYS)}）")
+        if "layout" in value and str(value["layout"]) not in ("slides", "handouts", "notes", "outline"):
+            raise AgentOpError("invalid",
+                               "ppt_options.layout 只能是 slides / handouts / notes / outline")
+        if "slides_per_page" in value:
+            try:
+                spp = int(value["slides_per_page"])
+            except (TypeError, ValueError):
+                raise AgentOpError("invalid",
+                                   f"ppt_options.slides_per_page 必须是整数（收到 {value['slides_per_page']!r}）")
+            if spp not in (1, 2, 3, 4, 6, 9):
+                raise AgentOpError("invalid",
+                                   "ppt_options.slides_per_page 只能是 1 / 2 / 3 / 4 / 6 / 9")
+        if "handout_order" in value and str(value["handout_order"]) not in ("horizontal", "vertical"):
+            raise AgentOpError("invalid",
+                               "ppt_options.handout_order 只能是 horizontal / vertical")
+        for key in ("frame_slides", "print_hidden"):
+            if key in value and not isinstance(value[key], bool):
+                raise AgentOpError("invalid", f"ppt_options.{key} 必须是 true / false")
+        pc._coerce_ppt_options(value)      # 归一一次：确保写进去的与引擎读到的是同一套
+
+    @staticmethod
+    def _require_ppt_job(job, options) -> None:
+        """`ppt_options` 只对演示文稿文件有效。"""
+        if "ppt_options" not in options:
+            return
+        ext = _norm_ext(job.file_path or getattr(job, "source_path", "") or "")
+        if ext not in PPT_EXTS:
+            name = getattr(job, "display_name", "") or os.path.basename(job.file_path or "")
+            raise AgentOpError("invalid",
+                               f"「{name}」不是演示文稿文件（{ext or '无扩展名'}），"
+                               f"ppt_options 只对 .ppt/.pptx 生效")
+
     def _check_job_options(self, options) -> None:
         if options in (None, {}):
             return
@@ -1272,6 +1333,8 @@ class AgentOps:
                 raise AgentOpError("invalid", f"{k} 必须是字符串")
         if "xlsx_options" in options:
             self._check_xlsx_options(options["xlsx_options"])
+        if "ppt_options" in options:
+            self._check_ppt_options(options["ppt_options"])
 
     def _apply_job_options(self, job, options: dict) -> None:
         """把 options 写进 job，并做与界面编辑面板相同的归一化。
@@ -1351,6 +1414,14 @@ class AgentOps:
             job.xlsx_options = new_opts
             # 版式任一键变了就必须重导 PDF：缓存里的那份还是旧纸张/旧区域
             if new_opts != old_opts:
+                rebuild_pdf = True
+        if "ppt_options" in options:
+            self._require_ppt_job(job, options)
+            new_ppt = pc._coerce_ppt_options(options["ppt_options"])
+            old_ppt = dict(getattr(job, "ppt_options", None) or {})
+            job.ppt_options = new_ppt
+            # 版式任一键变了就必须重导 PDF（旧缓存还是旧讲义/旧张数）
+            if new_ppt != old_ppt:
                 rebuild_pdf = True
         if rebuild_pdf:
             job.cached_pdf = ""

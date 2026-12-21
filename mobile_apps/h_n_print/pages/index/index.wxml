@@ -624,12 +624,12 @@
   </view>
 </view>
 
-<!-- 跳过不支持格式（PPT/CAD）确认弹窗 -->
+<!-- 跳过不支持格式（CAD/DWG/DXF）确认弹窗 -->
 <view wx:if="{{showUnsupportedSkipModal}}" class="modal-mask {{modalClosing ? 'modal-closing' : ''}} {{isDarkMode ? 'theme-dark' : ''}}">
   <view class="modal-sheet" catchtap="noop">
     <view class="modal-icon-wrap" style="background-color: rgba(255, 149, 0, 0.1); color: #FF9500;">⚠</view>
     <text class="title-medium" style="margin-bottom: 8rpx;">存在不支持的文件格式</text>
-    <text class="body-small" style="margin-bottom: 6rpx;">任务中存在 {{unsupportedSkipCount}} 个不支持的文件格式（PPT/CAD），</text>
+    <text class="body-small" style="margin-bottom: 6rpx;">任务中存在 {{unsupportedSkipCount}} 个不支持的文件格式（如 CAD/DWG/DXF），</text>
     <text class="body-small">提交时将自动跳过，仅打印其余文件。</text>
     <view class="modal-buttons">
       <button class="btn-secondary modal-half-btn" bindtap="onCancelSkipUnsupported" hover-class="tap-active">取消</button>

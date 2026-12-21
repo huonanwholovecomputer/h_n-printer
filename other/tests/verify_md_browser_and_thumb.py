@@ -137,7 +137,7 @@ GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
 check("④ MainWindow._effective_md_engine 接受 job",
       "def _effective_md_engine(self, job=None)" in GUI_SRC)
 check("★ ④ PrintWorker 兜底转换传 md_engine",
-      "md_engine=self._effective_md_engine(job))" in GUI_SRC)
+      "md_engine=self._effective_md_engine(job)" in GUI_SRC)
 check("④ 启动 PrintWorker 前注入全局默认引擎",
       "worker.set_md_engine_default(self._effective_md_engine())" in GUI_SRC)
 check("④ PrintWorker 定义 set_md_engine_default / _effective_md_engine",

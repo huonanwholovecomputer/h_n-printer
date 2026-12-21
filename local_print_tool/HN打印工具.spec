@@ -35,6 +35,8 @@ a = Analysis(
                    # cloud_client 里是**延迟 import**（缩略图失败不该影响下载），
                    # PyInstaller 静态分析看不到 ⇒ 漏收 = 打包版永远不上传缩略图（静默）。
                    'cloud_thumb',
+                   # 2026-12：演示文稿 PPT/PPTX 原生导出（converter/gui 里都是延迟 import）
+                   'ppt_printer',
                    # 2026-11-19 现场：外部打印监视在装机版上「跑着却一条不记」。
                    # 根因 = 这里漏收 win32timezone：win32print.EnumJobs 把 Submitted 的
                    # SYSTEMTIME 转成 pywintypes.datetime 时要 import win32timezone，

@@ -1290,6 +1290,38 @@ def _convert_xlsx_to_pdf(file_path: str, output_pdf: str,
 
 
 # ============================================================
+# 演示文稿（.ppt / .pptx）→ PDF
+# ============================================================
+
+def _convert_ppt_to_pdf(file_path: str, output_pdf: str,
+                        from_cloud: bool = False,
+                        allow_cloud_com: bool = False,
+                        ppt_options=None,
+                        prefer_engine: str = "") -> None:
+    """演示文稿文件 → PDF（引擎链实现在 `ppt_printer.py`）。
+
+    默认（`ppt_options=None`）：每页一张幻灯片，由 PowerPoint / WPS 演示原生导出
+    （比 LibreOffice 更贴近 Office 里看到的版式）；显式 `ppt_options`（右侧「演示文稿版式」
+    面板）：讲义（每页 1/2/3/4/6/9 张、水平/垂直顺序、加框）/ 备注页 / 大纲 / 打印隐藏页。
+    云端顾客文件强制 LibreOffice（只支持整页幻灯片），只有管理员上传的放行位才走 COM。
+    """
+    import ppt_printer  # noqa: PLC0415 —— 延迟 import：ppt_printer 反过来要用本模块的
+    # _dispatch_ex / _com_uninitialize_quietly / _find_libreoffice / _convert_office_via_libreoffice
+
+    res = ppt_printer.export_to_pdf(
+        file_path, output_pdf, from_cloud=from_cloud, allow_cloud_com=allow_cloud_com,
+        print_options=ppt_options, prefer_engine=prefer_engine)
+    logger.info(
+        f"演示文稿引擎: {res.engine_label}（{ppt_printer.describe_print_options(ppt_options)}）"
+        f" → PDF 完成: {os.path.basename(output_pdf)}，耗时 {res.elapsed:.2f}s")
+    if res.print_options and not res.options_honored:
+        logger.warning(
+            f"演示文稿版式未全部生效（{res.engine_label}）："
+            f"{', '.join(k for k, ok in res.options_applied.items() if not ok) or '该引擎不支持所选版式'}"
+            "；PDF 可能与演示文稿版式面板不一致")
+
+
+# ============================================================
 # .docx 元数据检测
 # ============================================================
 
@@ -1469,8 +1501,31 @@ def _read_doc_last_editor(file_path: str) -> str | None:
     return "wps" if found_wps else None
 
 
+def _read_pptx_last_editor(file_path: str) -> str | None:
+    """读取 .pptx 的作者程序 → "wps" / "powerpoint" / None（委托 ppt_printer 的同一实现）。
+
+    `.pptx` 是 OOXML zip：`docProps/app.xml` 的 `<Application>` 是最后保存它的程序
+    （PowerPoint 写 "Microsoft Office PowerPoint…"，WPS 演示写 "WPS 演示"）。
+    """
+    try:
+        import ppt_printer  # noqa: PLC0415
+        return ppt_printer.pptx_author_engine(file_path) or None
+    except Exception:  # noqa: BLE001 —— 认不出来就走默认引擎链
+        return None
+
+
+def _read_ppt_last_editor(file_path: str) -> str | None:
+    """读取 .ppt（OLE 二进制）的作者程序 → "wps" / "powerpoint" / None（字节扫描）。"""
+    try:
+        import ppt_printer  # noqa: PLC0415
+        return ppt_printer._read_ppt_last_editor(file_path) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _read_office_last_editor(file_path: str) -> str | None:
-    """.doc / .docx / .wps / .et / .xlsx 统一入口：按作者程序判首选引擎（"wps" / "word" / "excel" / None）。
+    """.doc / .docx / .wps / .et / .xlsx / .ppt / .pptx 统一入口：按作者程序判首选引擎
+    （"wps" / "word" / "excel" / "powerpoint" / None）。
 
     .docx 仍走 `_read_docx_last_editor`（多处验收脚本 stub 的就是它，名字与语义不能动）；
     .doc 走新加的 `_read_doc_last_editor`（字节扫描，见上）；
@@ -1493,6 +1548,10 @@ def _read_office_last_editor(file_path: str) -> str | None:
         return "wps"
     if ext == ".xlsx":
         return _read_xlsx_last_editor(file_path)
+    if ext == ".pptx":
+        return _read_pptx_last_editor(file_path)
+    if ext == ".ppt":
+        return _read_ppt_last_editor(file_path)
     return None
 
 
@@ -2804,7 +2863,7 @@ def _clear_dangerous_fields(raw: bytes) -> tuple[bytes, int]:
 
 
 def _strip_zip_external_refs(src: str, ext: str = ".docx") -> tuple[str, int]:
-    """剥离 OOXML（.docx / .xlsx）副本里的外部引用，返回 `(新路径, 剥离条数)`。
+    """剥离 OOXML（.docx / .xlsx / .pptx）副本里的外部引用，返回 `(新路径, 剥离条数)`。
 
     为什么必须做（2026-10-25 真机验证实测）：Office 打开文档时会去抓
     `TargetMode="External"` 的链接图片/外部工作簿（诱捕服务实测 Word 抓 2 次、WPS 1 次、
@@ -2875,7 +2934,7 @@ def _strip_zip_external_refs(src: str, ext: str = ".docx") -> tuple[str, int]:
     if not changed and not drop_parts:
         return src, 0
     import tempfile  # noqa: PLC0415
-    suffix = ext if ext in (".docx", ".xlsx") else ".docx"
+    suffix = ext if ext in (".docx", ".xlsx", ".pptx") else ".docx"
     fd, out_path = tempfile.mkstemp(suffix=suffix, prefix="_hn_noref_")
     os.close(fd)
     try:
@@ -3072,7 +3131,8 @@ def _call_office_com(fn, file_path: str, output_pdf: str, from_cloud: bool):
 def _convert_office_to_pdf(file_path: str, output_pdf: str,
                            from_cloud: bool = False,
                            allow_cloud_com: bool = False,
-                           print_options=None) -> None:
+                           print_options=None,
+                           ppt_options=None) -> None:
     """
     Office 文档 → PDF（多引擎智能降级）。
 
@@ -3101,8 +3161,11 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
       → 例外：云端来源的顾客文件（from_cloud 且未放行）仍走 LibreOffice，见上
         （LibreOffice 不认这些设置，日志里会明写未生效）。
 
-    其他 Office 格式 (.ppt/.pptx):
-      → LibreOffice 无头模式
+    演示文稿 (.ppt/.pptx)（2026-12 起支持打印板式与讲义）:
+      → PowerPoint → WPS 演示 → LibreOffice 兜底（`ppt_printer.export_to_pdf`）。
+        默认每页一张幻灯片；显式 `ppt_options` 时按面板版式导出讲义（每页 1/2/3/4/6/9 张、
+        水平/垂直顺序、加框）/ 备注页 / 大纲 / 打印隐藏页。按作者程序选首选引擎；
+        云端顾客文件仍强制 LibreOffice（只支持整页幻灯片）。
 
     Args:
         from_cloud: **来源标记（S1-04）**。True = 文件来自云端（顾客上传，内容不可信）
@@ -3120,6 +3183,9 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
         print_options: 表格专用的页面设置字典（见 `xlsx_printer` 模块 docstring）。
             None（默认）⇒ 旧行为逐字节一致；非 None ⇒ 只在表格临时副本上应用并进缓存键。
             非表格格式忽略此参数。
+        ppt_options: 演示文稿专用的版式字典（见 `ppt_printer` 模块 docstring）。
+            None（默认）⇒ 每页一张幻灯片；非 None ⇒ 按面板版式导出并进缓存键。
+            非演示文稿格式忽略此参数。
     """
     ext = ext_of(file_path)
 
@@ -3153,6 +3219,27 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
                              allow_cloud_com=allow_cloud_com,
                              print_options=print_options,
                              prefer_engine=_xlsx_prefer)
+        return
+
+    # ── 演示文稿（.ppt/.pptx）：PowerPoint / WPS 演示原生导出（默认每页一张幻灯片）──
+    # 2026-12：支持打印板式与讲义（每页张数/顺序/加框/隐藏页/备注页/大纲）。
+    # 云端顾客文件由 ppt_printer 强制 LibreOffice（只支持整页幻灯片）；管理员上传的
+    # 放行位沿用同一 allow_cloud_com。首选引擎按「谁做的这份演示文稿」挪到链首。
+    if ext in (".ppt", ".pptx"):
+        _ppt_prefer = ""
+        try:
+            _editor = _read_office_last_editor(file_path)
+            if _editor in ("wps", "powerpoint"):
+                _ppt_prefer = _editor
+                _label = "WPS 演示" if _editor == "wps" else "Microsoft PowerPoint"
+                logger.info(
+                    f"演示文稿引擎选择：来源={_label} ⇒ 优先 {_label}"
+                    f" ({os.path.basename(file_path)})")
+        except Exception as _e:  # noqa: BLE001 —— 认不出来就走旧链，绝不因此转不了
+            logger.debug(f"演示文稿来源识别失败（按默认引擎链）: {_e}")
+        _convert_ppt_to_pdf(file_path, output_pdf, from_cloud=from_cloud,
+                            allow_cloud_com=allow_cloud_com,
+                            ppt_options=ppt_options, prefer_engine=_ppt_prefer)
         return
 
     # ── 云端来源的 Office 文档：默认绝不交给 Word/WPS（S1-04）──
@@ -3463,7 +3550,7 @@ class UniversalConverter:
     def convert(self, file_path: str, output_pdf: str | None = None,
                 image_orientation: str = "auto", from_cloud: bool = False,
                 allow_cloud_com: bool = False, print_options=None,
-                md_engine: str = "auto") -> str:
+                md_engine: str = "auto", ppt_options=None) -> str:
         """
         将文件转换为 PDF。
 
@@ -3487,6 +3574,9 @@ class UniversalConverter:
                 按面板版式在临时副本上应用 PageSetup，并纳入 PDF 缓存键。非表格格式忽略。
             md_engine: **Markdown 专用**引擎（`MD_ENGINES`，Phase 0.3）。默认 `auto`
                 = 改动前的老行为；非法值按 auto。非 Markdown 格式忽略。
+            ppt_options: **演示文稿专用**的版式字典（`ppt_printer` 模块 docstring）。
+                None（默认）⇒ 每页一张幻灯片；非 None ⇒ 按面板版式（讲义/备注/大纲/加框/
+                隐藏页）在临时副本上导出，并纳入 PDF 缓存键。非演示文稿格式忽略。
 
         Returns:
             生成的 PDF 文件路径
@@ -3505,6 +3595,9 @@ class UniversalConverter:
         # 处理，避免把 xlsx 的选项顺手塞进 docx 转换链（也让沙箱分支不必关心它）。
         if ext not in (".xls", ".xlsx", ".et"):
             print_options = None
+        # ppt_options 只对演示文稿有意义；其它格式一律按 None 处理。
+        if ext not in (".ppt", ".pptx"):
+            ppt_options = None
 
         # PDF 无需转换
         if ext == ".pdf":
@@ -3536,9 +3629,14 @@ class UniversalConverter:
                 # print_options 只在**显式传入**时才进调用（None ⇒ 旧调用形态逐字不变，
                 # 老调用方/旧缓存路径行为不变；静态接线判据也按这个形态核对）。
                 def _call_office_convert():
-                    if print_options is None:
+                    if print_options is None and ppt_options is None:
                         convert_func(file_path, output_pdf, from_cloud=from_cloud,
                                      allow_cloud_com=allow_cloud_com)
+                    elif ppt_options is not None:
+                        convert_func(file_path, output_pdf, from_cloud=from_cloud,
+                                     allow_cloud_com=allow_cloud_com,
+                                     print_options=print_options,
+                                     ppt_options=ppt_options)
                     else:
                         convert_func(file_path, output_pdf, from_cloud=from_cloud,
                                      allow_cloud_com=allow_cloud_com,

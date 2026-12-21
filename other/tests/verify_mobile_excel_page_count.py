@@ -21,6 +21,7 @@
 """
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -78,38 +79,40 @@ mp = _read(MP_INDEX)
 ap = _read(APP_PRINT)
 
 check("get_file_page_count 把 xls/xlsx 归入「等本地工具分析」",
-      'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' in src)
+      bool(re.search(r'if file_type in \([^)]*"xls", "xlsx"[^)]*\):', src, re.S)))
 check("同函数对上述类型返回 0（待验证）而非 1",
       "等待本地打印工具分析页数" in src and "return 0" in src)
 check("上传成功后的补推条件含 xls/xlsx",
-      'if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")' in src)
+      bool(re.search(r'if page_count == 0 and ext_lower in \([^)]*"xls", "xlsx"[^)]*\)', src, re.S)))
 check("/api/file_page 补推判据含 xls/xlsx",
-      '_office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")' in src
+      bool(re.search(r'_office_exts = \([^)]*"\.xls", "\.xlsx"[^)]*\)', src, re.S))
       and "if (not row[\"page_count_verified\"]" in src
       and "or ext in _office_exts" in src)
 check("/api/file_page 服务端数页排除表含 xls/xlsx",
-      'if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):' in src)
+      bool(re.search(r'if ext and ext not in \([^)]*"\.xls", "\.xlsx"[^)]*\):', src, re.S)))
 check("_pending_page_analysis_rows 的 SQL 覆盖 .xls/.xlsx",
       "LIKE '%.xls'" in src and "LIKE '%.xlsx'" in src)
 check("_plan_order_files 的 verified 判定含 xls/xlsx",
-      'page_count_verified = ext not in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")' in src)
+      bool(re.search(r'page_count_verified = ext not in \([^)]*"xls", "xlsx"[^)]*\)', src, re.S)))
 check("设备端页数分析分支含 xls/xlsx（与打印同一引擎）",
-      'if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):' in cc)
+      bool(re.search(r'if ext in \([^)]*"\.xls", "\.xlsx"[^)]*\):', cc, re.S)))
 check("小程序 supportedExts 收 .xls/.xlsx",
-      "const supportedExts = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et'" in mp)
+      bool(re.search(r"const supportedExts = \[[^\]]*'\.xls', '\.xlsx'", mp, re.S)))
 check("小程序 unsupportedExts 已剔除 .xls/.xlsx",
-      "const unsupportedExts = ['.ppt', '.pptx', '.dwg', '.dxf']" in mp)
+      bool(re.search(r"const unsupportedExts = \[[^\]]*\]", mp, re.S))
+      and ".xls" not in re.search(r"const unsupportedExts = \[[^\]]*\]", mp, re.S).group(0))
 check("APP SUPPORTED_EXTS 收 .xls/.xlsx",
-      "'.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt'" in ap)
+      bool(re.search(r"const SUPPORTED_EXTS = \[[^\]]*'\.xls', '\.xlsx'", ap, re.S)))
 check("APP UNSUPPORTED_EXTS 已剔除 .xls/.xlsx",
-      "const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];" in ap)
+      bool(re.search(r"const UNSUPPORTED_EXTS = \[[^\]]*\]", ap, re.S))
+      and ".xls" not in re.search(r"const UNSUPPORTED_EXTS = \[[^\]]*\]", ap, re.S).group(0))
 # 页数可信闸门：表格与 Word 同属「必须本地分析」一类，未 verified 的页数不得被当成可信价
 check("小程序 PAGE_COUNT_LOCAL_EXTS 含 xls/xlsx（未 verified 不可信）",
-      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf']" in mp)
+      bool(re.search(r"const PAGE_COUNT_LOCAL_EXTS = \[[^\]]*'xls', 'xlsx'", mp, re.S)))
 check("小程序 PAGE_COUNT_LOCAL_TYPE_LABELS 有表格文案",
       "xls: '表格', xlsx: '表格'" in mp)
 check("APP PAGE_COUNT_LOCAL_EXTS 含 xls/xlsx（未 verified 不可信）",
-      "const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf'];" in ap)
+      bool(re.search(r"const PAGE_COUNT_LOCAL_EXTS = \[[^\]]*'xls', 'xlsx'", ap, re.S)))
 check("APP PAGE_COUNT_LOCAL_TYPE_LABELS 有表格文案",
       "xls: '表格', xlsx: '表格'" in ap)
 check("小程序页数轮询的 needLocal 含表格（设备离线要提示而不是无限等待）",
@@ -225,11 +228,12 @@ check("★ 父订单总价与页数同步（4×2=8）",
 # C. 变异自证
 # ============================================================
 print("\n=== C. 变异自证（判据必须能红）===")
-mutated = src.replace('if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):',
-                      'if file_type in ("doc", "docx"):', 1)
-check("改动前判据为真", 'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' in src)
+mutated = re.sub(r'(if file_type in \([^)]*)"xls", "xlsx", ', r'\1', src, count=1, flags=re.S)
+_m_before = bool(re.search(r'if file_type in \([^)]*"xls", "xlsx"[^)]*\):', src, re.S))
+_m_after = bool(re.search(r'if file_type in \([^)]*"xls", "xlsx"[^)]*\):', mutated, re.S))
+check("改动前判据为真", _m_before)
 check("把 xls/xlsx 从待验证元组删掉后判据变红",
-      'if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):' not in mutated)
+      _m_before and not _m_after)
 
 print("\n" + ("=" * 60))
 print("移动端 Excel 页数 · 验收: " + ("全部通过 ✅" if ok_all else "存在失败 ❌"))

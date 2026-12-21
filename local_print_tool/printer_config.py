@@ -393,6 +393,12 @@ class PrintJob:
     # footer_cm/center_h/center_v/fit/scale/print_range），见 resolve_xlsx_print_options。
     # 持久化 + 复制：这些是"用户为这份文件选定的版式"，重启/复制任务必须原样带走。
     xlsx_options: dict = field(default_factory=dict)
+    # ── 演示文稿（.ppt/.pptx）版式覆盖（2026-12 用户需求：打印板式与讲义配置）──
+    # 右侧「演示文稿版式」面板收集：layout（slides/handouts/notes/outline）、
+    # slides_per_page（1/2/3/4/6/9，仅讲义）、handout_order（horizontal/vertical）、
+    # frame_slides、print_hidden。空 dict = 跟随全局「默认任务参数」。
+    # 键名与 ppt_printer 的 print_options 一致，见 resolve_ppt_print_options。
+    ppt_options: dict = field(default_factory=dict)
     # ── 字体缺失检测（2026-10-31 用户需求，见 font_check.py）──
     # 两种"缺"分开存，别混成一个列表 —— 它们**处置办法完全不同**，混着显示就有歧义
     # （2026-11-01 现场：tooltip 把"文件没嵌入"说成"没嵌入这些字体"，用户看不出该不该装字体）：
@@ -462,6 +468,7 @@ class PrintJob:
             "blank_tail_exclude": bool(self.blank_tail_exclude),
             "simplex_request": self.simplex_request,
             "xlsx_options": dict(self.xlsx_options or {}),
+            "ppt_options": dict(self.ppt_options or {}),
             "missing_fonts": list(self.missing_fonts),
             "nonembedded_fonts": list(self.nonembedded_fonts),
             "bad_font_names": list(self.bad_font_names),
@@ -509,6 +516,7 @@ class PrintJob:
             simplex_request=str(data.get("simplex_request", "") or ""),
             # 只保留已知键（手改配置塞进来的垃圾键不进引擎），未知/坏值让归一函数兜住。
             xlsx_options=_coerce_xlsx_options(data.get("xlsx_options")),
+            ppt_options=_coerce_ppt_options(data.get("ppt_options")),
             missing_fonts=_font_names(data.get("missing_fonts")),
             nonembedded_fonts=_font_names(data.get("nonembedded_fonts")),
             bad_font_names=_font_names(data.get("bad_font_names")),
@@ -1056,10 +1064,21 @@ DEFAULT_TASK_OPTIONS: dict = {
     # Markdown 转换引擎（Phase 0.3）：auto = 有公式用无头浏览器、没公式用 wkhtmltopdf
     # （改动前的老行为）；其它取值见 converter.MD_ENGINES。
     "md_engine": "auto",
+    # ── 演示文稿（.ppt/.pptx）版式（2026-12）──
+    # 只对演示文稿生效：默认「每页 1 张幻灯片」= 改动前 LO 的页数口径；讲义每页 4 张、
+    # 水平顺序（与用户截图里 PowerPoint 的「4 张水平放置的幻灯片」一致）。
+    "ppt_layout": "slides",          # slides | handouts | notes | outline
+    "ppt_slides_per_page": 4,        # 1 | 2 | 3 | 4 | 6 | 9（仅 layout=handouts）
+    "ppt_handout_order": "horizontal",  # horizontal | vertical
+    "ppt_frame_slides": False,       # 幻灯片加框（讲义/备注页/整页幻灯片）
+    "ppt_print_hidden": False,       # 打印隐藏幻灯片
 }
 
 TASK_OPTION_FITS = ("none", "sheet", "cols", "rows")
 TASK_OPTION_RANGES = ("active", "workbook", "ignore_area", "selection")
+TASK_OPTION_PPT_LAYOUTS = ("slides", "handouts", "notes", "outline")
+TASK_OPTION_PPT_SLIDES_PER_PAGE = (1, 2, 3, 4, 6, 9)
+TASK_OPTION_PPT_ORDERS = ("horizontal", "vertical")
 # 与 converter.MD_ENGINES 同一份清单（那边是权威；这里之所以抄一份，是为了让
 # printer_config 不反向依赖 converter —— 两边相等由 tests/verify_md_engine_options.py 钉住）
 TASK_OPTION_MD_ENGINES = ("auto", "wkhtmltopdf", "browser", "pandoc")
@@ -1096,6 +1115,15 @@ def _choice_or_default(value, choices, default: str) -> str:
     """枚举字段归一：小写比较，不在白名单 → default（配置被手改也不炸）。"""
     raw = str(value or "").strip().lower()
     return raw if raw in choices else default
+
+
+def _int_choice_or_default(value, choices, default: int) -> int:
+    """整数枚举归一：转不了/不在白名单 → default。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return n if n in choices else int(default)
 
 
 def _coerce_sheet_name(value) -> str:
@@ -1171,6 +1199,17 @@ def normalize_task_options(raw) -> dict:
         "simplex_pages": str(src.get("simplex_pages") or "")[:200],
         "md_engine": _choice_or_default(src.get("md_engine"), TASK_OPTION_MD_ENGINES,
                                         d["md_engine"]),
+        "ppt_layout": _choice_or_default(src.get("ppt_layout"), TASK_OPTION_PPT_LAYOUTS,
+                                         d["ppt_layout"]),
+        "ppt_slides_per_page": _int_choice_or_default(
+            src.get("ppt_slides_per_page"), TASK_OPTION_PPT_SLIDES_PER_PAGE,
+            d["ppt_slides_per_page"]),
+        "ppt_handout_order": _choice_or_default(
+            src.get("ppt_handout_order"), TASK_OPTION_PPT_ORDERS, d["ppt_handout_order"]),
+        "ppt_frame_slides": _bool_or_default(src.get("ppt_frame_slides"),
+                                             d["ppt_frame_slides"]),
+        "ppt_print_hidden": _bool_or_default(src.get("ppt_print_hidden"),
+                                             d["ppt_print_hidden"]),
     }
 
 
@@ -1230,6 +1269,53 @@ def resolve_xlsx_print_options(default_task_options, job_options) -> dict | None
     return task_options_to_print_options(base)
 
 
+# ── 演示文稿版式（2026-12）：任务级 > 全局「默认任务参数」 > None ──────────────
+# 键名与 ppt_printer.DEFAULT_PRINT_OPTIONS 一致（引擎侧口径）；全局默认存在
+# DEFAULT_TASK_OPTIONS 的 ppt_* 键里（与 xlsx 的全局版式共用同一个字典）。
+PPT_OPTION_KEYS = ("layout", "slides_per_page", "handout_order",
+                   "frame_slides", "print_hidden")
+
+
+def _ppt_engine_to_task(opts) -> dict:
+    """引擎口径（layout/slides_per_page/…）→ 全局默认字典口径（ppt_layout/…）。"""
+    if not isinstance(opts, dict):
+        return {}
+    return {"ppt_" + k: v for k, v in opts.items() if k in PPT_OPTION_KEYS}
+
+
+def _normalize_ppt_engine_options(opts) -> dict:
+    """把一套（可能残缺/手改坏的）演示文稿版式归一成完整一份，键为引擎口径。"""
+    norm = normalize_task_options(_ppt_engine_to_task(opts))
+    return {k: norm["ppt_" + k] for k in PPT_OPTION_KEYS}
+
+
+def task_options_to_ppt_options(opts) -> dict:
+    """默认任务参数（或任何带 ppt_* 键的字典）→ ppt_printer 的 print_options（完整一份）。"""
+    o = resolve_task_options(opts)
+    return {k: o["ppt_" + k] for k in PPT_OPTION_KEYS}
+
+
+def resolve_ppt_print_options(default_task_options, job_options) -> dict | None:
+    """任务级演示文稿版式 → `print_options`；**None = 不传**（每页一张幻灯片）。
+
+    优先级：任务自己的 `PrintJob.ppt_options` > 全局「默认任务参数」> None。
+    两处都没配过 ⇒ None（缓存 key 与改动前逐字符相同，不白转一遍）。
+    """
+    base = default_task_options if isinstance(default_task_options, dict) else {}
+    own = job_options if isinstance(job_options, dict) else {}
+    if not own and not base:
+        return None
+    merged = task_options_to_ppt_options(base)
+    if own:
+        # 只覆盖任务自己**显式存了**的键（own 是稀疏的）—— 不能先归一成完整一套再
+        # update，否则 own 里没写的 layout/张数会用内置默认把全局默认顶掉。
+        for k in PPT_OPTION_KEYS:
+            if k in own:
+                merged[k] = own[k]
+        merged = _normalize_ppt_engine_options(merged)
+    return merged
+
+
 # xlsx 引擎认得的版式键（与 task-5 契约一致；面板只写这一套，读配置时也只留这一套）。
 # worksheet（选哪张工作表）是 2026-11-03 新加的第 14 个键；值为 "" 表示"跟随文件上次
 # 保存的活动工作表"。selection（选定区域的 A1 地址）是 2026-11-06 重新加回的第 15 个键。
@@ -1253,6 +1339,16 @@ def _coerce_xlsx_options(value) -> dict:
         return {}
     norm = normalize_task_options(value)
     return {k: norm[k] for k in XLSX_OPTION_KEYS}
+
+
+def _coerce_ppt_options(value) -> dict:
+    """PrintJob.ppt_options 容错解析：空/非 dict → {}（= 跟随全局默认）。
+
+    非空则归一成完整一套（PPT_OPTION_KEYS），未知键/坏值一律丢弃/回退默认。
+    """
+    if not isinstance(value, dict) or not value:
+        return {}
+    return _normalize_ppt_engine_options(value)
 
 
 def _font_names(value) -> list[str]:
@@ -2013,6 +2109,10 @@ class PrinterConfig:
     def xlsx_print_options(self, job_options=None) -> dict | None:
         """某任务的 xlsx print_options；None = 不传（不改版式）。见 resolve_xlsx_print_options。"""
         return resolve_xlsx_print_options(self.default_task_options, job_options)
+
+    def ppt_print_options(self, job_options=None) -> dict | None:
+        """某任务的演示文稿 print_options；None = 不传（每页一张幻灯片）。"""
+        return resolve_ppt_print_options(self.default_task_options, job_options)
 
     def get_profile(self, printer_name: str = "") -> PrinterProfile:
         """取某台打印机的档案（缺省用 self.printer_name）；没有则返回默认档案（不落盘）。"""

@@ -246,8 +246,10 @@ const SIMPLEX_DEFAULT_PAGES = '1'
    page_count_verified=1，即本地打印工具转换回报过）。 */
 // 表格（xls/xlsx）也归「必须本地打印工具分析」一类：Excel/LibreOffice 分页只能由设备转出，
 // 服务端不数页；page_count>0 但 verified=0 的历史脏数据同样不可信（2026-11-15 Excel 接入）。
-const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf']
-const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格' }
+// 演示文稿（ppt/pptx）同理（2026-12 接入）：页数由本地工具或服务端 LibreOffice 转出后回报。
+const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf',
+  'ppt', 'pptx']
+const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格', ppt: 'PPT', pptx: 'PPT' }
 
 /* 取小写扩展名（不含点）；无扩展名返回 ''。 */
 function _extLower(name) {
@@ -355,7 +357,7 @@ Component({
     priceInvalidHint: '',
     showAccessDeniedModal: false,
     showPageCountWarning: false,   // 页数未验证警告弹窗
-    showUnsupportedSkipModal: false,  // 存在不支持格式（PPT/CAD）→ 确认自动跳过的弹窗
+    showUnsupportedSkipModal: false,  // 存在不支持格式（CAD/DWG/DXF）→ 确认自动跳过的弹窗
     unsupportedSkipCount: 0,
     modalClosing: false,           // 弹窗关闭动画进行中
     userRole: '',
@@ -1244,7 +1246,7 @@ Component({
         // 整份 1 页
         mk({ name: '探测-单页文档.docx', fileId: 990004, isImage: false, pageCount: 1, pageCountStatus: 'confirmed', duplex: 'off', copies: 3, singlePage: true }),
         // 「不支持格式」卡片（Excel 已支持，这里改用 PPT 作代表；key 仍叫 excel，与 measure_card_heights.mjs 对齐）
-        mk({ name: '探测-演示.ppt', fileId: 990003, isImage: false, excelWarning: true, pageCount: 0, pageCountStatus: '' }),
+        mk({ name: '探测-CAD.dwg', fileId: 990003, isImage: false, excelWarning: true, pageCount: 0, pageCountStatus: '' }),
       ]
       // 临时撑开列表高度，确保 7 张卡片完整渲染（0 高度容器可能不产出布局）
       this.setData({ selectedFiles: probes, badgeCount: probes.length, fileListHeight: 1600 }, () => {
@@ -1344,13 +1346,16 @@ Component({
           const picked = (res.tempFiles || []).slice(0, remaining)
           if (!picked.length) return
           const imageExts = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif']
-          // 不支持自动打印的类型（可添加显示，但无法打印，需联系管理员）：PPT/CAD
+          // 不支持自动打印的类型（可添加显示，但无法打印，需联系管理员）：CAD/DWG/DXF
           // 2026-11-15：Excel（.xls/.xlsx）转为**支持** —— 页数由本地打印工具用
           // Excel/WPS 表格（顾客上传的走 LibreOffice，S1-04）转换后回报；版式（纸张/
           // 缩放/页边距/打印区域）完全按工作簿自身的页面设置，与本地打印工具的默认口径一致。
-          const unsupportedExts = ['.ppt', '.pptx', '.dwg', '.dxf']
+          // 2026-12：演示文稿（.ppt/.pptx）转为**支持** —— 本地工具用 PowerPoint / WPS 演示
+          // 导出（云端顾客文件走 LibreOffice，每页一张幻灯片），页数与打印同源。
+          const unsupportedExts = ['.dwg', '.dxf']
           // 可打印的支持格式（html/htm 已移除）
-          const supportedExts = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt', '.csv', '.md',
+          const supportedExts = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et',
+            '.ppt', '.pptx', '.txt', '.csv', '.md',
             '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif']
           let oversizeCount = 0
           let unknownCount = 0
@@ -1403,7 +1408,7 @@ Component({
               previewPages: 0,            // .md 可翻的渲染图页数（/api/file_page 的 preview_pages）
               entering: true,
               removing: false,
-              excelWarning: item.isUnsupported,   // 不支持自动打印的类型（PPT/CAD）
+              excelWarning: item.isUnsupported,   // 不支持自动打印的类型（CAD/DWG/DXF）
               unsupportedFormat: false,   // 未知格式已在选择时拦截，不会到达此处
               isImage: item.isImage,
               pageCount: 0,
@@ -1598,7 +1603,7 @@ Component({
           previewPages: 0,
           entering: true,
           removing: false,
-          excelWarning: ['.ppt', '.pptx', '.dwg', '.dxf'].indexOf(ext) !== -1,  // 与添加路径一致（Excel 已支持）
+          excelWarning: ['.dwg', '.dxf'].indexOf(ext) !== -1,  // 与添加路径一致（Excel/PPT 已支持）
           unsupportedFormat: false,
           isImage: isImage,
           pageCount: Number(f.page_count) || 0,
@@ -2381,6 +2386,7 @@ Component({
                 const fname = files[fileIndex].name || ''
                 const fext = fname.indexOf('.') >= 0 ? fname.split('.').pop().toLowerCase() : ''
                 const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+                  || fext === 'ppt' || fext === 'pptx'
                   || fext === 'wps' || fext === 'et' || fext === 'rtf'
                   || fext === 'md' || fext === 'markdown' || fext === 'mdown' || fext === 'mkd'
                 if (!printerOnline && needLocal) {
@@ -4841,13 +4847,13 @@ Component({
         return
       }
 
-      // 检查是否有可打印的文件（排除 PPT/CAD 等不支持格式）
+      // 检查是否有可打印的文件（排除 CAD/DWG/DXF 等不支持格式）
       const printable = selectedFiles.filter(f => !f.excelWarning && !f.unsupportedFormat)
       const unsupportedCount = selectedFiles.length - printable.length
       if (printable.length === 0) {        // 全部不支持 → 任务发起失败
         wx.showModal({
           title: '任务发起失败',
-          content: '所选文件均为不支持的文件格式（如 PPT/CAD），无法打印。请移除后重新选择，或联系管理员。',
+          content: '所选文件均为不支持的文件格式（如 CAD/DWG/DXF），无法打印。请移除后重新选择，或联系管理员。',
           showCancel: false,
           confirmText: '知道了',
         })
@@ -4961,7 +4967,7 @@ Component({
       }, 200)
     },
 
-    // 确认跳过不支持格式（PPT/CAD），提交其余可打印文件
+    // 确认跳过不支持格式（CAD/DWG/DXF），提交其余可打印文件
     onConfirmSkipUnsupported() {
       if (this.data.modalClosing) return
       this.setData({ modalClosing: true })
@@ -4995,7 +5001,7 @@ Component({
            '」当前暂停接单（' + this._pauseTextOf(_pausedDev) + '）。订单已提交排队，' +
            '设备恢复接单后按顺序处理。')
         : ''
-      // 提交时跳过不支持格式（PPT/CAD），仅提交可打印文件
+      // 提交时跳过不支持格式（CAD/DWG/DXF），仅提交可打印文件
       const printableFiles = selectedFiles.filter(f => !f.excelWarning && !f.unsupportedFormat)
 
       this.setData({ submitting: true, pauseQueueHint: '' })

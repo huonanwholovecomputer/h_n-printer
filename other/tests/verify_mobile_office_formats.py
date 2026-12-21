@@ -167,7 +167,8 @@ print("\n=== 4. 本地工具云端侧接线 ===")
 cc_src = _read(os.path.join(LOCAL_TOOL, "cloud_client.py"))
 gui_src = _read(os.path.join(LOCAL_TOOL, "gui.py"))
 check("cloud_client analysis branch covers new exts",
-      'if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):' in cc_src)
+      bool(re.search(r'if ext in \([^)]*"\.doc", "\.docx", "\.wps", "\.rtf", "\.xls", "\.xlsx", "\.et"',
+                     cc_src, re.S)))
 check("gui cloud pre-convert covers .wps/.rtf",
       gui_src.count('if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path') == 2
       and 'if ext in (".doc", ".docx", ".wps", ".rtf") and task.local_path and not cached_pdf:' in gui_src)

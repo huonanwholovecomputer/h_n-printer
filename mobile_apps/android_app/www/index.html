@@ -888,7 +888,7 @@
     <view class="modal-sheet">
       <view class="modal-icon-wrap warn">⚠</view>
       <text class="title-medium">任务发起失败</text>
-      <text class="body-small">所选文件均为不支持的文件格式（如 Excel/PPT/CAD），无法打印。请移除后重新选择，或联系管理员。</text>
+      <text class="body-small">所选文件均为不支持的文件格式（如 CAD/DWG/DXF），无法打印。请移除后重新选择，或联系管理员。</text>
       <view class="modal-buttons">
         <button class="btn-primary" onclick="closeModal('failModal')">知道了</button>
       </view>
@@ -925,7 +925,7 @@
     <view class="modal-sheet">
       <view class="modal-icon-wrap warn">⚠</view>
       <text class="title-medium">存在不支持的文件格式</text>
-      <text class="body-small">任务中存在 <text id="unsupportedCount">0</text> 个不支持的文件格式（Excel/PPT/CAD），提交时将自动跳过，仅打印其余文件。</text>
+      <text class="body-small">任务中存在 <text id="unsupportedCount">0</text> 个不支持的文件格式（如 CAD/DWG/DXF），提交时将自动跳过，仅打印其余文件。</text>
       <view class="modal-buttons">
         <button class="btn-secondary modal-half-btn" id="skipUnsupportedCancel">取消</button>
         <button class="btn-primary modal-half-btn" id="skipUnsupportedOk">自动跳过并提交</button>

@@ -101,11 +101,15 @@ import order_schedule as _order_schedule
 # 默认任务参数（2026-11 用户需求 #11b/#10）：纸张/页边距/缩放/打印范围的跨引擎默认值。
 # 归一与折叠逻辑全在 printer_config 里（纯函数、可单测），gui 只负责界面与透传。
 from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZES, XLSX_OPTION_KEYS,
+                            PPT_OPTION_KEYS,
                             normalize_paper_size, normalize_task_options,
                             TASK_OPTION_MD_ENGINES,
                             normalize_md_engine, effective_md_engine,
                             resolve_task_options, resolve_xlsx_print_options,
+                            resolve_ppt_print_options,
                             task_options_to_print_options,
+                            task_options_to_ppt_options,
+                            _coerce_ppt_options,
                             PAGE_SETUP_EXTS, page_setup_applies, effective_paper)
 from converter import (get_converter, UniversalConverter, set_office_sandbox,
                        MD_ENGINE_LABELS)
@@ -3870,6 +3874,15 @@ XLSX_WORKSHEET_FOLLOW_LABEL = "跟随文件"
 IMAGE_ORIENT_LABELS = ("自动方向", "横向", "竖向")
 IMAGE_ORIENT_VALUES = ("auto", "landscape", "portrait")
 
+# ── 演示文稿版式（2026-12 用户需求：打印板式与讲义配置）─────────────────────
+# 与 ppt_printer.DEFAULT_PRINT_OPTIONS 同一套键名；文案按右侧面板的宽度尽量短。
+PPT_LAYOUT_LABELS = ("幻灯片", "讲义", "备注页", "大纲")
+PPT_LAYOUT_VALUES = ("slides", "handouts", "notes", "outline")
+PPT_SLIDES_PER_PAGE_LABELS = ("1 张", "2 张", "3 张", "4 张", "6 张", "9 张")
+PPT_SLIDES_PER_PAGE_VALUES = (1, 2, 3, 4, 6, 9)
+PPT_ORDER_LABELS = ("水平", "垂直")
+PPT_ORDER_VALUES = ("horizontal", "vertical")
+
 # ── 打印缩放（选项 → 打印缩放…，2026-11-18 用户需求）────────────────────────────
 # 与上面那套 xlsx 的「缩放」（FIT_LABELS，Excel 版式自己的 Zoom/FitToPages）**不是一回事**：
 # 这里说的是"PDF 页面按多大比例画到纸上"，Word/PDF/图片都吃这一项；表格不受影响。
@@ -4138,7 +4151,45 @@ class DefaultTaskOptionsDialog(QDialog):
             _hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
             f5.addRow("", _hint)
         lay.addWidget(g5)
-        self._groups = (g1, g2, g3, g4, g5)
+
+        # ── ⑥ 演示文稿（.ppt/.pptx）版式 ──
+        # 2026-12 用户需求：讲义的具体配置项（每页张数/顺序/加框/隐藏页/打印内容）。
+        # 只对演示文稿生效；默认「幻灯片」= 每页 1 张，与改动前 LO 的页数口径一致。
+        g6 = QGroupBox("演示文稿（.ppt/.pptx）")
+        f6 = QFormLayout(g6)
+        self._ppt_layout = _combo(PPT_LAYOUT_LABELS)
+        _disable_combo_wheel(self._ppt_layout)
+        self._ppt_layout.setCurrentIndex(
+            _index_of(PPT_LAYOUT_VALUES, str(opts.get("ppt_layout") or "slides")))
+        self._ppt_layout.setToolTip(
+            "演示文稿的打印板式：幻灯片（每页 1 张）/ 讲义（每页多张）/ 备注页 / 大纲。\n"
+            "由 PowerPoint 或 WPS 演示原生导出；LibreOffice 兜底只支持整页幻灯片。")
+        f6.addRow("打印内容：", self._ppt_layout)
+        self._ppt_slides_per_page = _combo(PPT_SLIDES_PER_PAGE_LABELS)
+        _disable_combo_wheel(self._ppt_slides_per_page)
+        self._ppt_slides_per_page.setCurrentIndex(_index_of(
+            PPT_SLIDES_PER_PAGE_VALUES, int(opts.get("ppt_slides_per_page") or 4)))
+        self._ppt_slides_per_page.setToolTip("讲义每页放几张幻灯片（只在「打印内容 = 讲义」时生效）")
+        f6.addRow("每页幻灯片数：", self._ppt_slides_per_page)
+        self._ppt_handout_order = _combo(PPT_ORDER_LABELS)
+        _disable_combo_wheel(self._ppt_handout_order)
+        self._ppt_handout_order.setCurrentIndex(_index_of(
+            PPT_ORDER_VALUES, str(opts.get("ppt_handout_order") or "horizontal")))
+        self._ppt_handout_order.setToolTip(
+            "讲义里幻灯片的排列顺序：水平 = 先左右再上下；垂直 = 先上下再左右（只在「讲义」时生效）")
+        f6.addRow("讲义顺序：", self._ppt_handout_order)
+        self._ppt_frame_slides = ThemedCheckBox("幻灯片加框", theme_manager=theme_manager)
+        self._ppt_frame_slides.setChecked(bool(opts.get("ppt_frame_slides")))
+        self._ppt_frame_slides.setToolTip("给每张幻灯片加一圈边框（WPS 原生支持；PowerPoint 由本工具导出后补画）")
+        f6.addRow("", self._ppt_frame_slides)
+        self._ppt_print_hidden = ThemedCheckBox("打印隐藏幻灯片", theme_manager=theme_manager)
+        self._ppt_print_hidden.setChecked(bool(opts.get("ppt_print_hidden")))
+        self._ppt_print_hidden.setToolTip("把文件里设为「隐藏」的幻灯片也导出（只对本次导出的临时副本取消隐藏）")
+        f6.addRow("", self._ppt_print_hidden)
+        self._ppt_layout.currentIndexChanged.connect(self._sync_ppt_enabled)
+        self._sync_ppt_enabled()
+        lay.addWidget(g6)
+        self._groups = (g1, g2, g3, g4, g5, g6)
 
         row = QHBoxLayout()
         self._btn_reset = QPushButton("恢复默认")
@@ -4162,6 +4213,15 @@ class DefaultTaskOptionsDialog(QDialog):
             self._scale.setEnabled(FIT_VALUES[max(0, self._fit.currentIndex())] == "none")
         except Exception:
             logger.debug("同步缩放可用态失败", exc_info=True)
+
+    def _sync_ppt_enabled(self, *_args) -> None:
+        """演示文稿版式联动：每页张数/讲义顺序只在「讲义」时可用。"""
+        try:
+            layout = PPT_LAYOUT_VALUES[max(0, self._ppt_layout.currentIndex())]
+            self._ppt_slides_per_page.setEnabled(layout == "handouts")
+            self._ppt_handout_order.setEnabled(layout == "handouts")
+        except Exception:
+            logger.debug("同步演示文稿版式可用态失败", exc_info=True)
 
     def _on_reset(self) -> None:
         try:
@@ -4187,7 +4247,16 @@ class DefaultTaskOptionsDialog(QDialog):
             self._simplex.setChecked(bool(d["simplex_enabled"]))
             self._simplex_pages.setText(str(d["simplex_pages"] or ""))
             self._md_engine.setCurrentIndex(_index_of(self._md_values, d["md_engine"]))
+            self._ppt_layout.setCurrentIndex(
+                _index_of(PPT_LAYOUT_VALUES, str(d["ppt_layout"])))
+            self._ppt_slides_per_page.setCurrentIndex(_index_of(
+                PPT_SLIDES_PER_PAGE_VALUES, int(d["ppt_slides_per_page"])))
+            self._ppt_handout_order.setCurrentIndex(
+                _index_of(PPT_ORDER_VALUES, str(d["ppt_handout_order"])))
+            self._ppt_frame_slides.setChecked(bool(d["ppt_frame_slides"]))
+            self._ppt_print_hidden.setChecked(bool(d["ppt_print_hidden"]))
             self._sync_scale_enabled()
+            self._sync_ppt_enabled()
         except Exception:
             logger.debug("恢复默认任务参数失败", exc_info=True)
 
@@ -4214,6 +4283,14 @@ class DefaultTaskOptionsDialog(QDialog):
             "simplex_enabled": bool(self._simplex.isChecked()),
             "simplex_pages": self._simplex_pages.text().strip()[:200],
             "md_engine": self._md_values[max(0, self._md_engine.currentIndex())],
+            "ppt_layout": PPT_LAYOUT_VALUES[
+                max(0, self._ppt_layout.currentIndex())],
+            "ppt_slides_per_page": PPT_SLIDES_PER_PAGE_VALUES[
+                max(0, self._ppt_slides_per_page.currentIndex())],
+            "ppt_handout_order": PPT_ORDER_VALUES[
+                max(0, self._ppt_handout_order.currentIndex())],
+            "ppt_frame_slides": bool(self._ppt_frame_slides.isChecked()),
+            "ppt_print_hidden": bool(self._ppt_print_hidden.isChecked()),
         }
         for key, sp in self._margin_spins.items():
             out[key] = round(float(sp.value()), 2)
@@ -4757,6 +4834,7 @@ class DefaultTaskOptionsPage(_DialogSettingsPage):
         # 版式旧快照必须在**对话框建好之前**取：apply 里用它判断这次到底改没改到
         # 「会进 PDF」的那几个键（打开之后再取，判据永远相等，重渲染就再也不会触发）。
         self._layout_before = task_options_to_print_options(win._config.task_options())
+        self._ppt_layout_before = task_options_to_ppt_options(win._config.task_options())
         super().__init__(win, DefaultTaskOptionsDialog(
             None,
             options=(win._config.default_task_options or {}),
@@ -4764,7 +4842,8 @@ class DefaultTaskOptionsPage(_DialogSettingsPage):
             theme_manager=getattr(win, "_theme_manager", None)), parent)
 
     def save(self) -> bool:
-        return self._win._apply_default_task_options(self._dlg.values(), self._layout_before)
+        return self._win._apply_default_task_options(
+            self._dlg.values(), self._layout_before, self._ppt_layout_before)
 
 
 class PrintScalePage(_DialogSettingsPage):
@@ -6429,6 +6508,10 @@ class PrintWorker(QThread):
         self._cancelled = False
         # 2026-12：任务级 md_engine 为空时跟随的全局默认（MainWindow 注入）
         self._md_engine_default: str = ""
+        # 2026-12：兜底转换（缓存未命中）时用的全局版式默认（MainWindow 注入）——
+        # 表格/演示文稿的 print_options 都从「任务自己的 xlsx_options/ppt_options >
+        # 这份全局默认」解析，与 _start_convert_worker 同一口径。
+        self._default_task_options: dict = {}
         # 手动双面（无自动双面器的机型）：档案来自 print_config.json 的 printer_profiles，
         # 人工确认过 auto_duplex=False 且 manual_duplex=True 才启用；否则一切照旧（驱动双面）。
         self._manual_profile = manual_duplex_profile
@@ -6504,6 +6587,10 @@ class PrintWorker(QThread):
         """注入全局默认 Markdown 引擎（任务未自带 md_engine 时使用）。"""
         _e = str(md_engine or "").strip().lower()
         self._md_engine_default = _e if _e in TASK_OPTION_MD_ENGINES else "auto"
+
+    def set_default_task_options(self, options):
+        """注入全局「默认任务参数」（表格/演示文稿兜底转换时解析版式用）。"""
+        self._default_task_options = dict(options) if isinstance(options, dict) else {}
 
     def _effective_md_engine(self, job) -> str:
         """本任务实际生效的 Markdown 引擎：任务自带 > 全局默认 > auto。"""
@@ -8894,10 +8981,28 @@ class PrintWorker(QThread):
                     # 才允许走 COM（仍带宏/弹窗/外链硬化）。
                     _from_cloud = job_is_from_cloud(job)
                     _allow_cloud_com = _from_cloud and self._cloud_com_allowed(job)
+                    # 2026-12：兜底转换也要按任务/全局版式解析（否则重启后 cached_pdf 为空，
+                    # 这里会按引擎默认版式重转，用户选的表格/演示文稿版式静默失效）。
+                    _layout_kwargs = {}
+                    try:
+                        if ext in (".xls", ".xlsx", ".et"):
+                            _xo = resolve_xlsx_print_options(
+                                self._default_task_options,
+                                getattr(job, "xlsx_options", {}) or {})
+                            if _xo:
+                                _layout_kwargs["print_options"] = _xo
+                        elif ext in (".ppt", ".pptx"):
+                            _po = resolve_ppt_print_options(
+                                self._default_task_options,
+                                getattr(job, "ppt_options", {}) or {})
+                            if _po:
+                                _layout_kwargs["ppt_options"] = _po
+                    except Exception as _e:  # noqa: BLE001 —— 版式解析失败不阻断转换
+                        logger.warning("兜底转换解析版式失败（按默认版式）: %s", _e)
                     temp_pdf = self._converter.convert(
                         job.file_path, image_orientation=getattr(job, 'image_orientation', 'auto'),
                         from_cloud=_from_cloud, allow_cloud_com=_allow_cloud_com,
-                        md_engine=self._effective_md_engine(job))
+                        md_engine=self._effective_md_engine(job), **_layout_kwargs)
                     print_path = temp_pdf
                     self.log_message.emit(f"  → 转换完成: {os.path.basename(temp_pdf)}")
 
@@ -9725,6 +9830,10 @@ class ConvertWorker(QThread):
         # `<Application>`）：WPS 生成的表格在 Excel 里会把 WPS 私有公式重算成 `#NAME?`。
         # 空串 = 走 xlsx_printer 既有链（Excel → WPS → LibreOffice），行为与改动前一致。
         self._prefer_xlsx_engine: str = ""
+        # 演示文稿版式（2026-12）：None = 每页一张幻灯片（默认）；由 set_ppt_options() 注入。
+        self._ppt_options: dict | None = None
+        # 演示文稿首选引擎（"wps"/"powerpoint"/""）——同样由 setter 注入（构造签名不动）。
+        self._prefer_ppt_engine: str = ""
         # 2026-12-01（Phase 0.3）：Markdown 引擎（converter.MD_ENGINES）。**同样不放进
         # 构造签名**，由 `set_md_engine()` 注入。空串 = auto（改动前的老行为）。
         self._md_engine: str = ""
@@ -9739,6 +9848,16 @@ class ConvertWorker(QThread):
         """注入表格首选引擎（"wps"/"excel"；其它一律当空 = 不指定）。必须在 start() 之前调用。"""
         _p = str(prefer_engine or "").strip().lower()
         self._prefer_xlsx_engine = _p if _p in ("wps", "excel") else ""
+
+    def set_ppt_options(self, ppt_options):
+        """注入演示文稿版式参数（None/空 dict = 每页一张幻灯片）。必须在 start() 之前调用。"""
+        _opts = dict(ppt_options) if isinstance(ppt_options, dict) else None
+        self._ppt_options = _opts or None
+
+    def set_prefer_ppt_engine(self, prefer_engine):
+        """注入演示文稿首选引擎（"wps"/"powerpoint"；其它一律当空 = 不指定）。"""
+        _p = str(prefer_engine or "").strip().lower()
+        self._prefer_ppt_engine = _p if _p in ("wps", "powerpoint") else ""
 
     def set_md_engine(self, md_engine):
         """注入 Markdown 引擎（"auto"/"wkhtmltopdf"/"browser"/"pandoc"）。
@@ -9824,6 +9943,41 @@ class ConvertWorker(QThread):
                         cache_dir,
                         _xp.cache_key(self._source_md5, "", _res.engine,
                                       self._print_options) + ".pdf")
+                    os.replace(_res.pdf_path, _target)
+                    temp_pdf = _target
+                else:
+                    temp_pdf = _res.pdf_path
+            elif ext in (".ppt", ".pptx"):
+                # 2026-12：演示文稿交给 PowerPoint / WPS 演示原生导出（讲义/备注/大纲/
+                # 加框/隐藏页）；云端顾客文件由 ppt_printer 强制 LibreOffice。
+                # 产物按「引擎身份 + 版式签名」落盘（PowerPoint / WPS / LO 的版式不同）。
+                import ppt_printer as _pp
+                if self._source_md5:
+                    _tmp_out = os.path.join(
+                        cache_dir, f".ppt_{self._source_md5[:8]}_{os.getpid()}.pdf")
+                else:
+                    import tempfile as _tf
+                    _fd, _tmp_out = _tf.mkstemp(suffix=".pdf", prefix="_ppt_")
+                    os.close(_fd)
+                try:
+                    _res = _pp.export_to_pdf(
+                        self._file_path, _tmp_out,
+                        from_cloud=self._from_cloud,
+                        allow_cloud_com=self._allow_cloud_com,
+                        print_options=self._ppt_options,
+                        prefer_engine=self._prefer_ppt_engine)
+                except Exception:
+                    if os.path.isfile(_tmp_out):
+                        try:
+                            os.remove(_tmp_out)
+                        except OSError:
+                            pass
+                    raise
+                if self._source_md5:
+                    _target = os.path.join(
+                        cache_dir,
+                        _pp.cache_key(self._source_md5, "", _res.engine,
+                                      self._ppt_options) + ".pdf")
                     os.replace(_res.pdf_path, _target)
                     temp_pdf = _target
                 else:
@@ -16610,7 +16764,7 @@ class MainWindow(QMainWindow):
     def _pages_cell_tip(self, job) -> str:
         """「页数」格悬停说明：文件共几页 · 页码范围 · 实际打印几页。"""
         eff, total = self._pages_effective(job)
-        _dirty_tip = ("\n⟳ 版式已改，还没重新导出：点表格版式面板里的「⟳ 应用并重新转换」，"
+        _dirty_tip = ("\n⟳ 版式已改，还没重新导出：点「表格版式 / 演示文稿版式」面板里的「⟳ 应用并重新转换」，"
                       "或直接开始打印（打印前会自动按新参数重导一次）。")
         if bool(getattr(job, "render_dirty", False)):
             _dirty_part = _dirty_tip
@@ -17985,6 +18139,8 @@ class MainWindow(QMainWindow):
 
         # 表格版式面板（仅表格文件出现）：显隐/填值/启停都按**整片选区**判定
         self._sync_xlsx_panel(jobs, sorted(rows), frozen)
+        # 演示文稿版式面板（仅 ppt/pptx 出现）：同一套显隐/填值/启停规则
+        self._sync_ppt_panel(jobs, sorted(rows), frozen)
 
         if frozen:
             # 冻结标签页只读：上面已经按事实刷新过内容（不写回、不改任务），这里整体禁用。
@@ -18041,6 +18197,16 @@ class MainWindow(QMainWindow):
         for w in (getattr(self, "_xlsx_sep_top", None),
                   getattr(self, "_xlsx_box", None),
                   getattr(self, "_xlsx_sep_bottom", None)):
+            if w is not None:
+                try:
+                    w.setVisible(False)
+                except Exception:
+                    pass
+        # 演示文稿版式面板：同样整块收起
+        self._ppt_panel_shown = False
+        for w in (getattr(self, "_ppt_sep_top", None),
+                  getattr(self, "_ppt_box", None),
+                  getattr(self, "_ppt_sep_bottom", None)):
             if w is not None:
                 try:
                     w.setVisible(False)
@@ -18540,6 +18706,174 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.debug(f"表格版式面板同步失败: {e}", exc_info=True)
 
+    # ── 演示文稿版式面板（2026-12 用户需求：打印板式与讲义配置）────────────────
+    # 与表格版式同一套范式：面板只收集参数，真正的导出由 ppt_printer 在**临时副本**上做，
+    # 用户源文件一个字节都不动；任务自己的 ppt_options 为空 = 跟随全局默认。
+    def _job_is_presentation(self, job) -> bool:
+        """该任务是不是演示文稿文件（.ppt/.pptx）。"""
+        fp = getattr(job, "file_path", "") or ""
+        return os.path.splitext(fp)[1].lower() in (".ppt", ".pptx")
+
+    def _presentation_jobs(self, jobs, rows) -> list:
+        """选区里的演示文稿任务（按行号升序）。"""
+        return [j for j in self._selection_jobs(jobs, rows) if self._job_is_presentation(j)]
+
+    def _effective_ppt_options(self, job) -> dict:
+        """该任务实际生效的演示文稿版式（任务自己的 > 全局默认），归一后的完整 dict。
+
+        返回的是 **task_options 口径**（ppt_layout / ppt_slides_per_page / …），
+        与 `_effective_xlsx_options` 一致；转成引擎口径用 `task_options_to_ppt_options`。
+        """
+        base = self._config.task_options()
+        merged = dict(base)
+        own = getattr(job, "ppt_options", {}) or {}
+        if isinstance(own, dict):
+            for k, v in own.items():
+                if k in PPT_OPTION_KEYS:
+                    merged["ppt_" + k] = v
+        return normalize_task_options(merged)
+
+    def _ppt_panel_values(self) -> dict:
+        """面板控件当前值 → ppt_printer 认的那一组键（纯读，不写任何状态）。"""
+        layout = PPT_LAYOUT_VALUES[
+            _index_of(PPT_LAYOUT_LABELS, self._ppt_layout.currentText())]
+        spp = PPT_SLIDES_PER_PAGE_VALUES[_index_of(
+            PPT_SLIDES_PER_PAGE_LABELS, self._ppt_spp.currentText())]
+        order = PPT_ORDER_VALUES[_index_of(PPT_ORDER_LABELS, self._ppt_order.currentText())]
+        return {
+            "layout": layout,
+            "slides_per_page": int(spp),
+            "handout_order": order,
+            "frame_slides": bool(self._ppt_frame.isChecked()),
+            "print_hidden": bool(self._ppt_hidden.isChecked()),
+        }
+
+    def _sync_ppt_controls(self):
+        """版式联动：每页张数 / 讲义顺序只在「讲义」时可用；加框/隐藏页在「大纲」时无意义。
+
+        灰掉的控件**不写回**由 `_auto_apply_edit` 保证：它读的是整个面板值，但这些键在
+        当前 layout 下不参与选项签名/导出，写回也不会改变实际生效的版式。
+        """
+        try:
+            layout = PPT_LAYOUT_VALUES[
+                _index_of(PPT_LAYOUT_LABELS, self._ppt_layout.currentText())]
+            _panel_on = bool(getattr(self, "_ppt_panel_shown", False)
+                             and self._ppt_layout.isEnabled())
+            self._ppt_spp.setEnabled(_panel_on and layout == "handouts")
+            self._ppt_order.setEnabled(_panel_on and layout == "handouts")
+            self._ppt_frame.setEnabled(
+                _panel_on and layout in ("slides", "handouts", "notes"))
+            self._ppt_hidden.setEnabled(
+                _panel_on and layout in ("slides", "handouts", "notes"))
+        except Exception:
+            logger.debug("演示文稿版式：联动刷新失败", exc_info=True)
+
+    def _on_ppt_layout_changed(self, *_args):
+        """打印内容切换 → 讲义相关控件的可用性跟着变，再把面板值落到任务上。"""
+        try:
+            self._sync_ppt_controls()
+        except Exception:
+            logger.debug("演示文稿版式：联动失败", exc_info=True)
+        self._auto_apply_edit()
+
+    def _on_ppt_follow_default(self):
+        """「跟随默认」：清掉这些任务自己的演示文稿版式，改用全局默认。"""
+        try:
+            if self._is_current_tab_frozen():
+                return
+            rows = self._selected_rows()
+            jobs = self._get_current_jobs()
+            ppt_rows = [r for r in rows
+                        if r < len(jobs) and self._job_is_presentation(jobs[r])]
+            if not ppt_rows:
+                return
+            _changed = []
+            for r in ppt_rows:
+                job = jobs[r]
+                if dict(getattr(job, "ppt_options", {}) or {}):
+                    job.ppt_options = {}
+                    job.render_dirty = True
+                    _changed.append(r)
+            self._set_current_jobs(jobs)
+            self._on_table_selection()
+            if _changed:
+                for _r in _changed:
+                    if 0 <= _r < len(jobs):
+                        try:
+                            self._fill_table_row(_r, jobs[_r])
+                        except Exception:
+                            logger.debug("重画待应用行失败", exc_info=True)
+                self._log(f"⟳ 已回到默认演示文稿版式（{len(_changed)} 个待重新导出）："
+                          f"点「⟳ 应用并重新转换」或直接开始打印")
+        except Exception as e:
+            logger.debug(f"演示文稿版式：恢复默认失败: {e}", exc_info=True)
+
+    def _on_ppt_reconvert_clicked(self):
+        """「⟳ 应用并重新转换」：按当前演示文稿版式重导，刷新页数/方向/费用。"""
+        try:
+            if self._is_current_tab_frozen():
+                self._log("⚠ 标签页已固定（这一单正在打印），不能再改版式")
+                return 0
+            jobs = self._get_current_jobs()
+            _dirty = [r for r, j in enumerate(jobs)
+                      if getattr(j, "render_dirty", False) and self._job_is_presentation(j)]
+            rows = _dirty or [r for r in self._selected_rows()
+                              if r < len(jobs) and self._job_is_presentation(jobs[r])]
+            if not rows:
+                self._log("演示文稿版式没有改动，不需要重新转换")
+                return 0
+            started = self._restart_convert_for_render_change({self._current_tab: set(rows)})
+            if not started:
+                self._log("⚠ 没有启动重新转换（文件路径缺失或已在转换中）")
+            return started
+        except Exception as e:
+            logger.debug(f"演示文稿版式：重新转换失败: {e}", exc_info=True)
+            return 0
+
+    def _sync_ppt_panel(self, jobs=None, rows=None, frozen: bool = False):
+        """按选区同步演示文稿版式面板：显隐 / 填值 / 启停（填值不写回，灰着的不写回）。"""
+        try:
+            if not hasattr(self, "_ppt_box"):
+                return
+            if jobs is None:
+                jobs = self._get_current_jobs()
+            if rows is None:
+                rows = self._selected_rows()
+            ppt_jobs = self._presentation_jobs(jobs, rows)
+            show = bool(ppt_jobs)
+            self._ppt_panel_shown = show
+            for w in (self._ppt_sep_top, self._ppt_box, self._ppt_sep_bottom):
+                w.setVisible(show)
+            self._sync_edit_panel_min_width()
+            if not show:
+                return
+            opts = self._effective_ppt_options(ppt_jobs[0])
+            self._ppt_layout.blockSignals(True)
+            self._ppt_layout.setCurrentIndex(
+                _index_of(PPT_LAYOUT_VALUES, str(opts.get("ppt_layout", "slides"))))
+            self._ppt_layout.blockSignals(False)
+            self._ppt_spp.blockSignals(True)
+            self._ppt_spp.setCurrentIndex(_index_of(
+                PPT_SLIDES_PER_PAGE_VALUES, int(opts.get("ppt_slides_per_page") or 4)))
+            self._ppt_spp.blockSignals(False)
+            self._ppt_order.blockSignals(True)
+            self._ppt_order.setCurrentIndex(_index_of(
+                PPT_ORDER_VALUES, str(opts.get("ppt_handout_order", "horizontal"))))
+            self._ppt_order.blockSignals(False)
+            self._ppt_frame.blockSignals(True)
+            self._ppt_frame.setChecked(bool(opts.get("ppt_frame_slides", False)))
+            self._ppt_frame.blockSignals(False)
+            self._ppt_hidden.blockSignals(True)
+            self._ppt_hidden.setChecked(bool(opts.get("ppt_print_hidden", False)))
+            self._ppt_hidden.blockSignals(False)
+            _enable = not frozen
+            for w in (getattr(self, "_ppt_widgets", None) or []):
+                w.setEnabled(_enable)
+            if _enable:
+                self._sync_ppt_controls()
+        except Exception as e:
+            logger.debug(f"演示文稿版式面板同步失败: {e}", exc_info=True)
+
     def _on_simplex_toggled(self, checked: bool):
         """「封面单独打印」勾选框 → 显隐页列表 + 落盘到选中任务。
 
@@ -18647,6 +18981,10 @@ class MainWindow(QMainWindow):
         _xlsx_visible = bool(getattr(self, "_xlsx_panel_shown", False))
         xlsx_new = self._xlsx_panel_values() if _xlsx_visible else None
         xlsx_default = task_options_to_print_options(self._config.task_options())
+        # 演示文稿版式（2026-12）：与表格同一规则 —— 面板显示且没被灰掉时才读。
+        _ppt_visible = bool(getattr(self, "_ppt_panel_shown", False))
+        ppt_new = self._ppt_panel_values() if _ppt_visible else None
+        ppt_default = task_options_to_ppt_options(self._config.task_options())
 
         applied = []
         # 转换引擎被改过的行（行号, 旧引擎）：循环结束后按新引擎重新转 PDF。
@@ -18747,6 +19085,14 @@ class MainWindow(QMainWindow):
                 _before = task_options_to_print_options(self._effective_xlsx_options(job))
                 job.xlsx_options = {} if xlsx_new == xlsx_default else dict(xlsx_new)
                 _after = task_options_to_print_options(self._effective_xlsx_options(job))
+                if _after != _before:
+                    job.render_dirty = True
+            # 演示文稿版式：只写演示文稿文件；值等于全局默认 ⇒ 存 {}（继续跟随默认）；
+            # 版式真的变了 ⇒ 只置 render_dirty，等「⟳ 应用并重新转换」或打印前闸门重导。
+            if ppt_new is not None and self._job_is_presentation(job):
+                _before = task_options_to_ppt_options(self._effective_ppt_options(job))
+                job.ppt_options = {} if ppt_new == ppt_default else dict(ppt_new)
+                _after = task_options_to_ppt_options(self._effective_ppt_options(job))
                 if _after != _before:
                     job.render_dirty = True
 
@@ -18877,7 +19223,8 @@ class MainWindow(QMainWindow):
         返回 True，不要再当真去打印）。
         """
         _dirty = [j for j in (flat_jobs or [])
-                  if getattr(j, "render_dirty", False) and self._job_is_spreadsheet(j)]
+                  if getattr(j, "render_dirty", False)
+                  and (self._job_is_spreadsheet(j) or self._job_is_presentation(j))]
         if not _dirty:
             return False
         self._pending_start_after_reconvert = {
@@ -18896,7 +19243,7 @@ class MainWindow(QMainWindow):
                 j.render_dirty = False
                 logger.warning("版式待应用但行号对不上，已忽略: %s",
                                getattr(j, "file_path", ""))
-        self._log(f"⟳ {len(_dirty)} 个表格的版式改过还没重导，正在按新参数重新导出"
+        self._log(f"⟳ {len(_dirty)} 个文件的版式改过还没重导，正在按新参数重新导出"
                   f"（导出完自动开始打印）")
         try:
             self._btn_start.setEnabled(False)
@@ -20241,6 +20588,14 @@ class MainWindow(QMainWindow):
                 return (_xp.find_cached_pdf(source_md5, image_orientation,
                                             cache_dir=_paths.pdf_cache_dir(),
                                             print_options=_print_options) or "")
+            if ext in (".ppt", ".pptx"):
+                import ppt_printer as _pp
+                _ppt_options = resolve_ppt_print_options(
+                    self._config.default_task_options,
+                    getattr(job, "ppt_options", {}) or {})
+                return (_pp.find_cached_pdf(source_md5, image_orientation,
+                                            cache_dir=_paths.pdf_cache_dir(),
+                                            print_options=_ppt_options) or "")
             _cache_engine = cache_engine_for(src, self._resolve_engine(job),
                                              self._effective_md_engine(job))
             path = os.path.join(_paths.pdf_cache_dir(),
@@ -20815,6 +21170,104 @@ class MainWindow(QMainWindow):
         ]
         self._xlsx_widgets.extend(list(self._xlsx_margins.values()))
 
+        # ── 演示文稿版式（2026-12 用户需求：打印板式与讲义配置）─────────────────
+        # 只在选区里有演示文稿（.ppt/.pptx）时出现。面板只收集参数，真正的导出由
+        # ppt_printer 在临时副本上做（PowerPoint / WPS 演示原生导出），源文件不动。
+        self._ppt_sep_top = QFrame()
+        self._ppt_sep_top.setFrameShape(QFrame.HLine)
+        self._ppt_sep_top.setFrameShadow(QFrame.Sunken)
+        gl.addWidget(self._ppt_sep_top)
+
+        self._ppt_box = QWidget()
+        _pl = QVBoxLayout(self._ppt_box)
+        _pl.setContentsMargins(0, 0, 0, 0)
+        _pl.setSpacing(6)
+
+        self._label_ppt = QLabel("演示文稿版式（仅 PPT 文件）")
+        self._label_ppt.setObjectName("sectionHint")
+        self._label_ppt.setWordWrap(True)
+        _pl.addWidget(self._label_ppt)
+
+        _pform = QFormLayout()
+        _pform.setContentsMargins(0, 0, 0, 0)
+        _pform.setSpacing(6)
+        _pform.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        _pform.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        _pform.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+        self._ppt_layout = _fit_width(_combo(PPT_LAYOUT_LABELS))
+        _disable_combo_wheel(self._ppt_layout)
+        self._ppt_layout.setToolTip(
+            "演示文稿的打印板式：幻灯片（每页 1 张）/ 讲义（每页多张）/ 备注页 / 大纲。\n"
+            "由 PowerPoint 或 WPS 演示原生导出；LibreOffice 兜底只支持整页幻灯片。")
+        self._ppt_layout.currentIndexChanged.connect(self._on_ppt_layout_changed)
+        _pform.addRow("打印内容：", self._ppt_layout)
+
+        self._ppt_spp = _fit_width(_combo(PPT_SLIDES_PER_PAGE_LABELS))
+        _disable_combo_wheel(self._ppt_spp)
+        self._ppt_spp.setToolTip("讲义每页放几张幻灯片（只在「打印内容 = 讲义」时生效）")
+        self._ppt_spp.currentIndexChanged.connect(self._auto_apply_edit)
+        _pform.addRow("每页幻灯片数：", self._ppt_spp)
+
+        self._ppt_order = _fit_width(_combo(PPT_ORDER_LABELS))
+        _disable_combo_wheel(self._ppt_order)
+        self._ppt_order.setToolTip(
+            "讲义里幻灯片的排列顺序：水平 = 先左右再上下；垂直 = 先上下再左右（只在「讲义」时生效）")
+        self._ppt_order.currentIndexChanged.connect(self._auto_apply_edit)
+        _pform.addRow("讲义顺序：", self._ppt_order)
+
+        self._ppt_frame = ThemedCheckBox("幻灯片加框", theme_manager=self._theme_manager)
+        self._ppt_frame.setToolTip(
+            "给每张幻灯片加一圈边框（WPS 原生支持；PowerPoint 由本工具导出后补画）")
+        self._ppt_frame.clicked.connect(self._auto_apply_edit)
+        _pform.addRow("", self._ppt_frame)
+
+        self._ppt_hidden = ThemedCheckBox("打印隐藏幻灯片", theme_manager=self._theme_manager)
+        self._ppt_hidden.setToolTip(
+            "把文件里设为「隐藏」的幻灯片也导出（只对本次导出的临时副本取消隐藏，不改原文件）")
+        self._ppt_hidden.clicked.connect(self._auto_apply_edit)
+        _pform.addRow("", self._ppt_hidden)
+        _pl.addLayout(_pform)
+
+        self._ppt_reconvert_btn = QPushButton("⟳ 应用并重新转换")
+        self._ppt_reconvert_btn.setObjectName("pptReconvertBtn")
+        self._ppt_reconvert_btn.setToolTip(
+            "按当前演示文稿版式重新导出这份 PDF，并刷新页数/方向/费用。\n"
+            "不改也可以：点「开始打印」时会先按新参数自动重导一次。\n"
+            "只重转当前标签页里选中的演示文稿；一个都没选就重转所有待应用的演示文稿。")
+        self._ppt_reconvert_btn.clicked.connect(self._on_ppt_reconvert_clicked)
+        _pl.addWidget(self._ppt_reconvert_btn)
+
+        self._ppt_follow_btn = QPushButton("跟随默认")
+        self._ppt_follow_btn.setToolTip(
+            "清掉这个任务自己的演示文稿版式，改用「设置 → 默认任务参数 → 演示文稿」里那套")
+        self._ppt_follow_btn.clicked.connect(self._on_ppt_follow_default)
+        _pl.addWidget(self._ppt_follow_btn)
+
+        self._ppt_note = QLabel(
+            "改版式不会当场重导：点「⟳ 应用并重新转换」，或直接开始打印"
+            "（打印前自动按新参数重导一次，不改原文件）。\n"
+            "讲义/备注页由 PowerPoint 或 WPS 演示导出；LibreOffice 兜底只支持整页幻灯片。")
+        self._ppt_note.setObjectName("sectionHint")
+        self._ppt_note.setWordWrap(True)
+        _pl.addWidget(self._ppt_note)
+        gl.addWidget(self._ppt_box)
+
+        self._ppt_sep_bottom = QFrame()
+        self._ppt_sep_bottom.setFrameShape(QFrame.HLine)
+        self._ppt_sep_bottom.setFrameShadow(QFrame.Sunken)
+        gl.addWidget(self._ppt_sep_bottom)
+
+        for _w in (self._ppt_sep_top, self._ppt_box, self._ppt_sep_bottom):
+            _w.setVisible(False)
+
+        self._ppt_widgets = [
+            self._label_ppt,
+            self._ppt_layout, self._ppt_spp, self._ppt_order,
+            self._ppt_frame, self._ppt_hidden,
+            self._ppt_reconvert_btn, self._ppt_follow_btn,
+        ]
+
         # ── 封面单独打印（2026-11-02 用户需求）────────────────────────────────
         # 设计初衷：一份 31 页的习题想「第 1 页封面单面、2-31 页双面」。旧办法是在两个
         # 标签页里分别打 1 与 2-31（两个订单、两次计费）。这里做成一个开关：
@@ -20962,6 +21415,8 @@ class MainWindow(QMainWindow):
         ]
         # 表格版式那组控件一起纳入统一置灰（选中非表格文件时它们整块是隐藏的）
         self._edit_widgets.extend(getattr(self, "_xlsx_widgets", None) or [])
+        # 演示文稿版式那组控件同样纳入统一置灰
+        self._edit_widgets.extend(getattr(self, "_ppt_widgets", None) or [])
         for w in self._edit_widgets:
             w.setEnabled(False)
 
@@ -22103,11 +22558,41 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
                 _print_options = None
+        # ── 演示文稿版式（2026-12）────────────────────────────────────────────
+        # 与表格同一口径：任务自己的 ppt_options > 全局默认 > None（每页一张幻灯片）。
+        # 读缓存也带上它（版式不同 ⇒ 缓存 key 不同，不会命中旧版式的 PDF）。
+        _ppt_options = None
+        if _ext_of_file in (".ppt", ".pptx"):
+            try:
+                _job_for_ppt = jobs[row] if (row < len(jobs)
+                                             and jobs[row].file_path == file_path) else None
+                _ppt_options = resolve_ppt_print_options(
+                    self._config.default_task_options,
+                    getattr(_job_for_ppt, "ppt_options", {}) if _job_for_ppt else {})
+            except Exception as e:
+                logger.warning(f"解析演示文稿版式失败，本文件按默认版式处理: {e}",
+                               exc_info=True)
+                try:
+                    self._log(
+                        f"  ⚠ 演示文稿版式解析失败（{os.path.basename(file_path)}）："
+                        f"这一份会按默认（每页一张幻灯片）打印（{e}）")
+                except Exception:
+                    pass
+                _ppt_options = None
         if source_md5:
             # 引擎后缀判定统一走 cache_engine_for（写/读/打印三侧同一口径）
             _cache_engine = cache_engine_for(
                 file_path, engine, self._effective_md_engine(_job_ref))
-            if _ext_of_file in (".xls", ".xlsx", ".et"):
+            if _ext_of_file in (".ppt", ".pptx"):
+                # 演示文稿：缓存 key 带演示引擎身份（PowerPoint / WPS 演示 / LibreOffice
+                # 版式不同）与选项签名，由 ppt_printer 按当前可用引擎优先级探测。
+                import paths as _paths_p
+                import ppt_printer as _pp
+                cached_pdf = _pp.find_cached_pdf(source_md5, image_orientation,
+                                                 cache_dir=_paths_p.pdf_cache_dir(),
+                                                 print_options=_ppt_options)
+                cached_meta = {}
+            elif _ext_of_file in (".xls", ".xlsx", ".et"):
                 # 表格：缓存 key 带表格引擎身份（Excel / WPS / LibreOffice 版式不同），
                 # 由 xlsx_printer 按「当前可用引擎」优先级探测；只认当前仍可用引擎的产物。
                 import paths as _paths_x
@@ -22192,6 +22677,18 @@ class MainWindow(QMainWindow):
         # 表格版式：构造签名不动（老安全验收用正则钉死它），转换前单独注入
         if _print_options:
             worker.set_print_options(_print_options)
+        # 演示文稿版式 / 首选引擎：同样用 setter（构造签名不动）
+        if _ppt_options:
+            worker.set_ppt_options(_ppt_options)
+        if _ext_of_file in (".ppt", ".pptx"):
+            try:
+                from converter import _read_office_last_editor  # noqa: PLC0415
+                _prefer_ppt = _read_office_last_editor(file_path) or ""
+                if _prefer_ppt in ("wps", "powerpoint"):
+                    worker.set_prefer_ppt_engine(_prefer_ppt)
+                    logger.debug(f"演示文稿首选引擎: {_prefer_ppt} ({os.path.basename(file_path)})")
+            except Exception as _e:  # noqa: BLE001
+                logger.debug(f"演示文稿来源识别失败（走既有引擎链）: {_e}")
         # Markdown 引擎（Phase 0.3）：同样用 setter（构造签名不动）。非 md 文件不注入，
         # worker 侧默认空串 = auto（与改动前逐字节一致）。
         if os.path.splitext(file_path)[1].lower() in (".md", ".markdown", ".mdown", ".mkd"):
@@ -24888,7 +25385,8 @@ class MainWindow(QMainWindow):
             logger.exception("打开默认任务参数失败")
             QMessageBox.warning(self, "默认任务参数", "打开设置窗口失败，详见日志。")
 
-    def _apply_default_task_options(self, vals: dict, layout_before: dict | None = None) -> bool:
+    def _apply_default_task_options(self, vals: dict, layout_before: dict | None = None,
+                                    ppt_layout_before: dict | None = None) -> bool:
         """把「默认任务参数」页的值写进配置并落盘（原 _on_default_task_options 的保存体）。
 
         两件事分开存、各自独立生效（见 printer_config 的 DEFAULT_TASK_OPTIONS 注释）：
@@ -24907,6 +25405,8 @@ class MainWindow(QMainWindow):
         try:
             if layout_before is None:
                 layout_before = task_options_to_print_options(self._config.task_options())
+            if ppt_layout_before is None:
+                ppt_layout_before = task_options_to_ppt_options(self._config.task_options())
             self._config.paper_size = normalize_paper_size(vals.get("paper"))
             # 只存**与出厂默认不同**的键（差量），不存整份：
             #   · 空 dict = 从未配置 = 引擎接到 None = 旧行为，这是"没动过的人升级后看不出差别"的依据；
@@ -24920,6 +25420,7 @@ class MainWindow(QMainWindow):
             # 「改了页边距/纸张，打出来还是老版式」，列表里的页数/方向也停在旧值
             # （2026-11-06 用户要求全面检查这类"改了配置但没重渲染"的问题）。
             _stale: dict[str, set] = {}
+            _stale_ppt: dict[str, set] = {}
             try:
                 if task_options_to_print_options(self._config.task_options()) != layout_before:
                     for _tk, _tab in (self._config.tabs or {}).items():
@@ -24935,6 +25436,23 @@ class MainWindow(QMainWindow):
                             _stale.setdefault(_tk, set()).add(_i)
             except Exception:
                 logger.debug("表格版式默认值变化后作废旧 PDF 失败", exc_info=True)
+            # 演示文稿版式默认值（打印内容/讲义张数/顺序/加框/隐藏页）变了 ⇒ 队列里
+            # 「跟随默认」的演示文稿同样必须重导（与表格版式同一条口径）。
+            try:
+                if task_options_to_ppt_options(self._config.task_options()) != ppt_layout_before:
+                    for _tk, _tab in (self._config.tabs or {}).items():
+                        if getattr(_tab, "frozen", False):
+                            continue
+                        for _i, _job in enumerate(getattr(_tab, "jobs", []) or []):
+                            if not self._job_is_presentation(_job):
+                                continue
+                            if dict(getattr(_job, "ppt_options", {}) or {}):
+                                continue      # 自己有版式：跟自己的走，不受全局默认影响
+                            _job.cached_pdf = ""
+                            _job.page_count = 0
+                            _stale_ppt.setdefault(_tk, set()).add(_i)
+            except Exception:
+                logger.debug("演示文稿版式默认值变化后作废旧 PDF 失败", exc_info=True)
             self._save_config()
             # 双面模式也念出来：旧版在这里只念「双面/单面」，用户看不出翻转轴被钉成了什么，
             # 而"横向文件走了长边翻转"正是这个字段的现场问题（2026-12-02）。
@@ -24946,6 +25464,8 @@ class MainWindow(QMainWindow):
                       f"／{ORIENTATION_LABELS[_index_of(ORIENTATION_VALUES, vals.get('orientation'))]}"
                       f"／页边距 {vals.get('margin_left_cm')}cm（下一批打印生效）")
             for _tk, _rows in sorted(_stale.items()):
+                self._schedule_render_reconvert(_rows, tab_key=_tk)
+            for _tk, _rows in sorted(_stale_ppt.items()):
                 self._schedule_render_reconvert(_rows, tab_key=_tk)
             return True
         except Exception as e:
@@ -28889,6 +29409,8 @@ class MainWindow(QMainWindow):
         )
         # 现场兜底转换（PrintWorker.run 未命中缓存时）也要按任务 md_engine 转换
         worker.set_md_engine_default(self._effective_md_engine())
+        # 兜底转换时表格/演示文稿的版式解析（任务自己的 xlsx_options/ppt_options > 全局默认）
+        worker.set_default_task_options(self._config.default_task_options or {})
         worker.progress.connect(self._on_progress)
         worker.log_message.connect(self._log)
         worker.job_finished.connect(self._on_job_finished)

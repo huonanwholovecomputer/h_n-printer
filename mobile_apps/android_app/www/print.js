@@ -2,10 +2,13 @@
 
 // 2026-11-15：Excel（.xls/.xlsx）转为支持 —— 页数由本地打印工具转换后回报，
 // 版式（纸张/缩放/页边距/打印区域）按工作簿自身的页面设置，与本地打印工具口径一致。
-const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et', '.txt', '.csv', '.md',
+// 2026-12：演示文稿（.ppt/.pptx）转为支持 —— 本地打印工具用 PowerPoint / WPS 演示导出
+// （云端顾客文件走 LibreOffice，每页一张幻灯片），页数与打印同源。
+const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et',
+  '.ppt', '.pptx', '.txt', '.csv', '.md',
   '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
-const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];
+const UNSUPPORTED_EXTS = ['.dwg', '.dxf'];
 const MAX_FILES = 20;
 const MAX_FILE_MB = 50;
 const MAX_POLL_ATTEMPTS = 60;
@@ -1642,6 +1645,7 @@ function startPageCountPoll(f, fileId) {
         // PDF 等后端可直接数页的类型保持「等待中」，后端未返回时正常等待即可
         const fext = (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '';
         const needLocal = isMd || fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+          || fext === 'ppt' || fext === 'pptx'
           || fext === 'wps' || fext === 'et' || fext === 'rtf';
         f.pageCountStatus = (r.data.printer_online || !needLocal) ? 'analyzing' : 'offline';
         attempts++;
@@ -2931,8 +2935,9 @@ function clearFilesAfterSuccess() {
    page_count_verified=1，即本地打印工具转换回报过）。 */
 // 表格（xls/xlsx）同属「必须本地打印工具分析」一类（2026-11-15 Excel 接入）：服务端不数页，
 // 未 verified 的页数一律不可信。
-const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf'];
-const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格' };
+const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf',
+  'ppt', 'pptx'];
+const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格', ppt: 'PPT', pptx: 'PPT' };
 
 /** 取小写扩展名（不含点）；无扩展名返回 ''。 */
 function extLowerOf(name) {

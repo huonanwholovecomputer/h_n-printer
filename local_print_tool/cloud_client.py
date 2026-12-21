@@ -3156,7 +3156,8 @@ class CloudClient(QObject):
             # cloud_client/gui 也是 converter.convert(from_cloud=…, allow_cloud_com=…)，
             # 分析用哪个引擎、打印就用哪个（Excel COM 与 LibreOffice 的分页可能不同，
             # 页数是计费输入，两边必须同源）。
-            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
+            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                       ".ppt", ".pptx"):
                 if _canceled():
                     return
                 self.status_message.emit(f"☁ 页数分析: 转换 {file_name} → PDF ...")

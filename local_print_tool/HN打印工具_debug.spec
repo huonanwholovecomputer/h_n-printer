@@ -19,7 +19,7 @@ a = Analysis(
     # 漏收 = 打包版公式静默回落成原始 TeX 文本（converter._katex_assets 抛错后走 wkhtmltopdf 兜底）
     hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'pythoncom', 'win32com', 'win32com.client',
                    # 2026-11-19 阶段二：云订单首页缩略图（延迟 import，静态分析看不到）
-                   'cloud_thumb'],
+                   'cloud_thumb', 'ppt_printer'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

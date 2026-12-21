@@ -3552,7 +3552,7 @@ def get_file_page_count(file_path, file_type=None):
         name = os.path.basename(file_path) if file_path else "未知文件"
         print(f"  [PAGE] MD {name}: 等待本地打印工具分析页数")
         return 0  # 服务端没有 Markdown 渲染器，只能等设备端转换回报
-    if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et"):
+    if file_type in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et", "ppt", "pptx"):
         name = os.path.basename(file_path) if file_path else "未知文件"
         print(f"  [PAGE] {file_type.upper()} {name}: 等待本地打印工具分析页数")
         return 0  # 0 表示"待验证"，由本地打印工具转换后回报
@@ -5070,7 +5070,8 @@ CANCELED_BY_USER_REASON = "用户取消了该订单"
 # 所以在 page_count_verified=0 期间金额一定是临时价。
 # 反过来，图片（恒 1 页）与 PDF（服务端 pypdf 直接数）的页数**上传时就定了**，
 # verified=0 只表示"没经过设备回报"，不是"页数是猜的"。
-PRICE_PENDING_LOCAL_EXTS = ("doc", "docx", "md", "txt", "csv", "xls", "xlsx", "wps", "et", "rtf")
+PRICE_PENDING_LOCAL_EXTS = ("doc", "docx", "md", "txt", "csv", "xls", "xlsx", "wps", "et", "rtf",
+                            "ppt", "pptx")
 
 
 def _order_price_pending(files):
@@ -6704,7 +6705,8 @@ def on_connect(auth=None):
         for row in pending:
             fname = row["original_name"] or ""
             ext = os.path.splitext(fname)[1].lower()
-            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et") or _is_md_ext(ext):
+            if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                       ".ppt", ".pptx") or _is_md_ext(ext):
                 # 刚上线的这台优先分析自己的待分析文件（它才是这些订单的接管设备）
                 if request_page_analysis(row["id"], fname, prefer_client=client_id):
                     pushed += 1
@@ -8400,6 +8402,8 @@ def _pending_page_analysis_rows(conn, limit: int = 20):
         "      OR lower(f.original_name) LIKE '%.xls'"
         "      OR lower(f.original_name) LIKE '%.xlsx'"
         "      OR lower(f.original_name) LIKE '%.et'"
+        "      OR lower(f.original_name) LIKE '%.ppt'"
+        "      OR lower(f.original_name) LIKE '%.pptx'"
         "      OR lower(f.original_name) LIKE '%.md'"
         "      OR lower(f.original_name) LIKE '%.markdown'"
         "      OR lower(f.original_name) LIKE '%.mdown'"
@@ -8763,7 +8767,7 @@ def get_file_page(file_id):
     fname = row["original_name"] or ""
     ext = os.path.splitext(fname)[1].lower()
     is_admin_file = _file_uploader_is_admin(file_id)
-    _office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")
+    _office_exts = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx")
     is_md = _is_md_ext(ext)
     md_engine = normalize_md_engine(request.args.get("md_engine"))
     md_meta_eng = md_engine if md_engine in MD_PREVIEW_ENGINES else ""
@@ -8819,7 +8823,8 @@ def get_file_page(file_id):
             verified = True
     if not is_md and page_count <= 0 and not verified:
         ext = os.path.splitext(row["original_name"] or "")[1].lower()
-        if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et"):
+        if ext and ext not in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                               ".ppt", ".pptx"):
             fpath = _resolve_files_path(row["path"])
             if fpath and os.path.exists(fpath):
                 new_count = get_file_page_count(fpath, ext.lstrip("."))
@@ -10092,7 +10097,8 @@ def _spawn_preview_prewarm(file_id: str, display_name: str) -> None:
 _SERVER_COUNT_INFLIGHT: set[str] = set()
 _SERVER_COUNT_LOCK = threading.Lock()
 _SERVER_COUNT_LAST_ATTEMPT: dict[str, float] = {}
-_SERVER_PAGE_OFFICE_EXTS = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et")
+_SERVER_PAGE_OFFICE_EXTS = (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                            ".ppt", ".pptx")
 
 
 def _apply_server_page_count(file_id: str, page_count: int) -> bool:
@@ -11904,7 +11910,8 @@ def _upload_file_core(uploader_openid, publisher_client=""):
         request_page_analysis(
             file_id, display_name, prefer_client=prefer_client,
             md_engine=normalize_md_engine(request.form.get("md_engine")))
-    if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et") and not cached_page_verified:
+    if page_count == 0 and ext_lower in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et",
+                                         "ppt", "pptx") and not cached_page_verified:
         if _file_uploader_is_admin(file_id):
             # 管理员/本机发布端上传：继续由本地 COM 分析（与打印引擎同源）
             prefer_client = (request.form.get("target_client_id", "") or "").strip()[:64]
@@ -12036,7 +12043,8 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
                     _computed = get_file_page_count(frow["path"], ext) or 0
                     if _computed > 0:
                         page_count = _computed
-                        page_count_verified = ext not in ("doc", "docx", "wps", "rtf", "xls", "xlsx", "et")
+                        page_count_verified = ext not in ("doc", "docx", "wps", "rtf", "xls", "xlsx",
+                                                          "et", "ppt", "pptx")
                         persist_pages = (page_count, page_count_verified)
                     else:
                         # 2026-10-17：页数未知时**只对本单按 1 页兜底计价**，绝不把兜底值
