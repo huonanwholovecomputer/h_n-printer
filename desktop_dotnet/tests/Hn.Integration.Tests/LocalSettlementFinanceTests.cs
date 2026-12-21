@@ -445,4 +445,54 @@ public class LocalSettlementFinanceTests
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public void Dpapi_hndpapi1_key_is_read_verified_written_preserving_unknown_and_rejects_bad_blob()
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        var dir = TempDir();
+        try
+        {
+            var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            Assert.True(FinanceSecurity.TryDpapiProtect(key, out var blob));
+            Assert.True(FinanceSecurity.TryDpapiUnprotect(blob, out var roundtrip));
+            Assert.Equal(key, roundtrip);
+            var keyFile = Path.Combine(dir, "finance_hmac.key");
+            File.WriteAllBytes(keyFile, Encoding.ASCII.GetBytes("HNDPAPI1").Concat(blob).ToArray());
+            var dataFile = Path.Combine(dir, "print_data.json");
+            var original = new JsonObject
+            {
+                ["records"] = new JsonObject { ["TEST-MANAGER"] = new JsonObject { ["duplex"] = 30, ["unknown_legacy_field"] = "TEST-KEEP" } },
+                ["unknown_top"] = "TEST-TOP",
+                ["_finance_credentials"] = new JsonObject { ["settings"] = "pbkdf2_sha256$210000$TEST$TEST" },
+                ["config"] = new JsonObject { ["passwords"] = new JsonObject { ["settings"] = "pbkdf2_sha256$210000$TEST$TEST" } },
+            };
+            File.WriteAllText(dataFile, original.ToJsonString(), Encoding.UTF8);
+            var keyBytesBefore = File.ReadAllBytes(keyFile);
+            var finance = new FinanceSecurity(dataFile, Path.Combine(dir, "logs"));
+            Assert.Equal("sealed", finance.CheckIntegrity()); // 旧数据无基线 → 用既有 DPAPI 密钥补封
+            Assert.Equal("dpapi", finance.KeyMode);
+            var incoming = (JsonObject)finance.LoadData().Data!.DeepClone();
+            incoming["csharp_probe"] = "TEST-KEEP-PROBE";
+            finance.WriteData(incoming);
+            Assert.Equal("ok", finance.CheckIntegrity());
+            Assert.Equal("dpapi", finance.KeyMode);
+            var reread = finance.LoadData().Data!;
+            Assert.Equal("TEST-TOP", reread["unknown_top"]!.GetValue<string>());
+            Assert.Equal("TEST-KEEP", reread["records"]!["TEST-MANAGER"]!["unknown_legacy_field"]!.GetValue<string>());
+            Assert.Equal("TEST-KEEP-PROBE", reread["csharp_probe"]!.GetValue<string>());
+            Assert.Equal("pbkdf2_sha256$210000$TEST$TEST", reread["_finance_credentials"]!["settings"]!.GetValue<string>());
+            Assert.Equal(keyBytesBefore, File.ReadAllBytes(keyFile)); // 不重写/不降级密钥
+
+            // 损坏 DPAPI 密文/换用户加密无法解开：进入只读保护，不重建覆盖旧数据。
+            var corrupt = (byte[])keyBytesBefore.Clone();
+            corrupt[^1] ^= 0x7F;
+            File.WriteAllBytes(keyFile, corrupt);
+            var broken = new FinanceSecurity(dataFile, Path.Combine(dir, "logs"));
+            Assert.Equal("key_unavailable", broken.CheckIntegrity());
+            Assert.True(broken.ReadOnly);
+            Assert.Throws<FinanceReadOnlyException>(() => broken.WriteData(new JsonObject { ["records"] = new JsonObject() }));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
 }

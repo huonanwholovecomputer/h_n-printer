@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Hn.Persistence.Tests;
+namespace Hn.Update.Tests;
 
 public class UpdateStagerTests
 {

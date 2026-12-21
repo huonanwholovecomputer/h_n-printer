@@ -4,7 +4,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Hn.Persistence.Tests;
+namespace Hn.Update.Tests;
 
 public class UpdateDownloaderTests
 {

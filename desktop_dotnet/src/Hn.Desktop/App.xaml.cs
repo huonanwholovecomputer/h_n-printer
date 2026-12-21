@@ -117,6 +117,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--upgrade-probe"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(UpgradeRehearsalCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));
@@ -126,6 +133,22 @@ public partial class App : Application
         if (HasArgument(args, "--dry-run"))
         {
             Environment.Exit(RunDryRun(args));
+            return;
+        }
+
+        if (HasArgument(args, "--update-probe"))
+        {
+            TryUseUtf8Console();
+            try { Environment.Exit(UpdateDiagnosticsCommand.RunProbe()); }
+            catch (Exception exception) { Console.WriteLine("UPDATE PROBE FAIL " + exception); Environment.Exit(1); }
+            return;
+        }
+
+        if (HasArgument(args, "--render-update"))
+        {
+            TryUseUtf8Console();
+            try { Environment.Exit(UpdateDiagnosticsCommand.RunRender(ArgumentValue(args, "--render-update") ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3", "update_window.png"), HasArgument(args, "--dark"))); }
+            catch (Exception exception) { Console.WriteLine("UPDATE RENDER FAIL " + exception); Environment.Exit(1); }
             return;
         }
 

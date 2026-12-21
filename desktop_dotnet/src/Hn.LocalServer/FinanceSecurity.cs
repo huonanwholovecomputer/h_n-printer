@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Runtime.InteropServices;
 using Hn.Persistence;
 
 namespace Hn.LocalServer;
@@ -135,6 +136,12 @@ public sealed class FinanceSecurity
                     var blob = File.ReadAllBytes(_keyFile);
                     if (blob.AsSpan().StartsWith(DpapiMagic))
                     {
+                        if (TryDpapiUnprotect(blob[DpapiMagic.Length..], out var protectedKey) && protectedKey.Length == 32)
+                        {
+                            _hmacKey = protectedKey;
+                            _keyMode = "dpapi";
+                            return _hmacKey;
+                        }
                         _keyMode = "unreadable";
                         return null;
                     }
@@ -165,6 +172,66 @@ public sealed class FinanceSecurity
                 _keyMode = "unreadable";
                 return null;
             }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeDataBlob
+    {
+        public int Length;
+        public IntPtr Data;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptProtectData(ref NativeDataBlob dataIn, string? description, IntPtr optionalEntropy, IntPtr reserved, IntPtr prompt, int flags, out NativeDataBlob dataOut);
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptUnprotectData(ref NativeDataBlob dataIn, IntPtr description, IntPtr optionalEntropy, IntPtr reserved, IntPtr prompt, int flags, out NativeDataBlob dataOut);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    /// <summary>Windows DPAPI（当前用户）加密；等价 Python win32crypt.CryptProtectData(raw, desc, None, None, None, 0)。</summary>
+    public static bool TryDpapiProtect(byte[] plain, out byte[] protectedBlob, string description = "HN打印工具 财务完整性密钥")
+    {
+        protectedBlob = Array.Empty<byte>();
+        if (!OperatingSystem.IsWindows() || plain.Length == 0) return false;
+        var input = GCHandle.Alloc(plain, GCHandleType.Pinned);
+        NativeDataBlob output = default;
+        try
+        {
+            var data = new NativeDataBlob { Length = plain.Length, Data = input.AddrOfPinnedObject() };
+            if (!CryptProtectData(ref data, description, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, out output) || output.Data == IntPtr.Zero || output.Length <= 0) return false;
+            protectedBlob = new byte[output.Length];
+            Marshal.Copy(output.Data, protectedBlob, 0, output.Length);
+            return true;
+        }
+        finally
+        {
+            if (output.Data != IntPtr.Zero) LocalFree(output.Data);
+            input.Free();
+        }
+    }
+
+    /// <summary>Windows DPAPI（当前用户）解密；失败/非本机本用户返回 false（对应 key_mode=unreadable）。</summary>
+    public static bool TryDpapiUnprotect(byte[] blob, out byte[] plain)
+    {
+        plain = Array.Empty<byte>();
+        if (!OperatingSystem.IsWindows() || blob.Length == 0) return false;
+        var input = GCHandle.Alloc(blob, GCHandleType.Pinned);
+        NativeDataBlob output = default;
+        try
+        {
+            var data = new NativeDataBlob { Length = blob.Length, Data = input.AddrOfPinnedObject() };
+            if (!CryptUnprotectData(ref data, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, out output) || output.Data == IntPtr.Zero || output.Length <= 0) return false;
+            plain = new byte[output.Length];
+            Marshal.Copy(output.Data, plain, 0, output.Length);
+            return true;
+        }
+        finally
+        {
+            if (output.Data != IntPtr.Zero) LocalFree(output.Data);
+            input.Free();
         }
     }
 

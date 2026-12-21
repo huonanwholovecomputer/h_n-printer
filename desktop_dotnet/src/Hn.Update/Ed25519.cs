@@ -2,7 +2,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Hn.Persistence;
+namespace Hn.Update;
 
 /// <summary>
 /// W5 更新清单 Ed25519 验签（纯 C#，.NET 运行库暂未提供公开 Ed25519 API；与 Python updater 的 raw 32-byte 公钥 / 64-byte 签名、

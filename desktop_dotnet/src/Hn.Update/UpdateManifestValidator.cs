@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace Hn.Persistence;
+namespace Hn.Update;
 
 public sealed class UpdateManifestException : Exception
 {

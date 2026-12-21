@@ -11,14 +11,14 @@ public static class ArchitectureRules
 
     public static readonly string[] BusinessLibraries =
     {
-        "Hn.Contracts", "Hn.Core", "Hn.Raster", "Hn.Documents", "Hn.Printing", "Hn.Persistence",
+        "Hn.Contracts", "Hn.Core", "Hn.Raster", "Hn.Documents", "Hn.Printing", "Hn.Persistence", "Hn.Update",
         "Hn.Cloud", "Hn.LocalServer", "Hn.PrintWatch", "Hn.Agent", "Hn.Station", "Hn.Desktop.ViewModels",
     };
 
     /// <summary>P0-03 要求已落位的最小骨架（Hn.Station 取决于 P0-05 拍板，暂不强制）。</summary>
     public static readonly string[] RequiredSkeletons =
     {
-        "Hn.Contracts", "Hn.Core", "Hn.Raster", "Hn.Documents", "Hn.Printing", "Hn.Persistence",
+        "Hn.Contracts", "Hn.Core", "Hn.Raster", "Hn.Documents", "Hn.Printing", "Hn.Persistence", "Hn.Update",
         "Hn.Cloud", "Hn.LocalServer", "Hn.PrintWatch", "Hn.Agent", "Hn.Desktop.ViewModels", "Hn.Desktop", "Hn.Backend",
     };
 

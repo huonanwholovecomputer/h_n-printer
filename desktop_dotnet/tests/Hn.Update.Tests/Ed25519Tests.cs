@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Hn.Persistence.Tests;
+namespace Hn.Update.Tests;
 
 public class Ed25519Tests
 {

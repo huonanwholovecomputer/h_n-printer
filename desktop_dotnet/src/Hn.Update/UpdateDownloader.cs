@@ -3,7 +3,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Hn.Persistence;
+namespace Hn.Update;
 
 public sealed record UpdateFetchResult(bool Success, ValidatedUpdateManifest? Manifest, string? Error);
 
@@ -142,6 +142,7 @@ public sealed class UpdatePackageDownloader
 {
     public const long MaxPackageBytes = 1L << 30;
     private readonly HttpClient _http;
+    public Action<long, long?>? Progress { get; set; }
 
     public UpdatePackageDownloader(HttpClient http)
     {
@@ -215,6 +216,7 @@ public sealed class UpdatePackageDownloader
                         if (total > MaxPackageBytes) throw new UpdateManifestException("安装包超过 1GB 上限");
                         file.Write(buffer, 0, read);
                         hasher.AppendData(buffer, 0, read);
+                        Progress?.Invoke(total, response.Content.Headers.ContentLength);
                     }
 
                     await file.FlushAsync(cancellationToken).ConfigureAwait(false);

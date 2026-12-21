@@ -54,4 +54,36 @@ public static class ControlledProcessLauncher
             return false;
         }
     }
+
+    /// <summary>
+    /// W5：只有操作员在更新窗显式点击「立即安装更新」才调用。白名单严格限定为 updatesRoot 根下 update.cmd，
+    /// 且内容必须是 UpdateStager 生成形态（@echo off + 静默安装参数）；不接受任意命令/参数。
+    /// </summary>
+    public static bool TryStartUpdateCommand(string cmdPath, string updatesRoot)
+    {
+        if (string.IsNullOrWhiteSpace(cmdPath) || string.IsNullOrWhiteSpace(updatesRoot)) return false;
+        try
+        {
+            var root = Path.GetFullPath(updatesRoot);
+            var full = Path.GetFullPath(cmdPath);
+            if (!string.Equals(full, Path.Combine(root, "update.cmd"), StringComparison.OrdinalIgnoreCase)) return false;
+            if (!File.Exists(full)) return false;
+            var text = File.ReadAllText(full);
+            if (!text.StartsWith("@echo off", StringComparison.OrdinalIgnoreCase) || !text.Contains("/VERYSILENT", StringComparison.Ordinal) || !text.Contains("/SP-", StringComparison.Ordinal)) return false;
+            var info = new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = "/d /c \"\"" + full + "\"\"",
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var process = Process.Start(info);
+            return process is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+    }
 }

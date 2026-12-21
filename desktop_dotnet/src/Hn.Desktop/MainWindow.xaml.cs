@@ -26,6 +26,7 @@ using Hn.Printing;
 using Hn.PrintWatch;
 using Hn.LocalServer;
 using Hn.Agent;
+using Hn.Update;
 
 namespace Hn.Desktop;
 
@@ -65,6 +66,11 @@ public partial class MainWindow : Window
     private readonly Hn.Raster.PdfInspectService _agentPdfInspect = new();
     /// <summary>归属调整操作员显式批准：返回财务密码（仅本次解锁使用），null/取消即 approval_denied。默认拒绝。</summary>
     internal Func<string, string, string, Task<string?>>? AgentOwnerApprovalHandler { get; set; }
+    /// <summary>W5 更新窗口可注入 VM 工厂（无头/测试隔离 updates 目录）；默认真实 UpdateService + 本机 LOCALAPPDATA updates。</summary>
+    internal Func<UpdateCheckViewModel>? UpdateViewModelFactory { get; set; }
+    /// <summary>W5 安装命令启动器（默认受控白名单 update.cmd）；测试注入记录器而不真正执行安装器。</summary>
+    internal Func<string, string, bool>? UpdateCmdLauncher { get; set; }
+    internal static string DefaultUpdatesRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HN打印工具", "updates");
     private bool _trayHintShown;
     private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
     private readonly DesktopPrintSink _defaultPrintSink;
@@ -1316,6 +1322,37 @@ public partial class MainWindow : Window
     {
         var dialog = new LogsWindow(AppPaths.DataDirectory) { Owner = this };
         dialog.ShowDialog();
+    }
+
+    /// <summary>W5「检查更新…」：只打开窗口；检查/下载需窗口内按钮显式点击，安装仅「立即安装更新」显式点击后写 update.cmd + 受控启动 + 优雅退出。</summary>
+    private void OnUpdateClick(object sender, RoutedEventArgs e)
+    {
+        var updatesRoot = DefaultUpdatesRoot;
+        UpdateCheckViewModel vm;
+        if (UpdateViewModelFactory is not null) vm = UpdateViewModelFactory();
+        else
+        {
+            var version = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "3.0.0";
+            var service = new UpdateService(UpdateManifestFetcher.CreateHttpClient(), updatesRoot, currentVersion: version, installDirectory: UpdateStager.DefaultInstallDirectory);
+            UpdateCheckViewModel? created = null;
+            service.DownloadProgress = (done, total) => created?.ReportProgress(done, total);
+            created = new UpdateCheckViewModel(
+                ct => service.CheckAsync(cancellationToken: ct),
+                (manifest, ct) => service.PrepareAsync(manifest, cancellationToken: ct),
+                service.WriteCommandForExplicitUserAction,
+                version,
+                UpdateStager.DefaultInstallDirectory);
+            vm = created;
+        }
+        var launcher = UpdateCmdLauncher ?? ((cmd, root) => ControlledProcessLauncher.TryStartUpdateCommand(cmd, root));
+        var dialog = new Settings.UpdateWindow(vm, cmd => launcher(cmd, updatesRoot), Path.Combine(AppContext.BaseDirectory, "HN打印工具.exe")) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            DispatchLog("更新：操作员已显式确认安装，update.cmd 已启动；主窗口安全退出。");
+            _allowClose = true;
+            Close();
+            Application.Current?.Shutdown();
+        }
     }
 
     private void OnPublisherSubmitClick(object sender, RoutedEventArgs e)

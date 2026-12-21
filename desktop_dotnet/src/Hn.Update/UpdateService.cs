@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Hn.Persistence;
+namespace Hn.Update;
 
 public sealed record UpdateCheckResult(
     bool Success,
@@ -35,6 +35,7 @@ public sealed class UpdateService
     private readonly string _currentVersion;
     private readonly string _installDirectory;
     private readonly Func<DateTimeOffset> _clock;
+    public Action<long, long?>? DownloadProgress { get; set; }
 
     public UpdateService(
         HttpClient http,
@@ -100,6 +101,7 @@ public sealed class UpdateService
         ArgumentNullException.ThrowIfNull(manifest);
         if (string.IsNullOrWhiteSpace(manifest.Url)) return new UpdatePrepareResult(false, "清单没有下载地址", manifest.Version, null, null);
         var oldVersion = currentVersion ?? _currentVersion;
+        _downloader.Progress = DownloadProgress;
         var fileName = UpdateStager.InferInstallerFileName(manifest.Url);
         var downloads = Path.Combine(_updatesRoot, "downloads");
         var temporaryPath = Path.Combine(downloads, fileName);

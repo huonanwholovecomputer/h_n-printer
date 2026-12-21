@@ -8,5 +8,6 @@
     <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
     <ProjectReference Include="..\Hn.Printing\Hn.Printing.csproj" />
     <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
+    <ProjectReference Include="..\Hn.Update\Hn.Update.csproj" />
   </ItemGroup>
 </Project>

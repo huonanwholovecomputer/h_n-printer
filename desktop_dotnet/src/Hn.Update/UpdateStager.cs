@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Hn.Persistence;
+namespace Hn.Update;
 
 /// <summary>
 /// W5 更新安装包落位与回滚辅助（对齐 Python updater 的 ready/previous 语义；不启动安装器、不执行脚本）：
