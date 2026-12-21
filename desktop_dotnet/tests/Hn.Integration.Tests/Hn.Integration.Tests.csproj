@@ -14,5 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\..\src\Hn.LocalServer\Hn.LocalServer.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 </Project>
