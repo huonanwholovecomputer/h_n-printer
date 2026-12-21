@@ -15,6 +15,7 @@
     <ProjectReference Include="..\Hn.Agent.Client\Hn.Agent.Client.csproj" />
     <!-- Phase 3 W2：云端实时通道/任务/离线 outbox/定价与运行时。 -->
     <ProjectReference Include="..\Hn.Cloud\Hn.Cloud.csproj" />
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
   </ItemGroup>
 
   <ItemGroup>

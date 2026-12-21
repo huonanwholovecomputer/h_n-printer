@@ -349,6 +349,7 @@ public partial class App : Application
         DesktopLog.Append(AppPaths.DataDirectory, "HN 打印工具 C# 桌面端启动");
         var window = new MainWindow();
         MainWindow = window;
+        SessionEnding += (_, _) => window.AllowCloseForShutdown();
         window.Show();
     }
 

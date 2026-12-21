@@ -41,6 +41,9 @@ public partial class MainWindow : Window
     private bool _gatewayDisposed;
     private string _themeMode = ThemeSettingsStore.ModeSystem;
     private bool _windowStateCorrupt;
+    private TrayIconService? _tray;
+    private bool _allowClose;
+    private bool _trayHintShown;
 
     public MainWindow() : this(EngineGateway.CreateDefault(), loadPreferences: true)
     {
@@ -60,6 +63,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         FileList.ItemsSource = Files;
         LogList.ItemsSource = Logs;
+        Loaded += OnMainWindowLoaded;
+        StateChanged += OnMainWindowStateChanged;
         Files.CollectionChanged += (_, _) => UpdateFileCount();
         UpdateFileCount();
         if (loadPreferences)
@@ -924,9 +929,77 @@ public partial class MainWindow : Window
     // 释放（--selftest 无头路径也复用）
     // ============================================================
 
+    private void OnMainWindowLoaded(object sender, RoutedEventArgs e) => TryEnsureTray();
+
+    private void TryEnsureTray()
+    {
+        if (_tray is not null) return;
+        try
+        {
+            _tray = new TrayIconService(ShowFromTray, ExitFromTray);
+            _tray.Show();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or IOException)
+        {
+            _tray = null;
+        }
+    }
+
+    private void ShowFromTray()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            Show();
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+
+            Activate();
+            Topmost = true;
+            Topmost = false;
+        }));
+    }
+
+    private void ExitFromTray()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _allowClose = true;
+            Close();
+        }));
+    }
+
+    private void OnMainWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized && !_allowClose && _tray is { IsVisible: true })
+        {
+            Hide();
+            ShowTrayHint();
+        }
+    }
+
+    private void ShowTrayHint()
+    {
+        if (_trayHintShown) return;
+        _trayHintShown = true;
+        _tray?.ShowBalloon("HN 打印工具", "已隐藏到系统托盘；点击托盘图标恢复，右键可选择退出。");
+    }
+
+    /// <summary>系统注销/关机时放行真正关闭，不再拦截到托盘。</summary>
+    public void AllowCloseForShutdown() => _allowClose = true;
+
     protected override void OnClosing(CancelEventArgs e)
     {
         SaveUiPreferences();
+        if (!_allowClose && _tray is { IsVisible: true })
+        {
+            e.Cancel = true;
+            Hide();
+            ShowTrayHint();
+            return;
+        }
+
         base.OnClosing(e);
     }
 
@@ -985,6 +1058,8 @@ public partial class MainWindow : Window
         }
 
         _gatewayDisposed = true;
+        _tray?.Dispose();
+        _tray = null;
         _gateway.Dispose();
     }
 }
