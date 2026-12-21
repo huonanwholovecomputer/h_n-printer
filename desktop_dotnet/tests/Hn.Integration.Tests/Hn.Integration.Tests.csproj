@@ -16,6 +16,7 @@
     <ProjectReference Include="..\..\src\Hn.Core\Hn.Core.csproj" />
     <ProjectReference Include="..\..\src\Hn.LocalServer\Hn.LocalServer.csproj" />
     <ProjectReference Include="..\..\src\Hn.Agent\Hn.Agent.csproj" />
+    <ProjectReference Include="..\..\src\Hn.PrintWatch\Hn.PrintWatch.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 </Project>
