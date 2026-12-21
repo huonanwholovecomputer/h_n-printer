@@ -91,7 +91,9 @@ public class HeadlessBrowserConverterTests
             executablePath: "chrome.exe");
         Assert.True(result.Ok, result.Error);
         var spec = Assert.Single(runner.Specs);
-        Assert.Contains("--blink-settings=scriptEnabled=false", spec.Arguments);
+        Assert.DoesNotContain("--blink-settings=scriptEnabled=false", spec.Arguments);
+        Assert.Contains("Content-Security-Policy", runner.WrittenHtml);
+        Assert.Contains("script-src 'none'", runner.WrittenHtml);
         Assert.DoesNotContain("renderMathInElement", runner.WrittenHtml);
         Assert.DoesNotContain("katex-display", runner.WrittenHtml);
         Assert.Equal("browser", result.Engine);

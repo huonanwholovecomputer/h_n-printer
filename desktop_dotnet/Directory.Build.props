@@ -14,4 +14,13 @@
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <!-- W5-C2：产品版本唯一来源 desktop_dotnet/version.txt（5.0.0 > origin/master 4.9.1）。 -->
+  <PropertyGroup>
+    <HnAppVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)version.txt').Trim())</HnAppVersion>
+    <Version>$(HnAppVersion)</Version>
+    <AssemblyVersion>$(HnAppVersion).0</AssemblyVersion>
+    <FileVersion>$(HnAppVersion).0</FileVersion>
+    <InformationalVersion>$(HnAppVersion)</InformationalVersion>
+  </PropertyGroup>
+
 </Project>

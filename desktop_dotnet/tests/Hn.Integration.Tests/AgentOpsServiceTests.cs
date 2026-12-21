@@ -160,6 +160,14 @@ public class AgentOpsServiceTests
             var (priceEmpty, priceEmptyJson) = await CallAsync(client, token, "tabs.price_detail", new { tab = "2" });
             Assert.Equal(HttpStatusCode.BadRequest, priceEmpty);
             Assert.Equal("empty", priceEmptyJson["error"]!["code"]!.GetValue<string>());
+            // fb8775e：页数未确认（docx 未解析/损坏）时不得发价/取号。
+            var (pendingPrice, pendingPriceJson) = await CallAsync(client, token, "tabs.price_detail", new { tab = "1" });
+            Assert.Equal(HttpStatusCode.Conflict, pendingPrice);
+            Assert.Equal("pages_pending", pendingPriceJson["error"]!["code"]!.GetValue<string>());
+            await OkAsync(client, token, "tabs.clear", new { tab = "1" });
+            var validPdf = Path.Combine(dir, "TEST-priced.pdf");
+            File.WriteAllText(validPdf, "%PDF-1.4\n/Type /Page\n/Type /Page\n/Type /Page\n%%EOF");
+            await OkAsync(client, token, "files.add", new { paths = new[] { validPdf } });
             var price = await OkAsync(client, token, "tabs.price_detail", new { tab = "1" });
             Assert.Contains("计费明细", price["text"]!.GetValue<string>());
             var cleared = await OkAsync(client, token, "tabs.clear", new { tab = "2" });
@@ -251,6 +259,41 @@ public class AgentOpsServiceTests
             var (denied, deniedJson) = await CallAsync(client, token, "cloud.order_owner", new { order = "HN-DENIED", openid = "TEST-OPENID" });
             Assert.Equal(HttpStatusCode.Forbidden, denied);
             Assert.Equal("approval_denied", deniedJson["error"]!["code"]!.GetValue<string>());
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Files_add_accepts_wps_rtf_et_and_per_job_markdown_engine_options()
+    {
+        var dir = TempDir();
+        var state = Path.Combine(dir, "agent_api.json");
+        var token = AgentApiServer.GenerateToken();
+        var wps = MakeFile(dir, "TEST-legacy.wps");
+        var rtf = MakeFile(dir, "TEST-legacy.rtf");
+        var et = MakeFile(dir, "TEST-sheet.et");
+        await using var server = await AgentApiServer.StartAsync(new AgentApiOptions { Token = token, StateFile = state });
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var add = await OkAsync(client, token, "files.add", new { paths = new[] { wps, rtf, et } });
+            Assert.Equal(3, add["added"]!.GetValue<int>());
+            var updated = await OkAsync(client, token, "files.update", new { tab = "1", index = 0, md_engine = "Browser" });
+            Assert.Equal("browser", updated["md_engine"]!.GetValue<string>());
+            var etUpdated = await OkAsync(client, token, "files.update", new { tab = "1", index = 2, xlsx_options = new { print_range = "selection", selection = "TEST!A1:B2" } });
+            Assert.Equal("selection", etUpdated["xlsx_options"]!["print_range"]!.GetValue<string>());
+            var rtfUpdated = await OkAsync(client, token, "files.update", new { tab = "1", index = 1, md_engine = "pandoc" });
+            Assert.Equal("pandoc", rtfUpdated["md_engine"]!.GetValue<string>());
+            var (bad, badJson) = await CallAsync(client, token, "files.update", new { tab = "1", index = 0, md_engine = "evil-engine" });
+            Assert.Equal(HttpStatusCode.BadRequest, bad);
+            Assert.Equal("invalid", badJson["error"]!["code"]!.GetValue<string>());
+            var detail = await OkAsync(client, token, "tabs.get", new { tab = "1" });
+            Assert.Equal("browser", detail["jobs"]![0]!["md_engine"]!.GetValue<string>());
+            Assert.Equal("pandoc", detail["jobs"]![1]!["md_engine"]!.GetValue<string>());
         }
         finally
         {

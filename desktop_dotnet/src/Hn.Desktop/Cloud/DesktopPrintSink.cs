@@ -102,7 +102,7 @@ public sealed class DesktopPrintSink : IPrintSprintSink
 
         if (!string.IsNullOrWhiteSpace(job.CloudFileId) && runtime is not null)
         {
-            var cloudResult = await runtime.UploadCloudThumbAsync(job.CloudFileId!, 1, "z", "png", thumbnail, cancellationToken).ConfigureAwait(false);
+            var cloudResult = await runtime.UploadCloudThumbAsync(job.CloudFileId!, 1, "z", "png", thumbnail, job.MdEngine, cancellationToken).ConfigureAwait(false);
             _log(cloudResult.Success ? $"云端文件缩略图已回传：{job.DisplayName}" : $"云端文件缩略图回传失败：{cloudResult.Error}");
         }
 

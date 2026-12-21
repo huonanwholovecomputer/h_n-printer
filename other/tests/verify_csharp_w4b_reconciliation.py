@@ -248,7 +248,7 @@ def main() -> int:
               f"static={static_dir}")
         for asset in ("settlement.html", "chart.umd.min.js"):
             a = os.path.join(static_dir, asset)
-            b = os.path.join(LOCAL_TOOL, "finance", asset)
+            b = os.path.join(ROOT, "desktop_dotnet", "src", "Hn.Desktop", "Static", "finance", asset) if asset == "settlement.html" else os.path.join(LOCAL_TOOL, "finance", asset)
             check(f"copy static asset identical to source: {asset}",
                   os.path.isfile(a) and os.path.isfile(b) and sha256_file(a) == sha256_file(b), f"a={a}")
 

@@ -61,6 +61,8 @@ public sealed record PrintSprintJob
     public int ChunkPauseMs { get; init; } = 400;
     public int DrainTimeoutSeconds { get; init; } = 180;
     public int? RetentionHours { get; init; }
+    /// <summary>Markdown 引擎（空=未指定/按全局；仅影响 .md 转换与预览缓存隔离）。</summary>
+    public string MdEngine { get; init; } = "";
 }
 
 public sealed record PrintSprintSnapshot(

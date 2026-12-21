@@ -36,6 +36,8 @@ public sealed class CloudHttpClient
     private readonly string _apiBase;
     private readonly string _clientId;
     private readonly CloudDeviceTokenRecovery _recovery;
+    /// <summary>向上报本机可用 Markdown 引擎（逗号分隔，随 pull 查询传给后端设备能力）。null/空 = 不下发参数（旧契约）。</summary>
+    public Func<string>? MdEnginesReport { get; set; }
 
     public CloudHttpClient(HttpClient http, string apiBaseUrl, string clientId, CloudDeviceTokenRecovery recovery)
     {
@@ -155,7 +157,9 @@ public sealed class CloudHttpClient
 
     private async Task<CloudPullOnceResult> PullOnceAsync(CloudTaskInbox inbox, CancellationToken cancellationToken)
     {
-        var uri = _apiBase + "/api/pull_queued_orders?client_id=" + Uri.EscapeDataString(_clientId) + "&sched_proto=1";
+        var mdEngines = MdEnginesReport?.Invoke() ?? "";
+        var uri = _apiBase + "/api/pull_queued_orders?client_id=" + Uri.EscapeDataString(_clientId) + "&sched_proto=1"
+            + (string.IsNullOrWhiteSpace(mdEngines) ? "" : "&md_engines=" + Uri.EscapeDataString(mdEngines));
         var (response, sendError) = await SendAuthorizedAsync(() => new HttpRequestMessage(HttpMethod.Get, uri), cancellationToken).ConfigureAwait(false);
         if (response is null)
         {
@@ -378,10 +382,21 @@ public sealed class CloudHttpClient
         string fmt,
         byte[] data,
         CancellationToken cancellationToken = default)
+        => await UploadCloudThumbAsync(fileId, page, size, fmt, data, "", cancellationToken).ConfigureAwait(false);
+
+    /// <summary>同上，允许 Markdown 传 engine（wkhtmltopdf/browser/pandoc）隔离预览缓存；size 含 t/p/z。</summary>
+    public async Task<CloudThumbnailResult> UploadCloudThumbAsync(
+        string fileId,
+        int page,
+        string size,
+        string fmt,
+        byte[] data,
+        string engine,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(fileId)) return new CloudThumbnailResult(false, "缺少 file_id");
         if (page <= 0) return new CloudThumbnailResult(false, "page 必须为正整数");
-        if (size is not ("p" or "z")) return new CloudThumbnailResult(false, "缩略图档位只能为 p 或 z");
+        if (size is not ("t" or "p" or "z")) return new CloudThumbnailResult(false, "缩略图档位只能为 t / p / z");
         if (string.IsNullOrWhiteSpace(fmt)) return new CloudThumbnailResult(false, "缺少缩略图格式");
         if (data is null || data.Length == 0) return new CloudThumbnailResult(false, "缩略图数据为空");
         var payload = new JsonObject
@@ -392,6 +407,8 @@ public sealed class CloudHttpClient
             ["fmt"] = fmt,
             ["data"] = Convert.ToBase64String(data),
         };
+        var normalizedEngine = (engine ?? "").Trim().ToLowerInvariant();
+        if (normalizedEngine is "wkhtmltopdf" or "browser" or "pandoc") payload["engine"] = normalizedEngine;
         return await PostThumbnailAsync("/api/local/file_thumb", payload, cancellationToken).ConfigureAwait(false);
     }
 

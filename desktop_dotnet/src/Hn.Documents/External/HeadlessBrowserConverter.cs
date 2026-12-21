@@ -8,7 +8,8 @@ namespace Hn.Documents.External;
 /// 内容 HTML → PDF（无头 Edge/Chrome，P1-03/Markdown 公式路径）：
 ///   · 先过同一道 HtmlSafety 闸门（危险语法拒绝 / 本地图片 data: 内联 / 远程引用剥离）；
 ///   · math=true：仅注入随程序分发、离线的 KaTeX CSS/JS + auto-render 脚本，并允许脚本执行；
-///   · math=false：带 <c>--blink-settings=scriptEnabled=false</c>，顾客 HTML/脚本一律不执行；
+///   · math=false：注入严格 CSP（default-src 'none'; script-src 'none'；img/font 仅 data:），顾客 HTML/脚本一律不执行；
+///     不使用 --blink-settings=scriptEnabled=false（Edge 实测会 rc=0 但不产出 PDF）；
 ///   · 新临时 profile + 临时 HTML/PDF 目录，150s 超时杀进程树、取消/失败清理，产物须为可用的 %PDF 且失败不覆盖旧输出。
 /// </summary>
 public static class HeadlessBrowserConverter
@@ -72,6 +73,11 @@ public static class HeadlessBrowserConverter
                 $"<script>{katexJs}</script><script>{katexAuto}</script><script>{MathRenderJs}</script>",
                 prependIfMissing: false);
         }
+        else
+        {
+            const string csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'none'\">";
+            cleaned = InjectBeforeClosingTag(cleaned, "head", csp, prependIfMissing: true);
+        }
 
         // 显式路径直接交给运行器（不存在时由 Started=false 给出可读错误），便于诊断/注入；
         // 未显式指定才走 Edge→Chrome 自动定位。
@@ -111,11 +117,6 @@ public static class HeadlessBrowserConverter
                 "--no-pdf-header-footer",
                 "--print-to-pdf-no-header",
             };
-            if (!math)
-            {
-                arguments.Add("--blink-settings=scriptEnabled=false");
-            }
-
             arguments.Add("--print-to-pdf=" + tempOutput);
             arguments.Add(new Uri(tempHtml).AbsoluteUri);
             var spec = new ExternalProcessSpec(executable, arguments, TimeoutMs: TimeoutSeconds * 1000);

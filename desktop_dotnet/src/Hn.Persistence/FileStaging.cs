@@ -298,26 +298,22 @@ public sealed class FileStaging
 
             try
             {
+                // 在删子文件前拍目录 mtime：删除文件/子目录会把它刷新为“现在”，
+                // 若删完再读会把早已过宽限的空目录误判成刚新建而永远清不掉。
+                var dirMtimeBeforeSweep = Directory.GetLastWriteTimeUtc(entry);
                 foreach (var file in Directory.EnumerateFiles(entry))
                 {
                     TryRemoveFile(file);
                 }
+                if (Directory.EnumerateFileSystemEntries(entry).Any()) continue;
+                var normalizedDir = Normalize(entry);
+                if (keep.Any(k => k == normalizedDir || k.StartsWith(normalizedDir + "\\", StringComparison.OrdinalIgnoreCase))) continue;
+                if (now - dirMtimeBeforeSweep < EmptyDirectoryGrace) continue;
+                Directory.Delete(entry, recursive: false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 continue;
-            }
-
-            try
-            {
-                if (Directory.EnumerateFileSystemEntries(entry).Any()) continue;
-                var normalizedDir = Normalize(entry);
-                if (keep.Any(k => k == normalizedDir || k.StartsWith(normalizedDir + "\\", StringComparison.OrdinalIgnoreCase))) continue;
-                if (now - Directory.GetLastWriteTimeUtc(entry) < EmptyDirectoryGrace) continue;
-                Directory.Delete(entry, recursive: false);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
-            {
             }
         }
 

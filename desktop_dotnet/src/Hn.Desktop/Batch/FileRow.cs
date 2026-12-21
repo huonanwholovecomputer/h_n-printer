@@ -53,6 +53,7 @@ public sealed class FileRow : INotifyPropertyChanged
     public string AgentEngine { get; set; } = "";
     public int AgentDpi { get; set; }
     public string AgentImageOrientation { get; set; } = "auto";
+    public string AgentMdEngine { get; set; } = "";
     public string AgentXlsxOptionsJson { get; set; } = "{}";
 
     /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>

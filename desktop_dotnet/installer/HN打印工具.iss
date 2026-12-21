@@ -9,7 +9,7 @@
 ; 对发布目录与最终 staging 做独立排除自检（对照 other/tests/verify_installer_excludes.py 的用户数据全集）。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.0"
+  #define MyAppVersion "5.0.0"
 #endif
 #ifndef MyPublishDir
   #define MyPublishDir "..\artifacts\installer\publish"

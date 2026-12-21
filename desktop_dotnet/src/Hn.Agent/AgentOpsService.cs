@@ -42,11 +42,11 @@ public sealed record AgentOpsOptions
 /// </summary>
 public sealed class AgentOpsService
 {
-    private static readonly HashSet<string> AllowedExts = new(StringComparer.OrdinalIgnoreCase) { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".md", ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
+    private static readonly HashSet<string> AllowedExts = new(StringComparer.OrdinalIgnoreCase) { ".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".txt", ".md", ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
     private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
     private static readonly HashSet<string> JobFields = new(StringComparer.Ordinal)
     {
-        "copies", "duplex", "duplex_mode", "page_range", "simplex_enabled", "simplex_pages", "display_name", "remark", "engine", "dpi", "image_orientation", "xlsx_options",
+        "copies", "duplex", "duplex_mode", "page_range", "simplex_enabled", "simplex_pages", "display_name", "remark", "engine", "dpi", "image_orientation", "xlsx_options", "md_engine",
     };
     private static readonly HashSet<string> DeliveryFields = new(StringComparer.Ordinal)
     {
@@ -69,6 +69,7 @@ public sealed class AgentOpsService
         public string Engine = "";
         public int Dpi;
         public string ImageOrientation = "auto";
+        public string MdEngine = "";
         public JsonObject XlsxOptions = new();
         public string BundleId = "";
         public string SourcePath = "";
@@ -177,7 +178,7 @@ public sealed class AgentOpsService
                 PageCount = h.PageCount, PagesKnown = h.PagesKnown, LandscapePages = h.LandscapePages.ToList(),
                 InspectErrorCode = h.InspectErrorCode, InspectErrorMessage = h.InspectErrorMessage,
                 SimplexEnabled = h.SimplexEnabled, SimplexPages = h.SimplexPages, Remark = h.Remark,
-                Engine = h.Engine, Dpi = h.Dpi, ImageOrientation = h.ImageOrientation, XlsxOptions = (JsonObject)h.XlsxOptions.DeepClone(),
+                Engine = h.Engine, Dpi = h.Dpi, ImageOrientation = h.ImageOrientation, MdEngine = h.MdEngine ?? "", XlsxOptions = (JsonObject)h.XlsxOptions.DeepClone(),
             }).ToList();
         }
     }
@@ -192,7 +193,7 @@ public sealed class AgentOpsService
                 PageCount = j.PageCount, PagesKnown = j.PagesKnown, LandscapePages = j.LandscapePages.ToList(),
                 InspectErrorCode = j.InspectErrorCode, InspectErrorMessage = j.InspectErrorMessage,
                 SimplexEnabled = j.SimplexEnabled, SimplexPages = j.SimplexPages, Remark = j.Remark,
-                Engine = j.Engine, Dpi = j.Dpi, ImageOrientation = j.ImageOrientation, XlsxOptions = (JsonObject)j.XlsxOptions.DeepClone(),
+                Engine = j.Engine, Dpi = j.Dpi, ImageOrientation = j.ImageOrientation, MdEngine = j.MdEngine, XlsxOptions = (JsonObject)j.XlsxOptions.DeepClone(),
             }).ToList();
         }
     }
@@ -464,6 +465,7 @@ public sealed class AgentOpsService
             ["engine"] = job.Engine,
             ["dpi"] = job.Dpi,
             ["image_orientation"] = job.ImageOrientation,
+            ["md_engine"] = job.MdEngine,
             ["xlsx_options"] = job.XlsxOptions.DeepClone(),
             ["xlsx_print_options"] = null,
             ["cost"] = Round2(calc.Cost),
@@ -522,6 +524,10 @@ public sealed class AgentOpsService
     {
         var (key, tab) = RequireTab(p);
         if (tab.Jobs.Count == 0) throw Error("empty", $"标签页 {key} 里没有文件，没有可发的计费明细");
+        if (_options.MemberCount <= 0) throw Error("no_member", "当前没有可用成员，不能创建订单：请先在「收支统计 → 设置」添加成员");
+        var pendingNames = PriceCopyGuard.UnknownNames(tab.Jobs.Select(job => new PriceCopyJobState(job.Name, job.PagesKnown && job.PageCount > 0)));
+        if (pendingNames.Count > 0)
+            throw Error("pages_pending", PriceCopyGuard.BlockMessage(tab.Jobs.Select(job => new PriceCopyJobState(job.Name, job.PagesKnown && job.PageCount > 0)), "发价"));
         var (total, unknown, _) = TabTotal(tab);
         var lines = tab.Jobs.Select((job, i) => $"{i + 1}. {job.Name} {JobCalc(job).EffectivePages}页×{job.Copies}份 ¥{Round2(JobCalc(job).Cost):F2}");
         var text = $"计费明细（标签页 {key}）：\n" + string.Join("\n", lines) + $"\n合计 ¥{total:F2}";
@@ -697,10 +703,16 @@ public sealed class AgentOpsService
         if (options["duplex_mode"] is JsonValue mv && mv.TryGetValue<string>(out var mode) && job.Duplex == "on") job.DuplexMode = mode;
         if (options["simplex_enabled"] is not null) job.SimplexEnabled = AsBool(options["simplex_enabled"]);
         if (options["simplex_pages"] is JsonValue sv && sv.TryGetValue<string>(out var simplex)) job.SimplexPages = simplex;
+        if (options["md_engine"] is JsonValue mdv && mdv.TryGetValue<string>(out var md))
+        {
+            var norm = md.Trim().ToLowerInvariant();
+            if (norm is not ("" or "auto" or "wkhtmltopdf" or "browser" or "pandoc")) throw Error("invalid", "md_engine 只能是 auto / wkhtmltopdf / browser / pandoc（空串=跟随本机默认）");
+            job.MdEngine = norm;
+        }
         if (options["xlsx_options"] is JsonObject xlsx)
         {
             var ext = Path.GetExtension(job.Path).ToLowerInvariant();
-            if (ext is not (".xls" or ".xlsx")) throw Error("invalid", "xlsx_options 只对 .xls/.xlsx 有效");
+            if (ext is not (".xls" or ".xlsx" or ".et")) throw Error("invalid", "xlsx_options 只对 .xls/.xlsx/.et 有效");
             job.XlsxOptions = xlsx.DeepClone().AsObject();
         }
         // 单页硬闸门：图片或有效页数==1 → 双面 off（硬规矩 1）

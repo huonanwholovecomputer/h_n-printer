@@ -32,9 +32,10 @@ if (-not $OutputDir) { $OutputDir = Join-Path $desktopRoot 'artifacts\installer\
 $PublishDir = [IO.Path]::GetFullPath($PublishDir)
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 if (-not $Version) {
-    [xml]$projectXml = Get-Content -Raw -Encoding UTF8 $project
-    $Version = [string]$projectXml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1
-    if (-not $Version) { $Version = '3.0.0' }
+    $versionFile = Join-Path $desktopRoot 'version.txt'
+    if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) { throw "缺少版本源：$versionFile" }
+    $Version = (Get-Content -Raw -Encoding UTF8 $versionFile).Trim()
+    if (-not $Version) { throw "版本源为空：$versionFile" }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+([._-][0-9A-Za-z.-]+)?$') { throw "Version 格式非法：$Version" }
 
@@ -80,7 +81,7 @@ function Test-PublishTree([string]$Root) {
     foreach ($r in $required) { if (-not (Test-Path -LiteralPath (Join-Path $Root ($r.Replace('/', '\'))) -PathType Leaf)) { $issues.Add("missing-required:$r") } }
     foreach ($asset in @('settlement.html', 'chart.umd.min.js')) {
         $built = Join-Path $Root "finance\$asset"
-        $source = Join-Path $repoRoot "local_print_tool\finance\$asset"
+        $source = if ($asset -eq 'settlement.html') { Join-Path $repoRoot 'desktop_dotnet\src\Hn.Desktop\Static\finance\settlement.html' } else { Join-Path $repoRoot "local_print_tool\finance\$asset" }
         if ((Test-Path $built) -and (Test-Path $source)) {
             $hb = (Get-FileHash -Algorithm SHA256 -LiteralPath $built).Hash
             $hs = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash

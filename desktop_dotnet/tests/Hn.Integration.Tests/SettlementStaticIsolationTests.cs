@@ -30,6 +30,7 @@ public class SettlementStaticIsolationTests
     {
         var repo = FindRepoRoot();
         var sourceFinance = Path.Combine(repo, "local_print_tool", "finance");
+        var csharpStaticFinance = Path.Combine(repo, "desktop_dotnet", "src", "Hn.Desktop", "Static", "finance");
         var desktopFinanceCandidates = new[]
         {
             Path.Combine(repo, "desktop_dotnet", "src", "Hn.Desktop", "bin", "Debug", "net10.0-windows", "finance"),
@@ -40,7 +41,8 @@ public class SettlementStaticIsolationTests
         foreach (var asset in new[] { "settlement.html", "chart.umd.min.js" })
         {
             Assert.True(File.Exists(Path.Combine(builtFinance!, asset)), "Desktop 构建输出缺少 finance/" + asset);
-            Assert.Equal(Sha256(Path.Combine(sourceFinance, asset)), Sha256(Path.Combine(builtFinance!, asset)));
+            var expectedSource = asset == "settlement.html" ? Path.Combine(csharpStaticFinance, asset) : Path.Combine(sourceFinance, asset);
+            Assert.Equal(Sha256(expectedSource), Sha256(Path.Combine(builtFinance!, asset)));
         }
 
         var isolated = Path.Combine(Path.GetTempPath(), "hn-isolated-finance-" + Guid.NewGuid().ToString("N"));

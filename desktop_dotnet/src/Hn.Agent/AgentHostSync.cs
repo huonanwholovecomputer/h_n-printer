@@ -22,6 +22,7 @@ public sealed class AgentHostJob
     public string Engine { get; set; } = "";
     public int Dpi { get; set; }
     public string ImageOrientation { get; set; } = "auto";
+    public string MdEngine { get; set; } = "";
     public JsonObject XlsxOptions { get; set; } = new();
 }
 

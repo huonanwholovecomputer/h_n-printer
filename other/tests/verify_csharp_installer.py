@@ -1,6 +1,6 @@
 """W5 安装脚本自检（只读对照 Python iss；不改 Python 安装脚本）：AppId/目录/快捷方式/升级保留用户数据/排除项超集/不夹带 Python 运行时。"""
 from __future__ import annotations
-import re, sys
+import hashlib, json, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +54,23 @@ def main():
     check("build script contains publish artifact exclusion self-check (Python runtime/user data/source/test/keys)",
           all(s.lower() in script.lower() for s in ("Test-PublishTree", "python.exe", "sumatrapdf.exe", "print_config.json", "print_data.json", "finance_hmac.key", "forbidden-pattern", "*.py")))
     check("build script optionally signs via signtool but never fakes signed status", "-SignTool" in script and "-SignCertificate" in script and "UNSIGNED_MANUAL_ACTION_REQUIRED" in script and "SIGNED_BY_PROVIDED_TOOL" in script)
+    version = (ROOT / "desktop_dotnet" / "version.txt").read_text(encoding="utf-8").strip()
+    props = (ROOT / "desktop_dotnet" / "Directory.Build.props").read_text(encoding="utf-8")
+    desktop_csproj = (ROOT / "desktop_dotnet" / "src" / "Hn.Desktop" / "Hn.Desktop.csproj").read_text(encoding="utf-8")
+    build_version = (ROOT / "desktop_dotnet" / "src" / "Hn.Update" / "BuildVersion.cs").read_text(encoding="utf-8")
+    iss_version = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', cs)
+    parts = [int(x) for x in version.split(".")]
+    old = [int(x) for x in "4.9.1".split(".")]
+    check("version.txt is unified 5.0.0 > origin/master 4.9.1", version == "5.0.0" and parts > old, version)
+    check("version source flows version.txt -> Directory.Build.props -> assemblies", "version.txt" in props and "HnAppVersion" in props and "<Version>$(HnAppVersion)</Version>" in props and "<Version>" not in desktop_csproj and 'Required = "5.0.0"' in build_version)
+    check("Inno Setup iss embeds version.txt 5.0.0 and build script passes same app version",
+          bool(iss_version) and iss_version.group(1) == version and "version.txt" in script and "/DMyAppVersion=$Version" in script)
+    check("Update check current version and Agent version use shared BuildVersion (no hardcoded 3.0.0)",
+          "BuildVersion.Current" in (ROOT / "desktop_dotnet" / "src" / "Hn.Desktop" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
+          and '"3.0.0"' not in (ROOT / "desktop_dotnet" / "src" / "Hn.Desktop" / "MainWindow.xaml.cs").read_text(encoding="utf-8"))
+    static_page = (ROOT / "desktop_dotnet" / "src" / "Hn.Desktop" / "Static" / "finance" / "settlement.html").read_text(encoding="utf-8")
+    check("C#-owned settlement static page synced v7.44 (delete month + coverage scope filters)",
+          "var APP_VER = 'v7.44'" in static_page and "function delMonth(" in static_page and "_orderMatchesScope" in static_page and "covFilterable" in static_page)
     publish = ROOT / "desktop_dotnet" / "artifacts" / "installer" / "publish"
     if publish.is_dir():
         names = [p.name.lower() for p in publish.rglob("*") if p.is_file()]
@@ -61,6 +78,17 @@ def main():
               not any(n.startswith("python") or n.endswith((".py", ".cs", ".pdb")) or n in ("sumatrapdf.exe", "print_config.json", "print_data.json", "finance_hmac.key") for n in names))
         check("actual publish dir has native pdfium.dll + finance assets",
               all((publish / p).is_file() for p in ("Hn.Desktop.exe", "pdfium.dll", "finance/settlement.html", "finance/chart.umd.min.js")))
+        built_page = (publish / "finance" / "settlement.html").read_text(encoding="utf-8")
+        check("publish settlement.html matches C#-owned v7.44 static page", "var APP_VER = 'v7.44'" in built_page and built_page == static_page)
+    audit_path = ROOT / "desktop_dotnet" / "artifacts" / "installer" / "installer-audit.json"
+    if audit_path.is_file():
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        exe = Path(audit["installer_path"])
+        ok_name = exe.name.lower() == f"h_n-printer_setup_v{version}.exe".lower()
+        ok_hash = exe.is_file() and hashlib.sha256(exe.read_bytes()).hexdigest() == audit.get("installer_sha256")
+        check("compiled v5.0.0 setup audit version/name/hash matches actual artifact",
+              audit.get("version") == version and audit.get("self_check") == "PASS" and ok_name and ok_hash and audit.get("signing_status") == "UNSIGNED_MANUAL_ACTION_REQUIRED",
+              (audit.get("version"), audit.get("installer_status"), ok_name, ok_hash))
     print("SUMMARY:", "PASS" if not FAILS else "FAIL", PASS, "FAIL", len(FAILS))
     return 0 if not FAILS else 1
 

@@ -288,7 +288,9 @@ public class MarkdownRendererTests
             browserPath: "edge.exe");
         Assert.True(browserMode.Ok, browserMode.Error);
         var plainSpec = Assert.Single(plainRunner.Specs);
-        Assert.Contains("--blink-settings=scriptEnabled=false", plainSpec.Arguments);
+        Assert.DoesNotContain("--blink-settings=scriptEnabled=false", plainSpec.Arguments);
+        Assert.Contains("Content-Security-Policy", plainRunner.Html);
+        Assert.Contains("script-src 'none'", plainRunner.Html);
         Assert.DoesNotContain("renderMathInElement", plainRunner.Html);
 
         // 浏览器失败时对齐 Python：回落 wkhtmltopdf（公式按原始 LaTeX 文本输出）。

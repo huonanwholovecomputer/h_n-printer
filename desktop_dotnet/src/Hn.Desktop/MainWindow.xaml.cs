@@ -71,6 +71,27 @@ public partial class MainWindow : Window
     /// <summary>W5 安装命令启动器（默认受控白名单 update.cmd）；测试注入记录器而不真正执行安装器。</summary>
     internal Func<string, string, bool>? UpdateCmdLauncher { get; set; }
     internal static string DefaultUpdatesRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HN打印工具", "updates");
+
+    /// <summary>读取 cloud_order_schedule（缺省归一为 enabled=true/queue_on_server/空规则）。</summary>
+    internal JsonObject ReadCloudOrderSchedule()
+    {
+        var path = Path.Combine(SprintDataDirectory, "print_config.json");
+        return CloudOrderScheduleStore.Read(PrintConfigStore.Read(path));
+    }
+
+    /// <summary>当前是否暂停接单（仅接单维度；转换 worker 仍按 cloud_convert_worker 独立运行）。</summary>
+    internal bool IsOrderTakingPaused(DateTime? now = null) => OrderSchedule.Evaluate(ReadCloudOrderSchedule(), now).Paused;
+
+    internal string CloudOrderScheduleDescription(DateTime? now = null) => OrderSchedule.DescribeState(ReadCloudOrderSchedule(), now);
+
+    /// <summary>保存暂停规则/手动覆盖（保留 print_config 未知键；写前清理过期覆盖）。</summary>
+    internal void SaveCloudOrderSchedule(JsonObject schedule, DateTime? now = null)
+    {
+        var path = Path.Combine(SprintDataDirectory, "print_config.json");
+        var document = PrintConfigStore.Read(path);
+        CloudOrderScheduleStore.Save(document, schedule, now);
+        PrintConfigStore.Save(path, document);
+    }
     private bool _trayHintShown;
     private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
     private readonly DesktopPrintSink _defaultPrintSink;
@@ -418,6 +439,20 @@ public partial class MainWindow : Window
     }
 
     private FileStaging SprintStaging => _staging ??= FileStaging.ForDataDirectory(SprintDataDirectory);
+
+    /// <summary>
+    /// 复制价格/计费明细的页数闸门（对齐 Python MainWindow._price_copy_block_message）：
+    /// 有文件页数未确认（读取中/失败/损坏）时返回中文拦截原因，非空即不得取号/落预留单/写剪贴板。
+    /// </summary>
+    internal string PriceCopyBlockMessage(string action = "复制价格", IEnumerable<FileRow>? rows = null)
+    {
+        var states = (rows ?? Files).Select(row => new Hn.Core.Pricing.PriceCopyJobState(
+            row.Label, row.PageCount is > 0 && !row.HasInspectError));
+        return Hn.Core.Pricing.PriceCopyGuard.BlockMessage(states, action);
+    }
+
+    internal bool PriceCopyAllowed(string action = "复制价格", IEnumerable<FileRow>? rows = null) =>
+        string.IsNullOrEmpty(PriceCopyBlockMessage(action, rows));
 
     private void DispatchLog(string message)
     {
@@ -984,8 +1019,9 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    _ownedCloudRuntime = new CloudDesktopRuntime(options, AppPaths.DataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
-                    _cloudRuntime = _ownedCloudRuntime;
+                _ownedCloudRuntime = new CloudDesktopRuntime(options, AppPaths.DataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
+                _ownedCloudRuntime.Http.MdEnginesReport = () => Hn.Documents.External.MarkdownEngineCatalog.AvailableCsv();
+                _cloudRuntime = _ownedCloudRuntime;
                 }
                 catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
                 {
@@ -1214,7 +1250,7 @@ public partial class MainWindow : Window
                     continue;
                 }
 
-                var converted = await ConvertToPdfAsync(row, cloudTask is not null, localIndex, cancellationToken).ConfigureAwait(true);
+                var converted = await ConvertToPdfAsync(row, cloudTask, localIndex, cancellationToken).ConfigureAwait(true);
                 if (converted is null) continue;
                 printablePath = converted;
                 pageCount = 0;
@@ -1270,6 +1306,7 @@ public partial class MainWindow : Window
                 DuplexMode = Options.Binding,
                 Monochrome = true,
                 RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
+                MdEngine = EffectiveMdEngine(row, cloudTask),
             });
         }
 
@@ -1277,7 +1314,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>打印前文档转换：Word/Excel/WPS/Markdown/图片等经 Hn.Documents 统一管线转 PDF 后再送打印；云端任务禁用 COM。</summary>
-    private async Task<string?> ConvertToPdfAsync(FileRow row, bool fromCloud, int index, CancellationToken cancellationToken)
+    private async Task<string?> ConvertToPdfAsync(FileRow row, CloudPrintTask? cloudTask, int index, CancellationToken cancellationToken)
     {
         try
         {
@@ -1285,12 +1322,7 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(directory);
             var stem = FileStaging.SafeBaseName(Path.GetFileNameWithoutExtension(row.Label));
             var output = Path.Combine(directory, $"{index:D3}_{Guid.NewGuid():N}_{stem}.pdf");
-            var result = await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, new DocumentConversionOptions
-            {
-                ImageOrientation = "auto",
-                FromCloud = fromCloud,
-                AllowCloudCom = false,
-            }, cancellationToken: cancellationToken).ConfigureAwait(true);
+            var result = await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, BuildConversionOptions(row, cloudTask), cancellationToken: cancellationToken).ConfigureAwait(true);
             if (!result.Ok)
             {
                 PushLog($"打印：{row.Label} 转换 PDF 失败（{result.Code ?? "UNKNOWN"}）：{result.Error}");
@@ -1305,6 +1337,30 @@ public partial class MainWindow : Window
             PushLog($"打印：{row.Label} 转换 PDF 异常：{exception.Message}");
             return null;
         }
+    }
+
+    /// <summary>任务级 Markdown 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options.md_engine（缺省 auto）。</summary>
+    internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask) => new()
+    {
+        ImageOrientation = "auto",
+        FromCloud = cloudTask is not null,
+        AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
+        MarkdownEngine = EffectiveMdEngine(row, cloudTask),
+    };
+
+    internal string EffectiveMdEngine(FileRow row, CloudPrintTask? cloudTask, string? taskOptionsMdEngine = null)
+    {
+        static string Normalize(string? raw) => (raw ?? "").Trim().ToLowerInvariant() is var e && e is "auto" or "wkhtmltopdf" or "browser" or "pandoc" ? e : "";
+        var own = Normalize(cloudTask?.MdEngine);
+        if (own.Length == 0) own = Normalize(row.AgentMdEngine);
+        if (own.Length > 0) return own;
+        if (taskOptionsMdEngine is not null) return Normalize(taskOptionsMdEngine) is { Length: > 0 } configured ? configured : "auto";
+        try
+        {
+            var doc = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            return Normalize(DefaultTaskOptions.Read(doc).MdEngine) is { Length: > 0 } global ? global : "auto";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { return "auto"; }
     }
 
     private static PrintSequenceMode MapCloudDuplex(string? duplex)
@@ -1332,7 +1388,7 @@ public partial class MainWindow : Window
         if (UpdateViewModelFactory is not null) vm = UpdateViewModelFactory();
         else
         {
-            var version = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "3.0.0";
+            var version = BuildVersion.Current;
             var service = new UpdateService(UpdateManifestFetcher.CreateHttpClient(), updatesRoot, currentVersion: version, installDirectory: UpdateStager.DefaultInstallDirectory);
             UpdateCheckViewModel? created = null;
             service.DownloadProgress = (done, total) => created?.ReportProgress(done, total);
@@ -1807,7 +1863,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
         var baseOptions = AgentOpsOptionsFactory?.Invoke() ?? new AgentOpsOptions
         {
-            AppVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "3.0.0",
+            AppVersion = BuildVersion.Current,
             ConfigPath = Path.Combine(SprintDataDirectory, "print_config.json"),
             Log = DispatchLog,
             MemberCount = 1,
@@ -1866,6 +1922,7 @@ public partial class MainWindow : Window
                 SimplexPages = row.FirstPageSimplex ? "1" : "",
                 Remark = row.AgentRemark, Engine = row.AgentEngine, Dpi = row.AgentDpi,
                 ImageOrientation = row.AgentImageOrientation,
+                MdEngine = row.AgentMdEngine,
                 XlsxOptions = ParseAgentXlsx(row.AgentXlsxOptionsJson),
             };
         }).ToList();
@@ -1928,6 +1985,7 @@ public partial class MainWindow : Window
             row.FirstPageSimplex = job.SimplexEnabled && job.SimplexPages.Split(',').Any(p => p.Trim() == "1");
             row.AgentDuplex = job.Duplex; row.AgentDuplexMode = job.DuplexMode; row.AgentRemark = job.Remark;
             row.AgentEngine = job.Engine; row.AgentDpi = job.Dpi; row.AgentImageOrientation = job.ImageOrientation;
+            row.AgentMdEngine = job.MdEngine ?? "";
             row.AgentXlsxOptionsJson = job.XlsxOptions.ToJsonString();
             if (job.PagesKnown && job.PageCount > 0) row.ApplyInspect(job.PageCount, job.LandscapePages);
             else if (!string.IsNullOrEmpty(job.InspectErrorCode)) row.ApplyInspectError(job.InspectErrorCode, job.InspectErrorMessage);

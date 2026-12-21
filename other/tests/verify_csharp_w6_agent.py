@@ -99,7 +99,7 @@ def main() -> int:
         rc, tabs = run_cli("tabs")
         check("agent_cli.py tabs list initial", rc == 0 and tabs["result"]["tab_count" if "tab_count" in tabs["result"] else "current_tab"] == "1", str(tabs))
         a = tmp / "TEST-a.pdf"; a.write_bytes(b"%PDF-1.4\n" + b"/Type /Page\n" * 4 + b"%%EOF")
-        b = tmp / "TEST-b.txt"; b.write_text("TEST\n" * 3, encoding="utf-8")
+        b = tmp / "TEST-b.png"; b.write_bytes(b"\x89PNG\r\n\x1a\nTEST-IMAGE")
         rc, added = run_cli("add", "--file", str(a), "--file", str(b), "--duplex", "on", "--copies", "2", "--remark", "TEST-备注")
         check("agent_cli.py add 2 files with options", rc == 0 and added["result"]["added"] == 2 and added["result"]["jobs"][0]["copies"] == 2, str(added))
         rc, newtab = run_cli("new")
@@ -109,7 +109,7 @@ def main() -> int:
         rc, got = run_cli("get", "--tab", "1")
         check("agent_cli.py get tab 1", rc == 0 and len(got["result"]["jobs"]) == 2 and got["result"]["jobs"][0]["page_count"] == 4, str(got))
         rc, reordered = run_cli("call", "files.reorder", "--json", '{"tab":"1","index":1,"target":0}')
-        check("agent_cli.py call files.reorder", rc == 0 and reordered["result"]["changed"] is True and reordered["result"]["files"][0]["name"] == "TEST-b.txt", str(reordered))
+        check("agent_cli.py call files.reorder", rc == 0 and reordered["result"]["changed"] is True and reordered["result"]["files"][0]["name"] == "TEST-b.png", str(reordered))
         rc, bad = run_cli("call", "tabs.get", "--json", '{"tab":"999"}')
         check("agent_cli.py failure exit 1 + stable error code not_found", rc == 1 and bad.get("ok") is False and bad["error"]["code"] == "not_found", str(bad))
 

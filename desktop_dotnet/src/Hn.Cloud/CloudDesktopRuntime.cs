@@ -388,6 +388,8 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
 
     public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, CancellationToken cancellationToken = default) =>
         _httpApi.UploadCloudThumbAsync(fileId, page, size, fmt, data, cancellationToken);
+    public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, string engine, CancellationToken cancellationToken = default) =>
+        _httpApi.UploadCloudThumbAsync(fileId, page, size, fmt, data, engine, cancellationToken);
 
     public Task<CloudThumbnailResult> UploadLocalOrderThumbAsync(string orderNumber, string fileName, int page, string fmt, byte[] data, CancellationToken cancellationToken = default) =>
         _httpApi.UploadLocalOrderThumbAsync(orderNumber, fileName, page, fmt, data, cancellationToken);

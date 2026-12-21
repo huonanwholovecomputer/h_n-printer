@@ -33,7 +33,8 @@
     <!-- 自检/诊断夹具资产：加密样本（仅测试用，不含用户数据）；其它 PDF 现场由纯 C# 生成。 -->
     <EmbeddedResource Include="Diagnostics\Assets\encrypted.pdf" LogicalName="Hn.Desktop.Diagnostics.encrypted.pdf" />
     <!-- 冲刺 B1：只读结算页静态资源随构建/发布输出到 AppContext.BaseDirectory/finance（脱离仓库目录自足）。 -->
-    <Content Include="..\..\..\local_print_tool\finance\settlement.html" Link="finance\settlement.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- W7-C2：v7.44 结算静态页从 origin/master f81e6f9 只读同步到 C# 自有归属（不改 local_print_tool）；随构建/发布输出。 -->
+    <Content Include="Static\finance\settlement.html" Link="finance\settlement.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\..\local_print_tool\finance\chart.umd.min.js" Link="finance\chart.umd.min.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\..\local_print_tool\finance\print_data.example.json" Link="finance\print_data.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -44,7 +45,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <Version>3.0.0</Version>
   </PropertyGroup>
 
 </Project>

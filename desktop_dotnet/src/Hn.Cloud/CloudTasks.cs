@@ -42,7 +42,8 @@ public sealed record CloudPrintTask(
     string Urgency,
     bool CoverPage,
     double CoverPagePrice,
-    JsonObject Raw);
+    JsonObject Raw,
+    string MdEngine = "");
 
 /// <summary>print_task 载荷解析（容错：字段缺失用 Python CloudTask 同口径默认；缺 task_id/非正数视为无法识别的任务）。</summary>
 public static class CloudPrintTaskParser
@@ -122,7 +123,8 @@ public static class CloudPrintTaskParser
             Urgency: Top("urgency") is { Length: > 0 } urgency ? urgency : "低",
             CoverPage: BoolLoose(root["cover_page"]),
             CoverPagePrice: coverPagePrice,
-            Raw: (JsonObject)root.DeepClone());
+            Raw: (JsonObject)root.DeepClone(),
+            MdEngine: (OptOrTop("md_engine") ?? "").Trim().ToLowerInvariant() is var md && md is "auto" or "wkhtmltopdf" or "browser" or "pandoc" ? md : "");
 
         return true;
     }
