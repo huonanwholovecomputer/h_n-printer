@@ -146,9 +146,9 @@ public sealed class SettlementService
         public long Id;
         public string OrderNumber = "", Source = "", Openid = "", Status = "", CreatedAt = "", Owner = "", Remark = "";
         public string ScheduledAt = "", PrintStartedAt = "", ReceivedClient = "", ManualStatusBy = "", ManualStatusAt = "", ManualUserBy = "", ManualUserAt = "";
-        public string DeliveryLocation = "", Urgency = "低", PickupAddress = "", DuplexStage = "", DuplexNote = "", CoverageSource = "";
+        public string DeliveryLocation = "", Urgency = "低", PickupAddress = "", DuplexStage = "", DuplexNote = "", CoverageSource = "", ScheduleMode = "now";
         public double TotalPrice, DeliveryPercentage, UrgencyPrice, CoverPagePrice, CoverageAvg, CoverageEquiv;
-        public int CoverPage, CoveragePages;
+        public int CoverPage, CoveragePages, CoverageEstimatedPages;
         public bool IsAdminPrint, DeliveryEnabled, AutoPrint;
     }
 
@@ -169,19 +169,26 @@ public sealed class SettlementService
         DuplexNote = r.IsDBNull(26) ? "" : r.GetString(26), CoverageAvg = r.IsDBNull(27) ? 0 : r.GetDouble(27),
         CoverageEquiv = r.IsDBNull(28) ? 0 : r.GetDouble(28), CoveragePages = r.IsDBNull(29) ? 0 : r.GetInt32(29),
         CoverageSource = r.IsDBNull(30) ? "" : r.GetString(30), ScheduledAt = r.IsDBNull(31) ? "" : r.GetString(31),
+        ScheduleMode = r.FieldCount > 32 && !r.IsDBNull(32) ? r.GetString(32) : "now",
+        CoverageEstimatedPages = r.FieldCount > 33 && !r.IsDBNull(33) ? r.GetInt32(33) : 0,
     };
 
-    private static async Task<Dictionary<long, List<JsonObject>>> LoadFileRowsAsync(SqliteConnection conn, IEnumerable<long> ids, string? childStatusFilter, CancellationToken ct)
+    private async Task<Dictionary<long, List<JsonObject>>> LoadFileRowsAsync(SqliteConnection conn, IEnumerable<long> ids, string? childStatusFilter, CancellationToken ct)
     {
         var map = new Dictionary<long, List<JsonObject>>();
         var idList = ids.Distinct().ToList();
         if (idList.Count == 0) return map;
-        var (sp, dp) = (0.2m, 0.3m);
+        var (sp, dp) = ReadPrices();
         var placeholders = string.Join(",", idList.Select((_, i) => "$p" + i));
         await using var q = conn.CreateCommand();
         q.CommandText = $"""
             SELECT order_id, id, file_name, COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''),
-                   COALESCE(simplex_pages,''), COALESCE(status,''), COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(reject_reason,''), COALESCE(created_at,'')
+                   COALESCE(simplex_pages,''), COALESCE(status,''), COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(reject_reason,''), COALESCE(created_at,''),
+                   CASE WHEN COALESCE(file_id,'')<>'' AND (EXISTS(SELECT 1 FROM file_previews p WHERE p.file_id=order_files.file_id)
+                                                             OR EXISTS(SELECT 1 FROM cloud_file_thumbs t WHERE t.file_id=order_files.file_id)) THEN 1
+                        WHEN COALESCE(file_id,'')='' AND EXISTS(SELECT 1 FROM local_order_thumbs lt JOIN orders o2 ON o2.order_number=lt.order_number
+                                                                WHERE o2.id=order_files.order_id AND lt.file_name=order_files.file_name) THEN 1
+                        ELSE 0 END
             FROM order_files WHERE order_id IN ({placeholders}) ORDER BY order_id, id
             """;
         for (var i = 0; i < idList.Count; i++) q.Parameters.AddWithValue("$p" + i, idList[i]);
@@ -203,7 +210,7 @@ public sealed class SettlementService
                 ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
                 ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
                 ["calc_dup_sheets"] = snap.CalcDupSheets, ["calc_single_sheets"] = snap.CalcSingleSheets,
-                ["has_preview"] = false,
+                ["has_preview"] = r.GetInt32(13) != 0,
             });
         }
         return map;
@@ -227,7 +234,8 @@ public sealed class SettlementService
                        o.delivery_location, o.urgency, o.cover_page, o.owner_name, o.is_admin_print, o.auto_print, o.remark,
                        o.print_started_at, o.received_client, o.delivery_percentage, o.urgency_price, o.cover_page_price,
                        o.pickup_address, o.manual_status_by, o.manual_status_at, o.manual_user_by, o.manual_user_at,
-                       o.duplex_stage, o.duplex_note, o.coverage_avg, o.coverage_equiv, o.coverage_pages, o.coverage_source, o.scheduled_at
+                       o.duplex_stage, o.duplex_note, o.coverage_avg, o.coverage_equiv, o.coverage_pages, o.coverage_source, o.scheduled_at,
+                       COALESCE(o.schedule_mode,'now'), (SELECT COALESCE(SUM(r.estimated_pages),0) FROM print_runs r WHERE r.order_id=o.id)
                 FROM orders o WHERE o.created_at >= $s AND o.created_at <= $e
                 ORDER BY o.created_at DESC, o.id DESC
                 """;
@@ -321,12 +329,12 @@ public sealed class SettlementService
                 ["delivery_location"] = row.DeliveryLocation, ["delivery_percentage"] = row.DeliveryPercentage, ["urgency"] = row.Urgency,
                 ["urgency_price"] = row.UrgencyPrice, ["cover_page"] = row.CoverPage > 0, ["cover_page_price"] = row.CoverPagePrice,
                 ["pickup_address"] = row.PickupAddress, ["remark"] = row.Remark, ["auto_print"] = row.AutoPrint,
-                ["schedule_mode"] = "", ["scheduled_at"] = row.ScheduledAt, ["print_started_at"] = row.PrintStartedAt,
+                ["schedule_mode"] = row.ScheduleMode, ["scheduled_at"] = row.ScheduledAt, ["print_started_at"] = row.PrintStartedAt,
                 ["wait_seconds"] = WaitSeconds(row.CreatedAt, row.PrintStartedAt), ["received_client"] = row.ReceivedClient,
                 ["received_label"] = row.ReceivedClient.Length == 0 ? "—" : $"设备（{row.ReceivedClient}）",
                 ["files_count"] = files.Count, ["total_page_count"] = totalPages, ["total_sheet_count"] = totalSheets,
                 ["coverage_avg"] = Math.Round(row.CoverageAvg, 2), ["coverage_equiv"] = Math.Round(row.CoverageEquiv, 2),
-                ["coverage_pages"] = row.CoveragePages, ["coverage_source"] = row.CoverageSource, ["coverage_estimated_pages"] = 0,
+                ["coverage_pages"] = row.CoveragePages, ["coverage_source"] = row.CoverageSource, ["coverage_estimated_pages"] = row.CoverageEstimatedPages,
                 ["revenue"] = revenue, ["receivable"] = receivable, ["free_files"] = freeFiles,
                 ["status_reason"] = reason, ["manual_status_by"] = row.ManualStatusBy, ["manual_status_at"] = row.ManualStatusAt,
                 ["manual_user_by"] = row.ManualUserBy, ["manual_user_at"] = row.ManualUserAt,
@@ -369,11 +377,11 @@ public sealed class SettlementService
         return (Ok(result), ordersJson);
     }
 
-    private static double? WaitSeconds(string createdAt, string startedAt)
+    private double? WaitSeconds(string createdAt, string startedAt)
     {
         if (!DateTime.TryParseExact(createdAt, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var made)) return null;
         var end = DateTime.TryParseExact(startedAt, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var started)
-            ? started : DateTime.Now;
+            ? started : NowLocal;
         return Math.Max(0, Math.Round((end - made).TotalSeconds, 1));
     }
 
@@ -643,22 +651,47 @@ public sealed class SettlementService
     private static async Task<ServiceResult> CheckLocalVisibilityAsync(SqliteConnection conn, AuthenticatedUser user, string orderNumber, CancellationToken ct)
     {
         await using var q = conn.CreateCommand();
-        q.CommandText = "SELECT COALESCE(openid,''), COALESCE(source,'') FROM orders WHERE order_number=$n LIMIT 1";
+        q.CommandText = "SELECT COALESCE(openid,''), COALESCE(source,''), COALESCE(owner_name,'') FROM orders WHERE order_number=$n LIMIT 1";
         q.Parameters.AddWithValue("$n", orderNumber);
         await using var r = await q.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return Fail(403, "无权查看该订单");
-        var openid = r.GetString(0); var source = r.GetString(1);
+        var openid = r.GetString(0); var source = r.GetString(1); var orderOwner = r.GetString(2);
+        await r.DisposeAsync();
         if (user.IsAdmin || user.IsSuperAdmin || string.Equals(openid, user.OpenId, StringComparison.Ordinal)) return Ok(new JsonObject { ["success"] = true });
-        // 本地单：归属绑定微信时 bound_openid 一致也允许。
-        if (openid == "local" || source == "local")
+        // 本地单：与 Python _local_order_visible 同口径 —— finance_config 成员绑定名与 orders.owner_name 比对。
+        if (source is "" or "local")
         {
-            await using var bq = conn.CreateCommand();
-            bq.CommandText = "SELECT COUNT(*) FROM users WHERE openid=$o AND COALESCE(bound_openid,'')=$o AND COALESCE(removed_at,'')=''";
-            bq.Parameters.AddWithValue("$o", user.OpenId);
-            var n = Convert.ToInt64(await bq.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
-            if (n > 0) return Ok(new JsonObject { ["success"] = true });
+            var bound = await BoundOwnerNameAsync(conn, user.OpenId, ct).ConfigureAwait(false);
+            if (bound.Length > 0 && string.Equals(orderOwner, bound, StringComparison.Ordinal)) return Ok(new JsonObject { ["success"] = true });
         }
         return Fail(403, "无权查看该订单");
+    }
+
+    private static async Task<string> BoundOwnerNameAsync(SqliteConnection conn, string openid, CancellationToken ct)
+    {
+        try
+        {
+            await using var q = conn.CreateCommand();
+            q.CommandText = "SELECT data FROM finance_config WHERE id=1";
+            var raw = await q.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+            if (string.IsNullOrWhiteSpace(raw) || JsonNode.Parse(raw) is not JsonObject root || root["config"] is not JsonObject cfg) return "";
+            var members = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (cfg["members"] is JsonArray marr)
+                foreach (var m in marr.OfType<JsonObject>())
+                {
+                    var id = m["id"]?.ToString()?.Trim() ?? "";
+                    if (id.Length > 0) members[id] = (m["name"]?.ToString() ?? "").Trim();
+                }
+            if (cfg["memberBindings"] is JsonArray barr)
+                foreach (var b in barr.OfType<JsonObject>())
+                {
+                    if (!string.Equals((b["openid"]?.ToString() ?? "").Trim(), openid, StringComparison.Ordinal)) continue;
+                    var mid = (b["memberId"]?.ToString() ?? "").Trim();
+                    if (mid.Length > 0 && members.TryGetValue(mid, out var name)) return name;
+                }
+            return "";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) { return ""; }
     }
 
     public sealed record LocalThumbFetch(ServiceResult? Error, byte[]? Data, string Mime, int Page, int Pages);

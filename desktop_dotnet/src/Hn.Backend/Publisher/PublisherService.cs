@@ -67,8 +67,10 @@ public sealed class PublisherService
             var rawAt = (data["scheduled_at"]?.ToString() ?? "").Trim();
             if (!DateTime.TryParseExact(rawAt, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var target))
                 return Fail(400, "SCHEDULE_INVALID", "预约时间格式不正确（应为 YYYY-MM-DD HH:MM:SS）");
-            if (target <= now.AddSeconds(60)) return Fail(400, "SCHEDULE_IN_PAST", "预约时间已过或太近（至少需提前 1 分钟）");
-            if (target > now.AddDays(7)) return Fail(400, "SCHEDULE_TOO_FAR", "预约时间最远只能选 7 天内");
+            // target 是北京时间墙钟（Unspecified），必须与同样墙钟的 now.DateTime 比较；
+            // 直接 DateTimeOffset.Compare 会把 Unspecified 按系统本地时区（Linux UTC）解释，偏 8 小时。
+            if (target <= now.DateTime.AddSeconds(60)) return Fail(400, "SCHEDULE_IN_PAST", "预约时间已过或太近（至少需提前 1 分钟）");
+            if (target > now.DateTime.AddDays(7)) return Fail(400, "SCHEDULE_TOO_FAR", "预约时间最远只能选 7 天内");
             scheduledAt = target.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         }
         else if (scheduleMode == "countdown")
@@ -96,8 +98,8 @@ public sealed class PublisherService
         if (filesInput.Count > 20) return Fail(400, "BAD_REQUEST", "单次最多提交 20 个文件");
         var pricing = await _pricing.GetAsync(ct).ConfigureAwait(false);
         var pricingNode = pricing.Body["pricing"] as JsonObject ?? new JsonObject();
-        var simplexPrice = decimal.TryParse(pricingNode["simplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var sp) ? sp : 0.25m;
-        var duplexPrice = decimal.TryParse(pricingNode["duplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dp) ? dp : 0.25m;
+        var simplexPrice = decimal.TryParse(pricingNode["simplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var sp) ? sp : 0.2m;
+        var duplexPrice = decimal.TryParse(pricingNode["duplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dp) ? dp : 0.3m;
 
         var planned = new List<(string FileId, string FileName, int Copies, int PageCount, bool Verified, string PageRange, string Duplex, string Simplex, string Orientation, int SortIndex, OrderPriceSnapshot Snap, string Status)>();
         var pos = 0;
@@ -126,7 +128,7 @@ public sealed class PublisherService
             if (pageCount <= 0) pageCount = 1;
             var duplexRaw = (item["duplex"]?.ToString() ?? data["duplex"]?.ToString() ?? "on").Trim().ToLowerInvariant();
             var duplex = duplexRaw == "on" ? "on" : "off";
-            if (verified && pageCount <= 1) duplex = "off";
+            if (pageCount <= 1) duplex = "off";
             var pageRange = (item["page_range"]?.ToString() ?? "").Trim();
             var simplex = (item["simplex_pages"]?.ToString() ?? "").Trim();
             var orientation = (item["image_orientation"]?.ToString() ?? "auto").Trim(); if (orientation.Length == 0) orientation = "auto";

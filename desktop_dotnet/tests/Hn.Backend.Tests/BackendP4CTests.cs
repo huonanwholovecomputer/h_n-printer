@@ -130,7 +130,7 @@ public class BackendP4CTests : IDisposable
         return (await svc.IssueAsync(clientId, "TEST-" + clientId, scopes.Length == 0 ? null : scopes)).Token;
     }
 
-    private static async Task<string> TempUserTokenAsync(TestHost host, string openid)
+    private static async Task<string> LicensedUserTokenAsync(TestHost host, string openid)
     {
         var super = await LoginAsync(host, "TEST-SUPER-OPENID");
         var user = await LoginAsync(host, openid);
@@ -138,6 +138,15 @@ public class BackendP4CTests : IDisposable
         Ok(made);
         var redeemed = await SendAsync(host, HttpMethod.Post, "/api/license/redeem", new { key = made.Body["key"]!.GetValue<string>() }, bearer: user);
         Ok(redeemed);
+        // P4-G：临时授权在下单时一次性消费；这里把夹具用户提升为长期许可用户（多次下单场景），
+        // 临时授权一次性消费另有 BackendP4GAuditTests 专门覆盖。
+        await using (var conn = await host.Factory.OpenAsync())
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE users SET role='user', temp_until=NULL WHERE openid=$o";
+            cmd.Parameters.AddWithValue("$o", openid);
+            await cmd.ExecuteNonQueryAsync();
+        }
         return user;
     }
 
@@ -175,7 +184,7 @@ public class BackendP4CTests : IDisposable
     public async Task Order_lifecycle_parent_child_query_cancel_accept_reject_abandon_and_auth()
     {
         await using var host = await StartAsync(_root);
-        var userA = await TempUserTokenAsync(host, "TEST-ORDER-USER-A");
+        var userA = await LicensedUserTokenAsync(host, "TEST-ORDER-USER-A");
         var userB = await LoginAsync(host, "TEST-ORDER-USER-B");
         var guest = await LoginAsync(host, "TEST-GUEST-C");
         var printToken = await IssueDeviceAsync(host, "TEST-CLIENT-PRINT", "print");
@@ -220,7 +229,7 @@ public class BackendP4CTests : IDisposable
         Fail(await SendAsync(host, HttpMethod.Get, $"/api/order_price/{orderId}", bearer: userB), HttpStatusCode.NotFound);
         Fail(await SendAsync(host, HttpMethod.Post, "/api/cancel_order", new { order_id = orderId }, bearer: userB), HttpStatusCode.Forbidden);
         var super = await LoginAsync(host, "TEST-SUPER-OPENID");
-        Fail(await SendAsync(host, HttpMethod.Get, $"/api/order/{orderId}", bearer: super), HttpStatusCode.NotFound); // 详情仅本人
+        Ok(await SendAsync(host, HttpMethod.Get, $"/api/order/{orderId}", bearer: super)); // 管理员/超管可读详情（审计修复）
         // 对账价格接口管理员可读他人订单（Python get_order_price 的 admin 分支），普通他人仍 404。
         Ok(await SendAsync(host, HttpMethod.Get, $"/api/order_price/{orderId}", bearer: super));
 
@@ -303,7 +312,7 @@ public class BackendP4CTests : IDisposable
     public async Task HardRule5_source_locked_and_local_order_report_status_stage_coverage()
     {
         await using var host = await StartAsync(_root);
-        var userA = await TempUserTokenAsync(host, "TEST-SOURCE-USER");
+        var userA = await LicensedUserTokenAsync(host, "TEST-SOURCE-USER");
         var printToken = await IssueDeviceAsync(host, "TEST-CLIENT-LOCAL", "print");
         var cloud = await SubmitAsync(host, userA, "app");
         var cloudId = cloud["order_id"]!.GetValue<long>();
@@ -449,7 +458,7 @@ public class BackendP4CTests : IDisposable
     public async Task HardRule6_manual_fix_terminal_only_and_device_print_success_overrides_any_terminal()
     {
         await using var host = await StartAsync(_root);
-        var user = await TempUserTokenAsync(host, "TEST-RULE6-USER");
+        var user = await LicensedUserTokenAsync(host, "TEST-RULE6-USER");
         var printToken = await IssueDeviceAsync(host, "TEST-CLIENT-PRINT6", "print");
         var adminToken = await IssueDeviceAsync(host, "TEST-CLIENT-ADMIN6", "admin");
         var printOnly = await IssueDeviceAsync(host, "TEST-CLIENT-PRINTONLY6", "print");
@@ -635,7 +644,7 @@ public class BackendP4CTests : IDisposable
 
         // HTTP 端到端：用夹具输入建真实订单，/api/order_price 逐文件对照 Python 金额；再走终态订正进入周期汇总。
         await using var host = await StartAsync(_root);
-        var user = await TempUserTokenAsync(host, "TEST-PARITY-USER");
+        var user = await LicensedUserTokenAsync(host, "TEST-PARITY-USER");
         var adminToken = await IssueDeviceAsync(host, "TEST-CLIENT-ADMIN7", "admin");
         var files = new JsonArray();
         for (var idx = 0; idx < sample.Count; idx++)
@@ -761,7 +770,7 @@ public class BackendP4CTests : IDisposable
         await using var host = await StartAsync(_root);
         var super = await LoginAsync(host, "TEST-SUPER-OPENID");
         var adminA = await LoginAsync(host, "TEST-ADMIN-A");
-        var user = await TempUserTokenAsync(host, "TEST-MISC-USER");
+        var user = await LicensedUserTokenAsync(host, "TEST-MISC-USER");
         var other = await LoginAsync(host, "TEST-MISC-OTHER");
         var printToken = await IssueDeviceAsync(host, "TEST-CLIENT-PRINTM", "print");
         var adminDevice = await IssueDeviceAsync(host, "TEST-CLIENT-ADMINM", "admin");

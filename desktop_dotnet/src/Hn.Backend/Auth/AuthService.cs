@@ -80,6 +80,30 @@ public sealed class AuthService
         return (await ResolveUserAsync(validation.OpenId, cancellationToken).ConfigureAwait(false), null);
     }
 
+    /// <summary>
+    /// 媒体端点鉴权（小程序 &lt;image src&gt; / WebView &lt;img&gt; 带不了请求头）：Authorization Bearer 优先，
+    /// 其次查询串 ?token= / ?access_token=（同一套登录令牌校验，过期/撤销/被移除用户一律 401；不回显具体失败原因）。
+    /// </summary>
+    public async Task<(AuthenticatedUser? User, AuthFailure? Failure)> AuthenticateMediaUserAsync(HttpContext context, CancellationToken cancellationToken = default)
+    {
+        var header = context.Request.Headers.Authorization.ToString();
+        var token = header.StartsWith("Bearer ", StringComparison.Ordinal) ? header["Bearer ".Length..].Trim() : "";
+        if (token.Length == 0) token = (context.Request.Query["token"].ToString() ?? "").Trim();
+        if (token.Length == 0) token = (context.Request.Query["access_token"].ToString() ?? "").Trim();
+        if (token.Length == 0) return (null, new AuthFailure(401, "未登录，请先授权"));
+        try
+        {
+            var validation = await _loginTokens.ValidateAsync(token, cancellationToken).ConfigureAwait(false);
+            if (!validation.Ok) return (null, new AuthFailure(401, "未登录，请先授权"));
+            var user = await ResolveUserAsync(validation.OpenId, cancellationToken).ConfigureAwait(false);
+            return (user, null);
+        }
+        catch (Exception exception) when (exception is FormatException or ArgumentException)
+        {
+            return (null, new AuthFailure(401, "未登录，请先授权"));
+        }
+    }
+
     public async Task<(AuthenticatedUser? User, AuthFailure? Failure)> RequirePrinterAccessAsync(HttpContext context, CancellationToken cancellationToken = default)
     {
         var (user, failure) = await AuthenticateUserAsync(context, cancellationToken).ConfigureAwait(false);
@@ -93,6 +117,14 @@ public sealed class AuthService
         var (user, failure) = await AuthenticateUserAsync(context, cancellationToken).ConfigureAwait(false);
         if (user is null) return (null, failure);
         if (!user.IsAdmin) return (null, new AuthFailure(403, "仅限管理员操作"));
+        return (user, null);
+    }
+
+    public async Task<(AuthenticatedUser? User, AuthFailure? Failure)> RequireSuperAdminAsync(HttpContext context, CancellationToken cancellationToken = default)
+    {
+        var (user, failure) = await RequireAdminAsync(context, cancellationToken).ConfigureAwait(false);
+        if (user is null) return (null, failure);
+        if (!user.IsSuperAdmin) return (null, new AuthFailure(403, "仅限超级管理员操作"));
         return (user, null);
     }
 
@@ -118,21 +150,51 @@ public sealed class AuthService
 
 public sealed class InMemoryRateLimiter
 {
-    private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _buckets = new(StringComparer.Ordinal);
+    private sealed class Bucket
+    {
+        public readonly Queue<DateTimeOffset> Times = new();
+        public DateTimeOffset LastSeen;
+    }
+    private readonly ConcurrentDictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
     private readonly TimeProvider _clock;
+    private long _ops;
     public InMemoryRateLimiter(TimeProvider? clock = null) => _clock = clock ?? TimeProvider.System;
 
     public bool TryAcquire(string key, int maxCount, TimeSpan window)
     {
         if (maxCount <= 0 || window <= TimeSpan.Zero) return true;
         var now = _clock.GetUtcNow();
-        var q = _buckets.GetOrAdd(key, _ => new Queue<DateTimeOffset>());
-        lock (q)
+        var bucket = _buckets.GetOrAdd(key, _ => new Bucket());
+        bool allowed;
+        lock (bucket)
         {
+            var q = bucket.Times;
             while (q.Count > 0 && now - q.Peek() >= window) q.Dequeue();
-            if (q.Count >= maxCount) return false;
-            q.Enqueue(now);
-            return true;
+            bucket.LastSeen = now;
+            if (q.Count >= maxCount) allowed = false;
+            else { q.Enqueue(now); allowed = true; }
+        }
+        // 定期清理长期不再被访问的空桶，防止 2 GB 机器上无限增长的限流 key 泄漏内存。
+        if ((Interlocked.Increment(ref _ops) & 127) == 0) SweepStale(now);
+        return allowed;
+    }
+
+    private void SweepStale(DateTimeOffset now)
+    {
+        var cutoff = now - TimeSpan.FromHours(1);
+        foreach (var kv in _buckets)
+        {
+            var stale = false;
+            lock (kv.Value)
+            {
+                if (kv.Value.LastSeen <= cutoff)
+                {
+                    // 防御性裁剪：只移除所有条目均已超过最长常见窗口且桶长期空闲的 key。
+                    if (kv.Value.Times.Count == 0) stale = true;
+                    else if (now - kv.Value.Times.Peek() > TimeSpan.FromHours(1) && now - kv.Value.LastSeen > TimeSpan.FromHours(1)) stale = true;
+                }
+            }
+            if (stale) ((ICollection<KeyValuePair<string, Bucket>>)_buckets).Remove(kv);
         }
     }
 }

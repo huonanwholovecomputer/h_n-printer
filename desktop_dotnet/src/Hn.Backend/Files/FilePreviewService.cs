@@ -28,6 +28,7 @@ public sealed class NullPreviewConverter : IPreviewConverter
 public sealed class FilePreviewService
 {
     private readonly SqliteConnectionFactory _factory;
+    private readonly BackendOptions _options;
     private readonly FileStorageService _storage;
     private readonly FileAuditService _audit;
     private readonly MemoryBudgetGate _memory;
@@ -36,9 +37,10 @@ public sealed class FilePreviewService
     private readonly ThumbnailService _thumbs;
     private readonly ILogger<FilePreviewService> _logger;
 
-    public FilePreviewService(SqliteConnectionFactory factory, FileStorageService storage, FileAuditService audit,
+    public FilePreviewService(BackendOptions options, SqliteConnectionFactory factory, FileStorageService storage, FileAuditService audit,
         MemoryBudgetGate memory, CrossProcessConversionLock locks, ThumbnailService thumbs, IPreviewConverter? converter, ILogger<FilePreviewService> logger)
     {
+        _options = options;
         _factory = factory; _storage = storage; _audit = audit; _memory = memory; _locks = locks; _thumbs = thumbs;
         _converter = converter ?? new NullPreviewConverter(); _logger = logger;
     }
@@ -78,9 +80,17 @@ public sealed class FilePreviewService
 
     public async Task<(byte[] Bytes, string Format, int Pages)?> RenderPageAsync(FileStorageService.FileRow row, int page, CancellationToken ct = default)
     {
+        var outcome = await RenderPageDetailedAsync(row, page, ct).ConfigureAwait(false);
+        return outcome is null || outcome.ResourceDenied ? null : (outcome.Bytes, outcome.Format, outcome.Pages);
+    }
+
+    private sealed record PreviewOutcome(byte[] Bytes, string Format, int Pages, bool ResourceDenied);
+
+    private async Task<PreviewOutcome?> RenderPageDetailedAsync(FileStorageService.FileRow row, int page, CancellationToken ct)
+    {
         page = Math.Clamp(page, 1, 999);
         var cached = await ReadCacheAsync(row.Id, page, ct).ConfigureAwait(false);
-        if (cached is not null) return cached;
+        if (cached is not null) return new PreviewOutcome(cached.Value.Bytes, cached.Value.Format, cached.Value.Pages, false);
         var ext = Path.GetExtension(row.SavedName).ToLowerInvariant();
         if (!File.Exists(row.Path)) return null;
         var thumb = await _thumbs.GetCloudThumbAsync(row.Id, page, ct).ConfigureAwait(false);
@@ -88,27 +98,37 @@ public sealed class FilePreviewService
         {
             var thumbFormat = thumb.Format.Equals("webp", StringComparison.OrdinalIgnoreCase) ? "webp" : "jpeg";
             await StoreAsync(row.Id, page, thumb.Data, thumbFormat, page, ct).ConfigureAwait(false);
-            return (thumb.Data, thumbFormat, page);
+            return new PreviewOutcome(thumb.Data, thumbFormat, page, false);
         }
-        // 2 GB 内存预算闸门：短等待排队，超时或拒绝返回 null（调用方回 503/415，不伪造）。
+        // 服务层统一持有 MemoryBudgetGate 租约（按配置的 PreviewMemoryBytes）与全局跨进程预览锁；
+        // ProcessPreviewConverter 通过 RenderWithHeldResourcesAsync 不再重入同 key 锁/双扣预算。
+        var queueWait = TimeSpan.FromSeconds(Math.Max(1, _options.PreviewQueueWaitSeconds));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var wanted = _options.PreviewMemoryBytes > 0 ? Math.Min(_options.PreviewMemoryBytes, _memory.MaxBytes) : 0;
         MemoryBudgetGate.MemoryBudgetLease? memoryLease = null;
-        for (var i = 0; i < 200 && memoryLease is null; i++)
+        while (memoryLease is null)
         {
-            memoryLease = _memory.TryAcquire(64L * 1024 * 1024);
-            if (memoryLease is null) await Task.Delay(25, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            memoryLease = _memory.TryAcquire(wanted);
+            if (memoryLease is not null) break;
+            if (sw.Elapsed >= queueWait) return new PreviewOutcome(Array.Empty<byte>(), "", 0, true);
+            await Task.Delay(25, ct).ConfigureAwait(false);
         }
-        if (memoryLease is null) return null;
         try
         {
-            await using var fileLock = await _locks.TryAcquireAsync("preview:" + row.Id, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-            if (fileLock is null) return null;
+            var remaining = queueWait - sw.Elapsed;
+            if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+            await using var fileLock = await _locks.TryAcquireAsync(ProcessPreviewConverter.PreviewLockKey, remaining, ct).ConfigureAwait(false);
+            if (fileLock is null) return new PreviewOutcome(Array.Empty<byte>(), "", 0, true);
             cached = await ReadCacheAsync(row.Id, page, ct).ConfigureAwait(false);
-            if (cached is not null) return cached;
-            var result = await _converter.RenderAsync(row.Path, ext, page, ct).ConfigureAwait(false);
+            if (cached is not null) return new PreviewOutcome(cached.Value.Bytes, cached.Value.Format, cached.Value.Pages, false);
+            var result = _converter is ProcessPreviewConverter managed
+                ? await managed.RenderWithHeldResourcesAsync(row.Path, ext, page, ct).ConfigureAwait(false)
+                : await _converter.RenderAsync(row.Path, ext, page, ct).ConfigureAwait(false);
             if (result is null || result.Bytes.Length == 0) return null;
             var format = result.Format.Equals("webp", StringComparison.OrdinalIgnoreCase) ? "webp" : "jpeg";
             await StoreAsync(row.Id, page, result.Bytes, format, Math.Max(result.TotalPages, page), ct).ConfigureAwait(false);
-            return (result.Bytes, format, Math.Max(result.TotalPages, page));
+            return new PreviewOutcome(result.Bytes, format, Math.Max(result.TotalPages, page), false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -130,15 +150,15 @@ public sealed class FilePreviewService
             if (user is null) return (Fail(401, "未登录，请先授权"), null, null);
             if (!user.IsAdmin && !string.Equals(row.OpenId, user.OpenId, StringComparison.Ordinal)) return (Fail(403, "无权查看该文件"), null, null);
         }
-        var rendered = await RenderPageAsync(row, page, ct).ConfigureAwait(false);
-        if (rendered is null)
+        var rendered = await RenderPageDetailedAsync(row, page, ct).ConfigureAwait(false);
+        if (rendered is null || rendered.Bytes.Length == 0)
         {
-            var busy = _memory.Active >= _memory.MaxConcurrent;
+            var busy = rendered?.ResourceDenied == true || _memory.Active >= _memory.MaxConcurrent;
             await _audit.RecordAsync("preview", busy ? "denied" : "not_found", fileId, user?.OpenId ?? "", deviceAdmin ? "admin-device" : "user", ct: ct).ConfigureAwait(false);
             return (Fail(busy ? 503 : 415, busy ? "转换资源繁忙，请稍后重试" : "该文件暂时没有预览图"), null, null);
         }
         await _audit.RecordAsync("preview", "ok", fileId, user?.OpenId ?? "", deviceAdmin ? "admin-device" : "user", ct: ct).ConfigureAwait(false);
-        return (new ServiceResult(200, new JsonObject()), rendered.Value.Bytes, MimeFor(rendered.Value.Format));
+        return (new ServiceResult(200, new JsonObject()), rendered.Bytes, MimeFor(rendered.Format));
     }
 
     public async Task<ServiceResult> GetInfoAsync(AuthenticatedUser? user, string fileId, CancellationToken ct = default)
@@ -148,14 +168,15 @@ public sealed class FilePreviewService
         if (row is null) return new ServiceResult(404, new JsonObject { ["success"] = false, ["message"] = "文件不存在或已清理" });
         if (!user.IsAdmin && !string.Equals(row.OpenId, user.OpenId, StringComparison.Ordinal))
             return new ServiceResult(403, new JsonObject { ["success"] = false, ["message"] = "无权查看该文件" });
-        var rendered = await RenderPageAsync(row, 1, ct).ConfigureAwait(false);
-        if (rendered is null)
+        var rendered = await RenderPageDetailedAsync(row, 1, ct).ConfigureAwait(false);
+        if (rendered is null || rendered.Bytes.Length == 0)
         {
-            await _audit.RecordAsync("preview", "not_found", fileId, user.OpenId, "user", ct: ct).ConfigureAwait(false);
-            return new ServiceResult(415, new JsonObject { ["success"] = false, ["message"] = "该文件暂时没有预览图" });
+            var busy = rendered?.ResourceDenied == true;
+            await _audit.RecordAsync("preview", busy ? "denied" : "not_found", fileId, user.OpenId, "user", ct: ct).ConfigureAwait(false);
+            return new ServiceResult(busy ? 503 : 415, new JsonObject { ["success"] = false, ["message"] = busy ? "转换资源繁忙，请稍后重试" : "该文件暂时没有预览图" });
         }
         await _audit.RecordAsync("preview", "ok", fileId, user.OpenId, "user", ct: ct).ConfigureAwait(false);
-        return new ServiceResult(200, new JsonObject { ["success"] = true, ["pages"] = rendered.Value.Pages, ["rendered"] = 1 });
+        return new ServiceResult(200, new JsonObject { ["success"] = true, ["pages"] = rendered.Pages, ["rendered"] = 1 });
     }
 
     private static ServiceResult Fail(int status, string message) => new(status, new JsonObject { ["success"] = false, ["message"] = message });

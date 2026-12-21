@@ -216,9 +216,9 @@ public sealed class DeviceTokenService
         if (!string.IsNullOrEmpty(_options.LegacyPrinterToken) &&
             CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(raw), Encoding.UTF8.GetBytes(_options.LegacyPrinterToken)))
         {
-            // 全局迁移 token：无 client_id，只能用于非 publisher 兼容路由；带不匹配 X-Client-Id 直接拒绝。
-            if (!string.IsNullOrEmpty(suppliedClient)) return null;
-            return new DevicePrincipal("", new HashSet<string>(AllowedScopes, StringComparer.Ordinal), true, "legacy");
+            // 全局迁移 token（灰度过渡）：兼容携带 X-Client-Id 的老客户端，principal.ClientId 取该头值；
+            // 仅 publisher 域由 RequirePublisherAsync 依据 principal.Legacy 明确拒绝（返回 DEVICE_TOKEN_REQUIRED）。
+            return new DevicePrincipal(suppliedClient, new HashSet<string>(AllowedScopes, StringComparer.Ordinal), true, "legacy");
         }
         await using var conn = await _factory.OpenAsync(readOnly: false, cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();

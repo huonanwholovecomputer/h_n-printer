@@ -108,7 +108,8 @@ public sealed class RealtimeHub
         finally
         {
             if (_connections.TryGetValue(principal.ClientId, out var set)) { set.TryRemove(id, out _); if (set.IsEmpty) _connections.TryRemove(principal.ClientId, out _); }
-            connection.SendLock.Dispose();
+            // SemaphoreSlim 不在此处 Dispose：并发发送方可能刚拿到 Connection 引用等待 SendLock，
+            // 提前 Dispose 会让发送/重连路径抛 ObjectDisposedException；对象随连接引用释放由 GC 回收。
             try { if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived) await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).ConfigureAwait(false); } catch (Exception exception) when (exception is WebSocketException or IOException or ObjectDisposedException or OperationCanceledException) { }
             socket.Dispose();
             _logger.LogInformation("realtime disconnected client_id={ClientId} connections={Count}", principal.ClientId, ConnectionCount(principal.ClientId));
@@ -179,6 +180,9 @@ public sealed class RealtimeHub
                                     upd.CommandText = "UPDATE order_files SET status='failed', reject_reason=$reason, locked_at='' WHERE id=$id";
                                     upd.Parameters.AddWithValue("$reason", reason); upd.Parameters.AddWithValue("$id", taskId.Value);
                                     await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                                    await using var cl = conn.CreateCommand();
+                                    cl.Transaction = tx; cl.CommandText = "DELETE FROM order_claims WHERE order_file_id=$id"; cl.Parameters.AddWithValue("$id", taskId.Value);
+                                    await cl.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                                     var statuses = new List<string>();
                                     await using (var q = conn.CreateCommand())
                                     {

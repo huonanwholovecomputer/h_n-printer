@@ -20,6 +20,8 @@ using Hn.Backend.Station;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
 
 namespace Hn.Backend;
 
@@ -31,9 +33,13 @@ public static class BackendApplication
         IWeChatSessionClient? weChatClient = null,
         IEnumerable<ILoggerProvider>? loggerProviders = null,
         IPreviewConverter? previewConverter = null,
-        IDownloadUrlSigner? downloadSigner = null)
+        IDownloadUrlSigner? downloadSigner = null,
+        IPdfPageRenderer? pdfPageRenderer = null)
     {
         var effective = BackendOptions.FromEnvironment(options).NormalizeDerivedPaths();
+        // 只提供下载码所需的四项 COS 配置时自动启用真实 V5 预签名器；缺项保持 Null → 503 cos_not_configured。
+        var autoCosSigner = downloadSigner is null ? TencentCosDownloadUrlSigner.TryCreate(effective) : null;
+        if (autoCosSigner is not null) effective = effective with { DownloadCosReady = true };
         var builder = WebApplication.CreateBuilder(args);
         // 框架请求日志（Info）会打印完整 URL（含误放的 ?token=）；默认降低到 Warning，业务签发日志仍 Info 且不含明文。
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
@@ -59,10 +65,12 @@ public static class BackendApplication
         builder.Services.AddSingleton<FileAuditService>();
         builder.Services.AddSingleton<FileStorageService>();
         builder.Services.AddSingleton<ThumbnailService>();
-        builder.Services.AddSingleton<IPreviewConverter>(sp => previewConverter ?? new NullPreviewConverter());
+        builder.Services.AddSingleton<IPdfPageRenderer>(sp => pdfPageRenderer ?? new PdftoppmPdfRenderer(effective, sp.GetRequiredService<ILogger<PdftoppmPdfRenderer>>()));
+        builder.Services.AddSingleton<ProcessPreviewConverter>();
+        builder.Services.AddSingleton<IPreviewConverter>(sp => previewConverter ?? sp.GetRequiredService<ProcessPreviewConverter>());
         builder.Services.AddSingleton<FilePreviewService>();
         builder.Services.AddSingleton<FontLibraryService>();
-        builder.Services.AddSingleton<IDownloadUrlSigner>(sp => downloadSigner ?? new NullDownloadUrlSigner());
+        builder.Services.AddSingleton<IDownloadUrlSigner>(sp => downloadSigner ?? autoCosSigner ?? (IDownloadUrlSigner)new NullDownloadUrlSigner());
         builder.Services.AddSingleton<DownloadTokenService>();
         builder.Services.AddSingleton<SignedDownloadService>();
         builder.Services.AddSingleton<DeviceRegistryService>();
@@ -89,6 +97,18 @@ public static class BackendApplication
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SchedulerBackgroundService>());
         builder.Services.AddSingleton<BackendHealthService>();
         var app = builder.Build();
+        // 反代真实客户端 IP：默认不信任任何转发头（防伪造 X-Forwarded-For 绕过限流）；
+        // 部署在 nginx 后由 HN_BACKEND_TRUST_FORWARDED_HEADERS=1 显式启用，且只接受可信代理链（默认回环）。
+        if (effective.TrustForwardedHeaders)
+        {
+            var forwarded = new ForwardedHeadersOptions { ForwardLimit = 1 };
+            forwarded.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            forwarded.KnownIPNetworks.Clear();
+            forwarded.KnownProxies.Clear();
+            foreach (var raw in effective.TrustedForwardedProxies)
+                if (IPAddress.TryParse(raw, out var ip)) forwarded.KnownProxies.Add(ip);
+            app.UseForwardedHeaders(forwarded);
+        }
         app.Services.GetRequiredService<PricingConfigService>().EnsureDefaultsAsync().GetAwaiter().GetResult();
         ConfigureRequestGuards(app);
         MapEndpoints(app);

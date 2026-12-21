@@ -183,6 +183,7 @@ public class BackendZeroPythonEndToEndTests : IDisposable
         var legacy = "TEST-LEGACY-PRINTER-TOKEN";
         var cid = "TEST-E2E-DEV";
         var adminBearer = await LoginAsync(host, "TEST-ADMIN-A");
+        var superBearer = await LoginAsync(host, "TEST-SUPER-OPENID");
         var userBearer = await LoginAsync(host, "TEST-E2E-USER");
         await using (var roleConn = await host.Factory.OpenAsync()) { await using var roleCmd = roleConn.CreateCommand(); roleCmd.CommandText = "UPDATE users SET role='user' WHERE openid='TEST-E2E-USER'"; await roleCmd.ExecuteNonQueryAsync(); }
 
@@ -352,12 +353,12 @@ public class BackendZeroPythonEndToEndTests : IDisposable
         }
 
         // 硬规矩 10：历史授权/下载码记录不删（内部码轮换后旧码记录保留为 revoked + 下载码领取记录可查）
-        var internal1 = await SendJsonAsync(host, HttpMethod.Post, "/api/admin/dl/codes", new JsonObject { ["family"] = "internal", ["note"] = "E2E 内部码一" }, bearer: adminBearer);
+        var internal1 = await SendJsonAsync(host, HttpMethod.Post, "/api/admin/dl/codes", new JsonObject { ["family"] = "internal", ["note"] = "E2E 内部码一" }, bearer: superBearer);
         Assert.True(internal1["success"]!.GetValue<bool>(), internal1.ToJsonString());
         var code1 = internal1["item"]!["cdkey"]!.GetValue<string>(); var code1Id = internal1["item"]!["id"]!.GetValue<long>();
-        var internal2 = await SendJsonAsync(host, HttpMethod.Post, "/api/admin/dl/codes", new JsonObject { ["family"] = "internal", ["note"] = "E2E 内部码二" }, bearer: adminBearer);
+        var internal2 = await SendJsonAsync(host, HttpMethod.Post, "/api/admin/dl/codes", new JsonObject { ["family"] = "internal", ["note"] = "E2E 内部码二" }, bearer: superBearer);
         Assert.True(internal2["success"]!.GetValue<bool>());
-        var dlList = await SendJsonAsync(host, HttpMethod.Get, "/api/admin/dl/codes", bearer: adminBearer);
+        var dlList = await SendJsonAsync(host, HttpMethod.Get, "/api/admin/dl/codes", bearer: superBearer);
         var oldRow = dlList["codes"]!.AsArray().FirstOrDefault(c => c!["id"]!.GetValue<long>() == code1Id);
         Assert.NotNull(oldRow);
         Assert.Equal("revoked", oldRow!["status"]!.GetValue<string>());

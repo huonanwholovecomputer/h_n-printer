@@ -39,6 +39,25 @@ public sealed record BackendOptions
     public int DownloadTokenMaxHits { get; init; } = 12;
     public string DownloadBaseUrl { get; init; } = "";
     public string DownloadGithubUrl { get; init; } = "";
+    // COS V5 只读预签名（对齐 update_cos.py；缺任何一项都不启用，不写日志）。
+    public string CosSecretId { get; init; } = "";
+    public string CosSecretKey { get; init; } = "";
+    public string CosBucket { get; init; } = "";
+    public string CosRegion { get; init; } = "";
+    public string CosObjectKeyTemplate { get; init; } = "h_n-printer_setup_{version}.exe";
+    public int CosUrlTtlSeconds { get; init; } = 180;
+    // 真实预览转换器（默认不在启动前探测/硬依赖外部程序；调用时按需解析）。
+    public string PreviewSofficePath { get; init; } = "";
+    public string PreviewPdftoppmPath { get; init; } = "";
+    public int PreviewOfficeTimeoutSeconds { get; init; } = 120;
+    public int PreviewPdfTimeoutSeconds { get; init; } = 60;
+    public int PreviewQueueWaitSeconds { get; init; } = 30;
+    public long PreviewMemoryBytes { get; init; } = 256L * 1024 * 1024;
+    public int PreviewMaxOutputPixels { get; init; } = 1024;
+    public long PreviewMarkdownMaxBytes { get; init; } = 256L * 1024;
+    public string PreviewTempDirectory { get; init; } = "";
+    public bool TrustForwardedHeaders { get; init; }
+    public IReadOnlyList<string> TrustedForwardedProxies { get; init; } = new[] { "127.0.0.1", "::1" };
     public int DeviceOnlineTimeoutSeconds { get; init; } = 120;
 
     public static BackendOptions FromEnvironment(BackendOptions? baseline = null)
@@ -81,6 +100,23 @@ public sealed record BackendOptions
             DownloadChannelEnabled = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HN_BACKEND_DL_ENABLED")) ? o.DownloadChannelEnabled : BoolLoose(Environment.GetEnvironmentVariable("HN_BACKEND_DL_ENABLED")),
             DownloadBaseUrl = Env("HN_BACKEND_DL_BASE_URL") is { Length: > 0 } du ? du : o.DownloadBaseUrl,
             DownloadGithubUrl = Env("HN_BACKEND_DL_GITHUB_URL") is { Length: > 0 } dg ? dg : o.DownloadGithubUrl,
+            CosSecretId = Env("HN_BACKEND_COS_SECRET_ID") is { Length: > 0 } csid ? csid : o.CosSecretId,
+            CosSecretKey = Env("HN_BACKEND_COS_SECRET_KEY") is { Length: > 0 } cskey ? cskey : o.CosSecretKey,
+            CosBucket = Env("HN_BACKEND_COS_BUCKET") is { Length: > 0 } cb ? cb : o.CosBucket,
+            CosRegion = Env("HN_BACKEND_COS_REGION") is { Length: > 0 } cr ? cr : o.CosRegion,
+            CosObjectKeyTemplate = Env("HN_BACKEND_COS_OBJECT_TEMPLATE") is { Length: > 0 } ct ? ct : o.CosObjectKeyTemplate,
+            CosUrlTtlSeconds = int.TryParse(Env("HN_BACKEND_COS_URL_TTL"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var cosTtl) && cosTtl > 0 ? cosTtl : o.CosUrlTtlSeconds,
+            PreviewSofficePath = Env("HN_BACKEND_SOFFICE_PATH") is { Length: > 0 } sp ? sp : o.PreviewSofficePath,
+            PreviewPdftoppmPath = Env("HN_BACKEND_PDFTOPPM_PATH") is { Length: > 0 } pdftoppmPath ? pdftoppmPath : o.PreviewPdftoppmPath,
+            PreviewOfficeTimeoutSeconds = int.TryParse(Env("HN_BACKEND_PREVIEW_OFFICE_TIMEOUT_SECONDS"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pot) && pot > 0 ? pot : o.PreviewOfficeTimeoutSeconds,
+            PreviewPdfTimeoutSeconds = int.TryParse(Env("HN_BACKEND_PREVIEW_PDF_TIMEOUT_SECONDS"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ppt) && ppt > 0 ? ppt : o.PreviewPdfTimeoutSeconds,
+            PreviewQueueWaitSeconds = int.TryParse(Env("HN_BACKEND_PREVIEW_QUEUE_WAIT_SECONDS"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pqw) && pqw > 0 ? pqw : o.PreviewQueueWaitSeconds,
+            PreviewMemoryBytes = long.TryParse(Env("HN_BACKEND_PREVIEW_MEMORY_MB"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pmm) && pmm > 0 ? pmm * 1024L * 1024L : o.PreviewMemoryBytes,
+            PreviewMaxOutputPixels = int.TryParse(Env("HN_BACKEND_PREVIEW_MAX_PIXELS"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pmp) && pmp is >= 64 and <= 4096 ? pmp : o.PreviewMaxOutputPixels,
+            PreviewMarkdownMaxBytes = long.TryParse(Env("HN_BACKEND_PREVIEW_MARKDOWN_MAX_BYTES"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pmb) && pmb > 0 ? pmb : o.PreviewMarkdownMaxBytes,
+            PreviewTempDirectory = Env("HN_BACKEND_PREVIEW_TEMP_DIR") is { Length: > 0 } ptd ? ptd : o.PreviewTempDirectory,
+            TrustForwardedHeaders = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HN_BACKEND_TRUST_FORWARDED_HEADERS")) ? o.TrustForwardedHeaders : BoolLoose(Environment.GetEnvironmentVariable("HN_BACKEND_TRUST_FORWARDED_HEADERS")),
+            TrustedForwardedProxies = Csv(Env("HN_BACKEND_TRUSTED_PROXIES")) is { Count: > 0 } tfp ? tfp : o.TrustedForwardedProxies,
         };
     }
 

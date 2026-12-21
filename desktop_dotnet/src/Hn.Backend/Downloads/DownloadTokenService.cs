@@ -64,18 +64,14 @@ public sealed partial class DownloadTokenService
         if (!VersionRegex().IsMatch(version)) return Fail("bad_version", "版本号不正确", 400);
         var now = Now; var nowText = NowText();
         await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
-        if (!await ChannelEnabledAsync(conn, ct).ConfigureAwait(false)) return Fail("channel_closed", "下载通道已关闭，请改从 GitHub Release 下载", 403);
-        if (_options.DownloadDailyQuota > 0)
-        {
-            await using var quota = conn.CreateCommand();
-            quota.CommandText = "SELECT COUNT(*) FROM download_grants WHERE created_at>=$t";
-            quota.Parameters.AddWithValue("$t", TodayStart());
-            if (Convert.ToInt32(await quota.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) >= _options.DownloadDailyQuota)
-                return Fail("daily_quota", "今日 COS 下载额度已用完，请改从 GitHub Release 下载", 429);
-        }
+        // 配额/使用次数/设备上限/写令牌/更新 used_count 全部在同一 BEGIN IMMEDIATE 事务内，
+        // 并发申请不能超发（SQLite 写锁串行化 + 条件更新二次守卫）。
+        await using var tx = conn.BeginTransaction(deferred: false);
+        if (!await ChannelEnabledAsync(conn, tx, ct).ConfigureAwait(false)) return Fail("channel_closed", "下载通道已关闭，请改从 GitHub Release 下载", 403);
         long codeId; int maxUses, maxDevices, usedCount; string expiresAt, status;
         await using (var find = conn.CreateCommand())
         {
+            find.Transaction = tx;
             find.CommandText = "SELECT id, status, expires_at, max_uses, used_count, max_devices FROM download_codes WHERE code=$c";
             find.Parameters.AddWithValue("$c", code);
             await using var r = await find.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -87,11 +83,21 @@ public sealed partial class DownloadTokenService
         if (expiresAt.Length > 0 && (!DateTime.TryParseExact(expiresAt, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var exp) || exp <= now.DateTime))
             return Fail("code_expired", "下载码已过期，请向管理员索取新码", 403);
         if (maxUses > 0 && usedCount >= maxUses) return Fail("code_exhausted", "该下载码的使用次数已用完", 403);
+        if (_options.DownloadDailyQuota > 0)
+        {
+            await using var quota = conn.CreateCommand();
+            quota.Transaction = tx;
+            quota.CommandText = "SELECT COUNT(*) FROM download_grants WHERE created_at>=$t";
+            quota.Parameters.AddWithValue("$t", TodayStart());
+            if (Convert.ToInt32(await quota.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) >= _options.DownloadDailyQuota)
+                return Fail("daily_quota", "今日 COS 下载额度已用完，请改从 GitHub Release 下载", 429);
+        }
         if (maxDevices > 0)
         {
             if (hwid.Length == 0) return Fail("device_required", "缺少设备标识，请重新打开客户端", 400);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             await using var sc = conn.CreateCommand();
+            sc.Transaction = tx;
             sc.CommandText = "SELECT DISTINCT hwid FROM download_grants WHERE code_id=$id AND hwid<>''";
             sc.Parameters.AddWithValue("$id", codeId);
             await using var r = await sc.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -101,7 +107,6 @@ public sealed partial class DownloadTokenService
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var ttl = Math.Clamp(_options.DownloadTokenTtlSeconds, 30, 3600);
         var expires = now.AddSeconds(ttl);
-        await using var tx = conn.BeginTransaction(deferred: false);
         await using (var ins = conn.CreateCommand())
         {
             ins.Transaction = tx;
@@ -120,9 +125,12 @@ public sealed partial class DownloadTokenService
         }
         await using (var upd = conn.CreateCommand())
         {
-            upd.Transaction = tx; upd.CommandText = "UPDATE download_codes SET used_count=used_count+1, last_used_at=$t, device_count=$d WHERE id=$id";
+            upd.Transaction = tx; upd.CommandText = "UPDATE download_codes SET used_count=used_count+1, last_used_at=$t, device_count=$d WHERE id=$id AND (max_uses<=0 OR used_count < max_uses)";
             upd.Parameters.AddWithValue("$t", nowText); upd.Parameters.AddWithValue("$d", devices); upd.Parameters.AddWithValue("$id", codeId);
-            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            var affected = await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // 条件更新兜底：并发事务下仍保证 max_uses 不被突破（否则回滚刚插入的 grant）。
+            if (affected != 1)
+                return Fail("code_exhausted", "该下载码的使用次数已用完", 403);
         }
         await tx.CommitAsync(ct).ConfigureAwait(false);
         var baseUrl = (_options.DownloadBaseUrl ?? "").TrimEnd('/');
@@ -139,10 +147,12 @@ public sealed partial class DownloadTokenService
     {
         if (!Ready) return new DownloadFetch(503, null, "COS 下载通道未配置");
         await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
-        if (!await ChannelEnabledAsync(conn, ct).ConfigureAwait(false)) return new DownloadFetch(403, null, "下载通道已关闭，请改从 GitHub Release 下载");
+        await using var tx = conn.BeginTransaction(deferred: false);
+        if (!await ChannelEnabledAsync(conn, tx, ct).ConfigureAwait(false)) return new DownloadFetch(403, null, "下载通道已关闭，请改从 GitHub Release 下载");
         long id, codeId; string expiresAt; int hits, maxHits = _options.DownloadTokenMaxHits; string version;
         await using (var cmd = conn.CreateCommand())
         {
+            cmd.Transaction = tx;
             cmd.CommandText = "SELECT id, code_id, expires_at, hit_count, version FROM download_grants WHERE token_hash=$h";
             cmd.Parameters.AddWithValue("$h", HashToken(token ?? ""));
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -154,27 +164,34 @@ public sealed partial class DownloadTokenService
             return new DownloadFetch(410, null, "下载链接已过期，请回到客户端重新申请");
         await using (var code = conn.CreateCommand())
         {
+            code.Transaction = tx;
             code.CommandText = "SELECT status FROM download_codes WHERE id=$id"; code.Parameters.AddWithValue("$id", codeId);
             var status = await code.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
             if (status is null || status == "revoked") return new DownloadFetch(403, null, "该下载码已作废，请联系管理员");
         }
         if (hits >= maxHits) return new DownloadFetch(429, null, "下载链接使用次数过多，请回到客户端重新申请");
+        var updateText = NowText();
         await using (var upd = conn.CreateCommand())
         {
-            upd.CommandText = "UPDATE download_grants SET hit_count=hit_count+1, consumed_at=CASE WHEN consumed_at='' THEN $t ELSE consumed_at END WHERE id=$id";
-            upd.Parameters.AddWithValue("$t", NowText()); upd.Parameters.AddWithValue("$id", id);
-            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // 原子条件自增：并发点击不能突破 DownloadTokenMaxHits。
+            upd.CommandText = "UPDATE download_grants SET hit_count=hit_count+1, consumed_at=CASE WHEN consumed_at='' THEN $t ELSE consumed_at END WHERE id=$id AND hit_count < $max";
+            upd.Parameters.AddWithValue("$t", updateText); upd.Parameters.AddWithValue("$id", id); upd.Parameters.AddWithValue("$max", Math.Max(1, maxHits));
+            if (await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) != 1)
+                return new DownloadFetch(429, null, "下载链接使用次数过多，请回到客户端重新申请");
         }
-        var ttl = Math.Clamp(_options.DownloadTokenTtlSeconds, 30, 300);
+        // COS 预签名直链短 TTL 走 UPDATE_COS_URL_TTL 配置（默认 180s，最长 900s），与下载令牌自身有效期分离。
+        var ttl = Math.Clamp(_options.CosUrlTtlSeconds, 30, 900);
         var url = _signer.Presign(version, ttl);
         if (string.IsNullOrEmpty(url)) return new DownloadFetch(503, null, "COS 下载通道未配置");
+        await tx.CommitAsync(ct).ConfigureAwait(false);
         return new DownloadFetch(302, url, null);
     }
 
     /// <summary>下载总闸：app_flags `dl_channel_enabled` 有值时优先（管理端 switch 持久化），否则取配置默认。</summary>
-    private async Task<bool> ChannelEnabledAsync(Microsoft.Data.Sqlite.SqliteConnection conn, CancellationToken ct)
+    private async Task<bool> ChannelEnabledAsync(Microsoft.Data.Sqlite.SqliteConnection conn, Microsoft.Data.Sqlite.SqliteTransaction tx, CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT value FROM app_flags WHERE key='dl_channel_enabled'";
         var raw = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
         if (raw is null) return _options.DownloadChannelEnabled;

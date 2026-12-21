@@ -6,6 +6,8 @@
 #   sudo install -m 0640 /etc/hn-backend/hn-backend.env（由部署方按 hn-backend.env.example 生成，root:hn-backend）
 #   sudo systemctl daemon-reload && sudo systemctl enable --now hn-backend
 # 健康检查：curl -fsS http://127.0.0.1:19388/healthz 与 /api/health（只读，不含密钥/路径）。
+# 切流前闸门（必须先在隔离目录演练并签认）：Hn.Backend --migrate-python-db <旧 Flask 多源根目录> <新 backend.db>
+# 校验 exit 0 / summary.integrity_check=ok / 源文件哈希未变 / 逐表行数与账单对账；未完成迁移前禁止灰度写入路由。
 
 [Unit]
 Description=HN Backend (Hn.Backend ASP.NET Core 10, print backend)

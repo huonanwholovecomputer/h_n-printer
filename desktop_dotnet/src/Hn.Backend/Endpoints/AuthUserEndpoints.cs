@@ -153,15 +153,21 @@ public static class AuthUserEndpoints
                     {
                         if (file.Length > 2 * 1024 * 1024) return WebJson.Fail(400, "头像文件不能超过 2MB");
                         await using var stream = file.OpenReadStream();
-                        var head = new byte[8];
-                        var read = await stream.ReadAsync(head.AsMemory(0, 8), ct).ConfigureAwait(false);
+                        var head = new byte[12];
+                        var read = 0;
+                        while (read < head.Length)
+                        {
+                            var n = await stream.ReadAsync(head.AsMemory(read, head.Length - read), ct).ConfigureAwait(false);
+                            if (n == 0) break;
+                            read += n;
+                        }
                         var ext = DetectAvatarExt(head.AsSpan(0, read));
                         if (ext is null) return WebJson.Fail(400, "头像文件格式不支持（仅支持 jpg/png/webp/gif）");
                         Directory.CreateDirectory(options.AvatarDirectory);
                         var safeId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(user.OpenId))).ToLowerInvariant()[..24];
                         var path = Path.Combine(options.AvatarDirectory, safeId + ext);
-                        stream.Position = 0;
-                        await using (var fs = File.Create(path)) await stream.CopyToAsync(fs, ct).ConfigureAwait(false);
+                        await using var contentStream = file.OpenReadStream();
+                        await using (var fs = File.Create(path)) await contentStream.CopyToAsync(fs, ct).ConfigureAwait(false);
                         avatarPath = path;
                     }
                 }
@@ -326,7 +332,7 @@ public static class AuthUserEndpoints
     {
         if (head.Length >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF) return ".jpg";
         if (head.Length >= 8 && head[..8].SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A })) return ".png";
-        if (head.Length >= 8 && head[..4].SequenceEqual("RIFF"u8) && head.Slice(4, 4).SequenceEqual("WEBP"u8)) return ".webp";
+        if (head.Length >= 12 && head[..4].SequenceEqual("RIFF"u8) && head.Slice(8, 4).SequenceEqual("WEBP"u8)) return ".webp";
         if (head.Length >= 4 && head[..4].SequenceEqual("GIF8"u8)) return ".gif";
         return null;
     }

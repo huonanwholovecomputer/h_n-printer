@@ -34,10 +34,9 @@ public sealed class DownloadCodeAdminService
     private static long Long(SqliteDataReader r, int i) => r.IsDBNull(i) ? 0 : r.GetInt64(i);
     public static string FormatCode(string raw) => raw.Length == 8 ? raw[..4] + "-" + raw[4..] : raw;
 
-    private static JsonObject Item(SqliteDataReader r)
+    private JsonObject Item(SqliteDataReader r, string nowText)
     {
         var code = Col(r, 1); var expiresAt = Col(r, 6); var maxUses = Long(r, 7); var used = Long(r, 8); var dbStatus = Col(r, 10);
-        var nowText = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         string computed;
         if (dbStatus == "revoked") computed = "revoked";
         else if (expiresAt.Length > 0 && string.CompareOrdinal(expiresAt, nowText) <= 0) computed = "expired";
@@ -55,12 +54,12 @@ public sealed class DownloadCodeAdminService
 
     private const string ItemColumns = "id, code, family, note, permanent, created_at, expires_at, max_uses, used_count, max_devices, status, device_count, revoked_at, last_used_at, mode, grace_expires_at";
 
-    private static async Task<JsonObject?> LoadItemAsync(SqliteConnection conn, long id, CancellationToken ct)
+    private async Task<JsonObject?> LoadItemAsync(SqliteConnection conn, long id, CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT {ItemColumns} FROM download_codes WHERE id=$id"; cmd.Parameters.AddWithValue("$id", id);
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        return await r.ReadAsync(ct).ConfigureAwait(false) ? Item(r) : null;
+        return await r.ReadAsync(ct).ConfigureAwait(false) ? Item(r, NowText()) : null;
     }
 
     private async Task<bool> ChannelEnabledAsync(SqliteConnection conn, CancellationToken ct)
@@ -92,7 +91,7 @@ public sealed class DownloadCodeAdminService
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var item = Item(r);
+                var item = Item(r, NowText());
                 codes.Add(item);
                 if (current.Length == 0 && item["family"]!.GetValue<string>() == "internal" && item["status"]!.GetValue<string>() == "active") current = item["cdkey"]!.GetValue<string>();
             }
@@ -102,7 +101,7 @@ public sealed class DownloadCodeAdminService
         {
             ["success"] = true, ["message"] = "ok", ["codes"] = codes, ["current"] = current, ["channel"] = "cos", ["enabled"] = enabled,
             ["cos_ready"] = CosReady, ["daily_quota"] = _options.DownloadDailyQuota, ["used_today"] = await UsedTodayAsync(conn, ct).ConfigureAwait(false),
-            ["github_url"] = _options.DownloadGithubUrl, ["object_template"] = "updates/{version}",
+            ["github_url"] = _options.DownloadGithubUrl, ["object_template"] = _options.CosObjectKeyTemplate,
         });
     }
 

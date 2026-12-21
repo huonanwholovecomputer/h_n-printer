@@ -248,12 +248,17 @@ public sealed class OrderLifecycleService
         string pickupAddress;
         try
         {
-            deliveryEnabled = data.TryGetPropertyValue("delivery_enabled", out var de) && de is not null && (TryInt(de, out var dei) && dei != 0);
+            // 兼容 JSON 布尔 true/false 与旧 0/1（Python int(True)==1 同口径）。
+            deliveryEnabled = data.TryGetPropertyValue("delivery_enabled", out var de) && de is not null
+                && (TryBool(de, out var deb) ? deb : (TryInt(de, out var dei) && dei != 0));
             deliveryLocation = FlexibleValues.ReadString(JsonSerializer.SerializeToElement(data["delivery_location"] ?? JsonValue.Create(""))).Trim();
             deliveryPercent = ClampDecimal(data["delivery_percentage"], 0m, 100m);
             urgency = Text(data, "urgency", "低");
             urgencyPrice = ClampDecimal(data["urgency_price"], 0m, 100m);
-            coverPage = data["cover_page"] is null ? 0 : int.Parse(JsonRead.Str(data, "cover_page", "0"), CultureInfo.InvariantCulture);
+            coverPage = data["cover_page"] is null ? 0
+                : TryBool(data["cover_page"], out var cpb) ? (cpb ? 1 : 0)
+                : TryInt(data["cover_page"], out var cpi) ? cpi
+                : throw new FormatException();
             coverPagePrice = ClampDecimal(data["cover_page_price"], 0m, 100m);
             pickupAddress = Text(data, "pickup_address");
         }
@@ -270,8 +275,11 @@ public sealed class OrderLifecycleService
         if (remark.Length > 100) remark = remark[..100];
         var ownerName = Text(data, "owner_name").Trim();
         if (ownerName.Length > 100) ownerName = ownerName[..100];
+        // 仅管理员可设置管理员自打；普通用户/顾客 payload 里带 is_admin_print=true 一律强制 0（防伪造逃避营收统计）。
         int isAdminPrint = user.IsAdmin ? 1 : 0;
-        if (data.TryGetPropertyValue("is_admin_print", out var adminNode) && adminNode is not null) isAdminPrint = TryBool(adminNode, out var ab) && ab ? 1 : 0;
+        if (data.TryGetPropertyValue("is_admin_print", out var adminNode) && adminNode is not null && user.IsAdmin)
+            isAdminPrint = TryBool(adminNode, out var ab) && ab ? 1 : 0;
+        if (!user.IsAdmin) isAdminPrint = 0;
         var autoPrint = data.TryGetPropertyValue("auto_print", out var apNode) && apNode is not null && TryBool(apNode, out var ap) && ap;
         var targetClient = Text(data, "target_client_id").Trim();
         if (targetClient.Length > 64) targetClient = targetClient[..64];
@@ -384,8 +392,8 @@ public sealed class OrderLifecycleService
             var mode = item.TryGetPropertyValue("duplex", out var dnode) && dnode is not null
                 ? (Text(item, "duplex").Trim().ToLowerInvariant() == "on" ? "on" : "off")
                 : duplexDefault;
-            // 单页硬闸门：已确认 1 页的文件生效值永远 off。
-            if (verified && pageCount <= 1) mode = "off";
+            // 硬规矩 1：1 页文件的生效值永远是 off（与是否已确认无关）。
+            if (pageCount <= 1) mode = "off";
             var simplex = Text(item, "simplex_pages").Trim();
             if (simplex.Length > 500) return Fail(400, "simplex_pages 过长");
             var blankTail = 0;
@@ -448,6 +456,7 @@ public sealed class OrderLifecycleService
 
             var orderNumber = await NextNumberInTransactionAsync(conn, tx, ct);
             var createdAt = NowText;
+            decimal orderPerPage = duplexDefault == "on" ? prices.Duplex : prices.Simplex;
             await using (var ins = conn.CreateCommand())
             {
                 ins.Transaction = tx;
@@ -456,7 +465,7 @@ public sealed class OrderLifecycleService
                         is_free, order_number, source, owner_name, is_admin_print, remark, client_request_id,
                         delivery_enabled, delivery_location, delivery_percentage, urgency, urgency_price, cover_page, cover_page_price, pickup_address,
                         auto_print, schedule_mode, scheduled_at, target_client)
-                    VALUES ($fid, $file, 0, $status, $created, $openid, $duplex, 0, 0.25, $total, 0, $num, $source, $owner, $admin, $remark, $rid,
+                    VALUES ($fid, $file, 0, $status, $created, $openid, $duplex, 0, $pp, $total, 0, $num, $source, $owner, $admin, $remark, $rid,
                         $de, $dl, $dp, $ur, $up, $cp, $cpp, $pa, $ap, $sm, $sa, $tc)
                     """;
                 ins.Parameters.AddWithValue("$fid", planned[0].FileId.Length == 0 ? DBNull.Value : planned[0].FileId);
@@ -466,6 +475,7 @@ public sealed class OrderLifecycleService
                 ins.Parameters.AddWithValue("$openid", user.OpenId);
                 ins.Parameters.AddWithValue("$duplex", duplexDefault);
                 ins.Parameters.AddWithValue("$total", total);
+                ins.Parameters.AddWithValue("$pp", (double)orderPerPage);
                 ins.Parameters.AddWithValue("$num", orderNumber);
                 ins.Parameters.AddWithValue("$source", source);
                 ins.Parameters.AddWithValue("$owner", ownerName);
@@ -499,7 +509,7 @@ public sealed class OrderLifecycleService
                     INSERT INTO order_files (order_id, file_id, file_name, copies, page_count, price_per_page, total_price, status, created_at,
                         page_range, page_range_original, duplex, sort_index, bundle_id, bundle_label, image_orientation, simplex_pages,
                         blank_tail_exclude, page_count_verified, reject_reason, locked_at, last_operator_client)
-                    VALUES ($oid, $fid, $fn, $copies, $pc, 0.25, $tp, $st, $created, $pr, $pr, $dx, $si, $bi, $bl, $io, $sp, $bt, $ver, '', '', '')
+                    VALUES ($oid, $fid, $fn, $copies, $pc, $pp, $tp, $st, $created, $pr, $pr, $dx, $si, $bi, $bl, $io, $sp, $bt, $ver, '', '', '')
                     """;
                 of.Parameters.AddWithValue("$oid", orderId);
                 of.Parameters.AddWithValue("$fid", p.FileId.Length == 0 ? DBNull.Value : p.FileId);
@@ -507,6 +517,7 @@ public sealed class OrderLifecycleService
                 of.Parameters.AddWithValue("$copies", p.Copies);
                 of.Parameters.AddWithValue("$pc", p.PageCount);
                 of.Parameters.AddWithValue("$tp", p.Snapshot.TotalPrice);
+                of.Parameters.AddWithValue("$pp", (double)(p.Duplex == "on" ? prices.Duplex : prices.Simplex));
                 of.Parameters.AddWithValue("$st", p.Status == "scheduled" ? "scheduled" : "queued");
                 of.Parameters.AddWithValue("$created", createdAt);
                 of.Parameters.AddWithValue("$pr", p.PageRange);
@@ -529,6 +540,39 @@ public sealed class OrderLifecycleService
                 await upd.ExecuteNonQueryAsync(ct);
             }
             await RefreshStatusAsync(conn, tx, orderId, ct);
+            // 临时授权一次性消费（对齐 Python 11578-11605）：与建单同一事务，条件 UPDATE 防并发重复下单；
+            // 消费失败/临时授权已过期 → 整单回滚拒绝（400），并回写最近一条未关联 order_id 的许可历史。
+            if (!user.IsAdmin)
+            {
+                string? tempUntil = null;
+                await using (var tq = conn.CreateCommand())
+                {
+                    tq.Transaction = tx;
+                    tq.CommandText = "SELECT COALESCE(temp_until,'') FROM users WHERE openid=$o";
+                    tq.Parameters.AddWithValue("$o", user.OpenId);
+                    tempUntil = await tq.ExecuteScalarAsync(ct) as string;
+                }
+                if (!string.IsNullOrEmpty(tempUntil))
+                {
+                    await using var consume = conn.CreateCommand();
+                    consume.Transaction = tx;
+                    consume.CommandText = "UPDATE users SET temp_until=NULL, updated_at=$now WHERE openid=$o AND temp_until IS NOT NULL AND temp_until > $now";
+                    consume.Parameters.AddWithValue("$now", createdAt);
+                    consume.Parameters.AddWithValue("$o", user.OpenId);
+                    if (await consume.ExecuteNonQueryAsync(ct) != 1)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return Fail(400, "临时授权已失效或被其他订单使用，请重新出示许可");
+                    }
+                    await using var link = conn.CreateCommand();
+                    link.Transaction = tx;
+                    link.CommandText = "UPDATE license_keys SET order_id=$oid WHERE id=(SELECT id FROM license_keys WHERE used_by=$o AND order_id IS NULL ORDER BY id DESC LIMIT 1)";
+                    link.Parameters.AddWithValue("$oid", orderId);
+                    link.Parameters.AddWithValue("$o", user.OpenId);
+                    if (await link.ExecuteNonQueryAsync(ct) == 0)
+                        _logger.LogWarning("temporary license consumed without matching unused historical key");
+                }
+            }
             await tx.CommitAsync(ct);
 
             var result = await ReadOrderByIdAsync(conn, null, orderId, user, ct) ?? new JsonObject();
@@ -645,6 +689,13 @@ public sealed class OrderLifecycleService
             p.Parameters.AddWithValue("$id", orderId);
             await p.ExecuteNonQueryAsync(ct);
         }
+        await using (var cl = conn.CreateCommand())
+        {
+            cl.Transaction = tx;
+            cl.CommandText = "DELETE FROM order_claims WHERE order_file_id IN (SELECT id FROM order_files WHERE order_id=$id)";
+            cl.Parameters.AddWithValue("$id", orderId);
+            await cl.ExecuteNonQueryAsync(ct);
+        }
         await tx.CommitAsync(ct);
         return Ok(new JsonObject { ["success"] = true, ["message"] = "订单已打回" });
     }
@@ -665,6 +716,13 @@ public sealed class OrderLifecycleService
             await upd.ExecuteNonQueryAsync(ct);
         }
         await RefreshStatusAsync(conn, tx, orderId, ct);
+        await using (var cl = conn.CreateCommand())
+        {
+            cl.Transaction = tx;
+            cl.CommandText = "DELETE FROM order_claims WHERE order_file_id IN (SELECT id FROM order_files WHERE order_id=$id)";
+            cl.Parameters.AddWithValue("$id", orderId);
+            await cl.ExecuteNonQueryAsync(ct);
+        }
         await tx.CommitAsync(ct);
         return Ok(new JsonObject { ["success"] = true, ["message"] = "订单已标记为放弃打印" });
     }
@@ -753,6 +811,13 @@ public sealed class OrderLifecycleService
                 """;
             upd.Parameters.AddWithValue("$id", orderId);
             await upd.ExecuteNonQueryAsync(ct);
+        }
+        await using (var cl = conn.CreateCommand())
+        {
+            cl.Transaction = tx;
+            cl.CommandText = "DELETE FROM order_claims WHERE order_file_id IN (SELECT id FROM order_files WHERE order_id=$id)";
+            cl.Parameters.AddWithValue("$id", orderId);
+            await cl.ExecuteNonQueryAsync(ct);
         }
         // 统一走聚合口径：已 sent 的子任务保留，canceled 优先；timeout 也在用户取消时转 canceled。
         await using (var p = conn.CreateCommand())
@@ -844,6 +909,13 @@ public sealed class OrderLifecycleService
             u.Parameters.AddWithValue("$id", taskId);
             await u.ExecuteNonQueryAsync(ct);
         }
+        await using (var cl = conn.CreateCommand())
+        {
+            cl.Transaction = tx;
+            cl.CommandText = "DELETE FROM order_claims WHERE order_file_id=$id";
+            cl.Parameters.AddWithValue("$id", taskId);
+            await cl.ExecuteNonQueryAsync(ct);
+        }
         if (rescuing)
         {
             await using var m = conn.CreateCommand();
@@ -866,14 +938,17 @@ public sealed class OrderLifecycleService
         if (configChanged)
         {
             var prices = ReadPrices();
-            var perCopy = OrderMath.Compute(Math.Max(1, pageCount), 1, duplex, pageRange, simplexPages, prices.Simplex, prices.Duplex).TotalPrice;
-            var newTotal = Math.Round(perCopy * Math.Max(1, copies), 2, MidpointRounding.AwayFromZero);
+            // 硬规矩 1：实际 1 页（已确认）强制单面 off，防止设备把单页当真双面计费。
+            if (pageCount <= 1) duplex = "off";
+            var priced = OrderMath.Compute(Math.Max(1, pageCount), Math.Max(1, copies), duplex, pageRange, simplexPages, prices.Simplex, prices.Duplex);
+            var newTotal = Math.Round(priced.TotalPrice, 2, MidpointRounding.AwayFromZero);
+            var filePerPage = duplex == "on" ? prices.Duplex : prices.Simplex;
             await using (var uf = conn.CreateCommand())
             {
                 uf.Transaction = tx;
                 uf.CommandText = """
                     UPDATE order_files SET copies=$copies, page_count=$pc, duplex=$dx, page_range=$pr,
-                        page_count_verified=CASE WHEN $pcv=1 THEN 1 ELSE page_count_verified END, total_price=$tp
+                        page_count_verified=CASE WHEN $pcv=1 THEN 1 ELSE page_count_verified END, price_per_page=$pp, total_price=$tp
                     WHERE id=$id
                     """;
                 uf.Parameters.AddWithValue("$copies", Math.Max(1, copies));
@@ -882,10 +957,11 @@ public sealed class OrderLifecycleService
                 uf.Parameters.AddWithValue("$pr", pageRange);
                 uf.Parameters.AddWithValue("$pcv", pageCountReported ? 1 : 0);
                 uf.Parameters.AddWithValue("$tp", (double)newTotal);
+                uf.Parameters.AddWithValue("$pp", (double)filePerPage);
                 uf.Parameters.AddWithValue("$id", taskId);
                 await uf.ExecuteNonQueryAsync(ct);
             }
-            // 父订单总额重算（基础打印费 + 加急 + 封面页费 + 配送费，与 submit_order 同口径）；页数同步 SUM(page_count*copies)。
+            // 父订单总额重算（基础打印费 + 加急 + 封面页费 + 配送费，与 submit_order 同口径）；页数同步同样按 OrderMath 有效页口径。
             decimal subSum = 0, deliveryPercent = 0, urgencyPrice = 0, coverPrice = 0; int deliveryEnabled = 0, coverPage = 0;
             await using (var oq = conn.CreateCommand())
             {
@@ -911,19 +987,24 @@ public sealed class OrderLifecycleService
             var deliveryFee = deliveryEnabled != 0 ? Math.Round(subSum * deliveryPercent / 100m, 2, MidpointRounding.AwayFromZero) : 0m;
             var coverFee = coverPage != 0 ? Math.Round(coverPrice * coverPage, 2, MidpointRounding.AwayFromZero) : 0m;
             var parentTotal = Math.Round(subSum + urgencyPrice + coverFee + deliveryFee, 2, MidpointRounding.AwayFromZero);
-            long rawPages = 0;
+            // 硬规矩 7：父单页数同步为各子任务有效页数（OrderMath 唯一口径，含 page_range 与单面/双面折算）。
+            long effectivePages = 0;
             await using (var pq = conn.CreateCommand())
             {
                 pq.Transaction = tx;
-                pq.CommandText = "SELECT COALESCE(SUM(page_count * copies),0) FROM order_files WHERE order_id=$id";
+                pq.CommandText = "SELECT COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,'') FROM order_files WHERE order_id=$id";
                 pq.Parameters.AddWithValue("$id", orderId);
-                rawPages = Convert.ToInt64(await pq.ExecuteScalarAsync(ct) ?? 0, CultureInfo.InvariantCulture);
+                await using var pr = await pq.ExecuteReaderAsync(ct);
+                while (await pr.ReadAsync(ct))
+                {
+                    effectivePages += OrderMath.Compute(pr.GetInt32(0), Math.Max(1, pr.GetInt32(1)), pr.GetString(2), pr.GetString(3), pr.GetString(4), prices.Simplex, prices.Duplex).TotalPackedPages;
+                }
             }
             await using var up = conn.CreateCommand();
             up.Transaction = tx;
             up.CommandText = "UPDATE orders SET total_price=$tp, page_count=$pc WHERE id=$id";
             up.Parameters.AddWithValue("$tp", (double)parentTotal);
-            up.Parameters.AddWithValue("$pc", rawPages);
+            up.Parameters.AddWithValue("$pc", effectivePages);
             up.Parameters.AddWithValue("$id", orderId);
             await up.ExecuteNonQueryAsync(ct);
         }
@@ -1631,9 +1712,10 @@ public sealed class OrderLifecycleService
 
     // ==================== read endpoints ====================
 
-    private static async Task<JsonArray> LoadChildFilesAsync(SqliteConnection conn, SqliteTransaction? tx, long orderId, CancellationToken ct)
+    private async Task<JsonArray> LoadChildFilesAsync(SqliteConnection conn, SqliteTransaction? tx, long orderId, CancellationToken ct)
     {
         var files = new JsonArray();
+        var prices = ReadPrices();
         await using var q = conn.CreateCommand();
         q.Transaction = tx;
         q.CommandText = """
@@ -1651,7 +1733,7 @@ public sealed class OrderLifecycleService
             var dx = r.GetString(5);
             var pr = r.GetString(6);
             var sp = r.GetString(7);
-            var snap = OrderMath.Compute(pc, copies, dx, pr, sp, 0.2m, 0.3m);
+            var snap = OrderMath.Compute(pc, copies, dx, pr, sp, prices.Simplex, prices.Duplex);
             files.Add(new JsonObject
             {
                 ["id"] = r.GetInt64(0), ["file_id"] = r.GetString(1), ["file_name"] = r.GetString(2),
@@ -1674,7 +1756,7 @@ public sealed class OrderLifecycleService
         int pageCount; double totalPrice; bool isFree; string orderNumber; string remark; string source; string owner;
         bool adminPrint; string printStartedAt; string receivedClient; string targetClient; string companyDelivery; string location; double deliveryPct;
         string urgency; double urgencyPrice; int coverPage; double coverPrice; string pickup; string createdBySchedule; string scheduleMode; string scheduledAt;
-        double covAvg; double covEquiv; int covPages; string manualStatusBy; string manualStatusAt;
+        double covAvg; double covEquiv; int covPages; string manualStatusBy; string manualStatusAt; bool scheduleFrozen; string scheduleFrozenAt;
         await using (var q = conn.CreateCommand())
         {
             q.Transaction = tx;
@@ -1686,11 +1768,16 @@ public sealed class OrderLifecycleService
                        COALESCE(delivery_percentage,0), COALESCE(urgency,'低'), COALESCE(urgency_price,0), COALESCE(cover_page,0),
                        COALESCE(cover_page_price,0), COALESCE(pickup_address,''), COALESCE(auto_print,0), COALESCE(schedule_mode,'now'),
                        COALESCE(scheduled_at,''), COALESCE(coverage_avg,0), COALESCE(coverage_equiv,0), COALESCE(coverage_pages,0),
-                       COALESCE(manual_status_by,''), COALESCE(manual_status_at,'')
-                FROM orders WHERE id=$id AND openid=$o
+                       COALESCE(manual_status_by,''), COALESCE(manual_status_at,''),
+                       COALESCE(schedule_frozen,0), COALESCE(schedule_frozen_at,'')
+                FROM orders WHERE id=$id
                 """;
             q.Parameters.AddWithValue("$id", orderId);
-            q.Parameters.AddWithValue("$o", viewer.OpenId);
+            if (!viewer.IsAdmin)
+            {
+                q.CommandText = q.CommandText.Replace("WHERE id=$id", "WHERE id=$id AND openid=$o");
+                q.Parameters.AddWithValue("$o", viewer.OpenId);
+            }
             await using var r = await q.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) return null;
             id = r.GetInt64(0); file = r.GetString(1); fileId = r.GetString(2); copies = r.GetInt32(3); status = r.GetString(4);
@@ -1702,6 +1789,7 @@ public sealed class OrderLifecycleService
             coverPrice = r.GetDouble(25); pickup = r.GetString(26); createdBySchedule = r.GetInt32(27) != 0 ? "1" : "0"; scheduleMode = r.GetString(28);
             scheduledAt = r.GetString(29); covAvg = r.GetDouble(30); covEquiv = r.GetDouble(31); covPages = r.GetInt32(32);
             manualStatusBy = r.GetString(33); manualStatusAt = r.GetString(34);
+            scheduleFrozen = r.GetInt32(35) != 0; scheduleFrozenAt = r.GetString(36);
         }
         var files = await LoadChildFilesAsync(conn, tx, orderId, ct);
         double? waitSeconds = null;
@@ -1736,7 +1824,7 @@ public sealed class OrderLifecycleService
                 ["delivery_percentage"] = deliveryPct, ["urgency"] = urgency, ["urgency_price"] = urgencyPrice,
                 ["cover_page"] = coverPage, ["cover_page_price"] = coverPrice, ["pickup_address"] = pickup,
                 ["auto_print"] = createdBySchedule == "1", ["schedule_mode"] = scheduleMode, ["scheduled_at"] = scheduledAt,
-                ["schedule_frozen"] = false, ["schedule_frozen_at"] = "",
+                ["schedule_frozen"] = scheduleFrozen, ["schedule_frozen_at"] = scheduleFrozenAt,
                 ["print_started_at"] = printStartedAt, ["received_client"] = receivedClient, ["target_client"] = targetClient,
                 ["wait_seconds"] = waitSeconds is null ? null : waitSeconds.Value,
                 ["status_reason"] = statusReason, ["manual_status_by"] = manualStatusBy, ["manual_status_at"] = manualStatusAt,

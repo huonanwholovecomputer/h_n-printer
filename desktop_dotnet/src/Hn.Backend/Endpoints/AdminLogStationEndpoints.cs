@@ -28,13 +28,13 @@ public static class AdminLogStationEndpoints
         // ---------- 下载码管理（8 函数 / 8 方法） ----------
         app.MapGet("/api/admin/dl/codes", async (HttpContext context) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             return WebJson.Result(await codes.ListAsync(context.RequestAborted).ConfigureAwait(false));
         });
         app.MapPost("/api/admin/dl/codes", async (HttpContext context) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false);
             if (data is null) return WebJson.Fail(400, "请提供 JSON 数据");
@@ -42,7 +42,7 @@ public static class AdminLogStationEndpoints
         });
         app.MapPost("/api/admin/dl/codes/{cid}/rotate", async (HttpContext context, string cid) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             if (!TryId(cid, out var id)) return WebJson.Fail(404, "下载码不存在");
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false) ?? new JsonObject();
@@ -50,7 +50,7 @@ public static class AdminLogStationEndpoints
         });
         app.MapPost("/api/admin/dl/codes/{cid}/extend", async (HttpContext context, string cid) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             if (!TryId(cid, out var id)) return WebJson.Fail(404, "下载码不存在");
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false) ?? new JsonObject();
@@ -58,28 +58,28 @@ public static class AdminLogStationEndpoints
         });
         app.MapPost("/api/admin/dl/codes/{cid}/revoke", async (HttpContext context, string cid) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             if (!TryId(cid, out var id)) return WebJson.Fail(404, "下载码不存在");
             return WebJson.Result(await codes.RevokeAsync(id, context.RequestAborted).ConfigureAwait(false));
         });
         app.MapDelete("/api/admin/dl/codes/{cid}", async (HttpContext context, string cid) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             if (!TryId(cid, out var id)) return WebJson.Fail(404, "下载码不存在");
             return WebJson.Result(await codes.DeleteAsync(id, context.RequestAborted).ConfigureAwait(false));
         });
         app.MapPost("/api/admin/dl/switch", async (HttpContext context) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false) ?? new JsonObject();
             return WebJson.Result(await codes.SwitchAsync(data, context.RequestAborted).ConfigureAwait(false));
         });
         app.MapGet("/api/admin/dl/grants", async (HttpContext context) =>
         {
-            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            var (admin, failure) = await auth.RequireSuperAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
             return WebJson.Result(await codes.GrantsAsync(context.Request.Query["limit"], context.RequestAborted).ConfigureAwait(false));
         });

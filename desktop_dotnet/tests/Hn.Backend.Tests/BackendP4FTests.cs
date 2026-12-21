@@ -130,12 +130,15 @@ public class BackendP4FTests : IDisposable
     {
         var host = await StartAsync("h1", o => o with { DownloadCosReady = true, DownloadChannelEnabled = true, DownloadDailyQuota = 100 }, new FakeSigner());
         await using var hostGuard = host;
-        var admin = await LoginAsync(host, "TEST-ADMIN-A");
+        var admin = await LoginAsync(host, "TEST-SUPER-OPENID");
+        var ordinaryAdmin = await LoginAsync(host, "TEST-ADMIN-A");
         var guest = await LoginAsync(host, "TEST-GUEST-P4F");
 
-        // 鉴权：无登录 401、普通用户 403
+        // 鉴权：无登录 401、普通用户/普通管理员 403（下载码管理 8 条仅超级管理员）
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendRawFullAsync(host, HttpMethod.Get, "/api/admin/dl/codes")).Status);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendRawFullAsync(host, HttpMethod.Get, "/api/admin/dl/codes", bearer: guest)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendRawFullAsync(host, HttpMethod.Get, "/api/admin/dl/codes", bearer: ordinaryAdmin)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendRawFullAsync(host, HttpMethod.Post, "/api/admin/dl/codes", new StringContent("{\"family\":\"temp\"}", Encoding.UTF8, "application/json"), bearer: ordinaryAdmin)).Status);
         var empty = await SendJsonAsync(host, HttpMethod.Get, "/api/admin/dl/codes", bearer: admin);
         Assert.True(empty["success"]!.GetValue<bool>());
         Assert.Empty(empty["codes"]!.AsArray());

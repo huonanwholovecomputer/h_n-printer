@@ -30,13 +30,13 @@ public static class SettlementEndpoints
 
         app.MapGet("/api/local_order_thumb/info", async (HttpContext context) =>
         {
-            var (user, failure) = await auth.AuthenticateUserAsync(context).ConfigureAwait(false);
+            var (user, failure) = await auth.AuthenticateMediaUserAsync(context).ConfigureAwait(false);
             if (user is null) return WebJson.AuthFailure(failure!);
             return WebJson.Result(await svc.LocalThumbInfoAsync(user, context.Request.Query["order_number"], context.Request.Query["name"], context.RequestAborted).ConfigureAwait(false));
         });
         app.MapGet("/api/local_order_thumb", async (HttpContext context) =>
         {
-            var (user, failure) = await auth.AuthenticateUserAsync(context).ConfigureAwait(false);
+            var (user, failure) = await auth.AuthenticateMediaUserAsync(context).ConfigureAwait(false);
             if (user is null) return WebJson.AuthFailure(failure!);
             var fetch = await svc.FetchLocalThumbAsync(user, context.Request.Query["order_number"], context.Request.Query["name"], context.Request.Query["page"], context.RequestAborted).ConfigureAwait(false);
             if (fetch.Error is not null) return WebJson.Result(fetch.Error);

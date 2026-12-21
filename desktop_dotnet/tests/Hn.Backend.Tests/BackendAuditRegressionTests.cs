@@ -277,7 +277,8 @@ public class BackendAuditRegressionTests : IDisposable
             Assert.Equal(2, r.GetInt32(0)); Assert.Equal("off", r.GetString(1)); Assert.Equal("1-2", r.GetString(2));
             Assert.Equal(4, r.GetInt32(3)); Assert.Equal(1, r.GetInt32(4));
             Assert.Equal((double)expectedTotal, r.GetDouble(5), 2); Assert.Equal((double)expectedTotal, r.GetDouble(6), 2);
-            Assert.Equal(8L, r.GetInt64(7)); Assert.Equal("值班员甲", r.GetString(8)); Assert.Equal(1, r.GetInt32(9));
+            Assert.Equal((long)OrderMath.Compute(4, 2, "off", "1-2", "", 0.2m, 0.3m).TotalPackedPages, r.GetInt64(7));
+            Assert.Equal("值班员甲", r.GetString(8)); Assert.Equal(1, r.GetInt32(9));
             Assert.Equal("wechat", r.GetString(10)); Assert.Equal("TEST-AUDIT-WSUSER", r.GetString(11));
             Assert.Equal("", r.GetString(12)); Assert.Equal("", r.GetString(13));
             Assert.Equal(4, r.GetInt32(14)); Assert.Equal(25.0, r.GetDouble(15), 2); Assert.Equal(20.0, r.GetDouble(16), 2);
@@ -386,5 +387,255 @@ public class BackendAuditRegressionTests : IDisposable
         Assert.Single(byDevice);
         Assert.Equal("dev-in", byDevice[0]!["client_id"]!.GetValue<string>());
         Assert.Equal(2L, byDevice[0]!["count"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task Temp_license_consumed_once_links_history_and_non_admin_cannot_set_admin_print()
+    {
+        var host = await StartAsync("temp-consume");
+        await using var guard = host;
+        var super = await LoginAsync(host, "TEST-SUPER-OPENID");
+        var user = await LoginAsync(host, "TEST-AUDIT-TEMP-USER");
+        var made = await SendJsonAsync(host, HttpMethod.Post, "/api/license/create", new JsonObject { ["type"] = "temp", ["validity_minutes"] = 30 }, bearer: super);
+        Assert.True(made["success"]?.GetValue<bool>() == true, made.ToJsonString());
+        var key = made["key"]!.GetValue<string>();
+        var redeemed = await SendJsonAsync(host, HttpMethod.Post, "/api/license/redeem", new JsonObject { ["key"] = key }, bearer: user);
+        Assert.True(redeemed["success"]?.GetValue<bool>() == true, redeemed.ToJsonString());
+
+        var body = new JsonObject
+        {
+            ["client"] = "wechat", ["is_admin_print"] = true,
+            ["files"] = new JsonArray(new JsonObject { ["file_name"] = "TEST-audit-temp.pdf", ["page_count"] = 2, ["copies"] = 1, ["duplex"] = "on" }),
+        };
+        var created = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", body, bearer: user);
+        Assert.True(created["success"]?.GetValue<bool>() == true, created.ToJsonString());
+        var orderId = created["order_id"]!.GetValue<long>();
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT is_admin_print FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", orderId)));
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM users WHERE openid='TEST-AUDIT-TEMP-USER' AND temp_until IS NOT NULL"));
+        Assert.Equal("used", await ScalarAsync<string>(host, "SELECT status FROM license_keys WHERE key=$k", c => c.Parameters.AddWithValue("$k", key)));
+        Assert.Equal(orderId, await ScalarAsync<long>(host, "SELECT order_id FROM license_keys WHERE key=$k", c => c.Parameters.AddWithValue("$k", key)));
+        var ordersBefore = await ScalarAsync<long>(host, "SELECT COUNT(*) FROM orders");
+        var rawSecond = await SendRawAsync(host, HttpMethod.Post, "/api/submit_order", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), bearer: user);
+        Assert.Equal(HttpStatusCode.Forbidden, rawSecond.Status);
+        Assert.Equal(ordersBefore, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM orders"));
+
+        // 管理员仍可按 payload 设置 is_admin_print=true（仅非管理员被强制归零），也允许重复下单。
+        var adminBody = new JsonObject
+        {
+            ["client"] = "wechat", ["is_admin_print"] = true,
+            ["files"] = new JsonArray(new JsonObject { ["file_name"] = "TEST-audit-admin.pdf", ["page_count"] = 2, ["copies"] = 1, ["duplex"] = "on" }),
+        };
+        var adminCreated = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", adminBody, bearer: super);
+        Assert.True(adminCreated["success"]?.GetValue<bool>() == true, adminCreated.ToJsonString());
+        var adminOrderId = adminCreated["order_id"]!.GetValue<long>();
+        Assert.Equal(1L, await ScalarAsync<long>(host, "SELECT is_admin_print FROM orders WHERE id=$id", c => c.Parameters.AddWithValue("$id", adminOrderId)));
+    }
+
+    [Fact]
+    public async Task Revoked_license_rejected_and_avatar_only_update_keeps_nickname_with_webp_at_offset_8()
+    {
+        var host = await StartAsync("license-avatar");
+        await using var guard = host;
+        var super = await LoginAsync(host, "TEST-SUPER-OPENID");
+        var user = await LoginAsync(host, "TEST-AUDIT-AVATAR");
+        var made = await SendJsonAsync(host, HttpMethod.Post, "/api/license/create", new JsonObject { ["type"] = "temp", ["validity_minutes"] = 30 }, bearer: super);
+        var key = made["key"]!.GetValue<string>();
+        await ExecSqlAsync(host, "UPDATE license_keys SET status='revoked' WHERE key=$k", c => c.Parameters.AddWithValue("$k", key));
+        var redeemRaw = await SendRawAsync(host, HttpMethod.Post, "/api/license/redeem", new StringContent(new JsonObject { ["key"] = key }.ToJsonString(), Encoding.UTF8, "application/json"), bearer: user);
+        Assert.Equal(HttpStatusCode.BadRequest, redeemRaw.Status);
+        Assert.Contains("作废", redeemRaw.Text);
+        Assert.Equal("revoked", await ScalarAsync<string>(host, "SELECT status FROM license_keys WHERE key=$k", c => c.Parameters.AddWithValue("$k", key)));
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM license_keys WHERE key=$k AND used_by IS NOT NULL", c => c.Parameters.AddWithValue("$k", key)));
+
+        var named = await SendRawAsync(host, HttpMethod.Post, "/api/profile", new StringContent(new JsonObject { ["nickname"] = "头像昵称" }.ToJsonString(), Encoding.UTF8, "application/json"), bearer: user);
+        Assert.Equal(HttpStatusCode.OK, named.Status);
+        byte[] webp = new byte[24];
+        "RIFF"u8.ToArray().CopyTo(webp, 0); webp[4] = 12; webp[8] = (byte)'W'; webp[9] = (byte)'E'; webp[10] = (byte)'B'; webp[11] = (byte)'P';
+        "VP8 "u8.ToArray().CopyTo(webp, 12);
+        using (var form = new MultipartFormDataContent())
+        {
+            var fc = new ByteArrayContent(webp); fc.Headers.ContentType = new MediaTypeHeaderValue("image/webp");
+            form.Add(fc, "avatar", "avatar.webp");
+            var uploaded = await SendRawAsync(host, HttpMethod.Post, "/api/profile", form, bearer: user);
+            Assert.Equal(HttpStatusCode.OK, uploaded.Status);
+        }
+        var profile = await SendJsonAsync(host, HttpMethod.Get, "/api/profile", bearer: user);
+        Assert.True(profile["success"]?.GetValue<bool>() == true, profile.ToJsonString());
+        Assert.Equal("头像昵称", profile["nickname"]!.GetValue<string>());
+        Assert.False(string.IsNullOrEmpty(profile["avatar_url"]!.GetValue<string>()));
+        var avatarBefore = await ScalarAsync<string>(host, "SELECT COALESCE(avatar_path,'') FROM users WHERE openid='TEST-AUDIT-AVATAR'");
+        Assert.EndsWith(".webp", avatarBefore);
+
+        // RIFF+WAVE 不是 WebP：photo 字节偏移必须看 [8..12]，不能把 RIFF 后的任意 4 字节当 WEBP。
+        webp[8] = (byte)'W'; webp[9] = (byte)'A'; webp[10] = (byte)'V'; webp[11] = (byte)'E';
+        using (var badForm = new MultipartFormDataContent())
+        {
+            var fc = new ByteArrayContent(webp); fc.Headers.ContentType = new MediaTypeHeaderValue("image/webp");
+            badForm.Add(fc, "avatar", "fake.webp");
+            var rejected = await SendRawAsync(host, HttpMethod.Post, "/api/profile", badForm, bearer: user);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.Status);
+        }
+        var afterBad = await SendJsonAsync(host, HttpMethod.Get, "/api/profile", bearer: user);
+        Assert.Equal("头像昵称", afterBad["nickname"]!.GetValue<string>());
+        Assert.Equal(avatarBefore, await ScalarAsync<string>(host, "SELECT COALESCE(avatar_path,'') FROM users WHERE openid='TEST-AUDIT-AVATAR'"));
+    }
+
+    [Fact]
+    public async Task Local_thumb_media_query_token_and_bound_member_visibility()
+    {
+        var host = await StartAsync("local-thumb");
+        await using var guard = host;
+        var userToken = await LoginAsync(host, "TEST-AUDIT-BOUND");
+        var otherToken = await LoginAsync(host, "TEST-AUDIT-OTHER");
+        var adminToken = await LoginAsync(host, "TEST-ADMIN-A");
+        await ExecSqlAsync(host, "INSERT INTO orders(id,file,copies,status,created_at,openid,owner_name,order_number,source) VALUES(9901,'audit-local.pdf',1,'sent','2026-12-21 10:00:00','local','成员甲','HN-LOCAL-AUDIT','local')");
+        var finance = new JsonObject
+        {
+            ["config"] = new JsonObject
+            {
+                ["members"] = new JsonArray(new JsonObject { ["id"] = "m1", ["name"] = "成员甲" }),
+                ["memberBindings"] = new JsonArray(new JsonObject { ["openid"] = "TEST-AUDIT-BOUND", ["memberId"] = "m1" }),
+            },
+        };
+        await ExecSqlAsync(host, "INSERT OR REPLACE INTO finance_config(id,data,updated_at,rev) VALUES(1,$d,'2026-12-21 10:00:00',1)", c => c.Parameters.AddWithValue("$d", finance.ToJsonString()));
+        var jpeg = new byte[48]; jpeg[0] = 0xFF; jpeg[1] = 0xD8; jpeg[2] = 0xFF; jpeg[3] = 0xE0;
+        for (var i = 4; i < jpeg.Length; i++) jpeg[i] = (byte)(i % 251);
+        var up = await SendJsonAsync(host, HttpMethod.Post, "/api/local/order_thumb",
+            new JsonObject { ["order_number"] = "HN-LOCAL-AUDIT", ["name"] = "Audit-Local.PDF", ["page"] = 1, ["data"] = Convert.ToBase64String(jpeg) },
+            printerToken: "TEST-LEGACY-PRINTER-TOKEN");
+        Assert.True(up["success"]?.GetValue<bool>() == true, up.ToJsonString());
+
+        var encName = Uri.EscapeDataString("audit-local.pdf");
+        var infoUrl = $"/api/local_order_thumb/info?order_number=HN-LOCAL-AUDIT&name={encName}";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendRawAsync(host, HttpMethod.Get, infoUrl)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendRawAsync(host, HttpMethod.Get, infoUrl, bearer: otherToken)).Status);
+        var info = await SendJsonAsync(host, HttpMethod.Get, infoUrl + "&token=" + Uri.EscapeDataString(userToken));
+        Assert.True(info["success"]?.GetValue<bool>() == true, info.ToJsonString());
+        Assert.Equal(1, info["pages"]!.GetValue<int>());
+        var fetchUrl = $"/api/local_order_thumb?order_number=HN-LOCAL-AUDIT&name={encName}&page=1";
+        using (var r = await host.Http.GetAsync(fetchUrl + "&token=" + Uri.EscapeDataString(userToken)))
+        {
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            Assert.Equal(48, (await r.Content.ReadAsByteArrayAsync()).Length);
+            Assert.Equal("1", r.Headers.GetValues("X-Preview-Pages").First());
+        }
+        using (var r = await host.Http.GetAsync(fetchUrl + "&access_token=" + Uri.EscapeDataString(userToken)))
+        {
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            Assert.Equal(48, (await r.Content.ReadAsByteArrayAsync()).Length);
+        }
+        var otherRaw = await SendRawAsync(host, HttpMethod.Get, fetchUrl + "&token=" + Uri.EscapeDataString(otherToken));
+        Assert.Equal(HttpStatusCode.Forbidden, otherRaw.Status);
+        var adminRaw = await SendRawAsync(host, HttpMethod.Get, fetchUrl, bearer: adminToken);
+        Assert.Equal(HttpStatusCode.OK, adminRaw.Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendRawAsync(host, HttpMethod.Get, fetchUrl)).Status);
+    }
+
+    [Fact]
+    public async Task Print_success_enforces_single_page_off_direct_price_and_effective_parent_pages_and_cleans_claims()
+    {
+        var host = await StartAsync("print-gate");
+        await using var guard = host;
+        var cid = "dev-audit-gate";
+        var deviceToken = await IssueDeviceTokenAsync(host, cid, "print", "admin");
+        var userToken = await LoginAsync(host, "TEST-AUDIT-GATE");
+        await ExecSqlAsync(host, "UPDATE users SET role='user' WHERE openid='TEST-AUDIT-GATE'");
+        File.WriteAllText(host.Options.PricingPath, new JsonObject { ["simplex_price"] = 0.2, ["duplex_price"] = 0.3, ["cover_page_price"] = 0.1 }.ToJsonString());
+        async Task<long> CreateOrderAsync(string name)
+        {
+            var body = new JsonObject
+            {
+                ["target_client_id"] = cid, ["schedule_mode"] = "now", ["client_request_id"] = "TEST-REQ-" + Guid.NewGuid().ToString("N"),
+                ["files"] = new JsonArray(new JsonObject { ["file_name"] = name, ["copies"] = 1, ["page_count"] = 2, ["duplex"] = "on", ["page_count_verified"] = true }),
+            };
+            var created = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", body, bearer: userToken);
+            Assert.True(created["success"]?.GetValue<bool>() == true, created.ToJsonString());
+            return created["order_id"]!.GetValue<long>();
+        }
+        var orderId = await CreateOrderAsync("TEST-audit-gate.pdf");
+        var accept = await SendJsonAsync(host, HttpMethod.Post, "/api/accept_order", new JsonObject { ["order_id"] = orderId }, printerToken: deviceToken, clientId: cid);
+        Assert.True(accept["success"]?.GetValue<bool>() == true, accept.ToJsonString());
+        var taskId = await ScalarAsync<long>(host, "SELECT id FROM order_files WHERE order_id=$o ORDER BY id LIMIT 1", c => c.Parameters.AddWithValue("$o", orderId));
+        await ExecSqlAsync(host, "INSERT OR REPLACE INTO order_claims(order_file_id,client_id,claimed_at) VALUES($t,$c,'2026-12-21 10:00:00')", c => { c.Parameters.AddWithValue("$t", taskId); c.Parameters.AddWithValue("$c", cid); });
+        var lifecycle = host.App.Services.GetRequiredService<OrderLifecycleService>();
+        var report = new JsonObject { ["page_count"] = 1, ["copies"] = 2, ["duplex"] = "on", ["page_range"] = "" };
+        var applied = await lifecycle.ApplyDevicePrintSuccessAsync((int)taskId, cid, report, "新店主", 1);
+        Assert.Equal(200, applied.Result.Status);
+        var expected = OrderMath.Compute(1, 2, "off", "", "", 0.2m, 0.3m);
+        Assert.Equal("off", await ScalarAsync<string>(host, "SELECT duplex FROM order_files WHERE id=$t", c => c.Parameters.AddWithValue("$t", taskId)));
+        Assert.Equal(2L, await ScalarAsync<long>(host, "SELECT copies FROM order_files WHERE id=$t", c => c.Parameters.AddWithValue("$t", taskId)));
+        Assert.Equal((double)expected.TotalPrice, await ScalarAsync<double>(host, "SELECT total_price FROM order_files WHERE id=$t", c => c.Parameters.AddWithValue("$t", taskId)), 2);
+        Assert.Equal(0.2, await ScalarAsync<double>(host, "SELECT price_per_page FROM order_files WHERE id=$t", c => c.Parameters.AddWithValue("$t", taskId)), 2);
+        Assert.Equal((double)expected.TotalPrice, await ScalarAsync<double>(host, "SELECT total_price FROM orders WHERE id=$o", c => c.Parameters.AddWithValue("$o", orderId)), 2);
+        Assert.Equal((long)expected.TotalPackedPages, await ScalarAsync<long>(host, "SELECT page_count FROM orders WHERE id=$o", c => c.Parameters.AddWithValue("$o", orderId)));
+        Assert.Equal("新店主", await ScalarAsync<string>(host, "SELECT owner_name FROM orders WHERE id=$o", c => c.Parameters.AddWithValue("$o", orderId)));
+        Assert.Equal(1L, await ScalarAsync<long>(host, "SELECT is_admin_print FROM orders WHERE id=$o", c => c.Parameters.AddWithValue("$o", orderId)));
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM order_claims WHERE order_file_id=$t", c => c.Parameters.AddWithValue("$t", taskId)));
+
+        // reject / abandon / cancel 路径也必须清理领取记录。
+        var rOrder = await CreateOrderAsync("TEST-audit-reject.pdf");
+        var rTask = await ScalarAsync<long>(host, "SELECT id FROM order_files WHERE order_id=$o ORDER BY id LIMIT 1", c => c.Parameters.AddWithValue("$o", rOrder));
+        await ExecSqlAsync(host, "INSERT OR REPLACE INTO order_claims(order_file_id,client_id,claimed_at) VALUES($t,$c,'2026-12-21 10:00:00')", c => { c.Parameters.AddWithValue("$t", rTask); c.Parameters.AddWithValue("$c", cid); });
+        Assert.Equal(200, (await lifecycle.RejectOrderAsync(rOrder, cid)).Status);
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM order_claims WHERE order_file_id=$t", c => c.Parameters.AddWithValue("$t", rTask)));
+
+        var aOrder = await CreateOrderAsync("TEST-audit-abandon.pdf");
+        var aTask = await ScalarAsync<long>(host, "SELECT id FROM order_files WHERE order_id=$o ORDER BY id LIMIT 1", c => c.Parameters.AddWithValue("$o", aOrder));
+        await ExecSqlAsync(host, "INSERT OR REPLACE INTO order_claims(order_file_id,client_id,claimed_at) VALUES($t,$c,'2026-12-21 10:00:00')", c => { c.Parameters.AddWithValue("$t", aTask); c.Parameters.AddWithValue("$c", cid); });
+        Assert.Equal(200, (await lifecycle.AbandonOrderAsync(aOrder)).Status);
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM order_claims WHERE order_file_id=$t", c => c.Parameters.AddWithValue("$t", aTask)));
+
+        var cOrder = await CreateOrderAsync("TEST-audit-cancel.pdf");
+        var cTask = await ScalarAsync<long>(host, "SELECT id FROM order_files WHERE order_id=$o ORDER BY id LIMIT 1", c => c.Parameters.AddWithValue("$o", cOrder));
+        await ExecSqlAsync(host, "INSERT OR REPLACE INTO order_claims(order_file_id,client_id,claimed_at) VALUES($t,$c,'2026-12-21 10:00:00')", c => { c.Parameters.AddWithValue("$t", cTask); c.Parameters.AddWithValue("$c", cid); });
+        var cancel = await SendJsonAsync(host, HttpMethod.Post, "/api/cancel_order", new JsonObject { ["order_id"] = cOrder }, bearer: userToken);
+        Assert.True(cancel["success"]?.GetValue<bool>() == true, cancel.ToJsonString());
+        Assert.Equal(0L, await ScalarAsync<long>(host, "SELECT COUNT(*) FROM order_claims WHERE order_file_id=$t", c => c.Parameters.AddWithValue("$t", cTask)));
+    }
+
+    [Fact]
+    public async Task Rate_limiter_sweeps_stale_buckets_scheduler_keeps_future_scheduled_and_station_rejects_cross_site()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 21, 0, 0, 0, TimeSpan.Zero));
+        var limiter = new InMemoryRateLimiter(clock);
+        for (var i = 0; i < 200; i++) Assert.True(limiter.TryAcquire("old:" + i, 1, TimeSpan.FromMinutes(1)));
+        clock.Now = clock.Now.AddHours(2);
+        for (var i = 0; i < 128; i++) Assert.True(limiter.TryAcquire("new:" + i, 1, TimeSpan.FromMinutes(1)));
+        var field = typeof(InMemoryRateLimiter).GetField("_buckets", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var buckets = field.GetValue(limiter)!;
+        var count = (int)buckets.GetType().GetProperty("Count")!.GetValue(buckets)!;
+        Assert.Equal(128, count);
+
+        var host = await StartAsync("scheduler-station");
+        await using var guard = host;
+        await ExecSqlAsync(host, """
+            INSERT INTO orders(id,file,copies,status,created_at,order_number,scheduled_at,schedule_mode) VALUES(9101,'TEST-future.pdf',1,'scheduled','2026-12-21 00:00:00','HN-FUTURE-1','2099-01-01 00:00:00','at');
+            INSERT INTO order_files(id,order_id,file_name,copies,page_count,status,created_at) VALUES(9201,9101,'TEST-future.pdf',1,1,'scheduled','2020-01-01 00:00:00');
+            INSERT INTO orders(id,file,copies,status,created_at,order_number) VALUES(9102,'TEST-past.pdf',1,'queued','2020-01-01 00:00:00','HN-PAST-1');
+            INSERT INTO order_files(id,order_id,file_name,copies,page_count,status,created_at) VALUES(9202,9102,'TEST-past.pdf',1,1,'queued','2020-01-01 00:00:00');
+            """);
+        var timeoutJob = host.App.Services.GetRequiredService<Hn.Backend.Scheduler.TimeoutTasksReclaimJob>();
+        await timeoutJob.ExecuteAsync(CancellationToken.None);
+        Assert.Equal("scheduled", await ScalarAsync<string>(host, "SELECT status FROM order_files WHERE id=9201"));
+        Assert.Equal("timeout", await ScalarAsync<string>(host, "SELECT status FROM order_files WHERE id=9202"));
+
+        var station = host.App.Services.GetRequiredService<Hn.Backend.Station.StationCompatService>();
+        var denied = await station.EventAsync("station-a", new JsonObject { ["v"] = 1, ["kind"] = "heartbeat", ["id"] = "TEST-EVT-1", ["station_id"] = "station-b" });
+        Assert.Equal(403, denied.Status);
+        Assert.Equal("STATION_FORBIDDEN", denied.Body["code"]!.GetValue<string>());
+
+        // 旧版全局 token 带 X-Client-Id 兼容非 publisher 路由；publisher 仍明确拒绝 legacy。
+        var pull = await SendJsonAsync(host, HttpMethod.Get, "/api/pull_queued_orders?client_id=dev-legacy&sched_proto=3", printerToken: "TEST-LEGACY-PRINTER-TOKEN", clientId: "dev-legacy");
+        Assert.NotEqual(false, pull["success"]?.GetValue<bool>());
+        var pub = await SendRawAsync(host, HttpMethod.Get, "/api/publisher/time", printerToken: "TEST-LEGACY-PRINTER-TOKEN", clientId: "dev-legacy");
+        Assert.Equal(HttpStatusCode.Forbidden, pub.Status);
+        Assert.Contains("DEVICE_TOKEN_REQUIRED", pub.Text);
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        public DateTimeOffset Now;
+        public FakeTimeProvider(DateTimeOffset now) => Now = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

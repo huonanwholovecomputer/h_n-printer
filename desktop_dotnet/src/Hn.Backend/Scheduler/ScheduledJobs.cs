@@ -119,7 +119,10 @@ public sealed class TimeoutTasksReclaimJob : ScheduledJobBase
         {
             q.CommandText = """
                 SELECT id, order_id FROM order_files
-                WHERE (status IN ('queued','scheduled') AND created_at < $cut AND COALESCE(locked_at,'')='')
+                WHERE (status='queued' AND created_at < $cut AND COALESCE(locked_at,'')='')
+                   OR (status='scheduled' AND (CASE WHEN COALESCE((SELECT o.scheduled_at FROM orders o WHERE o.id=order_files.order_id),'')<>''
+                                                       THEN (SELECT o.scheduled_at FROM orders o WHERE o.id=order_files.order_id)
+                                                       ELSE order_files.created_at END) < $cut AND COALESCE(locked_at,'')='')
                    OR (status IN ('printing','accepted') AND COALESCE(locked_at,'')<>'' AND locked_at < $cut)
                 """;
             q.Parameters.AddWithValue("$cut", cutoff);

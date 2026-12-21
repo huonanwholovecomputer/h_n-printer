@@ -90,8 +90,10 @@ public sealed class StationCompatService
         var kind = (envelope["kind"]?.ToString() ?? "").Trim().ToLowerInvariant();
         var eventId = (envelope["id"]?.ToString() ?? "").Trim();
         if (kind.Length == 0 || eventId.Length == 0 || eventId.Length > 128) return Fail(400, "CODE_INVALID", "kind/id 缺失或不合法");
-        var stationId = (envelope["station_id"]?.ToString() ?? "").Trim();
-        if (stationId.Length == 0) stationId = tokenClientId;
+        var envelopeStationId = (envelope["station_id"]?.ToString() ?? "").Trim();
+        if (tokenClientId.Length > 0 && envelopeStationId.Length > 0 && !string.Equals(envelopeStationId, tokenClientId, StringComparison.Ordinal))
+            return Fail(403, "STATION_FORBIDDEN", "station_id 与认证站点不一致");
+        var stationId = envelopeStationId.Length > 0 ? envelopeStationId : tokenClientId;
         if (stationId.Length == 0) return Fail(400, "CODE_INVALID", "缺少 station_id");
         var batchId = envelope["batch_id"]?.ToString() ?? "";
         var data = envelope["data"] as JsonObject ?? new JsonObject();
@@ -175,7 +177,8 @@ public sealed class StationCompatService
             {
                 if (!long.TryParse((data["task_id"]?.ToString() ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var taskId) || taskId <= 0)
                 { failure = Fail(400, "CODE_INVALID", "print_success 事件需要合法 task_id"); break; }
-                var (result, orderId, previous) = await _orders.ApplyDevicePrintSuccessAsync((int)taskId, actor, null, null, ct).ConfigureAwait(false);
+                // 完整透传站点上报载荷（copies/duplex/page_range/page_count/owner_name/coverage），不丢实际打印配置。
+                var (result, orderId, previous) = await _orders.ApplyDevicePrintSuccessAsync((int)taskId, actor, data, ct: ct).ConfigureAwait(false);
                 if (result.Status != 200 || result.Body["success"]?.GetValue<bool>() != true)
                 {
                     failure = Fail(result.Status == 403 ? 403 : result.Status, "TASK_NOT_OWNED", result.Body["message"]?.ToString() ?? "任务不归属本站点或状态不可裁决");
@@ -206,6 +209,9 @@ public sealed class StationCompatService
                             upd.Transaction = tx; upd.CommandText = "UPDATE order_files SET status='failed', reject_reason=$r, locked_at='' WHERE id=$t";
                             upd.Parameters.AddWithValue("$r", reason); upd.Parameters.AddWithValue("$t", taskId);
                             changed = await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                            await using var cl = conn.CreateCommand();
+                            cl.Transaction = tx; cl.CommandText = "DELETE FROM order_claims WHERE order_file_id=$t"; cl.Parameters.AddWithValue("$t", taskId);
+                            await cl.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                         }
                     }
                 }

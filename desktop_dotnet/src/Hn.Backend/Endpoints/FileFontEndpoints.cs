@@ -170,8 +170,8 @@ public static class FileFontEndpoints
                 var form = await context.Request.ReadFormAsync(context.RequestAborted).ConfigureAwait(false);
                 data = new JsonObject { ["code"] = form["code"].ToString(), ["version"] = form["version"].ToString(), ["hwid"] = form["hwid"].ToString() };
             }
-            var ip = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim();
-            if (ip.Length == 0) ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            // 只认服务器/可信代理链解析后的 RemoteIpAddress；绝不直接读取可伪造的 X-Forwarded-For。
+            var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
             return WebJson.Result(await downloads.GrantAsync(data, ip, ip, context.RequestAborted).ConfigureAwait(false));
         });
 

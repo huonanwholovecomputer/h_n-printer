@@ -524,10 +524,11 @@ public sealed class UserLicenseService
         await EnsureUserAsync(conn, null, openid, "guest", "", ct);
         await using (var cmd = conn.CreateCommand())
         {
+            var nick = (nickname ?? "").Trim();
             cmd.CommandText = avatarPath is null
-                ? "UPDATE users SET nickname=$n, updated_at=$t WHERE openid=$o"
-                : "UPDATE users SET nickname=$n, avatar_path=$a, updated_at=$t WHERE openid=$o";
-            cmd.Parameters.AddWithValue("$n", nickname ?? ""); cmd.Parameters.AddWithValue("$t", now); cmd.Parameters.AddWithValue("$o", openid);
+                ? "UPDATE users SET nickname=CASE WHEN $n<>'' THEN $n ELSE nickname END, updated_at=$t WHERE openid=$o"
+                : "UPDATE users SET nickname=CASE WHEN $n<>'' THEN $n ELSE nickname END, avatar_path=$a, updated_at=$t WHERE openid=$o";
+            cmd.Parameters.AddWithValue("$n", nick); cmd.Parameters.AddWithValue("$t", now); cmd.Parameters.AddWithValue("$o", openid);
             if (avatarPath is not null) cmd.Parameters.AddWithValue("$a", avatarPath);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
@@ -619,7 +620,7 @@ public sealed class UserLicenseService
         await using (var claim = conn.CreateCommand())
         {
             claim.Transaction = tx;
-            claim.CommandText = "UPDATE license_keys SET used_by=$u, used_at=$t, status='used' WHERE key=$k AND used_by IS NULL AND expires_at>$t";
+            claim.CommandText = "UPDATE license_keys SET used_by=$u, used_at=$t, status='used' WHERE key=$k AND used_by IS NULL AND (status IS NULL OR status='unused') AND expires_at>$t";
             claim.Parameters.AddWithValue("$u", openid); claim.Parameters.AddWithValue("$t", now); claim.Parameters.AddWithValue("$k", rawKey);
             changed = await claim.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
@@ -627,11 +628,14 @@ public sealed class UserLicenseService
         {
             await using var inspect = conn.CreateCommand();
             inspect.Transaction = tx;
-            inspect.CommandText = "SELECT CAST(used_by AS TEXT) FROM license_keys WHERE key=$k";
+            inspect.CommandText = "SELECT COALESCE(status,''), CAST(used_by AS TEXT), COALESCE(expires_at,'') FROM license_keys WHERE key=$k";
             inspect.Parameters.AddWithValue("$k", rawKey);
             await using var r = await inspect.ExecuteReaderAsync(ct).ConfigureAwait(false);
             if (!await r.ReadAsync(ct).ConfigureAwait(false)) return ServiceResult.Fail(404, "密钥不存在");
-            return ServiceResult.Fail(400, r.IsDBNull(0) ? "密钥已过期" : "密钥已被使用");
+            var st = r.IsDBNull(0) ? "" : r.GetString(0);
+            if (st == "revoked") return ServiceResult.Fail(400, "密钥已作废");
+            if (!r.IsDBNull(1)) return ServiceResult.Fail(400, "密钥已被使用");
+            return ServiceResult.Fail(400, st == "expired" ? "密钥已过期" : "密钥已过期或不可用");
         }
         string type = "temp"; string expiresAt = now;
         await using (var info = conn.CreateCommand())

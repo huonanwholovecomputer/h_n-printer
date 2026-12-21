@@ -77,56 +77,81 @@ public sealed partial class FileStorageService
             return new ServiceResult(413, new JsonObject { ["success"] = false, ["message"] = "文件过大" });
         var fileId = Guid.NewGuid().ToString("N");
         var now = Now();
-        using var buffer = new MemoryStream();
-        await using (var source = file.OpenReadStream()) await source.CopyToAsync(buffer, ct).ConfigureAwait(false);
-        var bytes = buffer.ToArray();
-        var size = bytes.LongLength;
-        var md5 = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
-
-        await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
-        var quota = publisherClient.Length > 0 ? _options.PublisherQuotaBytes : _options.UserQuotaBytes;
-        if (quota > 0)
-        {
-            await using var q = conn.CreateCommand();
-            q.CommandText = publisherClient.Length > 0
-                ? "SELECT COALESCE(SUM(size),0) FROM files WHERE publisher_client=$o AND deleted_at='' AND path<>''"
-                : "SELECT COALESCE(SUM(size),0) FROM files WHERE openid=$o AND deleted_at='' AND path<>''";
-            q.Parameters.AddWithValue("$o", publisherClient.Length > 0 ? publisherClient : uploaderOpenId);
-            var used = Convert.ToInt64(await q.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
-            if (used + size > quota)
-                return new ServiceResult(413, new JsonObject { ["success"] = false, ["message"] = "存储配额已满，请删除旧文件后再上传", ["code"] = "QUOTA_EXCEEDED", ["quota_mb"] = quota / (1024 * 1024), ["used_mb"] = Math.Round(used / 1048576.0, 1) });
-        }
         Directory.CreateDirectory(_options.UploadDirectory);
         var savedName = fileId + "." + extLower;
         var finalPath = Path.Combine(_options.UploadDirectory, savedName);
         var tempPath = finalPath + ".part";
+        long size = 0; string md5;
         try
         {
-            await File.WriteAllBytesAsync(tempPath, bytes, ct).ConfigureAwait(false);
+            // 流式写入 .part + 增量 MD5：2 GB 机器上大文件上传不再整份拷进内存两份。
+            await using var source = file.OpenReadStream();
+            await using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+            var buffer = new byte[81920];
+            while (true)
+            {
+                var read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0) break;
+                size += read;
+                if (size > _options.MaxUploadBytes)
+                {
+                    await fs.DisposeAsync().ConfigureAwait(false);
+                    try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    return new ServiceResult(413, new JsonObject { ["success"] = false, ["message"] = "文件过大" });
+                }
+                hash.AppendData(buffer, 0, read);
+                await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+            await fs.FlushAsync(ct).ConfigureAwait(false);
+            // Windows 下必须先关闭临时文件写句柄，随后 File.Move 才能成功（否则共享冲突 → 500 文件保存失败）。
+            await fs.DisposeAsync().ConfigureAwait(false);
+            md5 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            await using var conn = await _factory.OpenAsync(cancellationToken: ct).ConfigureAwait(false);
+            var quota = publisherClient.Length > 0 ? _options.PublisherQuotaBytes : _options.UserQuotaBytes;
+            if (quota > 0)
+            {
+                await using var q = conn.CreateCommand();
+                q.CommandText = publisherClient.Length > 0
+                    ? "SELECT COALESCE(SUM(size),0) FROM files WHERE publisher_client=$o AND deleted_at='' AND path<>''"
+                    : "SELECT COALESCE(SUM(size),0) FROM files WHERE openid=$o AND deleted_at='' AND path<>''";
+                q.Parameters.AddWithValue("$o", publisherClient.Length > 0 ? publisherClient : uploaderOpenId);
+                var used = Convert.ToInt64(await q.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                if (used + size > quota)
+                {
+                    try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    return new ServiceResult(413, new JsonObject { ["success"] = false, ["message"] = "存储配额已满，请删除旧文件后再上传", ["code"] = "QUOTA_EXCEEDED", ["quota_mb"] = quota / (1024 * 1024), ["used_mb"] = Math.Round(used / 1048576.0, 1) });
+                }
+            }
             File.Move(tempPath, finalPath, overwrite: true);
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    INSERT INTO files(id, original_name, saved_name, path, size, created_at, page_count, openid, md5, page_count_verified, publisher_client, retention_hours, deleted_at, mime)
+                    VALUES($id,$n,$s,$p,$size,$c,0,$o,$m,0,$pc,0,'',$mime)
+                    """;
+                cmd.Parameters.AddWithValue("$id", fileId);
+                cmd.Parameters.AddWithValue("$n", displayName);
+                cmd.Parameters.AddWithValue("$s", savedName);
+                cmd.Parameters.AddWithValue("$p", finalPath);
+                cmd.Parameters.AddWithValue("$size", size);
+                cmd.Parameters.AddWithValue("$c", now);
+                cmd.Parameters.AddWithValue("$o", uploaderOpenId);
+                cmd.Parameters.AddWithValue("$m", md5);
+                cmd.Parameters.AddWithValue("$pc", publisherClient);
+                cmd.Parameters.AddWithValue("$mime", contentType);
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
         }
         catch (IOException)
         {
             try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             return new ServiceResult(500, new JsonObject { ["success"] = false, ["message"] = "文件保存失败" });
         }
-        await using (var cmd = conn.CreateCommand())
+        catch (OperationCanceledException)
         {
-            cmd.CommandText = """
-                INSERT INTO files(id, original_name, saved_name, path, size, created_at, page_count, openid, md5, page_count_verified, publisher_client, retention_hours, deleted_at, mime)
-                VALUES($id,$n,$s,$p,$size,$c,0,$o,$m,0,$pc,0,'',$mime)
-                """;
-            cmd.Parameters.AddWithValue("$id", fileId);
-            cmd.Parameters.AddWithValue("$n", displayName);
-            cmd.Parameters.AddWithValue("$s", savedName);
-            cmd.Parameters.AddWithValue("$p", finalPath);
-            cmd.Parameters.AddWithValue("$size", size);
-            cmd.Parameters.AddWithValue("$c", now);
-            cmd.Parameters.AddWithValue("$o", uploaderOpenId);
-            cmd.Parameters.AddWithValue("$m", md5);
-            cmd.Parameters.AddWithValue("$pc", publisherClient);
-            cmd.Parameters.AddWithValue("$mime", contentType);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
         }
         await _audit.RecordAsync("upload", "ok", fileId, uploaderOpenId, publisherClient.Length > 0 ? "publisher" : "user", "." + extLower, ct: ct).ConfigureAwait(false);
         _logger.LogInformation("file uploaded id={FileId} size={Size} ext={Ext}", fileId, size, extLower);
@@ -161,7 +186,13 @@ public sealed partial class FileStorageService
         if (row is null) return new ServiceResult(404, new JsonObject { ["success"] = false, ["message"] = "文件不存在或已清理" });
         if (!user.IsAdmin && !string.Equals(row.OpenId, user.OpenId, StringComparison.Ordinal))
             return new ServiceResult(403, new JsonObject { ["success"] = false, ["message"] = "无权查看该文件" });
-        return new ServiceResult(200, new JsonObject { ["success"] = true, ["message"] = "ok", ["page_count"] = row.PageCount, ["verified"] = row.PageCountVerified != 0, ["printer_online"] = false });
+        await using var pc = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
+        await using var pq = pc.CreateCommand();
+        var cutoff = DateTimeOffset.UtcNow.AddSeconds(-Math.Max(1, _options.DeviceOnlineTimeoutSeconds)).ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        pq.CommandText = "SELECT CASE WHEN EXISTS(SELECT 1 FROM devices WHERE deleted_at='' AND last_seen>=$cut) THEN 1 ELSE 0 END";
+        pq.Parameters.AddWithValue("$cut", cutoff);
+        var printerOnline = Convert.ToInt32(await pq.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) != 0;
+        return new ServiceResult(200, new JsonObject { ["success"] = true, ["message"] = "ok", ["page_count"] = row.PageCount, ["verified"] = row.PageCountVerified != 0, ["printer_online"] = printerOnline });
     }
 
     public ServiceResult CancelPageAnalysis(AuthenticatedUser user)
@@ -204,9 +235,29 @@ public sealed partial class FileStorageService
         return busy;
     }
 
-    private static JsonObject BuildItem(FileRow row, string displayName, (long OrderId, string OrderNumber)? order, bool busy)
+    private static async Task<int> ReadGlobalRetentionHoursAsync(SqliteConnection conn, CancellationToken ct)
     {
-        var globalHours = 168;
+        int globalHours = 168;
+        var daysRaw = await FlagAsync(conn, "storage_retention_days", ct).ConfigureAwait(false);
+        var hoursRaw = await FlagAsync(conn, "storage_retention_hours", ct).ConfigureAwait(false);
+        if (daysRaw is not null || hoursRaw is not null)
+        {
+            globalHours = (int.TryParse(daysRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) ? Math.Clamp(d, 0, 30) : 0) * 24
+                + (int.TryParse(hoursRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var h) ? Math.Clamp(h, 0, 23) : 0);
+        }
+        return globalHours;
+    }
+
+    private static async Task<string?> FlagAsync(SqliteConnection conn, string key, CancellationToken ct)
+    {
+        await using var q = conn.CreateCommand();
+        q.CommandText = "SELECT value FROM app_flags WHERE key=$k";
+        q.Parameters.AddWithValue("$k", key);
+        return await q.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+    }
+
+    private static JsonObject BuildItem(FileRow row, string displayName, (long OrderId, string OrderNumber)? order, bool busy, int globalHours)
+    {
         int retention;
         string mode;
         if (row.RetentionHours == -1) { retention = -1; mode = "immediate"; }
@@ -256,11 +307,12 @@ public sealed partial class FileStorageService
             if (!orders.ContainsKey(item.FileId)) orders[item.FileId] = (item.OrderId, item.OrderNumber);
         }
         var files = new JsonArray();
+        var globalHours = await ReadGlobalRetentionHoursAsync(conn, ct).ConfigureAwait(false);
         foreach (var row in rows)
         {
             orders.TryGetValue(row.Id, out var order);
             var hasOrder = orders.ContainsKey(row.Id);
-            files.Add(BuildItem(row, names.GetValueOrDefault(row.Id) ?? row.OriginalName, hasOrder ? order : null, busy.Contains(row.Id)));
+            files.Add(BuildItem(row, names.GetValueOrDefault(row.Id) ?? row.OriginalName, hasOrder ? order : null, busy.Contains(row.Id), globalHours));
         }
         await _audit.RecordAsync("list", "ok", openid: user.OpenId, actor: "user", count: files.Count, ct: ct).ConfigureAwait(false);
         return new ServiceResult(200, new JsonObject
@@ -281,10 +333,11 @@ public sealed partial class FileStorageService
         var latest = await LatestOrdersAsync(conn, ids, ct).ConfigureAwait(false);
         var first = latest.FirstOrDefault();
         var display = !string.IsNullOrEmpty(first.FileName) ? first.FileName : row.OriginalName;
+        var globalHours = await ReadGlobalRetentionHoursAsync(conn, ct).ConfigureAwait(false);
         return new ServiceResult(200, new JsonObject
         {
             ["success"] = true,
-            ["file"] = BuildItem(row, display, first.FileId is null ? null : (first.OrderId, first.OrderNumber), busy.Contains(row.Id)),
+            ["file"] = BuildItem(row, display, first.FileId is null ? null : (first.OrderId, first.OrderNumber), busy.Contains(row.Id), globalHours),
         });
     }
 

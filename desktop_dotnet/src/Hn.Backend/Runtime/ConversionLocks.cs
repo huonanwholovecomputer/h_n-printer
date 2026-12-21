@@ -54,7 +54,7 @@ public sealed class CrossProcessConversionLock
                 stream.SetLength(0);
                 await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                return new FileLease(key, owner, path, stream);
+                return new FileLease(key, owner, stream);
             }
             catch (IOException)
             {
@@ -75,16 +75,14 @@ public sealed class CrossProcessConversionLock
     private sealed class FileLease : IConversionLease
     {
         private FileStream? _stream;
-        private readonly string _path;
         public string LockKey { get; }
         public string OwnerToken { get; }
         public bool IsHeld => _stream is not null;
 
-        public FileLease(string key, string owner, string path, FileStream stream)
+        public FileLease(string key, string owner, FileStream stream)
         {
             LockKey = key;
             OwnerToken = owner;
-            _path = path;
             _stream = stream;
         }
 
@@ -93,7 +91,8 @@ public sealed class CrossProcessConversionLock
             var stream = Interlocked.Exchange(ref _stream, null);
             if (stream is null) return;
             await stream.DisposeAsync().ConfigureAwait(false);
-            try { File.Delete(_path); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            // 绝不 unlink 锁文件：Unix flock 下删除会让等待者/新进程创建新 inode 并同时持锁，
+            // Windows 上也有删除挂起窗口导致竞态。锁文件留在锁目录（每个 key 一个固定文件）最安全。
         }
     }
 }
