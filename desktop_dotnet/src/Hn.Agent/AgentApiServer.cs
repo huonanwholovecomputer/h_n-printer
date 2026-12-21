@@ -75,6 +75,7 @@ public sealed class AgentApiServer : IAsyncDisposable
     }
 
     public string BaseUrl => _hostService?.BaseUrl ?? "";
+    public LocalHttpHost Host => _hostService ?? throw new InvalidOperationException("Agent API 尚未启动");
 
     public static string GenerateToken()
     {
@@ -97,7 +98,7 @@ public sealed class AgentApiServer : IAsyncDisposable
 
         var server = new AgentApiServer(options);
         var map = handlers is null
-            ? new Dictionary<string, AgentOpHandler>(StringComparer.Ordinal)
+            ? new Dictionary<string, AgentOpHandler>(new AgentOpsService().Handlers(), StringComparer.Ordinal)
             : new Dictionary<string, AgentOpHandler>(handlers, StringComparer.Ordinal);
         map.TryAdd("ping", (_, _) => Task.FromResult<JsonNode?>(new JsonObject
         {
@@ -108,7 +109,19 @@ public sealed class AgentApiServer : IAsyncDisposable
 
         var host = await LocalHttpHost.StartAsync(
             new LocalHttpHostOptions { Port = options.Port, AccessToken = options.Token, ServiceName = "hn-agent-api" },
-            app => app.MapPost("/api", context => HandleAsync(context, map)),
+            app =>
+            {
+                app.MapGet("/ping", () => Results.Json(new JsonObject
+                {
+                    ["ok"] = true,
+                    ["app"] = "h_n-printer",
+                    ["schema"] = options.Schema,
+                    ["version"] = options.AppVersion,
+                    ["pid"] = Environment.ProcessId,
+                    ["port"] = server._hostService?.Port ?? options.Port,
+                }));
+                app.MapPost("/api", context => HandleAsync(context, map));
+            },
             cancellationToken).ConfigureAwait(false);
         server._hostService = host;
         try
@@ -192,7 +205,7 @@ public sealed class AgentApiServer : IAsyncDisposable
         }
         catch (AgentOpException exception)
         {
-            await WriteErrorAsync(context, exception.HttpStatus, exception.Code, exception.Message).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusFor(exception), exception.Code, exception.Message).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
@@ -214,6 +227,18 @@ public sealed class AgentApiServer : IAsyncDisposable
         };
         await context.Response.WriteAsync(json.ToJsonString(), context.RequestAborted).ConfigureAwait(false);
     }
+
+    private static int StatusFor(AgentOpException exception) => exception.Code switch
+    {
+        "not_found" or "unknown_op" => 404,
+        "approval_denied" or "wrong_password" => 403,
+        "frozen" or "busy" or "cloud_locked" or "confirm_required" or "no_member" or "pages_pending" or "print_blocked" or "needs_setup" or "finance_error" or "finance_timeout" => 409,
+        "timeout" => 504,
+        "too_large" => 413,
+        "internal" => 500,
+        "shutdown" => 503,
+        _ => exception.HttpStatus == 500 ? 400 : exception.HttpStatus,
+    };
 
     private void WriteStateFile()
     {

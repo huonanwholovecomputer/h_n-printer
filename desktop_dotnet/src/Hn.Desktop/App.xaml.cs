@@ -110,6 +110,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--agent-server"))
+        {
+            TryUseUtf8Console();
+            Environment.Exit(AgentServeCommand.Run(args));
+            return;
+        }
+
         if (HasArgument(args, "--dry-run-shadow"))
         {
             Environment.Exit(RunDryRunShadow(args));

@@ -25,6 +25,7 @@ using Hn.Persistence;
 using Hn.Printing;
 using Hn.PrintWatch;
 using Hn.LocalServer;
+using Hn.Agent;
 
 namespace Hn.Desktop;
 
@@ -52,6 +53,13 @@ public partial class MainWindow : Window
     private bool _windowStateCorrupt;
     private TrayIconService? _tray;
     private bool _allowClose;
+    private bool _preferencesLoaded;
+    private AgentApiServer? _agentApiServer;
+    private AgentOpsService? _agentOpsService;
+    internal AgentApiServer? AgentApiServerForTest => _agentApiServer;
+    internal bool AgentApiEnabled { get; set; } = true;
+    internal Func<AgentOpsOptions?>? AgentOpsOptionsFactory { get; set; }
+    internal string? AgentApiStateFile { get; set; }
     private bool _trayHintShown;
     private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
     private readonly DesktopPrintSink _defaultPrintSink;
@@ -104,6 +112,7 @@ public partial class MainWindow : Window
         UpdateFileCount();
         if (loadPreferences)
         {
+            _preferencesLoaded = true;
             LoadUiPreferences();
         }
         StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
@@ -1705,7 +1714,66 @@ public partial class MainWindow : Window
     // 释放（--selftest 无头路径也复用）
     // ============================================================
 
-    private void OnMainWindowLoaded(object sender, RoutedEventArgs e) => TryEnsureTray();
+    private void OnMainWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        TryEnsureTray();
+        if (_preferencesLoaded && AgentApiEnabled) _ = EnsureAgentApiAsync();
+    }
+
+    /// <summary>
+    /// 主窗口安全启动 W6 AgentApiServer：只绑 127.0.0.1 + Host 校验 + 随机 X-Agent-Token；agent_api.json 落在数据目录
+    /// （SprintDataDirectory；无头/诊断不加载偏好，不启动，也不触碰真实 %APPDATA% 状态文件）。
+    /// 默认 AgentOpsService 只执行 RecordOnly 账本（tabs.print 仍强制 confirm 并冻结，不向实体打印队列提交）。
+    /// </summary>
+    internal async Task EnsureAgentApiAsync()
+    {
+        if (_agentApiServer is not null || !AgentApiEnabled) return;
+        var stateFile = AgentApiStateFile ?? Path.Combine(SprintDataDirectory, "agent_api.json");
+        var token = AgentApiServer.GenerateToken();
+        try
+        {
+            if (File.Exists(stateFile) && JsonNode.Parse(File.ReadAllText(stateFile)) is JsonObject saved
+                && saved["token"] is JsonValue tv && tv.TryGetValue<string>(out var existing) && existing.Length >= 32) token = existing;
+            else
+            {
+                var directory = Path.GetDirectoryName(stateFile);
+                if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+        var opsOptions = AgentOpsOptionsFactory?.Invoke() ?? new AgentOpsOptions
+        {
+            AppVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "3.0.0",
+            ConfigPath = Path.Combine(SprintDataDirectory, "print_config.json"),
+            Log = DispatchLog,
+            MemberCount = 1,
+            OnChanged = tab => Dispatcher.BeginInvoke(() =>
+            {
+                try { StatusBlock.Text = $"智能助手已同步标签页 {tab}（RecordOnly；共 {Files.Count} 个本地文件）"; }
+                catch (InvalidOperationException) { }
+            }),
+        };
+        _agentOpsService = new AgentOpsService(opsOptions);
+        _agentApiServer = await AgentApiServer.StartAsync(new AgentApiOptions
+        {
+            Token = token,
+            StateFile = stateFile,
+            Host = "127.0.0.1",
+            Port = 0,
+            App = "HN 打印工具",
+            AppVersion = opsOptions.AppVersion,
+        }, _agentOpsService.Handlers()).ConfigureAwait(true);
+        DispatchLog($"🤖 智能助手控制口已启动：{_agentApiServer.BaseUrl}（仅本机回环，令牌不写日志）");
+    }
+
+    private void DisposeAgentApi()
+    {
+        var server = _agentApiServer;
+        _agentApiServer = null;
+        if (server is null) return;
+        try { Task.Run(async () => await server.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult(); }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+    }
 
     private void TryEnsureTray()
     {
@@ -1778,6 +1846,7 @@ public partial class MainWindow : Window
 
         StopExternalWatch();
         DisposeSettlementServer();
+        DisposeAgentApi();
 
         base.OnClosing(e);
     }
@@ -1856,6 +1925,7 @@ public partial class MainWindow : Window
         _stackCoordinator = null;
         StopExternalWatch();
         DisposeSettlementServer();
+        DisposeAgentApi();
         if (_ownedCloudRuntime is not null)
         {
             try { _ = _ownedCloudRuntime.DisposeAsync().AsTask(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }

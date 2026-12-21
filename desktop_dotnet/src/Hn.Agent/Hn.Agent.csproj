@@ -4,6 +4,7 @@
     <RootNamespace>Hn.Agent</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
     <ProjectReference Include="..\Hn.LocalServer\Hn.LocalServer.csproj" />
   </ItemGroup>
 </Project>

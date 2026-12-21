@@ -77,7 +77,7 @@ public sealed class LocalHttpHost : IAsyncDisposable
                 return;
             }
 
-            if (tokenBytes.Length > 0 && !string.Equals(context.Request.Path, "/healthz", StringComparison.OrdinalIgnoreCase))
+            if (tokenBytes.Length > 0 && !string.Equals(context.Request.Path, "/healthz", StringComparison.OrdinalIgnoreCase) && !string.Equals(context.Request.Path, "/ping", StringComparison.OrdinalIgnoreCase))
             {
                 var provided = context.Request.Headers["X-Agent-Token"].ToString();
                 var providedBytes = Encoding.UTF8.GetBytes(provided);
