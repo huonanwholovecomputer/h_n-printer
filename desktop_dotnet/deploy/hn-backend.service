@@ -1,0 +1,87 @@
+# HN Backend（Hn.Backend / ASP.NET Core 10）systemd 单元模板 —— Linux 2 GB 级别门店后台
+# 仅模板：所有 REDACTED-* 由部署时替换，绝不提交真实密钥/域名/内网地址。
+# 安装：
+#   sudo useradd --system --home-dir /var/lib/hn-backend --shell /usr/sbin/nologin hn-backend
+#   sudo install -d -o hn-backend -g hn-backend /var/lib/hn-backend /var/log/hn-backend /etc/hn-backend
+#   sudo install -m 0640 /etc/hn-backend/hn-backend.env（由部署方按 hn-backend.env.example 生成，root:hn-backend）
+#   sudo systemctl daemon-reload && sudo systemctl enable --now hn-backend
+# 健康检查：curl -fsS http://127.0.0.1:19388/healthz 与 /api/health（只读，不含密钥/路径）。
+
+[Unit]
+Description=HN Backend (Hn.Backend ASP.NET Core 10, print backend)
+Documentation=file:/opt/hn-backend/RUNBOOK.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=hn-backend
+Group=hn-backend
+WorkingDirectory=/opt/hn-backend
+# 所有敏感配置（数据库路径可选、令牌、微信 AppId/Secret 等）只在 EnvironmentFile（0640 root:hn-backend）。
+EnvironmentFile=/etc/hn-backend/hn-backend.env
+
+# ---- 2 GB 机器内存硬预算 ----
+# DOTNET_GCHeapHardLimit 显式 0x60000000 = 1.5 GiB：为 SQLite/原生库/套接字/OS 留出余量；
+# 应用侧再叠加 BackendOptions.MemoryLimitBytes（默认 2GB）+ 转换闸门，但 GC 堆硬限制是本层兜底。
+Environment=DOTNET_GCHeapHardLimit=0x60000000
+Environment=DOTNET_GCHeapHardLimitPercent=
+Environment=DOTNET_gcServer=0
+Environment=DOTNET_TieredPGO=1
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+Environment=DOTNET_NOLOGO=1
+Environment=ASPNETCORE_ENVIRONMENT=Production
+# 仅监听回环（由本机 nginx 反代/灰度）；禁止 0.0.0.0 直接暴露。
+Environment=ASPNETCORE_URLS=http://127.0.0.1:19388
+Environment=ASPNETCORE_FORWARDEDHEADERS_ENABLED=false
+
+# 业务路径（与 hn-backend.env 中的 REDACTED 凭据分开；这些不是秘密）
+Environment=HN_BACKEND_DB_PATH=/var/lib/hn-backend/hn-backend.db
+Environment=HN_BACKEND_LOCK_DIR=/var/lib/hn-backend/locks
+Environment=HN_BACKEND_UPLOAD_DIR=/var/lib/hn-backend/uploads
+Environment=HN_BACKEND_FONT_DIR=/var/lib/hn-backend/fonts
+Environment=HN_BACKEND_AVATAR_DIR=/var/lib/hn-backend/avatars
+Environment=HN_BACKEND_PRICING_PATH=/var/lib/hn-backend/pricing.json
+Environment=HN_BACKEND_RETENTION_CONFIG_PATH=/var/lib/hn-backend/retention_config.json
+# 调度：默认关闭；灰度最后一步且仅一台持有主权的实例设 1（见 Runbook「单调度主权切换顺序」）。
+Environment=HN_BACKEND_SCHEDULER_ENABLED=0
+Environment=HN_BACKEND_SCHEDULER_INTERVAL_SECONDS=60
+Environment=HN_BACKEND_SCHEDULER_INSTANCE_ID=REDACTED-SCHEDULER-INSTANCE-ID
+# 与旧 Flask/双跑转换器互斥的锁目录必须是共享本地文件系统路径（不要放 NFS）。
+Environment=HN_BACKEND_MEMORY_LIMIT_MB=1800
+
+# 框架依赖发布：/opt/hn-backend/Hn.Backend.dll（由 publish-backend-linux.ps1 产物解包）。
+ExecStart=/usr/bin/dotnet /opt/hn-backend/Hn.Backend.dll --urls http://127.0.0.1:19388
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=30
+TimeoutStopSec=30
+KillSignal=SIGINT
+SyslogIdentifier=hn-backend
+
+# ---- 资源与权限收敛 ----
+MemoryHigh=1600M
+MemoryMax=1800M
+MemorySwapMax=0
+TasksMax=512
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/hn-backend /var/log/hn-backend
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
