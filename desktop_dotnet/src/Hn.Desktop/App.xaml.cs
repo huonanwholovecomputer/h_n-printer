@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Threading;
 using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
+using Hn.Desktop.Preferences;
 
 namespace Hn.Desktop;
 
@@ -16,6 +17,11 @@ namespace Hn.Desktop;
 /// </summary>
 public partial class App : Application
 {
+    private SingleInstanceGuard? _instanceGuard;
+    private SingleInstanceSignal? _instanceSignal;
+    private const string InstanceMutexName = @"Local\HN-PrinterTool-Desktop";
+    private const string InstanceActivateEventName = @"Local\HN-PrinterTool-Desktop-Activate";
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -259,9 +265,45 @@ public partial class App : Application
             return;
         }
 
+        _instanceGuard = SingleInstanceGuard.TryAcquire(InstanceMutexName);
+        if (_instanceGuard is null)
+        {
+            SingleInstanceSignal.Signal(InstanceActivateEventName);
+            Shutdown(0);
+            return;
+        }
+
+        _instanceSignal = new SingleInstanceSignal(InstanceActivateEventName);
+        _instanceSignal.StartListening(ActivateMainWindow);
+        DesktopLog.Cleanup(AppPaths.DataDirectory);
+        DesktopLog.Append(AppPaths.DataDirectory, "HN 打印工具 C# 桌面端启动");
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
+    }
+
+    private void ActivateMainWindow()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (MainWindow is not Window window) return;
+            if (window.WindowState == WindowState.Minimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+
+            window.Show();
+            window.Activate();
+            window.Topmost = true;
+            window.Topmost = false;
+        }));
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _instanceSignal?.Dispose();
+        _instanceGuard?.Dispose();
+        base.OnExit(e);
     }
 
     private static bool HasArgument(IEnumerable<string> args, string expected) =>

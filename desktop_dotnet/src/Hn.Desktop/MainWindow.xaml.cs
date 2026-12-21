@@ -470,6 +470,7 @@ public partial class MainWindow : Window
     {
         var line = $"{DateTime.Now:HH:mm:ss} {message}";
         Logs.Add(line);
+        DesktopLog.Append(AppPaths.DataDirectory, message);
         while (Logs.Count > MaxLogEntries)
         {
             Logs.RemoveAt(0);
