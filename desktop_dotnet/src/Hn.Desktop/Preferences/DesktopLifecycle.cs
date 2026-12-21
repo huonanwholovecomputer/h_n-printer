@@ -163,7 +163,7 @@ public static class DesktopLog
     public const long MaxFileBytes = 5 * 1024 * 1024;
     public const int MaxRollingParts = 9;
     private static readonly object Gate = new();
-    private static readonly Regex QueryToken = new(@"(?i)([?&](?:token|access_token|refresh_token)=)[^&\s""']+", RegexOptions.Compiled);
+    private static readonly Regex QueryToken = new(@"(?i)((?:^|[?&\s])(?:token|access_token|refresh_token)=)[^&\s""']+", RegexOptions.Compiled);
     private static readonly Regex HeaderToken = new(@"(?i)(X-Printer-Token\s*[:=]\s*)[^\s,;""']+", RegexOptions.Compiled);
     private static readonly Regex JsonToken = new(@"(?i)(""(?:cloud_token|cloud_device_token|device_token|token)""\s*:\s*"")[^""]*("")", RegexOptions.Compiled);
     private static readonly Regex UrlUserInfo = new(@"(?i)(https?://[^/\s:@]+:)[^@\s/]+@", RegexOptions.Compiled);

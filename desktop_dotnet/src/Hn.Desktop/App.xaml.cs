@@ -247,6 +247,41 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--logs-probe"))
+        {
+            TryUseUtf8Console();
+            var workDir = ArgumentValue(args, "--logs-probe")
+                ?? Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "phase3");
+            try
+            {
+                Environment.Exit(LogsDiagnosticsCommand.RunProbe(workDir));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("LOGS PROBE FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
+        if (HasArgument(args, "--render-logs"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-logs") ?? Path.Combine("artifacts", "phase3", "w4a-logs-window.png");
+            try
+            {
+                Environment.Exit(LogsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("LOGS RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render"))
         {
             RunRender(args);

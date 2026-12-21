@@ -614,6 +614,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnLogsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new LogsWindow(AppPaths.DataDirectory) { Owner = this };
+        dialog.ShowDialog();
+    }
+
     private void OnDefaultTaskOptionsClick(object sender, RoutedEventArgs e)
     {
         try
