@@ -620,6 +620,22 @@ public partial class MainWindow : Window
         dialog.ShowDialog();
     }
 
+    private void OnCloudFontsClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
+            var dialog = new Hn.Desktop.Fonts.CloudFontsWindow(options, AppPaths.DataDirectory) { Owner = this };
+            dialog.ShowDialog();
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            PushLog("云端字体库：读取配置失败（原文件已保留）：" + exception.Message);
+            MessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端字体库", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void OnDefaultTaskOptionsClick(object sender, RoutedEventArgs e)
     {
         try
