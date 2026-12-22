@@ -42,7 +42,9 @@ MINI_WXML = os.path.join("mobile_apps", "h_n_print", "pages", "user-orders", "us
 APP_JS = os.path.join("mobile_apps", "android_app", "www", "me.js")
 
 print("=== A. 后端订单详情下发 coverage_* ===")
-src = read(os.path.join(APP, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 # 只取 get_order_detail 函数体做闸门，避免误命中 revenue
 m = re.search(r"def get_order_detail\(order_id\):.*?\n    conn\.close\(\)\n    return jsonify",
               src, re.S)

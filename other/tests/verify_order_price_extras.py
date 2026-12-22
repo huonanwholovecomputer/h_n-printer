@@ -119,7 +119,7 @@ def _c4b_admin_branch(text):
     if "def get_order_price(order_id):" not in text:
         return False
     body = _blank_comment_lines(
-        text.split("def get_order_price(order_id):", 1)[1].split("\n@app.route", 1)[0])
+        text.split("def get_order_price(order_id):", 1)[1].split("\ndef ", 1)[0])
     return ('compute_role(g.openid) == "admin"' in body
             and "WHERE id = ? AND openid = ?" in body)
 
@@ -127,7 +127,7 @@ def _c4b_admin_branch(text):
 chk("A6：get_order_price 含管理员放行分支（🟡-C4b 的修复点）", _c4b_admin_branch(src))
 # 对拍 1：删掉管理员分支 ⇒ 判据必红
 chk("A6 对拍①：去掉 `compute_role(g.openid) == \"admin\"` 后判据必红",
-    _c4b_admin_branch(src.replace('if compute_role(g.openid) == "admin":', "if False:", 1)) is False)
+    _c4b_admin_branch(src.replace('if _APP.compute_role(g.openid) == "admin":', "if False:", 1)) is False)
 # 对拍 2：把 else 侧的 openid 归属条件也去掉（过度放行）⇒ 判据必红。
 # 注意此处**只删代码里的那句、注释里留着**：正是为了钉死"判据不许吃注释"。
 chk("A6 对拍②：else 侧丢掉 openid 归属条件后判据必红（注释里还留着同一句话）",

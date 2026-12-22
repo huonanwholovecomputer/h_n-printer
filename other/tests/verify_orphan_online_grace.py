@@ -201,7 +201,9 @@ check("⑥-a 未到 5 分钟窗口 → 保持 printing",
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== 7. 静态接线（防止判据被悄悄删掉）===")
-src = open(os.path.join(dst, "app.py"), encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 _body = src.split("def recover_orphaned_printing_tasks", 1)[1].split("\ndef ", 1)[0]
 check("⑦-a 函数里取了在线设备集合", "get_active_clients()" in _body)
 check("⑦-b 在线 + 硬上限内 → 进 kept_ids（不回退）",

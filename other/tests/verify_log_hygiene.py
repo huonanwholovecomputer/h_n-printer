@@ -62,7 +62,8 @@ H.chk("★ 不再把 str(e) 回给客户端（两处 500 已改通用文案）",
       not re.search(r'"message":\s*str\(e\)', code),
       re.findall(r'.{40}"message":\s*str\(e\).{20}', code)[:2])
 H.chk("异常日志走 _redact_paths（路径替换成 <path>）",
-      code.count("_redact_paths(_scrub_secret(str(e))") >= 2)
+      (code.count("_redact_paths(_scrub_secret(str(e))")
+       + code.count("_APP._redact_paths(_APP._scrub_secret(str(e))")) >= 2)
 H.chk("journald 容量上限 drop-in 入库",
       os.path.exists(os.path.join(BACKEND, "ops", "journald-hn-limits.conf")))
 

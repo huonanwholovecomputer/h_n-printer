@@ -176,7 +176,9 @@ check("9-b 已打完的那份不动", read(F9a)[1] == "sent", read(F9a)[1])
 check("9-c 父订单显示 timeout（不能给顾客看「已完成」）", _ost9 == "timeout", _ost9)
 
 print("\n=== 10. 静态接线：定时任务已注册 ===")
-_src = open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_src = read_backend_tree_text()
 check("10-a 函数存在", "def expire_stale_scheduled_orders" in _src)
 _sched = _src.split('if __name__ == "__main__":', 1)[1]
 check("10-b scheduler 里注册了它",

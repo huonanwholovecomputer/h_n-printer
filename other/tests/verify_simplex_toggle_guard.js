@@ -35,7 +35,7 @@ function check(name, cond, detail) {
 
 const mp = fs.readFileSync(MP_JS, 'utf8');
 const app = fs.readFileSync(APP_JS, 'utf8');
-const backend = fs.readFileSync(BACKEND, 'utf8');
+const backend = fs.readFileSync(BACKEND, 'utf8') + '\n' + fs.readFileSync(path.join(REPO, 'mobile_apps', 'printer-backend', 'services', 'orders.py'), 'utf8');
 
 /* 从源码里抠一个对象方法（缩进 4 空格、到配对的右花括号为止） */
 function extractMethod(src, name) {

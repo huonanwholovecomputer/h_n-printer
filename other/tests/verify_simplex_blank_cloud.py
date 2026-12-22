@@ -268,12 +268,14 @@ conn.close()
 # ⑥ 下发：设备端拿得到两个新选项
 # ============================================================
 print("== ⑥ print_task 下发字段 ==")
-src = io.open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 check("⑥a options 带 simplex_pages", '"simplex_pages": simplex_pages or "",' in src)
 check("⑥b options 带 blank_tail_exclude", '"blank_tail_exclude": int(blank_tail_exclude or 0),' in src)
 check("⑥c 普通分发把行里的两个值传下去",
-      'simplex_pages=_row_simplex_pages(row)' in src
-      and 'blank_tail_exclude=_row_blank_tail_exclude(row)' in src)
+      'simplex_pages=_APP._row_simplex_pages(row)' in src
+      and 'blank_tail_exclude=_APP._row_blank_tail_exclude(row)' in src)
 check("⑥d submit 后即时推送也带上",
       src.count('simplex_pages=st.get("simplex_pages", "")') == 2)
 

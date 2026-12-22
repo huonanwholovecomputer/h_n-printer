@@ -33,6 +33,8 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BACKEND = os.path.join(REPO, "mobile_apps", "printer-backend")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
 
 ok_all = True
 
@@ -113,8 +115,8 @@ chk("A2 无子任务的订单：两者都返回 None（父订单 status 不被�
     and backend.aggregate_status_from_statuses([]) is None)
 
 chk("A3 聚合函数仍只有一份实现（aggregate_order_status 内部调用纯函数）",
-    "return aggregate_status_from_statuses([r[\"status\"] for r in rows])"
-    in open(os.path.join(DST, "app.py"), encoding="utf-8").read())
+    "return _APP.aggregate_status_from_statuses([r[\"status\"] for r in rows])"
+    in read_backend_tree_text())
 
 
 # ═══════════════════ B. 缩略图存在性：新索引 vs 老 glob 逐 id 对拍 ═══════════════════

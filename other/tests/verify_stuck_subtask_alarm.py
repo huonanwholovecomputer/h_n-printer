@@ -49,17 +49,21 @@ def check(name: str, cond: bool, detail: str = "") -> bool:
 
 
 def _load_throttle_class():
-    """从 app.py 源码里取出 _WaitThrottle 类定义并执行，返回类对象。"""
-    src = APP.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name == "_WaitThrottle":
-            seg = ast.get_source_segment(src, node)
-            if not seg:
-                break
-            ns = {"time": time, "threading": threading, "__name__": "app_extracted"}
-            exec(compile(seg, f"<{APP.name}:_WaitThrottle>", "exec"), ns)  # noqa: S102
-            return ns["_WaitThrottle"]
+    """从后端源码里取出 _WaitThrottle 类定义并执行，返回类对象（B6 起在 services/dispatch.py）。"""
+    _cands = [ROOT / "mobile_apps" / "printer-backend" / "services" / "dispatch.py", APP]
+    for _path in _cands:
+        if not _path.is_file():
+            continue
+        src = _path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == "_WaitThrottle":
+                seg = ast.get_source_segment(src, node)
+                if not seg:
+                    break
+                ns = {"time": time, "threading": threading, "__name__": "app_extracted"}
+                exec(compile(seg, f"<{_path.name}:_WaitThrottle>", "exec"), ns)  # noqa: S102
+                return ns["_WaitThrottle"]
     return None
 
 

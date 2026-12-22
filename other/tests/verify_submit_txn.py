@@ -74,7 +74,7 @@ H.chk("★ 建单核心在写事务前调用 _plan_order_files（读盘在锁外
       _i > 0 and submit_fn.find("_plan_order_files(") < _i,
       (submit_fn.find("_plan_order_files("), _i))
 H.chk("预计算用**只读连接**（pre_conn，用完即 close）",
-      "pre_conn = get_db()" in submit_fn and "pre_conn.close()" in submit_fn)
+      "pre_conn = _APP.get_db()" in submit_fn and "pre_conn.close()" in submit_fn)
 H.chk("★ 写事务段内没有任何读盘/解析/读价",
       txn_span != "" and "get_file_page_count" not in txn_span
       and "_load_paper_prices" not in txn_span and "SELECT path, original_name" not in txn_span)
@@ -86,7 +86,7 @@ H.chk("单价只读一次并传进预计算（与 S2-01 的缓存/循环外口�
 H.chk("★ 响应体不再回显请求体 data，且带 files_total",
       '"data": data' not in submit_fn and '"files_total"' in submit_fn)
 H.chk("响应回显的子任务有上限 MAX_ECHO_FILES",
-      "MAX_ECHO_FILES = 50" in code and "sub_tasks[:MAX_ECHO_FILES]" in submit_fn)
+      "MAX_ECHO_FILES = 50" in code and "sub_tasks[:_APP.MAX_ECHO_FILES]" in submit_fn)
 H.chk("重复提交响应也不再回显 data", '"data": data' not in dup_fn)
 H.chk("入口上限仍是 MAX_ORDER_FILES（S0-04 的闸门没被绕掉）",
       "MAX_ORDER_FILES" in submit_fn and "MAX_ORDER_FILES = 20" in code)
@@ -208,32 +208,10 @@ H.chk("份数非法 → 400 且**一行订单都没落库**（预计算阶段就
 # ============================================================
 print("\n=== C. 变异自证（预计算挪回 BEGIN IMMEDIATE 内）===")
 mut_tmp, mut_dst = H.mutated_copy([
-    ("    pre_conn = get_db()\n"
-     "    try:\n"
-     "        file_plan = _plan_order_files(pre_conn, files_input, ident.openid, duplex,\n"
-     "                                      schedule_mode, _load_paper_prices(),\n"
-     "                                      publisher_client=ident.publisher_client)\n"
-     "    except OrderRejected as e:\n"
-     "        payload = {\"success\": False, \"message\": e.message}\n"
-     "        if e.code:\n"
-     "            payload[\"code\"] = e.code\n"
-     "        return jsonify(payload), e.http_status\n"
-     "    finally:\n"
-     "        pre_conn.close()\n",
-     "    pre_conn = get_db()\n"
-     "    try:\n"
-     "        pre_conn.execute(\"BEGIN IMMEDIATE\")\n"
-     "        file_plan = _plan_order_files(pre_conn, files_input, ident.openid, duplex,\n"
-     "                                      schedule_mode, _load_paper_prices(),\n"
-     "                                      publisher_client=ident.publisher_client)\n"
-     "        pre_conn.commit()\n"
-     "    except OrderRejected as e:\n"
-     "        payload = {\"success\": False, \"message\": e.message}\n"
-     "        if e.code:\n"
-     "            payload[\"code\"] = e.code\n"
-     "        return jsonify(payload), e.http_status\n"
-     "    finally:\n"
-     "        pre_conn.close()\n"),
+    (
+        '    pre_conn = _APP.get_db()\n    try:\n        file_plan = _APP._plan_order_files(pre_conn, files_input, ident.openid, duplex,\n                                      schedule_mode, _APP._load_paper_prices(),\n                                      publisher_client=ident.publisher_client)\n    except _APP.OrderRejected as e:\n        payload = {"success": False, "message": e.message}\n        if e.code:\n            payload["code"] = e.code\n        return jsonify(payload), e.http_status\n    finally:\n        pre_conn.close()\n',
+        '    pre_conn = _APP.get_db()\n    try:\n        pre_conn.execute("BEGIN IMMEDIATE")\n        file_plan = _APP._plan_order_files(pre_conn, files_input, ident.openid, duplex,\n                                      schedule_mode, _APP._load_paper_prices(),\n                                      publisher_client=ident.publisher_client)\n        pre_conn.commit()\n    except _APP.OrderRejected as e:\n        payload = {"success": False, "message": e.message}\n        if e.code:\n            payload["code"] = e.code\n        return jsonify(payload), e.http_status\n    finally:\n        pre_conn.close()\n',
+    ),
 ], prefix="hn_txn_mut_")
 
 proc = H.run_probe(mut_dst, r"""

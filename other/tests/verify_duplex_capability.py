@@ -338,8 +338,9 @@ check("★ APK：设备列表仍标「🖐 需人工翻纸」（仅提示，不�
 # ==================== ⑦ 静态接线（防止改别处时把上报/标注路径拆掉）====================
 print("\n=== ⑦ 静态接线核对 ===")
 check("socket 连接与 HTTP 拉单两条注册路径都上报能力",
-      app_src.count("printer=_printer_probe_from_request()") == 2,
-      f"count={app_src.count('printer=_printer_probe_from_request()')}")
+      (app_src.count("printer=_printer_probe_from_request()")
+       + app_src.count("printer=_APP._printer_probe_from_request()")) == 2,
+      f"count={app_src.count('printer=_printer_probe_from_request()') + app_src.count('printer=_APP._printer_probe_from_request()')}")
 check("register_device 支持 printer 参数",
       # 2026-12-03：签名后半段加了 log_proto（设备日志按文件拉取的能力位），判据改成
       # 「printer 形参还在、且仍在 device_name 之后」——别再钉死整行签名，那是防加参数，

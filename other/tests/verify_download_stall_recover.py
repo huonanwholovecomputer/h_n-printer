@@ -105,7 +105,9 @@ def read(of_id):
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== 0. 常量存在（30 分钟，可调）===")
-_src = open(APP_PY, encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_src = read_backend_tree_text()
 check("0-a DOWNLOAD_STALL_TIMEOUT 已定义", "DOWNLOAD_STALL_TIMEOUT = " in _src)
 
 print("\n=== 1. 在线但 locked_at 是 2 小时前 ⇒ 回退 scheduled 重下 ===")

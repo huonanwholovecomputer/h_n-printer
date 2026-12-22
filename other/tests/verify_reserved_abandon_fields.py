@@ -48,7 +48,9 @@ def chk(name, cond, detail=""):
 
 gui = open(GUI, encoding="utf-8").read()
 client = open(CLIENT, encoding="utf-8").read()
-app = open(APP, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app = read_backend_tree_text()
 cfg = open(CONFIG, encoding="utf-8").read()
 
 print("=== A. 静态接线 ===")

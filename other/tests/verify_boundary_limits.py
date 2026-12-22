@@ -58,7 +58,7 @@ err_h = block("def _on_recursion_error(")
 # ============================================================
 print("=== A. 静态接线 ===")
 H.chk("files 条数上限常量化（MAX_ORDER_FILES）",
-      "MAX_ORDER_FILES = 20" in code and "len(files_input) > MAX_ORDER_FILES" in submit)
+      "MAX_ORDER_FILES = 20" in code and "len(files_input) > _APP.MAX_ORDER_FILES" in submit)
 H.chk("page_range 长度上限（MAX_PAGE_RANGE_LEN = 200）",
       "MAX_PAGE_RANGE_LEN = 200" in code and "MAX_PAGE_RANGE_LEN" in submit)
 H.chk("files 元素必须 isinstance(dict)（否则 `item.get` 直接 500）",

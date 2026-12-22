@@ -115,7 +115,7 @@ def checks(t):
                              and "WHERE openid = ? AND path != ''" in b
                              and '"in_active_order"' in b
                              and '"auto_delete_at"' in b)
-    c["backend_submit_retention"] = ("order_retention_hours = _clamp_retention_hours"
+    c["backend_submit_retention"] = ("order_retention_hours = _APP._clamp_retention_hours"
                                      in b
                                      and "UPDATE files SET retention_hours = ?" in b
                                      and "WHERE openid = ? AND id IN" in b)

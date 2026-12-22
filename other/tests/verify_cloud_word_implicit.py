@@ -303,11 +303,11 @@ apk_css = open(os.path.join(REPO, "mobile_apps", "android_app", "www", "styles.c
 
 
 def _p_backend_push(src):
-    return 'task_msg["uploader_is_admin"] = _file_uploader_is_admin(file_id)' in src
+    return 'task_msg["uploader_is_admin"] = _APP._file_uploader_is_admin(file_id)' in src
 
 
 def _p_backend_pull(src):
-    return '"uploader_is_admin": _file_uploader_is_admin(task.get("file_id") or ""),' in src
+    return '"uploader_is_admin": _APP._file_uploader_is_admin(task.get("file_id") or ""),' in src
 
 
 def _gui_allow_body(src):
@@ -432,13 +432,13 @@ check("回归：攒批开关两端都还在（别把设备卡整块删了）",
 # ==================== ⑦ 判据自证（变异必须变红）====================
 section("⑦ 判据自证（防恒真守卫）")
 
-_mut = app_src.replace('task_msg["uploader_is_admin"] = _file_uploader_is_admin(file_id)',
-                       'task_msg["uploader_is_admin"] = (compute_role(o_row["openid"] or "") == "admin")')
+_mut = app_src.replace('task_msg["uploader_is_admin"] = _APP._file_uploader_is_admin(file_id)',
+                       'task_msg["uploader_is_admin"] = (_APP.compute_role(o_row["openid"] or "") == "admin")')
 check("B1 push 通道退回 compute_role(...)=='admin'（漏掉 super_admin）→ 判据变红",
       _mut != app_src and not _p_backend_push(_mut))
 
-_mut = app_src.replace('"uploader_is_admin": _file_uploader_is_admin(task.get("file_id") or ""),',
-                       '"uploader_is_admin": False and _file_uploader_is_admin(task.get("file_id") or ""),')
+_mut = app_src.replace('"uploader_is_admin": _APP._file_uploader_is_admin(task.get("file_id") or ""),',
+                       '"uploader_is_admin": False and _APP._file_uploader_is_admin(task.get("file_id") or ""),')
 check("B2 pull 通道恒 False（管理员单永远进不了 COM）→ 判据变红",
       _mut != app_src and not _p_backend_pull(_mut))
 

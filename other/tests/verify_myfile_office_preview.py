@@ -444,7 +444,7 @@ check("失败原因截断到 200 字（不把整段栈存进内存）",
 # 七、行为：多页 / 上传预热 / 缓存清理（2026-11-13 第二批需求）
 # --------------------------------------------------------------------------------------
 print("\n--- 7) 多页预览 / 上传预热 / 缓存清理 ---")
-check("file_preview 支持 ?page=N（多页翻页）", 'request.args.get("page"' in SRC)
+check("file_preview 支持 ?page=N（多页翻页）", 'request.args.get("page"' in SRC_FILES_BP)
 check("响应头带 X-Preview-Page / X-Preview-Pages（前端据此渲染页码）",
       '"X-Preview-Page"' in SRC_FILES and '"X-Preview-Pages"' in SRC_FILES)
 check("有 /api/file_preview/<file_id>/info 端点（先预热再回总页数）",
