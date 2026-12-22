@@ -126,7 +126,7 @@ def main():
         client_path = os.path.join(LOCAL_TOOL, "cloud_client.py")
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from _source_loader import read_gui_tree_text  # noqa: E402
-        gui = read_gui_tree_text()
+        gui = read_gui_tree_text().replace("_GUI.", "")
         with open(client_path, encoding="utf-8") as fh:
             client = fh.read()
 
