@@ -869,7 +869,9 @@ check("③ 攒批第 1 趟开打：**不弹**手动双面窗、不建窗口、�
       f"{type(getattr(win, '_duplex_dialog', None)).__name__}")
 check("④ 但攒批列表被刷新了（操作员在列表里看进度）",
       getattr(win, "_stack_queue_dialog", None) is not None)
-_G6 = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_G6 = read_gui_tree_text().replace("_GUI.", "")
 _gate_src = _G6[_G6.index("def _stack_reconcile_gate"):
                 _G6.index("def _finish_empty_stack_second_pass")]
 check("⑤ 数纸对话框文案：说清「应是 M 张」+ 点是继续 / 点否取消",
@@ -1238,7 +1240,7 @@ win2._stack_wait = []
 win2._stack_list_user_closed = False
 
 # 静态接线：关闭按钮/窗口 × 都走 close_requested；主窗口三选框存在且默认是安全项
-G9 = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+G9 = read_gui_tree_text().replace("_GUI.", "")
 check("★ 列表「关闭」按钮发 close_requested（不再自己 hide）",
       "self._btn_close.clicked.connect(lambda *_: self.close_requested.emit())" in G9)
 check("★ 窗口 × / Esc 也走 close_requested（closeEvent 里 emit + ignore）",
@@ -1384,7 +1386,7 @@ finally:
 # ④ 静态接线核对（防"改了行为却漏了另一处"）
 # ============================================================
 print("\n=== ④ 静态接线 ===")
-G = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+G = read_gui_tree_text().replace("_GUI.", "")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 APP = read_backend_tree_text()

@@ -396,7 +396,9 @@ check("手动机型 save() 走整页（速度 + 闸门一起提交）",
 # 6) 静态接线 + 变异自证
 # ══════════════════════════════════════════════════════════════════════
 print("\n=== 6) 静态接线 + 变异自证 ===")
-_src = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 
 check("★ 闸门判定在**取号之前**（不能先建云端占位单再拦）",
       0 <= _src.index("_wait_prev_output_gate(interactive=interactive)")

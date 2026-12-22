@@ -154,7 +154,9 @@ check("③-c 交付路径就是那份缓存文件",
       rec.finished)
 
 print("── ④ 源码层：两处都要有产物校验 ──")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 _run = src.split("def _run_convert(self):", 1)[1].split("\ndef ", 1)[0]
 check("④-a docx 直转分支里有 `_pdf_product_ok(temp_pdf)` 守卫",
       "if not _pdf_product_ok(temp_pdf):" in _run)

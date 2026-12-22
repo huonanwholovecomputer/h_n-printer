@@ -90,8 +90,9 @@ check("PrintWorker 有 duplex_waiting 信号", hasattr(gui.PrintWorker, "duplex_
 check("MainWindow 有 _on_duplex_waiting 处理器",
       callable(getattr(gui.MainWindow, "_on_duplex_waiting", None)))
 
-with io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8") as fh:
-    SRC = fh.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 
 def _seg(start: str, end: str) -> str:

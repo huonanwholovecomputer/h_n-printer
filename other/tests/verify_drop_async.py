@@ -58,8 +58,9 @@ def _segment(src, start_anchor, end_anchor):
 
 # ════════════════════ A. 静态：活儿不在主线程路径上 ════════════════════
 print("=== A. 静态检查：入口链与 worker 的职责边界 ===")
-with open(GUI_PY, "r", encoding="utf-8") as f:
-    _src = f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 
 _entry = _segment(_src, "def _add_files_to_table(", "def _drain_staging_queue(")
 check("找得到新的入口实现 _add_files_to_table", bool(_entry), f"len={len(_entry)}")

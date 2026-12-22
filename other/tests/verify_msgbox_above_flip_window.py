@@ -147,7 +147,9 @@ app.processEvents()
 
 # ============================================================
 print("\n=== ⑥ 静态接线 ===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 check("守卫类存在且说明现场症状",
       "class _MsgBoxAboveFlipWindow(QObject)" in src and "纯白空窗口" in src)
 check("★ 它在 _ensure_duplex_dialog 里安装（翻纸窗出现即生效）",

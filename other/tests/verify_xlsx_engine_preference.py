@@ -256,7 +256,9 @@ def main() -> int:
             w.set_prefer_xlsx_engine(_bad)
             check(f"非法值 {_bad!r} ⇒ 回落空串（不指定）", w._prefer_xlsx_engine == "")
 
-        _src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from _source_loader import read_gui_tree_text  # noqa: E402
+        _src = read_gui_tree_text().replace("_GUI.", "")
         _sig = re.search(r"def __init__\(self, row: int, file_path: str, engine: str, "
                          r"source_md5: str = \"\",\s*\n?\s*from_cloud: bool = False, "
                          r"allow_cloud_com: bool = False\):", _src)

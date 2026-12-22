@@ -371,7 +371,7 @@ check("新台账描述里出现「自定义缩放 125%」", "自定义缩放 125
 print("\n⑧ gui.py：8 个出纸点全接缩放、菜单/对话框/槽就位")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_gui_tree_text  # noqa: E402
-src_gui = read_gui_tree_text()
+src_gui = read_gui_tree_text().replace("_GUI.", "")
 
 check("对话框类存在", "class PrintScaleDialog" in src_gui)
 check("三档文案常量存在且顺序与取值一致",

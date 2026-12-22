@@ -161,7 +161,9 @@ check("入口对其它扩展名 ⇒ None",
 print("\n=== 3. 源码接线：转换/添加文件/云端任务/页数分析都走统一入口 ===")
 
 _conv = open(os.path.join(LOCAL_TOOL, "converter.py"), encoding="utf-8").read()
-_gui = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui = read_gui_tree_text()
 _cc = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
 
 check("converter._convert_office_to_pdf 用 _read_office_last_editor 定首选引擎",

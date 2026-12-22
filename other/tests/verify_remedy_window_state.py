@@ -40,7 +40,9 @@ sys.path.insert(0, LOCAL_TOOL)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 GUI = os.path.join(LOCAL_TOOL, "gui.py")
-SRC = io.open(GUI, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 ok_all = True
 
@@ -68,6 +70,15 @@ def method_body(src, name):
     return body[:end.start()] if end else body
 
 
+def dialog_src(src):
+    """只取 ManualDuplexDialog 类那一段（closeEvent/_on_go 在别的类里也有同名方法）。"""
+    i = src.find("class ManualDuplexDialog(")
+    if i < 0:
+        return ""
+    j = src.find("\nclass ", i + 1)
+    return src[i:j] if j > 0 else src[i:]
+
+
 def static_fails(src):
     """返回静态判据的失败清单；传变异后的源码即可复用做自证。"""
     fails = []
@@ -86,7 +97,8 @@ def static_fails(src):
         fails.append("_on_remedy_done 没调 finish_remedy()"
                      "（窗口停在 pass2 态 ⇒ 下一个补救永远启动不了）")
 
-    fin = method_body(src, "finish_remedy")
+    _dlg = dialog_src(src) or src
+    fin = method_body(_dlg, "finish_remedy")
     if not fin:
         fails.append("找不到 finish_remedy")
     else:
@@ -95,7 +107,7 @@ def static_fails(src):
         if "_pass1_timer.stop()" not in fin:
             fails.append("finish_remedy 没停 _pass1_timer（计时会继续往后跑）")
 
-    beg = method_body(src, "begin_remedy")
+    beg = method_body(_dlg, "begin_remedy")
     if not beg:
         fails.append("找不到 begin_remedy")
     else:
@@ -104,13 +116,13 @@ def static_fails(src):
         if "setEnabled(True)" not in beg:
             fails.append("begin_remedy 没把「开始」按钮点亮（硬规矩 12：出现即可点）")
 
-    go = method_body(src, "_on_go")
+    go = method_body(_dlg, "_on_go")
     if 'self._mode = "remedy_pass2"' not in go:
         fails.append('补救分支没有 _mode = "remedy_pass2"')
     if "_remedy_t0.start()" not in go:
         fails.append("补救分支没有 _remedy_t0.start()（补打计时不会起跑）")
 
-    close = method_body(src, "closeEvent")
+    close = method_body(_dlg, "closeEvent")
     m = re.search(r"if self\._mode in \(([^)]*)\):\s*\n\s*self\._on_skip\(\)", close)
     if not m:
         fails.append("closeEvent 里找不到「关窗 = 跳过」的判据")

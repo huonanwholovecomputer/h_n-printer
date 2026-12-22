@@ -60,7 +60,9 @@ def read(p):
 
 CONV_SRC = read(_CONV_PATH)
 CLOUD_SRC = read(_CLOUD_PATH)
-GUI_SRC = read(_GUI_PATH)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 
 
 def _blank_comment_lines(text):

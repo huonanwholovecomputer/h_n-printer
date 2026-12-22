@@ -158,7 +158,9 @@ def new_host():
 
 print("=" * 78)
 print("0) 代码在场（防止改动被回滚成「忙就拒绝」）")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 cfg_src = open(os.path.join(LOCAL_TOOL, "printer_config.py"), encoding="utf-8").read()
 check("0a 旧的「已有打印任务正在进行，不能重复启动」已从 gui.py 消失",
       "已有打印任务正在进行，不能重复启动" not in src)

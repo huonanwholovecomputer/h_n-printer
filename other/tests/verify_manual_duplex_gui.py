@@ -1192,7 +1192,9 @@ _dlgk.hide()
 
 # ── 2026-11-25 现场（用户报「确认完上一批后误触第 2 趟」）：按钮按放行比例上锁 ──────
 print("\n=== ⑥c 第 2 趟按钮的放行比例锁（2026-11-25）===")
-_gsrc = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gsrc = read_gui_tree_text().replace("_GUI.", "")
 _dlgg = gui.ManualDuplexDialog()
 _ggev = []
 _dlgg.continue_requested.connect(lambda: _ggev.append("go"))
@@ -1307,7 +1309,7 @@ _dlgr._close_timer.stop()
 # ⑧ 翻纸间隙的并发保护（第 1 趟打完 → 操作员确认之间，别的任务不能插进来）
 # ============================================================
 print("\n=== ⑧ 翻纸间隙的并发保护 ===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+src = read_gui_tree_text().replace("_GUI.", "")
 
 
 class _BusyWin:
@@ -1961,7 +1963,7 @@ finally:
 # ⑦ 静态接线
 # ============================================================
 print("\n=== ⑦ 静态接线 ===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+src = read_gui_tree_text().replace("_GUI.", "")
 check("PrintWorker 有常驻窗三信号 + 翻纸回执",
       "duplex_announce = Signal(str)" in src and "duplex_finished = Signal(str)" in src
       and "flip_required = Signal(str, int)" in src and "def confirm_flip(" in src)

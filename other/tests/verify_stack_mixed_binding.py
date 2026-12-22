@@ -205,7 +205,9 @@ check("关掉后队列立刻按普通打印放行",
 win._start_print_worker = _orig_start
 
 print("\n④ 静态接线：逐张纸补偿真的接通了")
-_src_gui = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src_gui = read_gui_tree_text().replace("_GUI.", "")
 check("攒批第 1 趟把每个文件的 second_rotate 记进账本",
       '"second_rotate": bool(_rot),' in _src_gui)
 check("整叠第 2 趟不再用整叠单值压平（second_rotate_180=True 交给计划）",

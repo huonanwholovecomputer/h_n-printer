@@ -59,7 +59,9 @@ def check(name, cond, detail=""):
 # 0. 静态接线
 # ============================================================
 print("=== 0. 静态接线 ===")
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 _make_tree = re.search(r"    def _make_tree\(.*?\n        return t\n", SRC, re.S)
 check("找到 _make_tree（攒批列表三棵树都从这里造）", bool(_make_tree))
 _mt = _make_tree.group(0) if _make_tree else ""

@@ -535,7 +535,9 @@ _dlg_new.close()
 # ============================================================
 print("\n=== ⑤ 静态接线 ===")
 
-GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 
 check("PrintWorker 构造时把跨批次的计时器传下去",
       'pass2_watch=getattr(self, "_pass2_watch", None)' in GUI_SRC)
@@ -593,10 +595,12 @@ check("★ 确认按钮的开关只有一个来源（_prev2_refresh_gate），�
 # ============================================================
 print("\n=== ⑥ 全路径闸门 + 双击尾击 + 确认态收窗 ===")
 
-_i_run_gate = GUI_SRC.index("if self._pass2_watch is not None:")
-_i_cover = GUI_SRC.index("📋 正在生成打印首页")
+_i_pw = GUI_SRC.index("class PrintWorker(QThread):")
+_i_run = GUI_SRC.index("def run(self)", _i_pw)
+_i_run_gate = GUI_SRC.index("if self._pass2_watch is not None:", _i_run)
+_i_cover = GUI_SRC.index("📋 正在生成打印首页", _i_run)
 check("★ 第 2 趟闸门在 run() 开头、首页与任何送纸之前（单面直打/攒批也拦）",
-      GUI_SRC.index("def run(self)") < _i_run_gate < _i_cover)
+      _i_run < _i_run_gate < _i_cover)
 check("闸门放行且本批没有手动双面批次 → 通知主线程把确认态窗口收掉",
       "self.duplex_gate_passed.emit()" in GUI_SRC
       and "worker.duplex_gate_passed.connect(self._on_duplex_gate_passed)" in GUI_SRC
