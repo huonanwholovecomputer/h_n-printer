@@ -2,10 +2,13 @@
 """转换 Worker：ConvertWorker / StageFilesWorker。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
+
+import os
+from PySide6.QtCore import QThread, Signal
 
 from converter import get_converter
 from pdf_printer import get_pdf_info
@@ -22,14 +25,14 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class ConvertWorker(_GUI.QThread):
+class ConvertWorker(QThread):
     """
     后台线程：将 Word 文件转为 PDF。
     不阻塞 UI，转换完成后通过信号返回结果。
     """
     # (row, file_path, cached_pdf, page_count, orientation)
     # file_path 用于回调按文件匹配行，避免多文件订单行号错位
-    finished = _GUI.Signal(int, str, str, int, str)
+    finished = Signal(int, str, str, int, str)
 
     def __init__(self, row: int, file_path: str, engine: str, source_md5: str = "",
                  from_cloud: bool = False, allow_cloud_com: bool = False):
@@ -124,10 +127,10 @@ class ConvertWorker(_GUI.QThread):
 
         # PDF 缓存目录（与 cloud_client.py 共用 %APPDATA%\HN打印工具\pdf_cache）
         cache_dir = _paths.pdf_cache_dir()
-        _GUI.os.makedirs(cache_dir, exist_ok=True)
+        os.makedirs(cache_dir, exist_ok=True)
         temp_pdf: str | None = None
         try:
-            ext = _GUI.os.path.splitext(self._file_path)[1].lower()
+            ext = os.path.splitext(self._file_path)[1].lower()
             if self._cancelled:
                 self.finished.emit(self._row, self._file_path, "", _GUI.CONVERT_CANCELLED, "")
                 return
@@ -139,12 +142,12 @@ class ConvertWorker(_GUI.QThread):
                 # 同一条缓存记录不能混用（缓存 key = md5 + _x{excel|wps|lo}）。
                 import xlsx_printer as _xp
                 if self._source_md5:
-                    _tmp_out = _GUI.os.path.join(
-                        cache_dir, f".xlsx_{self._source_md5[:8]}_{_GUI.os.getpid()}.pdf")
+                    _tmp_out = os.path.join(
+                        cache_dir, f".xlsx_{self._source_md5[:8]}_{os.getpid()}.pdf")
                 else:
                     import tempfile as _tf
                     _fd, _tmp_out = _tf.mkstemp(suffix=".pdf", prefix="_xlsx_")
-                    _GUI.os.close(_fd)
+                    os.close(_fd)
                 try:
                     _res = _xp.export_to_pdf(self._file_path, _tmp_out,
                                              from_cloud=self._from_cloud,
@@ -156,20 +159,20 @@ class ConvertWorker(_GUI.QThread):
                                              prefer_engine=self._prefer_xlsx_engine)
                 except Exception:
                     # 失败不留半成品在 pdf_cache（.xlsx_*.pdf 会被当成孤儿文件）
-                    if _GUI.os.path.isfile(_tmp_out):
+                    if os.path.isfile(_tmp_out):
                         try:
-                            _GUI.os.remove(_tmp_out)
+                            os.remove(_tmp_out)
                         except OSError:
                             pass
                     raise
                 if self._source_md5:
                     # 缓存 key 必须带上版式签名（xlsx_printer.cache_key 支持 _o{签名}）：
                     # 同一份表格按两套页边距各导一次是两份不同的 PDF，共用一个 key 会拿错版。
-                    _target = _GUI.os.path.join(
+                    _target = os.path.join(
                         cache_dir,
                         _xp.cache_key(self._source_md5, "", _res.engine,
                                       self._print_options) + ".pdf")
-                    _GUI.os.replace(_res.pdf_path, _target)
+                    os.replace(_res.pdf_path, _target)
                     temp_pdf = _target
                 else:
                     temp_pdf = _res.pdf_path
@@ -179,12 +182,12 @@ class ConvertWorker(_GUI.QThread):
                 # 产物按「引擎身份 + 版式签名」落盘（PowerPoint / WPS / LO 的版式不同）。
                 import ppt_printer as _pp
                 if self._source_md5:
-                    _tmp_out = _GUI.os.path.join(
-                        cache_dir, f".ppt_{self._source_md5[:8]}_{_GUI.os.getpid()}.pdf")
+                    _tmp_out = os.path.join(
+                        cache_dir, f".ppt_{self._source_md5[:8]}_{os.getpid()}.pdf")
                 else:
                     import tempfile as _tf
                     _fd, _tmp_out = _tf.mkstemp(suffix=".pdf", prefix="_ppt_")
-                    _GUI.os.close(_fd)
+                    os.close(_fd)
                 try:
                     _res = _pp.export_to_pdf(
                         self._file_path, _tmp_out,
@@ -193,18 +196,18 @@ class ConvertWorker(_GUI.QThread):
                         print_options=self._ppt_options,
                         prefer_engine=self._prefer_ppt_engine)
                 except Exception:
-                    if _GUI.os.path.isfile(_tmp_out):
+                    if os.path.isfile(_tmp_out):
                         try:
-                            _GUI.os.remove(_tmp_out)
+                            os.remove(_tmp_out)
                         except OSError:
                             pass
                     raise
                 if self._source_md5:
-                    _target = _GUI.os.path.join(
+                    _target = os.path.join(
                         cache_dir,
                         _pp.cache_key(self._source_md5, "", _res.engine,
                                       self._ppt_options) + ".pdf")
-                    _GUI.os.replace(_res.pdf_path, _target)
+                    os.replace(_res.pdf_path, _target)
                     temp_pdf = _target
                 else:
                     temp_pdf = _res.pdf_path
@@ -220,12 +223,12 @@ class ConvertWorker(_GUI.QThread):
                     # 引擎后缀判定统一走 cache_engine_for（与读侧/索引侧同一口径）
                     _eng_key = _GUI.cache_engine_for(self._file_path, self._engine,
                                                 self._md_engine)
-                    temp_pdf = _GUI.os.path.join(
+                    temp_pdf = os.path.join(
                         cache_dir, _GUI.pdf_cache_key(self._source_md5, "", _eng_key) + ".pdf")
                 else:
                     import tempfile as _tf
                     fd, temp_pdf = _tf.mkstemp(suffix=".pdf", prefix="_conv_")
-                    _GUI.os.close(fd)
+                    os.close(fd)
                 if self._cancelled:
                     self.finished.emit(self._row, self._file_path, "", 0, "")
                     return
@@ -240,9 +243,9 @@ class ConvertWorker(_GUI.QThread):
                         else:
                             _convert_via_word_com(_clean_src, temp_pdf)
                 finally:
-                    if _clean_tmp and _GUI.os.path.isfile(_clean_tmp):
+                    if _clean_tmp and os.path.isfile(_clean_tmp):
                         try:
-                            _GUI.os.remove(_clean_tmp)
+                            os.remove(_clean_tmp)
                         except OSError:
                             pass
                 # 2026-11-10（体检 🔴16）：COM 会「静默成功」——不抛异常，但写出来的是
@@ -252,10 +255,10 @@ class ConvertWorker(_GUI.QThread):
                 # 产物校验复用 converter 的同一份实现（链内外各写一套迟早漂移）。
                 if not _pdf_product_ok(temp_pdf):
                     _GUI.logger.warning("docx 直转产物无效（空 / 非 PDF），已丢弃并降级 LibreOffice：%s",
-                                   _GUI.os.path.basename(self._file_path))
+                                   os.path.basename(self._file_path))
                     try:
-                        if temp_pdf and _GUI.os.path.isfile(temp_pdf):
-                            _GUI.os.remove(temp_pdf)
+                        if temp_pdf and os.path.isfile(temp_pdf):
+                            os.remove(temp_pdf)
                     except OSError:
                         pass
                     raise RuntimeError("docx 直转产物无效（空 / 非 PDF）")
@@ -270,12 +273,12 @@ class ConvertWorker(_GUI.QThread):
             # 2026-11：这条降级以前是**完全静默**的，失败只体现在界面上那个 "?" ——
             # 现场出了问题连日志都查不到。现在两级失败都留痕。
             _GUI.logger.warning("PDF 转换失败，降级 LibreOffice：%s",
-                           _GUI.os.path.basename(self._file_path), exc_info=True)
+                           os.path.basename(self._file_path), exc_info=True)
             if (ext in (".doc", ".docx", ".wps", ".rtf") and self._engine != "libreoffice"
                     and (not self._from_cloud or self._allow_cloud_com)):
                 try:
-                    if temp_pdf and _GUI.os.path.isfile(temp_pdf):
-                        _GUI.os.remove(temp_pdf)
+                    if temp_pdf and os.path.isfile(temp_pdf):
+                        os.remove(temp_pdf)
                 except OSError:
                     pass
                 try:
@@ -284,12 +287,12 @@ class ConvertWorker(_GUI.QThread):
                                                  allow_cloud_com=self._allow_cloud_com)
                 except Exception:
                     _GUI.logger.warning("PDF 转换彻底失败：%s",
-                                   _GUI.os.path.basename(self._file_path), exc_info=True)
+                                   os.path.basename(self._file_path), exc_info=True)
                     self.finished.emit(self._row, self._file_path, "", 0, "")
                     return
             else:
                 _GUI.logger.warning("PDF 转换彻底失败：%s",
-                               _GUI.os.path.basename(self._file_path), exc_info=True)
+                               os.path.basename(self._file_path), exc_info=True)
                 self.finished.emit(self._row, self._file_path, "", 0, "")
                 return
         if self._cancelled:
@@ -302,13 +305,13 @@ class ConvertWorker(_GUI.QThread):
             info = get_pdf_info(temp_pdf)
         except Exception:
             _GUI.logger.warning("PDF 已转换但读不出页数：%s",
-                           _GUI.os.path.basename(self._file_path), exc_info=True)
+                           os.path.basename(self._file_path), exc_info=True)
             # 2026-11-10（体检 🔴16）：读不出页数的产物同样会永久占着缓存 key。
             # 只在「确实不是一份像样的 PDF」时删（%PDF 头 + 非空），
             # 免得把「PyMuPDF 恰好读不了、但打印机能吃」的文件当垃圾清掉。
             try:
-                if temp_pdf and _GUI.os.path.isfile(temp_pdf) and not _pdf_product_ok(temp_pdf):
-                    _GUI.os.remove(temp_pdf)
+                if temp_pdf and os.path.isfile(temp_pdf) and not _pdf_product_ok(temp_pdf):
+                    os.remove(temp_pdf)
             except OSError:
                 pass
             self.finished.emit(self._row, self._file_path, "", 0, "")
@@ -316,7 +319,7 @@ class ConvertWorker(_GUI.QThread):
         self.finished.emit(self._row, self._file_path, temp_pdf, info["page_count"], info["orientation"])
 
 
-class StageFilesWorker(_GUI.QThread):
+class StageFilesWorker(QThread):
     """把「添加文件」里最重的几段搬出主线程：复制工作副本 + 读文件属性（含 MD5）。
 
     2026-11-17 现场：往窗口里拖一批文件，界面整段假死 —— 复制 N 份副本（stage_file 是
@@ -332,7 +335,7 @@ class StageFilesWorker(_GUI.QThread):
     清理都会触发）就能把刚复制好的副本删掉，任务当场变成"文件不存在"。
     """
 
-    done = _GUI.Signal(object)
+    done = Signal(object)
 
     def __init__(self, items, image_orientation: str = "auto", parent=None):
         super().__init__(parent)
@@ -379,8 +382,8 @@ class StageFilesWorker(_GUI.QThread):
                 work_path = _GUI.staging.stage_file(src)
                 if work_path != src:
                     rec["staged"] = True
-                    if reserved and (_GUI.os.path.normcase(_GUI.os.path.abspath(work_path))
-                                     != _GUI.os.path.normcase(_GUI.os.path.abspath(reserved))):
+                    if reserved and (os.path.normcase(os.path.abspath(work_path))
+                                     != os.path.normcase(os.path.abspath(reserved))):
                         # 复用了一份同源旧副本 ⇒ 改占真正要用的那一份
                         _GUI.staging.unreserve(reserved)
                         _GUI.staging.reserve(work_path)

@@ -2,10 +2,15 @@
 """纯 UI 辅助函数：滚轮拦截 / 截断文件名 / 平滑滚动 / 窗口贴屏 / client_id / 对话框 body 接管等。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
+
+import os
+from datetime import datetime
+from PySide6.QtCore import Qt, QObject, QEvent, QPropertyAnimation, QEasingCurve
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QLayout, QComboBox, QAbstractSpinBox, QPushButton, QDialog, QAbstractScrollArea
 
 import uuid
 
@@ -21,12 +26,12 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-def _disable_combo_wheel(combo: _GUI.QComboBox) -> None:
+def _disable_combo_wheel(combo: QComboBox) -> None:
     """禁止 QComboBox 响应鼠标滚轮事件，改为转发给父 QScrollArea 实现滚动。"""
     combo.installEventFilter(_GUI._WheelToScrollAreaFilter(combo))
 
 
-def _disable_spin_wheel(spin: _GUI.QAbstractSpinBox) -> None:
+def _disable_spin_wheel(spin: QAbstractSpinBox) -> None:
     """禁止数字输入框响应鼠标滚轮（与 _disable_combo_wheel 同一套转发行为）。
 
     数字框被滚一下就改值、还顺手写回任务参数，比下拉框更该拦（2026-11-03）。
@@ -34,12 +39,12 @@ def _disable_spin_wheel(spin: _GUI.QAbstractSpinBox) -> None:
     spin.installEventFilter(_GUI._WheelToScrollAreaFilter(spin))
 
 
-def _hide_spin_buttons(spin: _GUI.QAbstractSpinBox) -> None:
+def _hide_spin_buttons(spin: QAbstractSpinBox) -> None:
     """把数字框变成纯输入框：不画上下箭头（按钮压成 0 宽，**不是** NoButtons）。
 
     验收：other/tests/verify_options_menu.py 会检查编辑区宽度 —— 用了 NoButtons 就是 1px。
     """
-    spin.setButtonSymbols(_GUI.QAbstractSpinBox.UpDownArrows)
+    spin.setButtonSymbols(QAbstractSpinBox.UpDownArrows)
     spin.setStyleSheet(_GUI._NO_BUTTONS_QSS)
 
 
@@ -59,7 +64,7 @@ def _now_stamp() -> str:
     单独抽一处的理由：创建/发起时间都要能被 tests 用同一格式断言，散落各处
     `datetime.now().strftime(...)` 迟早有一处格式不同（少一位/带 T），对账就出错。
     """
-    return _GUI.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _format_engine_label(ext: str) -> str:
@@ -125,7 +130,7 @@ def _truncate_filename(filename: str, max_width: int = 52) -> str:
                 w += 1.0
         return w
 
-    base, ext = _GUI.os.path.splitext(filename)
+    base, ext = os.path.splitext(filename)
     suffix = ext  # 含点，如 ".pdf"
     suffix_w = _display_width(suffix)
 
@@ -163,17 +168,17 @@ def _get_persistent_client_id() -> str:
     import socket as _socket
     import uuid
     hostname = _socket.gethostname()
-    app_dir = _GUI.os.path.dirname(_GUI.os.path.abspath(__file__))
-    user_dir = _GUI.os.path.join(_GUI.os.environ.get("APPDATA", ""), "HN打印工具") if _GUI.os.environ.get("APPDATA") else ""
-    user_file = _GUI.os.path.join(user_dir, ".client_id") if user_dir else ""
-    app_file = _GUI.os.path.join(app_dir, ".client_id")
+    app_dir = os.path.dirname(os.path.abspath(__file__))
+    user_dir = os.path.join(os.environ.get("APPDATA", ""), "HN打印工具") if os.environ.get("APPDATA") else ""
+    user_file = os.path.join(user_dir, ".client_id") if user_dir else ""
+    app_file = os.path.join(app_dir, ".client_id")
     suffix = ""
     # 读取：用户级优先，其次旧版应用目录（读到即迁移）
     for candidate in (user_file, app_file):
         if not candidate:
             continue
         try:
-            if _GUI.os.path.isfile(candidate):
+            if os.path.isfile(candidate):
                 with open(candidate, "r", encoding="utf-8") as f:
                     s = f.read().strip()
                 if s:
@@ -187,7 +192,7 @@ def _get_persistent_client_id() -> str:
     written = False
     if user_dir:
         try:
-            _GUI.os.makedirs(user_dir, exist_ok=True)
+            os.makedirs(user_dir, exist_ok=True)
             with open(user_file, "w", encoding="utf-8") as f:
                 f.write(suffix)
             written = True
@@ -202,16 +207,16 @@ def _get_persistent_client_id() -> str:
     return f"{hostname}-{suffix}" if suffix else hostname
 
 
-def _enable_smooth_scroll(view: _GUI.QAbstractScrollArea) -> None:
+def _enable_smooth_scroll(view: QAbstractScrollArea) -> None:
     """为可滚动区域启用平滑滚动：拦截滚轮事件并用动画过渡。"""
-    class _SmoothFilter(_GUI.QObject):
+    class _SmoothFilter(QObject):
         def __init__(self, area):
             super().__init__(area)
             self._area = area
-            self._anim: _GUI.QPropertyAnimation | None = None
+            self._anim: QPropertyAnimation | None = None
 
         def eventFilter(self, obj, event):
-            if event.type() == _GUI.QEvent.Wheel:
+            if event.type() == QEvent.Wheel:
                 vbar = self._area.verticalScrollBar()
                 delta = event.angleDelta().y()
                 if delta == 0:
@@ -224,14 +229,14 @@ def _enable_smooth_scroll(view: _GUI.QAbstractScrollArea) -> None:
                 target = max(vbar.minimum(), min(vbar.maximum(), target))
 
                 # 停止上次动画
-                if self._anim and self._anim.state() == _GUI.QPropertyAnimation.Running:
+                if self._anim and self._anim.state() == QPropertyAnimation.Running:
                     self._anim.stop()
 
-                self._anim = _GUI.QPropertyAnimation(vbar, b"value", self)
+                self._anim = QPropertyAnimation(vbar, b"value", self)
                 self._anim.setDuration(180)
                 self._anim.setStartValue(current)
                 self._anim.setEndValue(target)
-                self._anim.setEasingCurve(_GUI.QEasingCurve.OutCubic)
+                self._anim.setEasingCurve(QEasingCurve.OutCubic)
                 self._anim.start()
                 return True  # 已处理，阻止默认滚动
             return super().eventFilter(obj, event)
@@ -281,7 +286,7 @@ def _make_resident_tool_window(dlg: "QDialog") -> None:
     （MainWindow._raise_resident_windows）；② 系统不再随 owner 隐藏/销毁它们，退出前要显式
     收掉（MainWindow._close_resident_windows，否则会留下孤岛窗口、没有托盘时事件循环不退出）。
     """
-    dlg.setWindowFlag(_GUI.Qt.Tool, True)
+    dlg.setWindowFlag(Qt.Tool, True)
 
 
 def _fit_resident_window_on_screen(dlg: "QDialog", margin: int = 8) -> bool:
@@ -364,7 +369,7 @@ def _combo(labels) -> "QComboBox":
     注意：`QComboBox(list)` **不是**合法构造签名（PySide6 直接 TypeError），
     必须先建空控件再 addItems —— 收口成一个函数，免得再踩。
     """
-    box = _GUI.QComboBox()
+    box = QComboBox()
     box.addItems([str(x) for x in labels])
     return box
 
@@ -377,7 +382,7 @@ def _index_of(values, value, default: int = 0) -> int:
         return default
 
 
-def _adopt_dialog_body(dlg: _GUI.QDialog) -> _GUI.QWidget:
+def _adopt_dialog_body(dlg: QDialog) -> QWidget:
     """把设置对话框的 layout 内容搬进一个普通 QWidget，并丢掉底部的 保存/取消/关闭。
 
     QDialog 不能直接当页面用：`setWindowFlags(Qt.Widget)` 塞进 QStackedWidget 确实能显示，
@@ -394,16 +399,16 @@ def _adopt_dialog_body(dlg: _GUI.QDialog) -> _GUI.QWidget:
     seen: set = set()
     for attr in ("_btn_save", "_btn_cancel", "_btn_reset"):
         btn = getattr(dlg, attr, None)
-        if isinstance(btn, _GUI.QPushButton) and id(btn) not in seen:
+        if isinstance(btn, QPushButton) and id(btn) not in seen:
             seen.add(id(btn))
             doomed.append(btn)
-    for btn in dlg.findChildren(_GUI.QPushButton):
+    for btn in dlg.findChildren(QPushButton):
         if btn.text().strip() in _GUI._SETTINGS_DEAD_BUTTONS and id(btn) not in seen:
             seen.add(id(btn))
             doomed.append(btn)
 
     # 先去引用，再搬控件：被 removeWidget 摘掉的按钮不会跟着 layout 一起搬走
-    layouts = [dlg.layout()] + [lay for lay in dlg.findChildren(_GUI.QLayout) if lay is not None]
+    layouts = [dlg.layout()] + [lay for lay in dlg.findChildren(QLayout) if lay is not None]
     for btn in doomed:
         for lay in layouts:
             if lay is not None and lay.indexOf(btn) >= 0:
@@ -413,9 +418,9 @@ def _adopt_dialog_body(dlg: _GUI.QDialog) -> _GUI.QWidget:
         btn.deleteLater()
 
     src = dlg.layout()
-    page = _GUI.QWidget()
+    page = QWidget()
     page.setObjectName("settingsForm")
-    dst = _GUI.QVBoxLayout(page)
+    dst = QVBoxLayout(page)
     margin = src.contentsMargins()
     dst.setContentsMargins(margin.left(), margin.top(), margin.right(), margin.bottom())
     dst.setSpacing(src.spacing())

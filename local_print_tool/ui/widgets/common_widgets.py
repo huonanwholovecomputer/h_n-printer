@@ -2,11 +2,13 @@
 """通用控件：滚轮转发过滤器 / 时间变体标签 / 计数控件 / 范围列表控件。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+from PySide6.QtCore import Signal, Qt, QObject, QEvent, QSize
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QPushButton, QScrollArea
 
 
 import sys as _sys
@@ -21,7 +23,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class _WheelToScrollAreaFilter(_GUI.QObject):
+class _WheelToScrollAreaFilter(QObject):
     """把控件上的滚轮事件转发给最近的 QScrollArea（找不到就吞掉）。
 
     QComboBox / QAbstractSpinBox 默认会吃掉滚轮：在可滚动的参数面板里，滚轮压在下拉框或
@@ -33,11 +35,11 @@ class _WheelToScrollAreaFilter(_GUI.QObject):
         super().__init__(parent)
 
     def eventFilter(self, obj, event):
-        if event.type() == _GUI.QEvent.Wheel:
+        if event.type() == QEvent.Wheel:
             # 查找最近的 QScrollArea 并转发滚轮事件
             w = obj.parent()
             while w is not None:
-                if isinstance(w, _GUI.QScrollArea):
+                if isinstance(w, QScrollArea):
                     _GUI.QApplication.sendEvent(w.viewport(), event)
                     return True
                 w = w.parent()
@@ -45,7 +47,7 @@ class _WheelToScrollAreaFilter(_GUI.QObject):
         return super().eventFilter(obj, event)
 
 
-class _OwnerComboRefreshFilter(_GUI.QObject):
+class _OwnerComboRefreshFilter(QObject):
     """归属下拉弹出时触发一次回调（用于从云端同步收支清算成员名单，保证选项一致）。
     监听弹出视图 viewport 的 Show 事件 —— 无论点击下拉箭头还是编辑框都会先 Show。"""
 
@@ -54,7 +56,7 @@ class _OwnerComboRefreshFilter(_GUI.QObject):
         self._callback = callback
 
     def eventFilter(self, obj, event):
-        if event.type() == _GUI.QEvent.Show and self._callback:
+        if event.type() == QEvent.Show and self._callback:
             try:
                 self._callback()
             except Exception:
@@ -62,7 +64,7 @@ class _OwnerComboRefreshFilter(_GUI.QObject):
         return super().eventFilter(obj, event)
 
 
-class _TimeVariantsLabel(_GUI.QLabel):
+class _TimeVariantsLabel(QLabel):
     """单行只读标签：宽度不够时**换用更短的候选文案**，仍不够才用 … 截断。
 
     为什么不直接用 QLabel：主窗口很窄时标签会撑破 tab 行（或者反过来把 −/+ 按钮挤走）。
@@ -71,7 +73,7 @@ class _TimeVariantsLabel(_GUI.QLabel):
     所以 _apply 全程 try/except 兜住（见 CLAUDE.md 的 6.11 崩溃教训）。
     """
 
-    def __init__(self, parent: _GUI.QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._variants: list[str] = [""]
         self.setWordWrap(False)
@@ -80,8 +82,8 @@ class _TimeVariantsLabel(_GUI.QLabel):
         # width=0、text=""，用户从来看不见它们（「明明提过但界面上没有」的真凶）。
         # 现在按 Preferred 给真实 sizeHint（完整文案宽度），最小宽度只留最短档 ——
         # 宽了就显示完整时间，窄了由 _apply 退化成「省略秒 / 仅日期」，不会撑破工具条。
-        self.setSizePolicy(_GUI.QSizePolicy.Preferred, _GUI.QSizePolicy.Preferred)
-        self.setTextInteractionFlags(_GUI.Qt.NoTextInteraction)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.setTextInteractionFlags(Qt.NoTextInteraction)
 
     def _text_px(self, text: str) -> int:
         try:
@@ -89,15 +91,15 @@ class _TimeVariantsLabel(_GUI.QLabel):
         except Exception:
             return 0
 
-    def sizeHint(self) -> _GUI.QSize:
+    def sizeHint(self) -> QSize:
         base = super().sizeHint()
         text = self._variants[0] if self._variants else ""
-        return _GUI.QSize(max(self._text_px(text), 0), base.height())
+        return QSize(max(self._text_px(text), 0), base.height())
 
-    def minimumSizeHint(self) -> _GUI.QSize:
+    def minimumSizeHint(self) -> QSize:
         base = super().minimumSizeHint()
         text = min(self._variants, key=len) if self._variants else ""
-        return _GUI.QSize(self._text_px(text), base.height())
+        return QSize(self._text_px(text), base.height())
 
     def set_variants(self, variants) -> None:
         cands = [str(v) for v in (variants or []) if str(v)]
@@ -121,39 +123,39 @@ class _TimeVariantsLabel(_GUI.QLabel):
                     chosen = cand
                     break
             else:
-                chosen = fm.elidedText(chosen, _GUI.Qt.ElideRight, width)
+                chosen = fm.elidedText(chosen, Qt.ElideRight, width)
             if chosen != self.text():
                 self.setText(chosen)
         except Exception:
             pass
 
 
-class CounterWidget(_GUI.QWidget):
+class CounterWidget(QWidget):
     """自定义计数器：[−] 按钮 + 数字标签 + [+] 按钮，替代默认 QSpinBox。"""
 
-    valueChanged = _GUI.Signal(int)
+    valueChanged = Signal(int)
 
-    def __init__(self, min_val: int = 1, max_val: int = 99, parent: _GUI.QWidget | None = None):
+    def __init__(self, min_val: int = 1, max_val: int = 99, parent: QWidget | None = None):
         super().__init__(parent)
         self._min = min_val
         self._max = max_val
         self._value = min_val
 
-        layout = _GUI.QHBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._btn_minus = _GUI.QPushButton("−")  # minus sign (−)
+        self._btn_minus = QPushButton("−")  # minus sign (−)
         self._btn_minus.setObjectName("counterMinus")
         self._btn_minus.setFixedSize(32, 32)
         self._btn_minus.clicked.connect(self._decrease)
 
-        self._label = _GUI.QLabel(str(self._value))
+        self._label = QLabel(str(self._value))
         self._label.setObjectName("counterLabel")
-        self._label.setAlignment(_GUI.Qt.AlignCenter)
+        self._label.setAlignment(Qt.AlignCenter)
         self._label.setFixedHeight(32)
 
-        self._btn_plus = _GUI.QPushButton("+")
+        self._btn_plus = QPushButton("+")
         self._btn_plus.setObjectName("counterPlus")
         self._btn_plus.setFixedSize(32, 32)
         self._btn_plus.clicked.connect(self._increase)
@@ -206,20 +208,20 @@ class CounterWidget(_GUI.QWidget):
         self._btn_plus.setEnabled(self._value < self._max)
 
 
-class RangeListWidget(_GUI.QWidget):
+class RangeListWidget(QWidget):
     """
     多行页码范围输入：每行一个范围，自动增减行，检测重叠和超限。
     始终保留一个空行供用户输入。
     """
 
-    rangesChanged = _GUI.Signal()  # 有效范围变更时发出
+    rangesChanged = Signal()  # 有效范围变更时发出
 
-    def __init__(self, parent: _GUI.QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._layout = _GUI.QVBoxLayout(self)
+        self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(2)
-        self._inputs: list[_GUI.QLineEdit] = []
+        self._inputs: list[QLineEdit] = []
         self._total_pages: int = 0
         self._rebuilding = False
         self._valid = True  # 空输入视为有效
@@ -268,8 +270,8 @@ class RangeListWidget(_GUI.QWidget):
 
     # -- 内部逻辑 --
 
-    def _add_row(self) -> _GUI.QLineEdit:
-        inp = _GUI.QLineEdit()
+    def _add_row(self) -> QLineEdit:
+        inp = QLineEdit()
         inp.setPlaceholderText("如: 1-5 或 7")
         inp.textChanged.connect(lambda t, i=inp: self._on_text(i, t))
         inp.editingFinished.connect(lambda i=inp: self._on_focus_lost(i))
@@ -343,7 +345,7 @@ class RangeListWidget(_GUI.QWidget):
         self._add_row()  # 底部空行
         self._rebuilding = False
 
-    def _on_text(self, sender: _GUI.QLineEdit, text: str) -> None:
+    def _on_text(self, sender: QLineEdit, text: str) -> None:
         if self._rebuilding:
             return
         # 最后一行有内容 → 追加新空行
@@ -355,7 +357,7 @@ class RangeListWidget(_GUI.QWidget):
         if self._valid:
             self.rangesChanged.emit()
 
-    def _on_focus_lost(self, sender: _GUI.QLineEdit) -> None:
+    def _on_focus_lost(self, sender: QLineEdit) -> None:
         if self._rebuilding:
             return
         # 统计非空行数
@@ -383,7 +385,7 @@ class RangeListWidget(_GUI.QWidget):
             inp.style().unpolish(inp)
             inp.style().polish(inp)
 
-        parsed: list[tuple[_GUI.QLineEdit, set[int]]] = []
+        parsed: list[tuple[QLineEdit, set[int]]] = []
         has_error = False
 
         for inp in self._inputs:
@@ -411,7 +413,7 @@ class RangeListWidget(_GUI.QWidget):
         self._valid = not has_error
 
     @staticmethod
-    def _mark_invalid(inp: _GUI.QLineEdit) -> None:
+    def _mark_invalid(inp: QLineEdit) -> None:
         """标记输入框为错误状态（通过 QSS 动态属性驱动样式）。"""
         inp.setProperty("invalid", True)
         inp.style().unpolish(inp)

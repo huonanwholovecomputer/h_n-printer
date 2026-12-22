@@ -2,11 +2,14 @@
 """双面/补救 Worker：DuplexFlushWorker / DuplexRemedyWorker / SpeedCalibrationWorker / _DeferManualDuplex。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+import os
+import threading
+from PySide6.QtCore import QThread, Signal
 
 
 import sys as _sys
@@ -21,14 +24,14 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class SpeedCalibrationWorker(_GUI.QThread):
+class SpeedCalibrationWorker(QThread):
     """打印速度两点标定：打 1 张 + 10 张**空白页**（单面，不需要翻纸）→ 交给档案拟合。
 
     为什么走独立线程：两趟加起来常有一两分钟，主线程不能卡（否则界面假死、翻纸窗也不刷新）。
     空白页只费纸不费碳粉，所以标定成本就是 11 张纸。"""
 
-    log = _GUI.Signal(str)
-    done = _GUI.Signal(bool, str, list)      # (ok, msg, samples=[(张数, 秒数), ...])
+    log = Signal(str)
+    done = Signal(bool, str, list)      # (ok, msg, samples=[(张数, 秒数), ...])
 
     def __init__(self, printer_name: str, small: int = 1, large: int = 10, parent=None):
         super().__init__(parent)
@@ -55,7 +58,7 @@ class _DeferManualDuplex(Exception):
     原有的转换/缓存/出错分支。"""
 
 
-class DuplexFlushWorker(_GUI.QThread):
+class DuplexFlushWorker(QThread):
     """攒批模式：把**整个纸叠**的第 2 趟一次性打完（一轮只翻一次纸的落地处）。
 
     输入是主线程拼好的整叠（`duplex_stack.DuplexStack`：各单合并 PDF 的加入顺序 +
@@ -67,9 +70,9 @@ class DuplexFlushWorker(_GUI.QThread):
     print_plan_pass（第 2 趟旋转的唯一落点）。这两处一旦各写一遍就必然打错页/打颠倒。
     """
 
-    progress = _GUI.Signal(int, int, str)
-    log_message = _GUI.Signal(str)
-    done = _GUI.Signal(bool, str, int)     # (ok, message, 第 2 趟打印面数)
+    progress = Signal(int, int, str)
+    log_message = Signal(str)
+    done = Signal(bool, str, int)     # (ok, message, 第 2 趟打印面数)
 
     def __init__(self, stack, batch_dir: str, printer_name: str,
                  dpi: int = 0, paper: str = "",
@@ -110,10 +113,10 @@ class DuplexFlushWorker(_GUI.QThread):
             if not pdfs:
                 self.done.emit(False, "纸叠里没有可打的单", 0)
                 return
-            missing = [p for p in pdfs if not _GUI.os.path.isfile(p)]
+            missing = [p for p in pdfs if not os.path.isfile(p)]
             if missing:
                 self.done.emit(
-                    False, f"整叠源文件缺失 {len(missing)} 个（{_GUI.os.path.basename(missing[0])} 等），"
+                    False, f"整叠源文件缺失 {len(missing)} 个（{os.path.basename(missing[0])} 等），"
                            f"无法打第 2 趟 —— 纸还在出纸槽里，请人工处理", 0)
                 return
             # 页序**先**算（纯逻辑）：撤走项已由账本从 build_plan() 里剔除（只吃 active_plans）。
@@ -127,7 +130,7 @@ class DuplexFlushWorker(_GUI.QThread):
                 # 这里绝不去跑打印循环（白抽纸），也不谎称打成功（半成品当成品 = 白收钱）。
                 self.done.emit(False, "第 2 趟无内容（没有要送的纸，未打印）", 0)
                 return
-            merged = _GUI.os.path.join(self._batch_dir, "merged_pass2.pdf")
+            merged = os.path.join(self._batch_dir, "merged_pass2.pdf")
             present = _GUI._stack_present_sheet_count(self._stack)
             _flags = [bool(x) for x in plan.pass_rotate(2)]
             _n_rot = sum(1 for x in _flags if x)
@@ -185,7 +188,7 @@ class DuplexFlushWorker(_GUI.QThread):
                 0)
 
 
-class DuplexRemedyWorker(_GUI.QThread):
+class DuplexRemedyWorker(QThread):
     """补打半成品（`DuplexRemedyDialog` 的动作落地）。
 
     mode="pass2"   ：只打第 2 趟 —— 纸还在出纸槽里，操作员把纸叠原样插回纸盘 2；
@@ -196,10 +199,10 @@ class DuplexRemedyWorker(_GUI.QThread):
       本类绝不自己算第 2 趟该打哪一页 —— 那是 2026-10-18 串页事故的复现配方。
     """
 
-    progress = _GUI.Signal(int, int, str)
-    log_message = _GUI.Signal(str)
-    flip_required = _GUI.Signal(str, int)
-    done = _GUI.Signal(bool, str, str)      # (ok, message, 记录 id)
+    progress = Signal(int, int, str)
+    log_message = Signal(str)
+    flip_required = Signal(str, int)
+    done = Signal(bool, str, str)      # (ok, message, 记录 id)
 
     FLIP_TIMEOUT_SEC = _GUI.PrintWorker.FLIP_TIMEOUT_SEC
     FLIP_GRACE_SEC = 20
@@ -222,7 +225,7 @@ class DuplexRemedyWorker(_GUI.QThread):
         _pct_in = scale_percent if scale_percent is not None else self._rec.get("scale_percent")
         self._scale_mode, self._scale_percent = _GUI.pdf_printer.normalize_scale(
             _mode_in, _pct_in)
-        self._flip_event = _GUI.threading.Event()
+        self._flip_event = threading.Event()
         self._flip_continue = False
         self._cancelled = False
         # 这一轮补救有没有真的往打印机送过面 —— 决定失败时 stage 要不要升级：

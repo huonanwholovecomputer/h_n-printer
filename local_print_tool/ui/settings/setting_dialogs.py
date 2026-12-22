@@ -2,11 +2,14 @@
 """设置对话框：双面能力 / 打印速度 / 默认任务参数 / 打印缩放 / 空白页率拆单 / 大作业分块守卫。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+from datetime import datetime
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPushButton, QDialog, QFormLayout
 
 
 import sys as _sys
@@ -21,7 +24,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class PrinterDuplexCapabilityDialog(_GUI.QDialog):
+class PrinterDuplexCapabilityDialog(QDialog):
     """选项 → 打印机双面能力…：给**当前打印队列**盖一个三态能力章 + 手动双面参数。
 
     参数默认值是 HP LaserJet 1020 的实机校准结论（first=odd / 逆序 / 180° 补偿），
@@ -36,12 +39,12 @@ class PrinterDuplexCapabilityDialog(_GUI.QDialog):
         self.setWindowTitle("打印机双面能力")
         self.setMinimumWidth(620)
 
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
-        head = _GUI.QLabel(f"当前打印队列：<b>{self._printer_name}</b>")
+        head = QLabel(f"当前打印队列：<b>{self._printer_name}</b>")
         lay.addWidget(head)
 
-        info = _GUI.QLabel(
+        info = QLabel(
             "「未确认」时程序把双面请求<b>交给驱动</b>：若本机没有自动双面器"
             "（HP LaserJet 1018 / 1020 / 1022 属这类，<b>驱动会虚报支持</b>），"
             "实际走的是驱动自带的「双面打印说明」向导 —— 偶数页先打、提示翻纸、再打奇数页，"
@@ -53,9 +56,9 @@ class PrinterDuplexCapabilityDialog(_GUI.QDialog):
         info.setWordWrap(True)
         lay.addWidget(info)
 
-        cap_row = _GUI.QHBoxLayout()
-        cap_row.addWidget(_GUI.QLabel("双面能力："))
-        self._cap = _GUI.QComboBox()
+        cap_row = QHBoxLayout()
+        cap_row.addWidget(QLabel("双面能力："))
+        self._cap = QComboBox()
         self._cap.addItems(_GUI._CAP_ITEMS)
         self._cap.setCurrentIndex({None: 0, False: 1, True: 2}.get(
             prof.auto_duplex if isinstance(prof.auto_duplex, bool) else None, 0))
@@ -63,20 +66,20 @@ class PrinterDuplexCapabilityDialog(_GUI.QDialog):
         cap_row.addWidget(self._cap, 1)
         lay.addLayout(cap_row)
 
-        self._grp = _GUI.QGroupBox("手动双面参数（仅「不支持自动双面」时生效）")
-        gl = _GUI.QVBoxLayout(self._grp)
+        self._grp = QGroupBox("手动双面参数（仅「不支持自动双面」时生效）")
+        gl = QVBoxLayout(self._grp)
 
-        first_row = _GUI.QHBoxLayout()
-        first_row.addWidget(_GUI.QLabel("第 1 趟："))
-        self._first = _GUI.QComboBox()
+        first_row = QHBoxLayout()
+        first_row.addWidget(QLabel("第 1 趟："))
+        self._first = QComboBox()
         self._first.addItems(_GUI._FIRST_ITEMS)
         self._first.setCurrentIndex(1 if str(prof.first).lower() == "even" else 0)
         first_row.addWidget(self._first, 1)
         gl.addLayout(first_row)
 
-        second_row = _GUI.QHBoxLayout()
-        second_row.addWidget(_GUI.QLabel("第 2 趟顺序："))
-        self._reverse = _GUI.QComboBox()
+        second_row = QHBoxLayout()
+        second_row.addWidget(QLabel("第 2 趟顺序："))
+        self._reverse = QComboBox()
         self._reverse.addItems(["逆序（整叠原样搬回纸盘）", "正序（第 2 趟自己重排）"])
         self._reverse.setCurrentIndex(0 if prof.reverse_second else 1)
         second_row.addWidget(self._reverse, 1)
@@ -86,26 +89,26 @@ class PrinterDuplexCapabilityDialog(_GUI.QDialog):
         self._rotate.setChecked(bool(prof.second_rotate_180))
         gl.addWidget(self._rotate)
 
-        by_row = _GUI.QHBoxLayout()
-        by_row.addWidget(_GUI.QLabel("校准人："))
-        self._by = _GUI.QLineEdit(prof.verified_by or verified_by or "")
+        by_row = QHBoxLayout()
+        by_row.addWidget(QLabel("校准人："))
+        self._by = QLineEdit(prof.verified_by or verified_by or "")
         self._by.setPlaceholderText("谁做的实机校准（留痕用）")
         by_row.addWidget(self._by, 1)
         gl.addLayout(by_row)
 
         lay.addWidget(self._grp)
 
-        self._cur = _GUI.QLabel("")
+        self._cur = QLabel("")
         self._cur.setStyleSheet("font-size: 11px;")
         self._cur.setWordWrap(True)
         lay.addWidget(self._cur)
         self._show_current(prof)
 
-        btns = _GUI.QHBoxLayout()
+        btns = QHBoxLayout()
         btns.addStretch(1)
-        ok = _GUI.QPushButton("保存")
+        ok = QPushButton("保存")
         ok.clicked.connect(self.accept)
-        cancel = _GUI.QPushButton("取消")
+        cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
         btns.addWidget(ok)
         btns.addWidget(cancel)
@@ -136,14 +139,14 @@ class PrinterDuplexCapabilityDialog(_GUI.QDialog):
             "first": "even" if self._first.currentIndex() == 1 else "odd",
             "reverse_second": self._reverse.currentIndex() == 0,
             "second_rotate_180": bool(self._rotate.isChecked()),
-            "verified_at": _GUI.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "verified_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "verified_by": by,
             "note": ("人工盖章：不支持自动双面，双面由程序分两趟 + 人工翻纸"
                      if manual else "人工盖章：支持自动双面（驱动一次成型）"),
         }
 
 
-class PrintSpeedDialog(_GUI.QDialog):
+class PrintSpeedDialog(QDialog):
     """选项 → 打印速度…：**一个窗口装下所有与"第 1 趟耗时/翻纸放行"有关的设置**。
 
     2026-10-20 用户要求：
@@ -171,7 +174,7 @@ class PrintSpeedDialog(_GUI.QDialog):
     未确认 ⇒ 提示先去「选项 → 打印机双面能力…」盖章；人工翻纸 ⇒ 正常可调。
     """
 
-    calibrate_requested = _GUI.Signal()
+    calibrate_requested = Signal()
 
     def __init__(self, parent=None, profile=None, queue_name: str = ""):
         super().__init__(parent)
@@ -182,7 +185,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         # 能力三态：True=自动双面 / False=人工翻纸 / None=未确认
         cap = prof.auto_duplex if isinstance(prof.auto_duplex, bool) else None
         self._capability = cap
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
         if cap is True:
             head_txt = (f"打印队列：<b>{queue_name or '(系统默认打印机)'}</b><br>"
@@ -192,7 +195,7 @@ class PrintSpeedDialog(_GUI.QDialog):
                         f"当前模型：{prof.speed_summary()}")
             if cap is None:
                 head_txt += f"<br>双面能力：{prof.summary()}"
-        head = _GUI.QLabel(head_txt)
+        head = QLabel(head_txt)
         head.setWordWrap(True)
         lay.addWidget(head)
 
@@ -209,7 +212,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         else:
             banner_txt = ("本机按「人工翻纸」口径打双面（程序自己分两趟）："
                           "下面这套参数现在就生效。")
-        banner = _GUI.QLabel(banner_txt)
+        banner = QLabel(banner_txt)
         banner.setWordWrap(True)
         banner.setStyleSheet("color: %s; font-size: 11px;"
                              % ("#7f8c8d" if cap is False else "#d68910"))
@@ -219,8 +222,8 @@ class PrintSpeedDialog(_GUI.QDialog):
         # ── 下一单出纸闸门（2026-12-01，Phase 4）──
         # 单独一段、**任何机型都可调**：它跟"第 1 趟耗时模型"是两回事 —— 自动双面机型
         # 没有第 1 趟，但"上一单还在纸路上"恰恰只发生在它身上（见 _wait_prev_output_gate）。
-        g0 = _GUI.QGroupBox("下一单出纸闸门")
-        v0 = _GUI.QVBoxLayout(g0)
+        g0 = QGroupBox("下一单出纸闸门")
+        v0 = QVBoxLayout(g0)
         self._next_gate = _GUI.ThemedCheckBox(
             "开始打印下一单之前，先确认上一单真的出完了")
         self._next_gate.setToolTip(
@@ -231,7 +234,7 @@ class PrintSpeedDialog(_GUI.QDialog):
             "人工翻纸机型本来就得操作员自己搬纸，闸门意义不大，可关。")
         self._next_gate.setChecked(bool(getattr(prof, "next_order_gate", False)))
         v0.addWidget(self._next_gate)
-        self._gate_hint = _GUI.QLabel("")
+        self._gate_hint = QLabel("")
         self._gate_hint.setWordWrap(True)
         self._gate_hint.setStyleSheet("color: #7f8c8d; font-size: 11px;")
         v0.addWidget(self._gate_hint)
@@ -252,9 +255,9 @@ class PrintSpeedDialog(_GUI.QDialog):
                 "本机按人工翻纸口径打印：操作员本来就得搬纸，闸门默认关掉即可。")
 
         # ── 第 1 趟耗时模型 ──
-        g1 = _GUI.QGroupBox("第 1 趟耗时模型（0 = 该分量仍用自动学习值）")
-        f1 = _GUI.QFormLayout(g1)
-        self._a = _GUI.QDoubleSpinBox()
+        g1 = QGroupBox("第 1 趟耗时模型（0 = 该分量仍用自动学习值）")
+        f1 = QFormLayout(g1)
+        self._a = QDoubleSpinBox()
         self._a.setRange(0.0, 600.0)
         self._a.setDecimals(1)
         self._a.setSingleStep(0.5)
@@ -263,7 +266,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         self._a.setToolTip("打印机从收到任务到第一张纸出来（含唤醒/预热）。"
                            "驱动量不准时（只回报「开始打印」）就手填，比如这台机器约 13 秒。")
         f1.addRow("启动 / 预热：", self._a)
-        self._b = _GUI.QDoubleSpinBox()
+        self._b = QDoubleSpinBox()
         self._b.setRange(0.0, 600.0)
         self._b.setDecimals(2)
         self._b.setSingleStep(0.1)
@@ -275,9 +278,9 @@ class PrintSpeedDialog(_GUI.QDialog):
         lay.addWidget(g1)
 
         # ── 翻纸放行 ──
-        g2 = _GUI.QGroupBox("完成回报门槛（判断打印机那句「打完了」可不可信）")
-        f2 = _GUI.QFormLayout(g2)
-        self._ratio = _GUI.QSpinBox()
+        g2 = QGroupBox("完成回报门槛（判断打印机那句「打完了」可不可信）")
+        f2 = QFormLayout(g2)
+        self._ratio = QSpinBox()
         self._ratio.setRange(0, 100)
         self._ratio.setSingleStep(5)
         self._ratio.setSuffix(" %")
@@ -288,7 +291,7 @@ class PrintSpeedDialog(_GUI.QDialog):
                                "这类机器只回报「开始打印」）。它不再决定第 2 趟何时能点 —— "
                                "按钮从窗口出现那刻起就能点，什么时候算打完由你按。")
         f2.addRow("放行比例：", self._ratio)
-        self._ready = _GUI.QDoubleSpinBox()
+        self._ready = QDoubleSpinBox()
         self._ready.setRange(0.0, 3600.0)
         self._ready.setDecimals(0)
         self._ready.setSingleStep(5.0)
@@ -297,7 +300,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         self._ready.setToolTip("操作员从出纸槽把纸叠搬回进纸盒要多久（人工经验，机器量不出来）。"
                                "它现在加在「完成回报门槛」上，也在结果区里算进典型张数的对比。")
         f2.addRow("人工翻页准备时间：", self._ready)
-        self._formula = _GUI.QLabel("")
+        self._formula = QLabel("")
         self._formula.setWordWrap(True)
         self._formula.setStyleSheet("font-size: 11px;")
         f2.addRow("", self._formula)
@@ -307,7 +310,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         lay.addWidget(g2)
 
         # ── 结果区（2026-11-13 用户要求：实际算出来的数要显示在窗口里）──
-        self._result = _GUI.QLabel("")
+        self._result = QLabel("")
         self._result.setWordWrap(True)
         self._result.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(self._result)
@@ -326,7 +329,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         # 自动双面机型根本不用预估放行 ⇒ 不展示，免得把别家打印机的行为说成事实。
         note = None
         if cap is not True:
-            note = _GUI.QLabel("提示：这套预估只在「人工翻纸」时起作用，用途有两个 —— "
+            note = QLabel("提示：这套预估只在「人工翻纸」时起作用，用途有两个 —— "
                           "①算窗口里那句「预计 mm:ss」；②判断打印机那句「打完了」可不可信"
                           "（本机若像 HP LaserJet 1020 只回报「开始打印」，早于门槛的回报一律"
                           "当假信号）。第 2 趟什么时候开始只由你点「▶ 继续打第 2 趟」决定。")
@@ -335,19 +338,19 @@ class PrintSpeedDialog(_GUI.QDialog):
             lay.addWidget(note)
         self._note = note
 
-        row = _GUI.QHBoxLayout()
-        self._btn_cal = _GUI.QPushButton("▶ 打印测速（1 张 + 10 张空白页）")
+        row = QHBoxLayout()
+        self._btn_cal = QPushButton("▶ 打印测速（1 张 + 10 张空白页）")
         self._btn_cal.setToolTip("打 11 张纸（单面、不翻纸）自动计时，把样本写进本机档案")
         self._btn_cal.clicked.connect(lambda *_: self.calibrate_requested.emit())
         row.addWidget(self._btn_cal)
-        self._btn_reset = _GUI.QPushButton("恢复自动学习")
+        self._btn_reset = QPushButton("恢复自动学习")
         self._btn_reset.setToolTip("清空手动填的启动/每张纸，回到自动学习的拟合值")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
-        ok = _GUI.QPushButton("关闭" if cap is True else "保存")
+        ok = QPushButton("关闭" if cap is True else "保存")
         ok.setDefault(True)
-        cancel = _GUI.QPushButton("取消")
+        cancel = QPushButton("取消")
         if cap is True:
             # 只读说明窗：走 reject，连一次 update_profile 都不发生（灰掉的控件不回写配置）
             ok.setToolTip("本机是自动双面，这套设置对它不生效；关闭不会改动档案")
@@ -448,7 +451,7 @@ class PrintSpeedDialog(_GUI.QDialog):
         }
 
 
-class DefaultTaskOptionsDialog(_GUI.QDialog):
+class DefaultTaskOptionsDialog(QDialog):
     """选项 → 默认任务参数…：表格与图片的全局打印默认值（2026-11-03 用户需求 #11b）。
 
     这一窗口配的是"所有任务的默认值"，不是某一个任务的参数：
@@ -478,9 +481,9 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         opts = _GUI.resolve_task_options(options or {})
         if paper_size:
             opts["paper"] = _GUI.normalize_paper_size(paper_size)
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
-        head = _GUI.QLabel("这里是任务的默认打印参数：没有单独改过的任务都按这一份打印。"
+        head = QLabel("这里是任务的默认打印参数：没有单独改过的任务都按这一份打印。"
                       "页面设置（纸张/方向/页边距）只对表格与图片生效，"
                       "Word/PDF 用文档自带的页面设置。")
         head.setWordWrap(True)
@@ -488,8 +491,8 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         lay.addWidget(head)
 
         # ── ① 打印方式 ──
-        g1 = _GUI.QGroupBox("打印方式")
-        f1 = _GUI.QFormLayout(g1)
+        g1 = QGroupBox("打印方式")
+        f1 = QFormLayout(g1)
         self._duplex = _GUI._combo(["双面打印", "单面打印"])
         _GUI._disable_combo_wheel(self._duplex)
         self._duplex.setCurrentIndex(0 if opts["duplex"] == "on" else 1)
@@ -508,8 +511,8 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         lay.addWidget(g1)
 
         # ── ② 页面 ──
-        g2 = _GUI.QGroupBox("页面（仅对表格与图片生效）")
-        f2 = _GUI.QFormLayout(g2)
+        g2 = QGroupBox("页面（仅对表格与图片生效）")
+        f2 = QFormLayout(g2)
         self._paper = _GUI._combo(_GUI.PAPER_SIZES)
         _GUI._disable_combo_wheel(self._paper)
         self._paper.setCurrentIndex(_GUI._index_of(_GUI.PAPER_SIZES, opts["paper"]))
@@ -528,7 +531,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
                            ("margin_bottom_cm", "页边距 下："),
                            ("margin_left_cm", "页边距 左："),
                            ("margin_right_cm", "页边距 右：")):
-            sp = _GUI.QDoubleSpinBox()
+            sp = QDoubleSpinBox()
             sp.setRange(0.0, 20.0)
             sp.setDecimals(2)
             sp.setSingleStep(0.1)
@@ -541,7 +544,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
             self._margin_spins[key] = sp
             f2.addRow(label, sp)
 
-        self._header = _GUI.QDoubleSpinBox()
+        self._header = QDoubleSpinBox()
         self._header.setRange(0.0, 10.0)
         self._header.setDecimals(2)
         self._header.setSingleStep(0.1)
@@ -549,7 +552,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         self._header.setValue(float(opts["header_cm"]))
         _GUI._hide_spin_buttons(self._header)
         f2.addRow("页眉：", self._header)
-        self._footer = _GUI.QDoubleSpinBox()
+        self._footer = QDoubleSpinBox()
         self._footer.setRange(0.0, 10.0)
         self._footer.setDecimals(2)
         self._footer.setSingleStep(0.1)
@@ -558,7 +561,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         _GUI._hide_spin_buttons(self._footer)
         f2.addRow("页脚：", self._footer)
 
-        center_row = _GUI.QHBoxLayout()
+        center_row = QHBoxLayout()
         self._center_h = _GUI.ThemedCheckBox("水平居中", theme_manager=theme_manager)
         self._center_h.setChecked(bool(opts["center_h"]))
         self._center_h.setToolTip("内容在纸张左右方向居中")
@@ -572,14 +575,14 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         lay.addWidget(g2)
 
         # ── ③ 缩放与打印范围 ──
-        g3 = _GUI.QGroupBox("缩放与打印范围")
-        f3 = _GUI.QFormLayout(g3)
+        g3 = QGroupBox("缩放与打印范围")
+        f3 = QFormLayout(g3)
         self._fit = _GUI._combo(_GUI.FIT_LABELS)
         _GUI._disable_combo_wheel(self._fit)
         self._fit.setCurrentIndex(_GUI._index_of(_GUI.FIT_VALUES, opts["fit"]))
         self._fit.setToolTip("表格缩放方式：整页一页 / 所有列压一页 / 所有行压一页 / 不缩放")
         f3.addRow("缩放：", self._fit)
-        self._scale = _GUI.QSpinBox()
+        self._scale = QSpinBox()
         self._scale.setRange(10, 400)
         self._scale.setSingleStep(5)
         self._scale.setSuffix(" %")
@@ -596,8 +599,8 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         lay.addWidget(g3)
 
         # ── ④ 其它 ──
-        g4 = _GUI.QGroupBox("其它")
-        f4 = _GUI.QFormLayout(g4)
+        g4 = QGroupBox("其它")
+        f4 = QFormLayout(g4)
         self._dpi = _GUI._combo(["跟随全局(默认)", "高速(200)", "标清(300)", "清晰(400)", "高清(600)"])
         _GUI._disable_combo_wheel(self._dpi)
         _dpi_choices = (0, 200, 300, 400, 600)
@@ -618,7 +621,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         self._simplex.setChecked(bool(opts["simplex_enabled"]))
         self._simplex.setToolTip("勾上后，封面的那几页走单面，正文走双面")
         f4.addRow("", self._simplex)
-        self._simplex_pages = _GUI.QLineEdit(str(opts["simplex_pages"] or ""))
+        self._simplex_pages = QLineEdit(str(opts["simplex_pages"] or ""))
         self._simplex_pages.setPlaceholderText("单独打印的页，例如 1 或 1,16-23（留空=不启用）")
         f4.addRow("封面页：", self._simplex_pages)
         lay.addWidget(g4)
@@ -626,8 +629,8 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         # ── ⑤ Markdown 引擎（Phase 0.3）──
         # 口径（用户定的）：**缺什么就灰什么** —— 本机没装 wkhtmltopdf / 没浏览器 /
         # 没 pandoc 时，对应的下拉项直接置灰不可选，而不是留着让人选完再报错。
-        g5 = _GUI.QGroupBox("Markdown（.md 文件）")
-        f5 = _GUI.QFormLayout(g5)
+        g5 = QGroupBox("Markdown（.md 文件）")
+        f5 = QFormLayout(g5)
         _md_entries, _md_missing = _GUI._md_engine_entries()
         self._md_values = [v for v, _label in _md_entries]
         self._md_engine = _GUI._combo([label for _v, label in _md_entries])
@@ -647,7 +650,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
             "没有就用 wkhtmltopdf（改动前的老行为）；灰掉的项表示本机缺这个组件")
         f5.addRow("转换引擎：", self._md_engine)
         if _md_missing:
-            _hint = _GUI.QLabel("本机缺少：" + "、".join(_GUI.MD_ENGINE_LABELS.get(v, v) for v in _md_missing)
+            _hint = QLabel("本机缺少：" + "、".join(_GUI.MD_ENGINE_LABELS.get(v, v) for v in _md_missing)
                            + "（对应项已置灰）")
             _hint.setWordWrap(True)
             _hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
@@ -657,8 +660,8 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         # ── ⑥ 演示文稿（.ppt/.pptx）版式 ──
         # 2026-12 用户需求：讲义的具体配置项（每页张数/顺序/加框/隐藏页/打印内容）。
         # 只对演示文稿生效；默认「幻灯片」= 每页 1 张，与改动前 LO 的页数口径一致。
-        g6 = _GUI.QGroupBox("演示文稿（.ppt/.pptx）")
-        f6 = _GUI.QFormLayout(g6)
+        g6 = QGroupBox("演示文稿（.ppt/.pptx）")
+        f6 = QFormLayout(g6)
         self._ppt_layout = _GUI._combo(_GUI.PPT_LAYOUT_LABELS)
         _GUI._disable_combo_wheel(self._ppt_layout)
         self._ppt_layout.setCurrentIndex(
@@ -693,17 +696,17 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         lay.addWidget(g6)
         self._groups = (g1, g2, g3, g4, g5, g6)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_reset = _GUI.QPushButton("恢复默认")
+        row = QHBoxLayout()
+        self._btn_reset = QPushButton("恢复默认")
         self._btn_reset.setToolTip("把这一窗口的所有项恢复成内置默认（保存后才生效）")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
-        btn_ok = _GUI.QPushButton("保存")
+        btn_ok = QPushButton("保存")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         row.addWidget(btn_ok)
-        btn_cancel = _GUI.QPushButton("取消")
+        btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
         row.addWidget(btn_cancel)
         lay.addLayout(row)
@@ -799,7 +802,7 @@ class DefaultTaskOptionsDialog(_GUI.QDialog):
         return _GUI.normalize_task_options(out)
 
 
-class PrintScaleDialog(_GUI.QDialog):
+class PrintScaleDialog(QDialog):
     """选项 → 打印缩放…：PDF 页面按多大比例画到纸上（2026-11-18 用户需求）。
 
     三档（与打印机驱动对话框里的「缩放」同语义，但由**我们**在渲染时落地，不靠驱动）：
@@ -821,16 +824,16 @@ class PrintScaleDialog(_GUI.QDialog):
         self.setWindowTitle("打印缩放")
         self.setMinimumWidth(480)
         mode, percent = _GUI.normalize_scale(scale_mode, scale_percent)
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
-        head = _GUI.QLabel("PDF / Word / 图片出纸时的缩放比例（表格由 Excel 版式自己缩放，"
+        head = QLabel("PDF / Word / 图片出纸时的缩放比例（表格由 Excel 版式自己缩放，"
                       "不受这一项影响）。")
         head.setWordWrap(True)
         head.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(head)
 
-        g = _GUI.QGroupBox("缩放")
-        f = _GUI.QFormLayout(g)
+        g = QGroupBox("缩放")
+        f = QFormLayout(g)
         self._mode = _GUI._combo(_GUI.SCALE_MODE_LABELS)
         _GUI._disable_combo_wheel(self._mode)
         self._mode.setCurrentIndex(_GUI._index_of(_GUI.SCALE_MODE_VALUES, mode))
@@ -838,7 +841,7 @@ class PrintScaleDialog(_GUI.QDialog):
                               "与改动前一致）；实际大小：1:1 画，超出的边居中裁掉；"
                               "自定义百分比：10%–400%")
         f.addRow("缩放方式：", self._mode)
-        self._percent = _GUI.QSpinBox()
+        self._percent = QSpinBox()
         self._percent.setRange(_GUI.SCALE_PERCENT_MIN, _GUI.SCALE_PERCENT_MAX)
         self._percent.setSingleStep(5)
         self._percent.setSuffix(" %")
@@ -847,29 +850,29 @@ class PrintScaleDialog(_GUI.QDialog):
                                  "大于 100% 的超出部分会被居中裁掉")
         _GUI._hide_spin_buttons(self._percent)
         f.addRow("百分比：", self._percent)
-        self._note = _GUI.QLabel("")
+        self._note = QLabel("")
         self._note.setWordWrap(True)
         self._note.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         f.addRow("", self._note)
         lay.addWidget(g)
 
-        hint = _GUI.QLabel("手动双面的两趟、攒批整叠、首页封面与「半成品补救」补打都用同一套缩放"
+        hint = QLabel("手动双面的两趟、攒批整叠、首页封面与「半成品补救」补打都用同一套缩放"
                       "——同一张纸的正反面不会一大一小。")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(hint)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_reset = _GUI.QPushButton("恢复默认")
+        row = QHBoxLayout()
+        self._btn_reset = QPushButton("恢复默认")
         self._btn_reset.setToolTip("恢复成「调整为可打印区域大小」（保存后才生效）")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
-        btn_ok = _GUI.QPushButton("保存")
+        btn_ok = QPushButton("保存")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         row.addWidget(btn_ok)
-        btn_cancel = _GUI.QPushButton("取消")
+        btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
         row.addWidget(btn_cancel)
         lay.addLayout(row)
@@ -911,7 +914,7 @@ class PrintScaleDialog(_GUI.QDialog):
             _GUI.logger.debug("恢复默认打印缩放失败", exc_info=True)
 
 
-class BlankSplitDialog(_GUI.QDialog):
+class BlankSplitDialog(QDialog):
     """选项 → 空白页率拆单…：空白页率多高时把一单拆成两次打（2026-11-23 用户需求）。
 
     为什么要有它：一单里混着「整份只需要单面」和「需要双面」的文件时，单面文件每页各占
@@ -936,17 +939,17 @@ class BlankSplitDialog(_GUI.QDialog):
         self._theme_manager = theme_manager
         self.setWindowTitle("空白页率拆单")
         self.setMinimumWidth(520)
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
-        head = _GUI.QLabel("一单里混着「只需单面」和「需要双面」的文件时，单面文件各占一张纸、"
+        head = QLabel("一单里混着「只需单面」和「需要双面」的文件时，单面文件各占一张纸、"
                       "背面全空。空白页率达到下面的阈值，就把这一单拆成两次打："
                       "先打只需单面的文件 → 你把这叠取走 → 再打需要双面的文件。")
         head.setWordWrap(True)
         head.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(head)
 
-        g = _GUI.QGroupBox("拆单条件")
-        f = _GUI.QFormLayout(g)
+        g = QGroupBox("拆单条件")
+        f = QFormLayout(g)
         self._ask = _GUI.ThemedCheckBox("达到阈值先问我（推荐）",
                                    theme_manager=theme_manager)
         self._ask.setChecked(bool(ask))
@@ -954,7 +957,7 @@ class BlankSplitDialog(_GUI.QDialog):
                              "不勾：达到阈值直接拆，不再问")
         f.addRow("问不问：", self._ask)
 
-        self._th_manual = _GUI.QSpinBox()
+        self._th_manual = QSpinBox()
         self._th_manual.setRange(1, 100)
         self._th_manual.setSingleStep(5)
         self._th_manual.setSuffix(" %")
@@ -965,7 +968,7 @@ class BlankSplitDialog(_GUI.QDialog):
         _GUI._hide_spin_buttons(self._th_manual)
         f.addRow("人工翻纸机型 ≥", self._th_manual)
 
-        self._th_auto = _GUI.QSpinBox()
+        self._th_auto = QSpinBox()
         self._th_auto.setRange(1, 100)
         self._th_auto.setSingleStep(5)
         self._th_auto.setSuffix(" %")
@@ -976,13 +979,13 @@ class BlankSplitDialog(_GUI.QDialog):
         _GUI._hide_spin_buttons(self._th_auto)
         f.addRow("自动双面机型 ≥", self._th_auto)
 
-        self._note = _GUI.QLabel("")
+        self._note = QLabel("")
         self._note.setWordWrap(True)
         self._note.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         f.addRow("", self._note)
         lay.addWidget(g)
 
-        hint = _GUI.QLabel("例：25 页单面 + 三个各 7~9 页的双面文件 ⇒ 38 张纸里有 27 张的背面是空的"
+        hint = QLabel("例：25 页单面 + 三个各 7~9 页的双面文件 ⇒ 38 张纸里有 27 张的背面是空的"
                       "（71%）。人工翻纸机型会拆成「先打那 25 张单面 → 取走 → 再打双面文件"
                       "（打完翻一次纸）」；自动双面机型同样拆，只是让单面那一叠先出来、"
                       "不用翻纸。两种机型纸都是一张不多、一张不少。"
@@ -991,17 +994,17 @@ class BlankSplitDialog(_GUI.QDialog):
         hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(hint)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_reset = _GUI.QPushButton("恢复默认")
+        row = QHBoxLayout()
+        self._btn_reset = QPushButton("恢复默认")
         self._btn_reset.setToolTip("40% / 60%，且达到阈值先询问（保存后才生效）")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
-        btn_ok = _GUI.QPushButton("保存")
+        btn_ok = QPushButton("保存")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         row.addWidget(btn_ok)
-        btn_cancel = _GUI.QPushButton("取消")
+        btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
         row.addWidget(btn_cancel)
         lay.addLayout(row)
@@ -1047,7 +1050,7 @@ class BlankSplitDialog(_GUI.QDialog):
             _GUI.logger.debug("恢复默认空白页率拆单失败", exc_info=True)
 
 
-class BigJobGuardDialog(_GUI.QDialog):
+class BigJobGuardDialog(QDialog):
     """选项 → 设置 → 大作业保护：超大单怎么分批提交、什么时候拒打（2026-12-08 现场）。
 
     背景：220 页图文混排按「整单一个作业」提交时，HP LaserJet MFP M232 打出几十页后进
@@ -1070,16 +1073,16 @@ class BigJobGuardDialog(_GUI.QDialog):
         self._theme_manager = theme_manager
         self.setWindowTitle("大作业保护")
         self.setMinimumWidth(560)
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
 
-        head = _GUI.QLabel("超大单不再作为一个整作业提交：超过阈值就按块打印（一块的纸出完再发下一块），"
+        head = QLabel("超大单不再作为一个整作业提交：超过阈值就按块打印（一块的纸出完再发下一块），"
                       "提交前先看打印机状态。只影响「怎么送」，不改渲染分辨率、不改画质。")
         head.setWordWrap(True)
         head.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(head)
 
-        g = _GUI.QGroupBox("分块提交")
-        f = _GUI.QFormLayout(g)
+        g = QGroupBox("分块提交")
+        f = QFormLayout(g)
         self._enabled = _GUI.ThemedCheckBox("超过阈值的大单分块提交（推荐）",
                                        theme_manager=theme_manager)
         self._enabled.setChecked(bool(enabled))
@@ -1088,7 +1091,7 @@ class BigJobGuardDialog(_GUI.QDialog):
                                  "不勾：整单一个作业（旧行为）")
         f.addRow("分块：", self._enabled)
 
-        self._threshold = _GUI.QSpinBox()
+        self._threshold = QSpinBox()
         self._threshold.setRange(2, 5000)
         self._threshold.setSingleStep(10)
         self._threshold.setSuffix(" 面")
@@ -1097,7 +1100,7 @@ class BigJobGuardDialog(_GUI.QDialog):
         _GUI._hide_spin_buttons(self._threshold)
         f.addRow("超过多少面：", self._threshold)
 
-        self._chunk = _GUI.QSpinBox()
+        self._chunk = QSpinBox()
         self._chunk.setRange(2, 400)
         self._chunk.setSingleStep(10)
         self._chunk.setSuffix(" 面/块")
@@ -1107,7 +1110,7 @@ class BigJobGuardDialog(_GUI.QDialog):
         _GUI._hide_spin_buttons(self._chunk)
         f.addRow("每块多少面：", self._chunk)
 
-        self._pause = _GUI.QSpinBox()
+        self._pause = QSpinBox()
         self._pause.setRange(0, 5000)
         self._pause.setSingleStep(100)
         self._pause.setSuffix(" ms")
@@ -1118,8 +1121,8 @@ class BigJobGuardDialog(_GUI.QDialog):
         f.addRow("块间再停留：", self._pause)
         lay.addWidget(g)
 
-        g2 = _GUI.QGroupBox("提交前检查")
-        f2 = _GUI.QFormLayout(g2)
+        g2 = QGroupBox("提交前检查")
+        f2 = QFormLayout(g2)
         self._gate = _GUI.ThemedCheckBox("打印机报错误/卡纸/缺纸/门未关时先不打（推荐）",
                                     theme_manager=theme_manager)
         self._gate.setChecked(bool(gate))
@@ -1128,24 +1131,24 @@ class BigJobGuardDialog(_GUI.QDialog):
         f2.addRow("状态检查：", self._gate)
         lay.addWidget(g2)
 
-        hint = _GUI.QLabel("例：220 面图文混排、每块 40 面 ⇒ 分 6 个作业依次提交（40/40/40/40/40/20），"
+        hint = QLabel("例：220 面图文混排、每块 40 面 ⇒ 分 6 个作业依次提交（40/40/40/40/40/20），"
                       "每一块的纸出完才发下一块。已经出纸后才出错时只停后续分块，不会整单重打。"
                       "手动双面、攒批整叠、虚拟打印机永远不分块。")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
         lay.addWidget(hint)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_reset = _GUI.QPushButton("恢复默认")
+        row = QHBoxLayout()
+        self._btn_reset = QPushButton("恢复默认")
         self._btn_reset.setToolTip("分块开、60 面起分、每块 40 面、停顿 400ms、查状态（保存后生效）")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
-        btn_ok = _GUI.QPushButton("保存")
+        btn_ok = QPushButton("保存")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         row.addWidget(btn_ok)
-        btn_cancel = _GUI.QPushButton("取消")
+        btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
         row.addWidget(btn_cancel)
         lay.addLayout(row)

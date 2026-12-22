@@ -2,11 +2,14 @@
 """手动双面弹窗：ManualDuplexDialog / PrevOrderDialog / _MsgBoxAboveFlipWindow。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+import time
+from PySide6.QtCore import Signal, Qt, QObject, QEvent, QElapsedTimer
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog
 
 
 import sys as _sys
@@ -21,7 +24,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class ManualDuplexDialog(_GUI.QDialog):
+class ManualDuplexDialog(QDialog):
     """手动双面**常驻**提示窗（对齐 HP 官方工具：打印一开始就在，而不是打完才弹）。
 
     HP 驱动的手动双面向导从打印开始就常驻在屏幕上，操作员不必等弹窗、也不会被突然弹出的
@@ -37,10 +40,10 @@ class ManualDuplexDialog(_GUI.QDialog):
     **关窗 = 跳过**（绝不因为关窗就擅自把第 2 趟打了）。
     """
 
-    continue_requested = _GUI.Signal()   # 操作员确认已翻纸 → 继续第 2 趟
-    skip_requested = _GUI.Signal()       # 操作员跳过本任务（或超时/关窗）
-    flip_gate_opened = _GUI.Signal()     # 闸门按**时间**到点放行（不依赖打印机的回报）→ 主窗把本窗立起来
-    prev_pass2_confirmed = _GUI.Signal()  # 操作员确认「上一个任务的第 2 趟打完了」（2026-11-12，见 announce_prev_pass2）
+    continue_requested = Signal()   # 操作员确认已翻纸 → 继续第 2 趟
+    skip_requested = Signal()       # 操作员跳过本任务（或超时/关窗）
+    flip_gate_opened = Signal()     # 闸门按**时间**到点放行（不依赖打印机的回报）→ 主窗把本窗立起来
+    prev_pass2_confirmed = Signal()  # 操作员确认「上一个任务的第 2 趟打完了」（2026-11-12，见 announce_prev_pass2）
     # ⚠ 本窗**只管单任务**手动双面。攒批（多任务合并翻纸）不走这个窗口：第 1 趟不弹窗、
     #   不计时，第 2 趟由「攒批列表」的「▶ 开始打印第 2 趟」+ 落机对账对话框发起
     #   （2026-10-20 用户要求：攒批第一趟弹这个窗、还从第一趟就开始计时，完全是复用旧窗导致的误伤）。
@@ -50,14 +53,14 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 只要它还是主窗口的子窗，点它就会把主界面一起抬到最前。
         super().__init__(None)
         self.setWindowTitle("手动双面打印")
-        self.setWindowFlag(_GUI.Qt.WindowStaysOnTopHint, True)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         _GUI._make_resident_tool_window(self)
         self.setMinimumWidth(600)
         self._mode = "idle"
         self._left = 0
 
-        lay = _GUI.QVBoxLayout(self)
-        self._title = _GUI.QLabel("手动双面打印（本机无自动双面器）")
+        lay = QVBoxLayout(self)
+        self._title = QLabel("手动双面打印（本机无自动双面器）")
         _f = self._title.font()
         _f.setPointSize(_f.pointSize() + 1)
         _f.setBold(True)
@@ -68,17 +71,17 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 打好几单 —— 云端单、本地临时单混在一起，光看文件名分不清谁是谁）。号码由 worker
         # 的 duplex_order 信号按批次送进来；空串 = 不知道（取号失败/旧批次）⇒ 整行藏掉，
         # 不留「订单号：」这种空壳（操作员会以为号丢了）。
-        self._order = _GUI.QLabel("")
+        self._order = QLabel("")
         self._order.setObjectName("duplexOrderLabel")
         _of = self._order.font()
         _of.setBold(True)
         self._order.setFont(_of)
         self._order.setWordWrap(True)
-        self._order.setTextInteractionFlags(_GUI.Qt.TextSelectableByMouse)
+        self._order.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._order.hide()
         lay.addWidget(self._order)
 
-        self._status = _GUI.QLabel("")
+        self._status = QLabel("")
         self._status.setWordWrap(True)
         _sf = self._status.font()
         _sf.setBold(True)
@@ -88,40 +91,40 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 第 1 趟计时器（2026-10）：从窗口出现开始正计时，和"预计耗时"比：
         # 绿=在预估内（含 30 秒宽容带）／黄=超出 30 秒以上／红=超出 1 分钟以上。
         # 实时变色本身就是预警 —— 打一半就变红通常意味着缺纸/卡纸/打印机离线。
-        self._pass1 = _GUI.QLabel("")
+        self._pass1 = QLabel("")
         _pf = self._pass1.font()
         _pf.setBold(True)
         _pf.setPointSize(_pf.pointSize() + 2)
         self._pass1.setFont(_pf)
-        self._pass1.setTextInteractionFlags(_GUI.Qt.TextSelectableByMouse)
+        self._pass1.setTextInteractionFlags(Qt.TextSelectableByMouse)
         # 2026-11-13：文案里多了「打印实测 + 等你翻纸已 …」之后会超出一行，允许换行，
         # 否则窗口最小宽 600px 时右半句被裁掉（截图里就裁过）。
         self._pass1.setWordWrap(True)
         lay.addWidget(self._pass1)
 
-        self._pass1_hint = _GUI.QLabel("")
+        self._pass1_hint = QLabel("")
         self._pass1_hint.setStyleSheet("font-size: 11px;")
         self._pass1_hint.setWordWrap(True)
         lay.addWidget(self._pass1_hint)
 
-        self._detail = _GUI.QLabel("")
+        self._detail = QLabel("")
         self._detail.setWordWrap(True)
-        self._detail.setTextInteractionFlags(_GUI.Qt.TextSelectableByMouse)
+        self._detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self._detail)
 
-        self._countdown = _GUI.QLabel("")
+        self._countdown = QLabel("")
         self._countdown.setStyleSheet("color: #e67e22;")
         # 2026-11-23：确认态的倒计时那行要同时交代「还要多久才允许按确认」（放行比例闸门），
         # 一行放不下，允许换行，否则窗口最小宽 600 时后半句被裁掉。
         self._countdown.setWordWrap(True)
         lay.addWidget(self._countdown)
 
-        row = _GUI.QHBoxLayout()
+        row = QHBoxLayout()
         row.addStretch(1)
-        self._btn_go = _GUI.QPushButton("▶ 继续打第 2 趟")
+        self._btn_go = QPushButton("▶ 继续打第 2 趟")
         self._btn_go.setEnabled(False)
         self._btn_go.clicked.connect(self._on_go)
-        self._btn_skip = _GUI.QPushButton("⏭ 跳过本任务")
+        self._btn_skip = QPushButton("⏭ 跳过本任务")
         self._btn_skip.clicked.connect(self._on_skip)
         row.addWidget(self._btn_go)
         row.addWidget(self._btn_skip)
@@ -136,13 +139,13 @@ class ManualDuplexDialog(_GUI.QDialog):
         for _b in (self._btn_go, self._btn_skip):
             _b.setAutoDefault(False)
             _b.setDefault(False)
-        self.setFocusPolicy(_GUI.Qt.StrongFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
 
         self._timer = _GUI.QTimer(self)
         self._timer.timeout.connect(self._tick)
 
         # 第 1 趟计时器（与上面那个"翻纸确认倒计时"是两个独立计时器，别混）
-        self._t0 = _GUI.QElapsedTimer()
+        self._t0 = QElapsedTimer()
         self._pass1_sheets = 0
         self._pass1_est = 0.0
         self._pass1_final = 0.0
@@ -179,7 +182,7 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 「上一个任务的第 2 趟可能还在出纸」确认态（2026-11-12）：见 announce_prev_pass2。
         # 这里记的是**上一批**第 2 趟的计时，不是本批第 1 趟（本批还没开打）。
         self._prev_base = 0.0            # 立窗那一刻，上一批第 2 趟已经用掉的秒数
-        self._prev_t0 = _GUI.QElapsedTimer()  # 本窗在这个态里又走了多久（无效 = 不在这个态）
+        self._prev_t0 = QElapsedTimer()  # 本窗在这个态里又走了多久（无效 = 不在这个态）
         self._prev_deadline = 0.0        # 到点自动放行（没人确认也不再等）
         # 「✔ 确定上一个任务已完成」的放行时刻（2026-11-23 用户要求：防误触）：
         # 上一批第 2 趟的第几秒才允许按 = 预估 × 放行比例（钳在自动放行时刻之内）。
@@ -195,7 +198,7 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 不是一回事 —— 正常批次的「第 1 趟计时」从 announce() 起跑，而补救路径根本不走
         # announce()，于是窗口从头到尾停在「第 1 趟用时 00:00」（用户现场报的就是这个）。
         # 这里单独记「本次补打真正送印已用」，起表时刻 = 操作员点「▶ 开始补打」那一下。
-        self._remedy_t0 = _GUI.QElapsedTimer()   # 无效 = 本轮还没开始送纸
+        self._remedy_t0 = QElapsedTimer()   # 无效 = 本轮还没开始送纸
         self._remedy_what = ""              # 这一轮补救叫什么（补打第 2 趟 / 整单重打）
 
     # ── 第 1 趟计时/预估 ──
@@ -1013,7 +1016,7 @@ class ManualDuplexDialog(_GUI.QDialog):
             self._pass1_timer.stop()
             self._prev_t0.invalidate()
             self._mode = "prev2_confirmed"
-            self._prev2_confirmed_at = _GUI.time.monotonic()
+            self._prev2_confirmed_at = time.monotonic()
             self._status.setText("▶ 已确认上一个任务的第 2 趟打完了 —— 本批马上开始第 1 趟…")
             self._countdown.setText("")
             self._btn_go.setText("✔ 已确认，正在开始…")
@@ -1049,7 +1052,7 @@ class ManualDuplexDialog(_GUI.QDialog):
         # 会把同一位置的同一个按钮换成可点的「▶ 继续打第 2 趟」。操作员连点两下时，第二下
         # 落在新按钮上 ⇒ 第 1 趟还没出纸就被判"打完了"→ 第 2 趟秒发、与上一批的纸串在一起。
         # 确认后极短时间里（0.8s）来的点击一律当双击尾击吃掉；过了这个窗口照常可点。
-        if (_GUI.time.monotonic() - float(getattr(self, "_prev2_confirmed_at", 0.0))) < 0.8:
+        if (time.monotonic() - float(getattr(self, "_prev2_confirmed_at", 0.0))) < 0.8:
             return
         self._timer.stop()
         if not self._pass1_done:
@@ -1085,7 +1088,7 @@ class ManualDuplexDialog(_GUI.QDialog):
         #   「⏭ 跳过本任务」——之后使能继续按钮也不会改回来，操作员随手空格/回车就整批跳过。
         #   见 __init__ 里那段说明。
         super().showEvent(ev)
-        self.setFocus(_GUI.Qt.OtherFocusReason)
+        self.setFocus(Qt.OtherFocusReason)
 
     def closeEvent(self, ev):
         # 还没点「继续」就关窗 → 视为跳过（不能让关窗把第 2 趟放过去）。
@@ -1102,7 +1105,7 @@ class ManualDuplexDialog(_GUI.QDialog):
         super().closeEvent(ev)
 
 
-class PrevOrderDialog(_GUI.QDialog):
+class PrevOrderDialog(QDialog):
     """「上一单还在出纸，确定要开始下一单吗？」（2026-12-01，Phase 4）。
 
     为什么需要它
@@ -1136,13 +1139,13 @@ class PrevOrderDialog(_GUI.QDialog):
         self._mode = "ask"          # ask / confirmed / skipped / auto
         self._auto_duplex = bool(auto_duplex)
 
-        lay = _GUI.QVBoxLayout(self)
-        head = _GUI.QLabel("🖨 上一单可能还在出纸 —— 现在开下一单，纸会叠在一起")
+        lay = QVBoxLayout(self)
+        head = QLabel("🖨 上一单可能还在出纸 —— 现在开下一单，纸会叠在一起")
         head.setWordWrap(True)
         head.setStyleSheet("font-size: 14px; font-weight: 600;")
         lay.addWidget(head)
 
-        why = _GUI.QLabel(
+        why = QLabel(
             (f"本机是自动双面机型：上一单（{self._sheets} 张）已经把数据交出去了，"
              f"纸还在机器里走。" if self._auto_duplex else
              f"上一单（{self._sheets} 张）的纸可能还在出。")
@@ -1152,22 +1155,22 @@ class PrevOrderDialog(_GUI.QDialog):
         why.setStyleSheet("color: #8a8f98; font-size: 12px;")
         lay.addWidget(why)
 
-        self._count = _GUI.QLabel()
-        self._count.setAlignment(_GUI.Qt.AlignCenter)
+        self._count = QLabel()
+        self._count.setAlignment(Qt.AlignCenter)
         self._count.setStyleSheet("font-size: 30px; font-weight: 700; color: #d68910;")
         lay.addWidget(self._count)
 
-        self._hint = _GUI.QLabel(
+        self._hint = QLabel(
             "看一眼出纸槽：上一单的纸都出齐了就点「✔ 确定上一单已完成」，"
             "这一单才开始发。到点会自动放行（但那次不算实测样本）。")
         self._hint.setWordWrap(True)
         self._hint.setStyleSheet("color: #8a8f98; font-size: 11px;")
         lay.addWidget(self._hint)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_ok = _GUI.QPushButton("✔ 确定上一单已完成")
+        row = QHBoxLayout()
+        self._btn_ok = QPushButton("✔ 确定上一单已完成")
         self._btn_ok.clicked.connect(self._on_confirm)
-        self._btn_skip = _GUI.QPushButton("⏭ 跳过本批")
+        self._btn_skip = QPushButton("⏭ 跳过本批")
         self._btn_skip.clicked.connect(self._on_skip)
         for _b in (self._btn_ok, self._btn_skip):
             # 与翻纸窗同一口径：不许回车/空格替操作员做决定（硬规矩 12 的精神）
@@ -1177,7 +1180,7 @@ class PrevOrderDialog(_GUI.QDialog):
         row.addWidget(self._btn_ok)
         row.addWidget(self._btn_skip)
         lay.addLayout(row)
-        self.setFocusPolicy(_GUI.Qt.StrongFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
 
         self._timer = _GUI.QTimer(self)
         self._timer.setInterval(200)
@@ -1206,7 +1209,7 @@ class PrevOrderDialog(_GUI.QDialog):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        self.setFocus(_GUI.Qt.OtherFocusReason)
+        self.setFocus(Qt.OtherFocusReason)
 
     def closeEvent(self, ev):
         # 关窗 = 「我不等了，但也没确认」：按跳过处理（本单不打，绝不静默发车）
@@ -1230,7 +1233,7 @@ class PrevOrderDialog(_GUI.QDialog):
         return self._mode
 
 
-class _MsgBoxAboveFlipWindow(_GUI.QObject):
+class _MsgBoxAboveFlipWindow(QObject):
     """翻纸常驻窗可见期间，让 QMessageBox **真的画出来**（2026-10-25 现场 bug）。
 
     现场：LaserJet 1020 上「跳过本任务」之后，批次失败的「打印完成（有错误）」提示框是一个
@@ -1257,15 +1260,15 @@ class _MsgBoxAboveFlipWindow(_GUI.QObject):
 
     def eventFilter(self, obj, ev):       # noqa: N802（Qt 命名）
         try:
-            if ev.type() == _GUI.QEvent.Show and isinstance(obj, _GUI.QMessageBox):
+            if ev.type() == QEvent.Show and isinstance(obj, _GUI.QMessageBox):
                 dlg = getattr(self._owner, "_duplex_dialog", None)
                 if (dlg is not None and dlg is not obj and dlg.isVisible()
-                        and not (obj.windowFlags() & _GUI.Qt.WindowStaysOnTopHint)):
+                        and not (obj.windowFlags() & Qt.WindowStaysOnTopHint)):
                     wh = obj.windowHandle()
                     if wh is not None:
                         # 在 Show 事件里改的是**平台窗口**的标志（不重排 Qt 控件、不重新 show，
                         # 不会把键盘焦点从消息框上抢走）
-                        wh.setFlag(_GUI.Qt.WindowStaysOnTopHint, True)
+                        wh.setFlag(Qt.WindowStaysOnTopHint, True)
                         _GUI.logger.debug("翻纸窗可见：提示框补置顶标志（避免被完全遮挡后画不出来）")
         except Exception as e:      # 纯显示兜底：绝不能因为这里异常让消息框弹不出来
             _GUI.logger.debug(f"提示框置顶守卫失败（忽略）: {e}")

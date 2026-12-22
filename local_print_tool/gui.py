@@ -283,9 +283,6 @@ from ui import helpers as _ui_helpers
 globals().update({_n: getattr(_ui_helpers, _n) for _n in _ui_helpers._EXPORT_NAMES})
 
 
-
-
-
 # 「纯输入框」的按键隐藏规则：控件级 QSS，只把这一只数字框的上下箭头压成 0 宽。
 # **别改用 setButtonSymbols(QAbstractSpinBox.NoButtons)**：Qt 的 QStyleSheetStyle 在
 # 「应用了主题 QSS + NoButtons」时把编辑区算成 1px（CC_SpinBox/SC_SpinBoxEditField 返回
@@ -298,14 +295,6 @@ _NO_BUTTONS_QSS = (
     "QAbstractSpinBox::up-button, QAbstractSpinBox::down-button,"
     "QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow"
     " { width: 0px; height: 0px; border: none; background: transparent; }")
-
-
-
-
-
-
-
-
 
 
 def _order_time_variants(prefix: str, value: str) -> list[str]:
@@ -323,8 +312,6 @@ def _order_time_variants(prefix: str, value: str) -> list[str]:
     elif len(val) >= 10:
         out.append(f"{prefix} {val[:10]}")
     return out
-
-
 
 
 # ThemedCheckBox 已抽到 theme_widgets.py（硬规矩 8：新增复选框一律用它；
@@ -369,18 +356,6 @@ COPIES_MIN = 1
 COPIES_MAX = 99
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 # ============================================================
 # 自定义计数器控件
 # ============================================================
@@ -399,20 +374,9 @@ COPIES_MAX = 99
 _RANGE_SPAN_CAP = 10000
 
 
-
-
-
-
-
-
 # ==================== 手动双面弹窗：ManualDuplexDialog / PrevOrderDialog / _MsgBoxAboveFlipWindow。（迁至 ui.dialogs.manual_duplex_dialog） ====================
 from ui.dialogs import manual_duplex_dialog as _ui_manual_duplex_dialog
 globals().update({_n: getattr(_ui_manual_duplex_dialog, _n) for _n in _ui_manual_duplex_dialog._EXPORT_NAMES})
-
-
-
-
-
 
 
 # ── 攒批队列：账本可视化 + 「我已取走」对账入口（2026-10）──────────────────────
@@ -433,21 +397,6 @@ globals().update({_n: getattr(_ui_manual_duplex_dialog, _n) for _n in _ui_manual
 # ==================== 攒批队列弹窗：StackQueueDialog + 纸叠张数/页序文本辅助函数。（迁至 ui.dialogs.stack_queue_dialog） ====================
 from ui.dialogs import stack_queue_dialog as _ui_stack_queue_dialog
 globals().update({_n: getattr(_ui_stack_queue_dialog, _n) for _n in _ui_stack_queue_dialog._EXPORT_NAMES})
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -476,9 +425,6 @@ _FIRST_ITEMS = ["奇数页先打（成品叠最上面是第 1 页）", "偶数�
 # ==================== 设置对话框：双面能力 / 打印速度 / 默认任务参数 / 打印缩放 / 空白页率拆单 / 大作业分块守卫。（迁至 ui.settings.setting_dialogs） ====================
 from ui.settings import setting_dialogs as _ui_setting_dialogs
 globals().update({_n: getattr(_ui_setting_dialogs, _n) for _n in _ui_setting_dialogs._EXPORT_NAMES})
-
-
-
 
 
 # ── 默认任务参数 / xlsx 任务面板共用的下拉文案 ────────────────────────────────
@@ -524,10 +470,6 @@ ORIENTATION_LABELS = ("纵向", "横向")
 ORIENTATION_VALUES = ("portrait", "landscape")
 
 
-
-
-
-
 def _md_engine_entries() -> tuple[list[tuple[str, str]], list[str]]:
     """Markdown 引擎下拉项 + 本机缺失的引擎清单（Phase 0.3，「缺什么就灰什么」）。
 
@@ -559,14 +501,6 @@ def _md_engine_entries() -> tuple[list[tuple[str, str]], list[str]]:
     return entries, missing
 
 
-
-
-
-
-
-
-
-
 # ══════════════════════════════════════════════════════════════════════════
 # 设置窗口（选项 → 设置…）
 #
@@ -587,30 +521,9 @@ def _md_engine_entries() -> tuple[list[tuple[str, str]], list[str]]:
 _SETTINGS_DEAD_BUTTONS = ("保存", "取消", "关闭")
 
 
-
-
 # ==================== 设置页：SettingsPage 体系（启动 / 云端 / 默认任务 / 缩放 / 空白页率 / 大作业守卫 / 速度 / 双面能力）。（迁至 ui.settings.settings_pages） ====================
 from ui.settings import settings_pages as _ui_settings_pages
 globals().update({_n: getattr(_ui_settings_pages, _n) for _n in _ui_settings_pages._EXPORT_NAMES})
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 _SETTINGS_PAGES = (
@@ -628,9 +541,6 @@ _SETTINGS_PAGES = (
 # ==================== SettingsWindow：选项 → 设置… 统一设置窗口。（迁至 ui.settings.settings_window） ====================
 from ui.settings import settings_window as _ui_settings_window
 globals().update({_n: getattr(_ui_settings_window, _n) for _n in _ui_settings_window._EXPORT_NAMES})
-
-
-
 
 
 # ============================================================
@@ -677,11 +587,6 @@ def count_pending_print_jobs(printer_name: str = "") -> int:
 # ==================== 字体 Worker：FontCheckWorker / CloudAutoInstallWorker / CloudAutoUploadWorker。（迁至 ui.workers.font_workers） ====================
 from ui.workers import font_workers as _ui_font_workers
 globals().update({_n: getattr(_ui_font_workers, _n) for _n in _ui_font_workers._EXPORT_NAMES})
-
-
-
-
-
 
 
 # ── 字体缺失详情（2026-11-15 用户需求）────────────────────────────────────
@@ -780,9 +685,6 @@ def _cloud_annot(name: str, cloud_map: dict | None) -> str:
 # ==================== 杂项弹窗：字体帮助窗口 + 帮助文本 / 更新通道选择窗口。（迁至 ui.dialogs.misc_dialogs） ====================
 from ui.dialogs import misc_dialogs as _ui_misc_dialogs
 globals().update({_n: getattr(_ui_misc_dialogs, _n) for _n in _ui_misc_dialogs._EXPORT_NAMES})
-
-
-
 
 
 class PrintWorker(QThread):
@@ -3680,14 +3582,9 @@ class PrintWorker(QThread):
         )
 
 
-
-
 # ==================== 半成品补救弹窗：DuplexRemedyDialog。（迁至 ui.dialogs.duplex_remedy_dialog） ====================
 from ui.dialogs import duplex_remedy_dialog as _ui_duplex_remedy_dialog
 globals().update({_n: getattr(_ui_duplex_remedy_dialog, _n) for _n in _ui_duplex_remedy_dialog._EXPORT_NAMES})
-
-
-
 
 
 def _pdf_cache_usable(path: str) -> bool:
@@ -3745,8 +3642,6 @@ def _file_md5(path: str) -> str:
         return ""
 
 
-
-
 # ============================================================
 # ============================================================
 # DropTableWidget — 支持拖放文件
@@ -3765,11 +3660,6 @@ globals().update({_n: getattr(_ui_drop_table, _n) for _n in _ui_drop_table._EXPO
 # ==================== 外部打印弹窗：外部打印桥 / 页数补录提示 / 外部打印账本窗口。（迁至 ui.dialogs.external_print_dialog） ====================
 from ui.dialogs import external_print_dialog as _ui_external_print_dialog
 globals().update({_n: getattr(_ui_external_print_dialog, _n) for _n in _ui_external_print_dialog._EXPORT_NAMES})
-
-
-
-
-
 
 
 # ============================================================

@@ -2,11 +2,15 @@
 """攒批队列弹窗：StackQueueDialog + 纸叠张数/页序文本辅助函数。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+import os
+from PySide6.QtCore import Signal, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget, QTreeWidgetItem, QHeaderView, QGroupBox, QLabel, QPushButton, QDialog, QAbstractItemView
 
 
 import sys as _sys
@@ -140,7 +144,7 @@ def _stack_entry_ui_lines(entry) -> list:
     return out
 
 
-class StackQueueDialog(_GUI.QDialog):
+class StackQueueDialog(QDialog):
     """🖐 攒批列表：攒批模式开启后**常驻**的左右两栏清单（2026-10-20 用户要求）。
 
     左栏「已攒」：已经打过第 1 趟、正等第 2 趟的文件 —— 每个文件一行，给出**具体页号**：
@@ -157,25 +161,25 @@ class StackQueueDialog(_GUI.QDialog):
     攒批不再复用「手动双面」那个窗（它只管单任务）。
     """
 
-    toggle_requested = _GUI.Signal(int, int, bool)    # (seq, plan_index, taken)
+    toggle_requested = Signal(int, int, bool)    # (seq, plan_index, taken)
     # 同上，但一次一批：[(seq, plan_index, taken), ...]（2026-11-12 用户要求「允许拖动多选」）。
     # 为什么单开一条信号而不是连发 N 次 toggle_requested：主窗口那次处理里既有
     # 「打印机正忙」的告警弹窗、也有「账本拒绝」的告警弹窗 —— 连发 N 次就会把 N 个模态框
     # 叠在操作员脸上，而且每发一次都会重建一遍列表（选区当场丢掉）。批量版把「一次判定、
     # 一次落盘、一条日志、最多一个告警框、一次重绘」收在一起。
-    toggle_many_requested = _GUI.Signal(object)       # [(seq, plan_index, taken), ...]
-    start_second_requested = _GUI.Signal()            # ▶ 开始打印第 2 趟（主窗口先弹数纸确认）
-    abandon_requested = _GUI.Signal()                 # ⏭ 放弃整叠（半成品按失败收尾）
-    refresh_requested = _GUI.Signal()                 # 重新读一遍纸叠/排队（主窗口回填）
+    toggle_many_requested = Signal(object)       # [(seq, plan_index, taken), ...]
+    start_second_requested = Signal()            # ▶ 开始打印第 2 趟（主窗口先弹数纸确认）
+    abandon_requested = Signal()                 # ⏭ 放弃整叠（半成品按失败收尾）
+    refresh_requested = Signal()                 # 重新读一遍纸叠/排队（主窗口回填）
     # 关闭（「关闭」按钮 / 窗口 ×）：本窗**不自己隐藏**，交给主窗口决定 ——
     # 左栏还有没打第 2 趟的纸时，主窗口会先弹确认（保留 / 放弃整叠 / 取消）。
-    close_requested = _GUI.Signal()
+    close_requested = Signal()
     # 打印列表的行级操作（2026-11-23 用户需求）：(action, queue_id)
     #   "up"   / "top"   —— 排队中的本机批次前移一位 / 置顶
     #   "del"            —— 从队列里移出（不删文件）
     #   "resume_all"     —— 「▶ 继续队列」：把上次退出遗留的批次放行（queue_id 恒为 0）
     # 正在打印的那一行**没有 queue_id**，所以天然不可删/不可移（用户 2026-11-23 选定）。
-    queue_action_requested = _GUI.Signal(str, int)
+    queue_action_requested = Signal(str, int)
 
     LEFT_COLS = ["文件", "第 1 趟", "第 2 趟", "张数", "状态"]
     RIGHT_COLS = ["文件", "第 1 趟", "第 2 趟", "张数 · 页数"]
@@ -244,10 +248,10 @@ class StackQueueDialog(_GUI.QDialog):
         self._fill_sig = None
         self._vsplit_user_moved = False   # 操作员自己拖过竖分隔条 ⇒ 之后不再自动改比例
 
-        lay = _GUI.QVBoxLayout(self)
+        lay = QVBoxLayout(self)
         lay.setSpacing(6)
 
-        self._summary = _GUI.QLabel("")
+        self._summary = QLabel("")
         _sf = self._summary.font()
         _sf.setBold(True)
         _sf.setPointSize(_sf.pointSize() + 1)
@@ -255,33 +259,33 @@ class StackQueueDialog(_GUI.QDialog):
         self._summary.setWordWrap(True)
         lay.addWidget(self._summary)
 
-        self._hint = _GUI.QLabel("")
+        self._hint = QLabel("")
         self._hint.setWordWrap(True)
         self._hint.setStyleSheet("font-size: 11px; color: #5d6d7e;")
         self._hint.setToolTip(self.HINT_FULL)
         lay.addWidget(self._hint)
 
-        self._note = _GUI.QLabel("")
+        self._note = QLabel("")
         self._note.setWordWrap(True)
         self._note.setStyleSheet("color: #e67e22;")
         lay.addWidget(self._note)
 
         # 两块攒批栏都空、但"攒批"此刻仍然有意义时，用**一行灰字**交代，不再摆两个空表格
         # （空表格既占高度又让人以为程序坏了）。
-        self._empty_line = _GUI.QLabel("")
+        self._empty_line = QLabel("")
         self._empty_line.setWordWrap(True)
         self._empty_line.setStyleSheet("color: #7f8c8d; font-size: 12px;")
         self._empty_line.setVisible(False)
         lay.addWidget(self._empty_line)
 
-        split = _GUI.QSplitter(_GUI.Qt.Horizontal)
+        split = QSplitter(Qt.Horizontal)
         self._split = split
-        self._left_group = _GUI.QGroupBox("🖐 已攒（第 1 趟已打，等第 2 趟）")
-        _lg = _GUI.QVBoxLayout(self._left_group)
+        self._left_group = QGroupBox("🖐 已攒（第 1 趟已打，等第 2 趟）")
+        _lg = QVBoxLayout(self._left_group)
         self._tree_left = self._make_tree(self.LEFT_COLS, self.LEFT_WIDTHS)
         _lg.addWidget(self._tree_left)
-        self._right_group = _GUI.QGroupBox("⏳ 等待打印（还没入叠）")
-        _rg = _GUI.QVBoxLayout(self._right_group)
+        self._right_group = QGroupBox("⏳ 等待打印（还没入叠）")
+        _rg = QVBoxLayout(self._right_group)
         self._tree_right = self._make_tree(self.RIGHT_COLS, self.RIGHT_WIDTHS)
         _rg.addWidget(self._tree_right)
         split.addWidget(self._left_group)
@@ -293,29 +297,29 @@ class StackQueueDialog(_GUI.QDialog):
         # ── 第三块：打印列表（打印机忙时第二、第三个任务也要有总体队列视图）──
         # 数据全部由主窗口组装成纯结构后经 `set_local_queue()` 喂进来（对话框不摸 MainWindow）。
         # 空闲时整块 `setVisible(False)`（不占位置、不闪），有内容才显示。
-        self._local_group = _GUI.QGroupBox("🖨 打印列表")
-        _lq = _GUI.QVBoxLayout(self._local_group)
+        self._local_group = QGroupBox("🖨 打印列表")
+        _lq = QVBoxLayout(self._local_group)
         self._tree_local = self._make_tree(self.LOCAL_COLS, self.LOCAL_WIDTHS, stretch_col=2)
         _lq.addWidget(self._tree_local)
         # ── 行级操作（2026-11-23 用户需求）──
         # 只有「排队中」的本机批次带 queue_id；正在打印 / 预约 / 补打那几行没有 id
         # ⇒ 这三个按钮自动变灰（用户定：正在打印的那一条不能删、不能移）。
-        self._btn_q_resume = _GUI.QPushButton("▶ 继续队列")
+        self._btn_q_resume = QPushButton("▶ 继续队列")
         self._btn_q_resume.setToolTip(
             "上次退出时还没开打的批次排在队列里等着 —— 点这里按顺序开始打")
         self._btn_q_resume.clicked.connect(
             lambda *_: self.queue_action_requested.emit("resume_all", 0))
-        self._btn_q_up = _GUI.QPushButton("⬆ 上移")
+        self._btn_q_up = QPushButton("⬆ 上移")
         self._btn_q_up.setToolTip("把选中的排队批次往前挪一位（越靠前越先打）")
         self._btn_q_up.clicked.connect(lambda *_: self._request_queue_action("up"))
-        self._btn_q_top = _GUI.QPushButton("⇧ 置顶")
+        self._btn_q_top = QPushButton("⇧ 置顶")
         self._btn_q_top.setToolTip("把选中的排队批次排到下一个打")
         self._btn_q_top.clicked.connect(lambda *_: self._request_queue_action("top"))
-        self._btn_q_del = _GUI.QPushButton("🗑 移出队列")
+        self._btn_q_del = QPushButton("🗑 移出队列")
         self._btn_q_del.setToolTip(
             "把选中的排队批次移出队列（文件仍留在原标签页里，不会删除）")
         self._btn_q_del.clicked.connect(lambda *_: self._request_queue_action("del"))
-        _lqa = _GUI.QHBoxLayout()
+        _lqa = QHBoxLayout()
         _lqa.setContentsMargins(0, 0, 0, 0)
         for _b in (self._btn_q_resume, self._btn_q_up, self._btn_q_top, self._btn_q_del):
             # 改顺序 / 移出队列都是「替操作员做决定」的动作：一律不是默认按钮（回车不算数）
@@ -331,7 +335,7 @@ class StackQueueDialog(_GUI.QDialog):
 
         # 攒批两块与「打印列表」之间**用鼠标拖动分配高度**（2026-11-01 用户要求：队列有时很短、
         # 有时一长串，固定分割比永远不对）。两者一起塞进一个竖向 QSplitter。
-        self._vsplit = _GUI.QSplitter(_GUI.Qt.Vertical)
+        self._vsplit = QSplitter(Qt.Vertical)
         self._vsplit.setChildrenCollapsible(False)   # 拖到底也留一丝，不会再也抓不回来
         self._vsplit.setHandleWidth(7)               # 抓手够宽，窄窗口下也点得中
         self._vsplit.addWidget(split)
@@ -345,20 +349,20 @@ class StackQueueDialog(_GUI.QDialog):
         self._local_rows: list = []
         self._local_sig = None
 
-        row = _GUI.QHBoxLayout()
-        self._btn_take = _GUI.QPushButton("✓ 我已取走")
+        row = QHBoxLayout()
+        self._btn_take = QPushButton("✓ 我已取走")
         self._btn_take.setEnabled(False)
         self._btn_take.clicked.connect(lambda *_: self._on_take_clicked())
         row.addWidget(self._btn_take)
         row.addStretch(1)
-        self._btn_start = _GUI.QPushButton("▶ 开始打印第 2 趟")
+        self._btn_start = QPushButton("▶ 开始打印第 2 趟")
         self._btn_start.clicked.connect(lambda *_: self.start_second_requested.emit())
-        self._btn_abandon = _GUI.QPushButton("⏭ 放弃整叠")
+        self._btn_abandon = QPushButton("⏭ 放弃整叠")
         self._btn_abandon.setEnabled(False)
         self._btn_abandon.clicked.connect(lambda *_: self.abandon_requested.emit())
-        self._btn_refresh = _GUI.QPushButton("🔄 刷新")
+        self._btn_refresh = QPushButton("🔄 刷新")
         self._btn_refresh.clicked.connect(lambda *_: self.refresh_requested.emit())
-        self._btn_close = _GUI.QPushButton("关闭")
+        self._btn_close = QPushButton("关闭")
         self._btn_close.clicked.connect(lambda *_: self.close_requested.emit())
         row.addWidget(self._btn_start)
         row.addWidget(self._btn_abandon)
@@ -376,30 +380,30 @@ class StackQueueDialog(_GUI.QDialog):
         self._tree_left.itemSelectionChanged.connect(self._on_left_selection)
 
     def _make_tree(self, cols, widths, stretch_col: int = 0) -> "QTreeWidget":
-        t = _GUI.QTreeWidget()
+        t = QTreeWidget()
         t.setHeaderLabels(cols)
         t.setRootIsDecorated(True)
         t.setAlternatingRowColors(True)
         t.setUniformRowHeights(False)
-        t.setSelectionBehavior(_GUI.QAbstractItemView.SelectRows)
-        t.setEditTriggers(_GUI.QAbstractItemView.NoEditTriggers)
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setWordWrap(False)                 # 页号一行放得下；太长靠 tooltip + 横向滚动
         # 多选（2026-11-12 用户要求「这里需要允许拖动多选」）：ExtendedSelection 才支持
         # 鼠标拖框（rubber band）/ Ctrl 点选 / Shift 连选；SelectRows 让整行都算命中区。
         # ⚠ `setDragEnabled(False)` 不是可选项：dragEnabled=True 时从左栏行内按住拖动会被
         # Qt 判成「内部拖动」（想拖走这一行），拖框手势根本起不来 —— 主文件表格 2026-10
         # 也是栽在这一点上（见 verify_multi_select_gui.py 的静态断言）。
-        t.setSelectionMode(_GUI.QAbstractItemView.ExtendedSelection)
+        t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         t.setDragEnabled(False)
         hdr = t.header()
         hdr.setStretchLastSection(False)
-        hdr.setSectionResizeMode(stretch_col, _GUI.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(stretch_col, QHeaderView.Stretch)
         # ⚠ 必须从 0 开始：只从 1 开始会让 `widths[0]` 永远不生效（第三块的「状态」列就是这么
         # 被默认 100px 截成「第 1 趟进行...」的）。stretch_col 由上面那行接管，这里跳过即可。
         for i in range(len(widths)):
             if i == stretch_col:
                 continue
-            hdr.setSectionResizeMode(i, _GUI.QHeaderView.Interactive)
+            hdr.setSectionResizeMode(i, QHeaderView.Interactive)
             t.setColumnWidth(i, widths[i])
         return t
 
@@ -435,18 +439,18 @@ class StackQueueDialog(_GUI.QDialog):
         n_wait = len(rows) - n_active
         self._local_group.setTitle(f"🖨 打印列表 —— 进行中 {n_active} / 等待中 {n_wait}")
         for r in rows:
-            it = _GUI.QTreeWidgetItem([
+            it = QTreeWidgetItem([
                 str(r.get("state", "")), str(r.get("source", "")),
                 str(r.get("content", "")), str(r.get("sheets", "")),
                 str(r.get("eta", "")),
             ])
-            it.setForeground(0, _GUI.QColor("#c0392b" if r.get("active") else "#7f8c8d"))
+            it.setForeground(0, QColor("#c0392b" if r.get("active") else "#7f8c8d"))
             it.setToolTip(0, str(r.get("state", "")))
             it.setToolTip(1, str(r.get("source", "")))
             it.setToolTip(2, str(r.get("content", "")))
             if int(r.get("queue_id") or 0):
                 # 可管理的排队批次：记住 id，供上移/置顶/移出队列
-                it.setData(0, _GUI.Qt.UserRole, int(r.get("queue_id") or 0))
+                it.setData(0, Qt.UserRole, int(r.get("queue_id") or 0))
                 it.setToolTip(0, "排队中的本机批次：选中后可上移 / 置顶 / 移出队列")
             self._tree_local.addTopLevelItem(it)
         self._update_queue_buttons()
@@ -467,7 +471,7 @@ class StackQueueDialog(_GUI.QDialog):
         if it is None:
             return 0
         try:
-            return int(it.data(0, _GUI.Qt.UserRole) or 0)
+            return int(it.data(0, Qt.UserRole) or 0)
         except (TypeError, ValueError):
             return 0
 
@@ -762,7 +766,7 @@ class StackQueueDialog(_GUI.QDialog):
                 ch = top.child(j)
                 if not ch.isSelected():
                     continue
-                data = ch.data(0, _GUI.Qt.UserRole)
+                data = ch.data(0, Qt.UserRole)
                 if isinstance(data, dict):
                     keys.append((int(data.get("seq", 0) or 0), int(data.get("index", 0) or 0)))
         return keys
@@ -775,7 +779,7 @@ class StackQueueDialog(_GUI.QDialog):
             top = self._tree_left.topLevelItem(i)
             for j in range(top.childCount()):
                 ch = top.child(j)
-                data = ch.data(0, _GUI.Qt.UserRole)
+                data = ch.data(0, Qt.UserRole)
                 if not isinstance(data, dict):
                     continue
                 if (int(data.get("seq", 0) or 0), int(data.get("index", 0) or 0)) in want:
@@ -812,8 +816,8 @@ class StackQueueDialog(_GUI.QDialog):
     def _fill_left(self, entries: list):
         self._tree_left.clear()
         if not entries:
-            it = _GUI.QTreeWidgetItem(["（还没有攒进任何文件）", "", "", "", ""])
-            it.setForeground(0, _GUI.QColor("#7f8c8d"))
+            it = QTreeWidgetItem(["（还没有攒进任何文件）", "", "", "", ""])
+            it.setForeground(0, QColor("#7f8c8d"))
             self._tree_left.addTopLevelItem(it)
             return
         for entry in entries:
@@ -821,7 +825,7 @@ class StackQueueDialog(_GUI.QDialog):
                 self._add_entry(entry)
             except Exception as e:      # 一条坏数据不该让整窗空白
                 _GUI.logger.debug(f"攒批列表：第 {getattr(entry, 'seq', '?')} 单渲染失败: {e}")
-                bad = _GUI.QTreeWidgetItem([f"⚠ 第 {getattr(entry, 'seq', '?')} 单显示失败："
+                bad = QTreeWidgetItem([f"⚠ 第 {getattr(entry, 'seq', '?')} 单显示失败："
                                        f"{type(e).__name__}: {e}", "", "", "", ""])
                 self._tree_left.addTopLevelItem(bad)
         self._tree_left.expandAll()
@@ -841,16 +845,16 @@ class StackQueueDialog(_GUI.QDialog):
         if lines and all(bool(ln.get("taken")) for ln in lines):
             marks.append("已全部取走")
 
-        top = _GUI.QTreeWidgetItem([
+        top = QTreeWidgetItem([
             f"#{seq} {title} · 本单 {page_count} 页 / 在叠 {sheets} 张", "", "",
             f"{sheets} 张", "；".join(marks)])
         _f = top.font(0)
         _f.setBold(True)
         top.setFont(0, _f)
         if marks and (st == _GUI.duplex_stack.STATE_FAILED or st == _GUI.duplex_stack.STATE_PRINTING):
-            top.setForeground(4, _GUI.QColor("#e67e22"))
+            top.setForeground(4, QColor("#e67e22"))
         if not lines:
-            top.addChild(_GUI.QTreeWidgetItem(["（本单没有可识别的文件计划）", "", "", "", ""]))
+            top.addChild(QTreeWidgetItem(["（本单没有可识别的文件计划）", "", "", "", ""]))
         for ln in lines:
             self._add_plan_row(top, seq, entry, ln)
         self._tree_left.addTopLevelItem(top)
@@ -869,8 +873,8 @@ class StackQueueDialog(_GUI.QDialog):
         p1, p2 = _GUI._file_pass_text(pages, duplex, str(getattr(entry, "first", "odd") or "odd"))
         status = ("✔ 已取走" if taken
                   else ("🔓 可整份取走" if blank else "🔒 第 2 趟还要用"))
-        child = _GUI.QTreeWidgetItem([f"📄 {label}", p1, p2, f"{sheets} 张", status])
-        child.setData(0, _GUI.Qt.UserRole, {"seq": int(seq), "index": idx,
+        child = QTreeWidgetItem([f"📄 {label}", p1, p2, f"{sheets} 张", status])
+        child.setData(0, Qt.UserRole, {"seq": int(seq), "index": idx,
                                        "taken": taken, "blank": blank})
         child.setToolTip(0, f"页号是「这份文件自己」的页码；它在纸叠里占 {sheets} 张纸")
         child.setToolTip(4, ("这份第 2 趟没有内容，可以整份取走"
@@ -887,27 +891,27 @@ class StackQueueDialog(_GUI.QDialog):
             # 一标记「已取走」整单就渲染失败、整行消失；见 verify_stack_list_virtual.py）
             for c in range(len(self.LEFT_COLS)):
                 child.setFont(c, _f)
-                child.setForeground(c, _GUI.QColor("#7f8c8d"))
+                child.setForeground(c, QColor("#7f8c8d"))
         elif blank:
-            child.setForeground(4, _GUI.QColor("#8e44ad"))
+            child.setForeground(4, QColor("#8e44ad"))
         top.addChild(child)
 
     def _fill_right(self, wait_requests: list):
         self._tree_right.clear()
         if not wait_requests:
-            it = _GUI.QTreeWidgetItem(["（没有在等的文件）", "", "", ""])
-            it.setForeground(0, _GUI.QColor("#7f8c8d"))
+            it = QTreeWidgetItem(["（没有在等的文件）", "", "", ""])
+            it.setForeground(0, QColor("#7f8c8d"))
             self._tree_right.addTopLevelItem(it)
             return
         for i, req in enumerate(wait_requests, 1):
             reason = str(req.get("reason") or "等当前纸叠打完第 2 趟")
-            top = _GUI.QTreeWidgetItem([f"{i}. ⏳ {reason}", "", "", ""])
+            top = QTreeWidgetItem([f"{i}. ⏳ {reason}", "", "", ""])
             _f = top.font(0)
             _f.setBold(True)
             top.setFont(0, _f)
             jobs = [j for j in (req.get("jobs") or []) if j is not None]
             if not jobs:
-                top.addChild(_GUI.QTreeWidgetItem(["（请求为空）", "", "", ""]))
+                top.addChild(QTreeWidgetItem(["（请求为空）", "", "", ""]))
             for job in jobs:
                 self._add_job_row(top, job)
             self._tree_right.addTopLevelItem(top)
@@ -915,7 +919,7 @@ class StackQueueDialog(_GUI.QDialog):
         self._tree_right.expandAll()
 
     def _add_job_row(self, top, job):
-        name = str(getattr(job, "display_name", "") or _GUI.os.path.basename(
+        name = str(getattr(job, "display_name", "") or os.path.basename(
             str(getattr(job, "file_path", "") or "")) or "（未命名文件）")
         try:
             pages_n = int(getattr(job, "page_count", 0) or 0)
@@ -934,7 +938,7 @@ class StackQueueDialog(_GUI.QDialog):
             info = (f"{_GUI.duplex_stack.sheets_for(pages_n, duplex, 1) * copies} 张 · "
                     f"{pages_n} 页" + (f"×{copies} 份" if copies > 1 else "")
                     + ("" if duplex else " · 单面"))
-        child = _GUI.QTreeWidgetItem([f"📄 {name}", p1, p2, info])
+        child = QTreeWidgetItem([f"📄 {name}", p1, p2, info])
         child.setToolTip(0, name)
         child.setToolTip(1, f"第 1 趟：{p1}")
         child.setToolTip(2, f"第 2 趟：{p2}")
@@ -948,7 +952,7 @@ class StackQueueDialog(_GUI.QDialog):
         self._sel_multi = []
         seen = set()
         for it in self._tree_left.selectedItems():
-            data = it.data(0, _GUI.Qt.UserRole)
+            data = it.data(0, Qt.UserRole)
             if not isinstance(data, dict):
                 continue
             key = (int(data.get("seq", 0) or 0), int(data.get("index", 0) or 0))

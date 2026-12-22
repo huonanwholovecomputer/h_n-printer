@@ -2,11 +2,14 @@
 """外部打印弹窗：外部打印桥 / 页数补录提示 / 外部打印账本窗口。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+import os
+from PySide6.QtCore import Signal, Qt, QObject
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QComboBox, QSpinBox, QSizePolicy, QPushButton, QDialog, QAbstractItemView
 
 
 import sys as _sys
@@ -21,18 +24,18 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class ExternalPrintBridge(_GUI.QObject):
+class ExternalPrintBridge(QObject):
     """监视线程 → 主线程的唯一通道。
 
     监视线程（print_watch.PrintJobWatcher）里**绝不碰 Qt**：它只调 emit。本对象在主线程创建，
     跨线程 emit 走 Qt 的排队连接 ⇒ 槽函数在主线程执行（与 cloud_client 的写法同一套）。
     """
 
-    detected = _GUI.Signal(object)      # ExternalPrint — 检测到一条外部打印
-    logged = _GUI.Signal(str)           # 一行日志：起停 / 虚拟打印机跳过 / 陈年残留…
+    detected = Signal(object)      # ExternalPrint — 检测到一条外部打印
+    logged = Signal(str)           # 一行日志：起停 / 虚拟打印机跳过 / 陈年残留…
 
 
-class ExternalPagesPromptDialog(_GUI.QDialog):
+class ExternalPagesPromptDialog(QDialog):
     """页数（或单双面）未确认时的**非模态**补录提示。
 
     为什么非模态：出纸现场不能被人点掉一个弹窗卡住 —— 模态框会连带攒批翻纸窗、云端接单
@@ -51,35 +54,35 @@ class ExternalPagesPromptDialog(_GUI.QDialog):
         self._on_submit = on_submit
 
         self.setWindowTitle("外部打印：补录页数")
-        self.setWindowModality(_GUI.Qt.NonModal)
+        self.setWindowModality(Qt.NonModal)
         self.setMinimumWidth(460)
 
-        lay = _GUI.QVBoxLayout(self)
-        head = _GUI.QLabel(f"检测到<b>绕过本工具</b>的打印作业：<br>"
+        lay = QVBoxLayout(self)
+        head = QLabel(f"检测到<b>绕过本工具</b>的打印作业：<br>"
                       f"打印机：{item.printer}<br>"
                       f"文档：{item.document or '(无文档名)'}　用户：{item.user or '(未知)'}<br>"
                       f"时间：{item.detected_at}")
         head.setWordWrap(True)
         lay.addWidget(head)
 
-        hint = _GUI.QLabel("这项作业的页数或单双面没能自动读到（主机型驱动如 HP LaserJet 1020 不回报页数）。"
+        hint = QLabel("这项作业的页数或单双面没能自动读到（主机型驱动如 HP LaserJet 1020 不回报页数）。"
                       "请按纸数填一下并确认单双面 —— 保存后到「外部打印账本」点「标记已处理」才计入合计；"
                       "不填就先留着，之后仍可在账本里补。")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px;")
         lay.addWidget(hint)
 
-        row = _GUI.QHBoxLayout()
-        row.addWidget(_GUI.QLabel("实际页数："))
-        self._pages = _GUI.QSpinBox()
+        row = QHBoxLayout()
+        row.addWidget(QLabel("实际页数："))
+        self._pages = QSpinBox()
         self._pages.setRange(0, 9999)
         self._pages.setValue(int(item.pages or 0))
         self._pages.setSpecialValueText("未知")
         self._pages.valueChanged.connect(lambda _v: self._refresh_amount())
         row.addWidget(self._pages, 1)
 
-        row.addWidget(_GUI.QLabel("单双面："))
-        self._duplex_box = _GUI.QComboBox()
+        row.addWidget(QLabel("单双面："))
+        self._duplex_box = QComboBox()
         self._duplex_box.addItem("待确认", "")
         self._duplex_box.addItem("单面", _GUI.print_watch.DUPLEX_OFF)
         self._duplex_box.addItem("双面", _GUI.print_watch.DUPLEX_ON)
@@ -89,14 +92,14 @@ class ExternalPagesPromptDialog(_GUI.QDialog):
         row.addWidget(self._duplex_box, 1)
         lay.addLayout(row)
 
-        self._amount = _GUI.QLabel("")
+        self._amount = QLabel("")
         lay.addWidget(self._amount)
 
-        btns = _GUI.QHBoxLayout()
+        btns = QHBoxLayout()
         btns.addStretch(1)
-        save = _GUI.QPushButton("保存")
+        save = QPushButton("保存")
         save.clicked.connect(self._on_save)
-        later = _GUI.QPushButton("稍后补")
+        later = QPushButton("稍后补")
         later.clicked.connect(self.close)
         btns.addWidget(save)
         btns.addWidget(later)
@@ -125,7 +128,7 @@ class ExternalPagesPromptDialog(_GUI.QDialog):
         self.close()
 
 
-class ExternalPrintDialog(_GUI.QDialog):
+class ExternalPrintDialog(QDialog):
     """「文件 → 外部打印账本…」：外部打印清单 + 补录页数 / 标记已处理 / 导出 CSV / 清空。"""
 
     COLUMNS = ["时间", "打印机", "文档", "用户", "页数", "单双面", "彩色", "金额", "来源", "状态"]
@@ -140,8 +143,8 @@ class ExternalPrintDialog(_GUI.QDialog):
         self.setWindowTitle("🧾 外部打印账本")
         self.setMinimumSize(980, 520)
 
-        root = _GUI.QVBoxLayout(self)
-        tip = _GUI.QLabel("下列作业是「绕过本工具」直接发到打印机的（Word 等任意软件）。"
+        root = QVBoxLayout(self)
+        tip = QLabel("下列作业是「绕过本工具」直接发到打印机的（Word 等任意软件）。"
                      "程序只检测和记账、不阻断出纸。页数与单双面都自动读到的会直接记为「已确认」并计钱；"
                      "显示「待处理」的是没读全的，补录页数后点「标记已处理」才计入合计。")
         tip.setWordWrap(True)
@@ -149,45 +152,45 @@ class ExternalPrintDialog(_GUI.QDialog):
 
         # 空态：占住表格那片空间并**居中**（旧写法把标签顶在上沿，表格一隐藏就剩一大块空白，
         # 汇总行还被顶到窗口中间 —— 2026-10-28 用户截图）。只有它可见时才吃掉拉伸空间。
-        self._empty = _GUI.QLabel("🧾\n\n还没有检测到外部打印\n"
+        self._empty = QLabel("🧾\n\n还没有检测到外部打印\n"
                              "勾选「文件 → 外部打印监视」后，绕过本工具的作业会出现在这里")
         self._empty.setWordWrap(True)
-        self._empty.setAlignment(_GUI.Qt.AlignCenter)
-        self._empty.setSizePolicy(_GUI.QSizePolicy.Expanding, _GUI.QSizePolicy.Expanding)
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._empty.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._empty.setStyleSheet("color: #888; font-size: 13px;")
         root.addWidget(self._empty, 1)
 
-        self._table = _GUI.QTableWidget(0, len(self.COLUMNS))
+        self._table = QTableWidget(0, len(self.COLUMNS))
         self._table.setHorizontalHeaderLabels(self.COLUMNS)
-        self._table.setSelectionBehavior(_GUI.QAbstractItemView.SelectRows)
-        self._table.setEditTriggers(_GUI.QAbstractItemView.NoEditTriggers)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
         hdr = self._table.horizontalHeader()
         for col in range(len(self.COLUMNS)):
-            hdr.setSectionResizeMode(col, _GUI.QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(2, _GUI.QHeaderView.Stretch)     # 文档名撑开
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)     # 文档名撑开
         root.addWidget(self._table, 1)
 
-        self._summary = _GUI.QLabel("")
+        self._summary = QLabel("")
         root.addWidget(self._summary)
 
-        btns = _GUI.QHBoxLayout()
-        self._btn_pages = _GUI.QPushButton("补录页数…")
+        btns = QHBoxLayout()
+        self._btn_pages = QPushButton("补录页数…")
         self._btn_pages.setToolTip("改选中行的实际页数（来源列会标成「人工」），金额按配置单价重算")
         self._btn_pages.clicked.connect(self._on_edit_pages)
-        self._btn_done = _GUI.QPushButton("标记已处理")
+        self._btn_done = QPushButton("标记已处理")
         self._btn_done.setToolTip("人工确认这笔确实出纸了（页数与单双面自动读到的作业无需再点）；"
                                   "只有已确认的记录才计入「已确认金额合计」")
         self._btn_done.clicked.connect(self._on_mark_done)
-        self._btn_ignore = _GUI.QPushButton("标记已忽略")
+        self._btn_ignore = QPushButton("标记已忽略")
         self._btn_ignore.setToolTip("没出纸（队列里取消了 / 打印失败 / 只是试打）：留档但永不计入合计"
                                     "（自动记账的发现没出纸，也在这里撤销）")
         self._btn_ignore.clicked.connect(self._on_mark_ignored)
-        self._btn_csv = _GUI.QPushButton("导出 CSV…")
+        self._btn_csv = QPushButton("导出 CSV…")
         self._btn_csv.clicked.connect(self._on_export_csv)
-        self._btn_clear = _GUI.QPushButton("清空")
+        self._btn_clear = QPushButton("清空")
         self._btn_clear.clicked.connect(self._on_clear)
-        close_btn = _GUI.QPushButton("关闭")
+        close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
         btns.addWidget(self._btn_pages)
         btns.addWidget(self._btn_done)
@@ -230,7 +233,7 @@ class ExternalPrintDialog(_GUI.QDialog):
                      _GUI.print_watch.SOURCE_LABELS.get(item.pages_source, item.pages_source),
                      _GUI.print_watch.STATUS_LABELS.get(item.status, item.status)]
             for col, text in enumerate(cells):
-                self._table.setItem(row, col, _GUI.QTableWidgetItem(str(text)))
+                self._table.setItem(row, col, QTableWidgetItem(str(text)))
             value = _GUI.print_watch.amount_for(item, self._simplex, self._duplex)
             # 只有「已处理」才计入合计：待处理 = 还没人确认这张纸真的出来了
             # （2026-10-28 现场：拔掉 USB 后发起的作业从没出纸，却被算进了合计）
@@ -306,7 +309,7 @@ class ExternalPrintDialog(_GUI.QDialog):
         self.reload()
 
     def _on_export_csv(self):
-        default = _GUI.os.path.join(_GUI.os.path.expanduser("~"), "外部打印账本.csv")
+        default = os.path.join(os.path.expanduser("~"), "外部打印账本.csv")
         path, _sel = _GUI.QFileDialog.getSaveFileName(self, "导出外部打印账本", default, "CSV 文件 (*.csv)")
         if not path:
             return

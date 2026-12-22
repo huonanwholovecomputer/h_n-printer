@@ -2,11 +2,13 @@
 """SettingsWindow：选项 → 设置… 统一设置窗口。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtWidgets import QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog, QScrollArea, QListWidget, QStackedWidget
 
 
 import sys as _sys
@@ -21,7 +23,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class SettingsWindow(_GUI.QDialog):
+class SettingsWindow(QDialog):
     """选项 → 设置…：参考 Windows 设置布局的统一设置窗口（左侧分类 / 右侧表单）。"""
 
     def __init__(self, win):
@@ -33,7 +35,7 @@ class SettingsWindow(_GUI.QDialog):
             self.setWindowIcon(win.windowIcon())
         self._win = win
         self._pages: dict[str, _GUI.SettingsPage] = {}
-        self._frames: dict[str, _GUI.QScrollArea] = {}   # key → 外面那层滚动区（QStackedWidget 的直接页面）
+        self._frames: dict[str, QScrollArea] = {}   # key → 外面那层滚动区（QStackedWidget 的直接页面）
         self._nav_keys = [key for key, _cls in _GUI._SETTINGS_PAGES]
         self.setWindowTitle("设置")
         self.setModal(True)
@@ -50,51 +52,51 @@ class SettingsWindow(_GUI.QDialog):
             QLabel#settingsHint { color: #8a8f98; font-size: 12px; }
         """)
 
-        root = _GUI.QHBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        side = _GUI.QWidget()
+        side = QWidget()
         side.setObjectName("settingsSidebar")
         side.setFixedWidth(232)
-        side_box = _GUI.QVBoxLayout(side)
+        side_box = QVBoxLayout(side)
         side_box.setContentsMargins(14, 18, 10, 12)
         side_box.setSpacing(10)
-        brand = _GUI.QLabel("设置")
+        brand = QLabel("设置")
         brand.setObjectName("settingsBrand")
         side_box.addWidget(brand)
-        self._nav = _GUI.QListWidget()
+        self._nav = QListWidget()
         self._nav.setObjectName("settingsNav")
-        self._nav.setFrameShape(_GUI.QFrame.NoFrame)
-        self._nav.setHorizontalScrollBarPolicy(_GUI.Qt.ScrollBarAlwaysOff)
+        self._nav.setFrameShape(QFrame.NoFrame)
+        self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for key, cls in _GUI._SETTINGS_PAGES:
             self._nav.addItem(cls.title)
         for row in range(self._nav.count()):
-            self._nav.item(row).setSizeHint(_GUI.QSize(0, 40))
+            self._nav.item(row).setSizeHint(QSize(0, 40))
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         side_box.addWidget(self._nav, 1)
         root.addWidget(side)
 
-        body = _GUI.QWidget()
-        body_box = _GUI.QVBoxLayout(body)
+        body = QWidget()
+        body_box = QVBoxLayout(body)
         body_box.setContentsMargins(28, 20, 24, 16)
         body_box.setSpacing(12)
-        self._title = _GUI.QLabel("")
+        self._title = QLabel("")
         self._title.setObjectName("settingsTitle")
         body_box.addWidget(self._title)
-        self._stack = _GUI.QStackedWidget()
+        self._stack = QStackedWidget()
         body_box.addWidget(self._stack, 1)
 
-        foot = _GUI.QHBoxLayout()
+        foot = QHBoxLayout()
         foot.setSpacing(8)
-        self._btn_reset = _GUI.QPushButton("恢复本页默认")
+        self._btn_reset = QPushButton("恢复本页默认")
         self._btn_reset.clicked.connect(self._on_reset_page)
-        self._hint = _GUI.QLabel("")
+        self._hint = QLabel("")
         self._hint.setObjectName("settingsHint")
-        self._btn_save = _GUI.QPushButton("保存本页")
+        self._btn_save = QPushButton("保存本页")
         self._btn_save.setObjectName("settingsSave")
         self._btn_save.clicked.connect(self._on_save_page)
-        self._btn_close = _GUI.QPushButton("关闭")
+        self._btn_close = QPushButton("关闭")
         self._btn_close.clicked.connect(self._on_close)
         foot.addWidget(self._btn_reset)
         foot.addWidget(self._hint)
@@ -107,11 +109,11 @@ class SettingsWindow(_GUI.QDialog):
         self._nav.setCurrentRow(0)
 
     # ── 页面 ──
-    def _wrap_page(self, page: _GUI.QWidget) -> _GUI.QScrollArea:
-        scroll = _GUI.QScrollArea()
+    def _wrap_page(self, page: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(_GUI.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(_GUI.Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(page)
         return scroll
 
@@ -149,7 +151,7 @@ class SettingsWindow(_GUI.QDialog):
         widget = self._stack.currentWidget()
         if widget is None:
             return None
-        inner = widget.widget() if isinstance(widget, _GUI.QScrollArea) else widget
+        inner = widget.widget() if isinstance(widget, QScrollArea) else widget
         return inner if isinstance(inner, _GUI.SettingsPage) else None
 
     def _on_nav_changed(self, row: int) -> None:

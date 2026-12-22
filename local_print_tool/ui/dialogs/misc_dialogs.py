@@ -2,10 +2,15 @@
 """杂项弹窗：字体帮助窗口 + 帮助文本 / 更新通道选择窗口。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
+
+import os
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QPlainTextEdit, QDialog
 
 import startup
 import paths
@@ -34,7 +39,7 @@ def font_help_text(jobs, cloud_map: dict | None = None) -> str:
         miss, ne, bad = _GUI._font_help_names(job)
         if not miss and not ne and not bad:
             continue
-        label = _GUI.os.path.basename(getattr(job, "file_path", "") or "") or "（未知文件）"
+        label = os.path.basename(getattr(job, "file_path", "") or "") or "（未知文件）"
         body.append("■ " + label)
         if miss:
             body.append("  本机没装（装上就能救）：")
@@ -190,7 +195,7 @@ def font_help_text(jobs, cloud_map: dict | None = None) -> str:
     return "\n".join(lines)
 
 
-class FontHelpDialog(_GUI.QDialog):
+class FontHelpDialog(QDialog):
     """字体缺失详情窗：名字可复制 + 一键装字体文件 + 装完重新检查。
 
     只负责展示与装文件；重判交给 MainWindow._font_recheck_jobs（要重新枚举字体 + 重排队）。
@@ -224,34 +229,34 @@ class FontHelpDialog(_GUI.QDialog):
                     self._cloud.schedule_flush()
             except Exception:
                 _GUI.logger.debug("详情窗自动上报缺失字体失败", exc_info=True)
-        self.view = _GUI.QPlainTextEdit(self)
+        self.view = QPlainTextEdit(self)
         self.view.setReadOnly(True)
         self.view.setPlainText(text or _GUI.font_help_text(self._jobs, self._cloud_map))
-        self.status = _GUI.QLabel("")
+        self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.btn_copy = _GUI.QPushButton("⧉ 复制字体名", self)
+        self.btn_copy = QPushButton("⧉ 复制字体名", self)
         self.btn_copy.setToolTip("把上面列出的所有字体名按行拷到剪贴板，直接粘到搜索框")
-        self.btn_install = _GUI.QPushButton("📂 安装字体文件…", self)
+        self.btn_install = QPushButton("📂 安装字体文件…", self)
         self.btn_install.setToolTip(
             "选下载好的 .ttf/.otf 文件，装进当前用户（拷到 "
             "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts + 写 HKCU 注册表），不需要管理员")
-        self.btn_cloud = _GUI.QPushButton("☁ 云端字体库", self)
+        self.btn_cloud = QPushButton("☁ 云端字体库", self)
         self.btn_cloud.clicked.connect(self._open_cloud)
-        self.btn_recheck = _GUI.QPushButton("✅ 已装好，重新检查", self)
+        self.btn_recheck = QPushButton("✅ 已装好，重新检查", self)
         self.btn_recheck.setToolTip("按刚装的字体重排这批文件的字体提示")
-        self.btn_close = _GUI.QPushButton("关闭", self)
+        self.btn_close = QPushButton("关闭", self)
         self.btn_close.setDefault(True)
         self.btn_copy.clicked.connect(self._copy_names)
         self.btn_install.clicked.connect(self._install_files)
         self.btn_recheck.clicked.connect(self._recheck)
         self.btn_close.clicked.connect(self.reject)
-        lay = _GUI.QVBoxLayout(self)
-        head = _GUI.QLabel("字体提示清单在下面，可以整段复制。装字体文件后这里会当场按新字体重判。")
+        lay = QVBoxLayout(self)
+        head = QLabel("字体提示清单在下面，可以整段复制。装字体文件后这里会当场按新字体重判。")
         head.setWordWrap(True)
         lay.addWidget(head)
         lay.addWidget(self.view, 1)
         lay.addWidget(self.status)
-        row = _GUI.QHBoxLayout()
+        row = QHBoxLayout()
         row.addWidget(self.btn_copy)
         row.addWidget(self.btn_install)
         row.addWidget(self.btn_cloud)
@@ -315,7 +320,7 @@ class FontHelpDialog(_GUI.QDialog):
         返回仍有提示的文件列表（给调用方决定状态行怎么说）。
         """
         try:
-            _GUI.font_check.refresh_installed(_GUI.QFontDatabase.families())
+            _GUI.font_check.refresh_installed(QFontDatabase.families())
         except Exception:
             _GUI.logger.debug("字体枚举刷新失败", exc_info=True)
         try:
@@ -389,9 +394,9 @@ class FontHelpDialog(_GUI.QDialog):
             msg.append("⚠ 这些文件只有几十 KB，多半是子集字体（只含那份文件用到的字），"
                         "别的文件未必够用：" + "、".join([s for s in subsets if s]))
         for _p, why in skipped:
-            msg.append("· 跳过 %s：%s" % (_GUI.os.path.basename(str(_p)), why))
+            msg.append("· 跳过 %s：%s" % (os.path.basename(str(_p)), why))
         for _p, why in errors:
-            msg.append("· 失败 %s：%s" % (_GUI.os.path.basename(str(_p)), why))
+            msg.append("· 失败 %s：%s" % (os.path.basename(str(_p)), why))
         if not msg:
             msg.append("没有装进任何字体。")
         self.installed_any = bool(ok) or bool(skipped)
@@ -430,7 +435,7 @@ class FontHelpDialog(_GUI.QDialog):
         self.accept()
 
 
-class UpdateChannelDialog(_GUI.QDialog):
+class UpdateChannelDialog(QDialog):
     """「发现新版本」窗口：左边本站加速通道（要下载码），右边 GitHub Release。
 
     2026-11-24 用户要求（依据现场三连框太碎）：点「帮助 → 检查更新」发现新版本时，
@@ -457,90 +462,90 @@ class UpdateChannelDialog(_GUI.QDialog):
         self.code = ""
         self._needs_code = bool(needs_code)
 
-        root = _GUI.QVBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 14)
         root.setSpacing(12)
 
-        head = _GUI.QLabel(
+        head = QLabel(
             f"<span style='font-size:16pt;'><b>发现新版本 v{version}</b></span>"
             f"<span style='color:#8a8a8a;'>　当前 v{current_version}</span>")
         root.addWidget(head)
 
         if startup:
-            tip = _GUI.QLabel("启动时只提示、不自动安装：选好渠道后还要点一下按钮才会开始。")
+            tip = QLabel("启动时只提示、不自动安装：选好渠道后还要点一下按钮才会开始。")
             tip.setWordWrap(True)
             tip.setStyleSheet("color:#8a8a8a;")
             root.addWidget(tip)
 
         if notes:
-            root.addWidget(_GUI.QLabel("更新说明"))
-            note_box = _GUI.QPlainTextEdit(notes)
+            root.addWidget(QLabel("更新说明"))
+            note_box = QPlainTextEdit(notes)
             note_box.setReadOnly(True)
             note_box.setMaximumHeight(112)
-            note_box.setLineWrapMode(_GUI.QPlainTextEdit.WidgetWidth)
-            note_box.setFocusPolicy(_GUI.Qt.NoFocus)   # 只读说明不该抢焦点（否则蓝框落在它身上）
+            note_box.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+            note_box.setFocusPolicy(Qt.NoFocus)   # 只读说明不该抢焦点（否则蓝框落在它身上）
             root.addWidget(note_box)
 
-        cards = _GUI.QHBoxLayout()
+        cards = QHBoxLayout()
         cards.setSpacing(14)
         root.addLayout(cards, 1)
 
         # ── 左栏：本站加速通道 ─────────────────────────────────
-        grp_cos = _GUI.QGroupBox("🚀 本站加速通道（COS）")
-        v_cos = _GUI.QVBoxLayout(grp_cos)
+        grp_cos = QGroupBox("🚀 本站加速通道（COS）")
+        v_cos = QVBoxLayout(grp_cos)
         v_cos.setSpacing(8)
         if self._needs_code:
-            d_cos = _GUI.QLabel("内部工作人员使用。填入下载码后从本站直连下载，国内通常比 GitHub 快。")
+            d_cos = QLabel("内部工作人员使用。填入下载码后从本站直连下载，国内通常比 GitHub 快。")
         else:
-            d_cos = _GUI.QLabel("这次更新由本站直接提供安装包（旧版清单自带下载地址），点下面按钮即可。")
+            d_cos = QLabel("这次更新由本站直接提供安装包（旧版清单自带下载地址），点下面按钮即可。")
         d_cos.setWordWrap(True)
         v_cos.addWidget(d_cos)
         self._code_edit = None
         if self._needs_code:
-            self._code_edit = _GUI.QLineEdit()
+            self._code_edit = QLineEdit()
             self._code_edit.setPlaceholderText("ABCD-EFGH（8 位，不分大小写）")
             self._code_edit.setMaxLength(16)
             self._code_edit.textEdited.connect(self._on_code_edited)
             self._code_edit.returnPressed.connect(self._on_use_cos)
             v_cos.addWidget(self._code_edit)
-            hint = _GUI.QLabel("没有下载码？找超级管理员要；本机是已授权设备时，可在"
+            hint = QLabel("没有下载码？找超级管理员要；本机是已授权设备时，可在"
                           "「帮助 → 安装包下载码」里看到当前这一串。")
             hint.setWordWrap(True)
             hint.setStyleSheet("color:#8a8a8a;")
             v_cos.addWidget(hint)
-        self._err = _GUI.QLabel(str(error or ""))
+        self._err = QLabel(str(error or ""))
         self._err.setWordWrap(True)
         self._err.setStyleSheet("color:#d9534f;")
         self._err.setVisible(bool(error))
         v_cos.addWidget(self._err)
         v_cos.addStretch(1)
-        self._btn_cos = _GUI.QPushButton("用下载码更新" if self._needs_code else "从本站下载")
+        self._btn_cos = QPushButton("用下载码更新" if self._needs_code else "从本站下载")
         self._btn_cos.clicked.connect(self._on_use_cos)
         v_cos.addWidget(self._btn_cos)
         cards.addWidget(grp_cos, 1)
 
         # ── 右栏：GitHub Release ──────────────────────────────
-        grp_gh = _GUI.QGroupBox("🐙 GitHub Release")
-        v_gh = _GUI.QVBoxLayout(grp_gh)
+        grp_gh = QGroupBox("🐙 GitHub Release")
+        v_gh = QVBoxLayout(grp_gh)
         v_gh.setSpacing(8)
-        d_gh = _GUI.QLabel("公开、免费、不限量。打开 Release 页面在浏览器里下载安装包，"
+        d_gh = QLabel("公开、免费、不限量。打开 Release 页面在浏览器里下载安装包，"
                       "下好双击安装即可（本工具不会退出）。")
         d_gh.setWordWrap(True)
         v_gh.addWidget(d_gh)
-        gh_hint = _GUI.QLabel("国内直连较慢时，可以先试左栏的加速通道。")
+        gh_hint = QLabel("国内直连较慢时，可以先试左栏的加速通道。")
         gh_hint.setWordWrap(True)
         gh_hint.setStyleSheet("color:#8a8a8a;")
         v_gh.addWidget(gh_hint)
         v_gh.addStretch(1)
-        self._btn_gh = _GUI.QPushButton("打开 GitHub 下载页")
+        self._btn_gh = QPushButton("打开 GitHub 下载页")
         self._btn_gh.clicked.connect(self._on_use_github)
         v_gh.addWidget(self._btn_gh)
         cards.addWidget(grp_gh, 1)
 
-        foot = _GUI.QHBoxLayout()
-        foot.addWidget(_GUI.QLabel("选一个渠道；点「稍后」下次再升。"))
+        foot = QHBoxLayout()
+        foot.addWidget(QLabel("选一个渠道；点「稍后」下次再升。"))
         foot.addStretch(1)
-        btn_later = _GUI.QPushButton("稍后")
+        btn_later = QPushButton("稍后")
         btn_later.clicked.connect(self.reject)
         foot.addWidget(btn_later)
         root.addLayout(foot)

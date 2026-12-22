@@ -2,11 +2,13 @@
 """半成品补救弹窗：DuplexRemedyDialog。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+from PySide6.QtCore import Signal, Qt
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QPushButton, QTextEdit, QDialog, QAbstractItemView
 
 
 import sys as _sys
@@ -21,7 +23,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class DuplexRemedyDialog(_GUI.QDialog):
+class DuplexRemedyDialog(QDialog):
     """「⚠ 半成品补救…」：列出所有"第 1 趟已打、第 2 趟没打"的批次，让操作员补打或作废。
 
     为什么要有它（2026-11-10 用户现场要求）：
@@ -37,9 +39,9 @@ class DuplexRemedyDialog(_GUI.QDialog):
     台账本身在 duplex_remedy.py（纯逻辑，可独立验收）；本窗只做展示与发信号，不碰打印。
     """
 
-    pass2_requested = _GUI.Signal(str)      # 记录 id
-    reprint_requested = _GUI.Signal(str)
-    abandon_requested = _GUI.Signal(str)
+    pass2_requested = Signal(str)      # 记录 id
+    reprint_requested = Signal(str)
+    abandon_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,29 +49,29 @@ class DuplexRemedyDialog(_GUI.QDialog):
         self.resize(900, 580)
         self._records: dict[str, dict] = {}
 
-        root = _GUI.QVBoxLayout(self)
-        hint = _GUI.QLabel(
+        root = QVBoxLayout(self)
+        hint = QLabel(
             "这里列出「第 1 趟已打出、第 2 趟还没打」的批次 —— 纸还在出纸槽里，"
             "别拿走、别混进别的纸。补打只会打第 2 趟，不会重打第 1 趟。")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        split = _GUI.QSplitter(_GUI.Qt.Horizontal)
-        self._table = _GUI.QTableWidget(0, 4)
+        split = QSplitter(Qt.Horizontal)
+        self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(["时间", "状态", "张数", "订单"])
-        self._table.setSelectionBehavior(_GUI.QAbstractItemView.SelectRows)
-        self._table.setSelectionMode(_GUI.QAbstractItemView.SingleSelection)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
         self._table.verticalHeader().setVisible(False)
-        self._table.setEditTriggers(_GUI.QAbstractItemView.NoEditTriggers)
+        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         hh = self._table.horizontalHeader()
-        hh.setSectionResizeMode(0, _GUI.QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, _GUI.QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, _GUI.QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, _GUI.QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.Stretch)
         self._table.itemSelectionChanged.connect(self._on_select)
         split.addWidget(self._table)
 
-        self._detail = _GUI.QTextEdit(self)
+        self._detail = QTextEdit(self)
         self._detail.setReadOnly(True)
         self._detail.setPlaceholderText("选中左侧一条记录，这里会显示两趟页序与处理步骤。")
         split.addWidget(self._detail)
@@ -77,18 +79,18 @@ class DuplexRemedyDialog(_GUI.QDialog):
         split.setStretchFactor(1, 4)
         root.addWidget(split, 1)
 
-        row = _GUI.QHBoxLayout()
-        self._btn_pass2 = _GUI.QPushButton("▶ 补打第 2 趟")
+        row = QHBoxLayout()
+        self._btn_pass2 = QPushButton("▶ 补打第 2 趟")
         self._btn_pass2.setToolTip("只打第 2 趟：按台账里的页序接着打，不会重打第 1 趟")
         self._btn_pass2.clicked.connect(self._emit_pass2)
-        self._btn_reprint = _GUI.QPushButton("🖨 整单重打")
+        self._btn_reprint = QPushButton("🖨 整单重打")
         self._btn_reprint.setToolTip("两趟从头重来（需要白纸 + 再翻一次纸）；"
                                      "第 2 趟已经打残、纸已混了就选它")
         self._btn_reprint.clicked.connect(self._emit_reprint)
-        self._btn_abandon = _GUI.QPushButton("✖ 作废（按失败收尾）")
+        self._btn_abandon = QPushButton("✖ 作废（按失败收尾）")
         self._btn_abandon.setToolTip("这份纸不要了：订单回落「失败」，台账记录归档")
         self._btn_abandon.clicked.connect(self._emit_abandon)
-        self._btn_close = _GUI.QPushButton("关闭")
+        self._btn_close = QPushButton("关闭")
         self._btn_close.clicked.connect(self.close)
         row.addWidget(self._btn_pass2)
         row.addWidget(self._btn_reprint)
@@ -125,8 +127,8 @@ class DuplexRemedyDialog(_GUI.QDialog):
                      str(int(rec.get("sheet_count") or 0)),
                      _GUI.duplex_remedy.order_text(rec)]
             for col, text in enumerate(cells):
-                item = _GUI.QTableWidgetItem(text)
-                item.setData(_GUI.Qt.UserRole, rid)
+                item = QTableWidgetItem(text)
+                item.setData(Qt.UserRole, rid)
                 self._table.setItem(row, col, item)
         self._table.blockSignals(False)
         if not recs:
@@ -137,7 +139,7 @@ class DuplexRemedyDialog(_GUI.QDialog):
         if keep:
             for r in range(self._table.rowCount()):
                 it = self._table.item(r, 0)
-                if it is not None and it.data(_GUI.Qt.UserRole) == keep:
+                if it is not None and it.data(Qt.UserRole) == keep:
                     target = r
                     break
         self._table.selectRow(target)
@@ -147,7 +149,7 @@ class DuplexRemedyDialog(_GUI.QDialog):
         it = self._table.currentItem()
         if it is None:
             return ""
-        return str(it.data(_GUI.Qt.UserRole) or "")
+        return str(it.data(Qt.UserRole) or "")
 
     def _current_record(self) -> dict | None:
         return self._records.get(self._current_id())

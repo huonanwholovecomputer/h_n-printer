@@ -2,11 +2,15 @@
 """设置页：SettingsPage 体系（启动 / 云端 / 默认任务 / 缩放 / 空白页率 / 大作业守卫 / 速度 / 双面能力）。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+import copy
+import threading
+from PySide6.QtCore import Signal, Qt
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QDialog
 
 
 import sys as _sys
@@ -21,12 +25,12 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class SettingsPage(_GUI.QWidget):
+class SettingsPage(QWidget):
     """设置窗口里的一页。子类只需给出 title + values()/save()/reset()。"""
 
     title = ""
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         super().__init__(parent)
         self._win = win
         self._initial = None
@@ -70,10 +74,10 @@ class SettingsPage(_GUI.QWidget):
 class _DialogSettingsPage(SettingsPage):
     """把某个老设置对话框整体搬成一页；save() 由子类接到 MainWindow 的 apply 助手。"""
 
-    def __init__(self, win, dialog: _GUI.QDialog, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, dialog: QDialog, parent: QWidget | None = None):
         super().__init__(win, parent)
         self._dlg = dialog
-        box = _GUI.QVBoxLayout(self)
+        box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.addWidget(_GUI._adopt_dialog_body(dialog))
         self.mark_saved()
@@ -93,7 +97,7 @@ class _DialogSettingsPage(SettingsPage):
 class DefaultTaskOptionsPage(_DialogSettingsPage):
     title = "默认任务参数"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         # 版式旧快照必须在**对话框建好之前**取：apply 里用它判断这次到底改没改到
         # 「会进 PDF」的那几个键（打开之后再取，判据永远相等，重渲染就再也不会触发）。
         self._layout_before = _GUI.task_options_to_print_options(win._config.task_options())
@@ -112,7 +116,7 @@ class DefaultTaskOptionsPage(_DialogSettingsPage):
 class PrintScalePage(_DialogSettingsPage):
     title = "打印缩放"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         super().__init__(win, _GUI.PrintScaleDialog(
             None,
             scale_mode=win._config.scale_mode,
@@ -127,7 +131,7 @@ class PrintScalePage(_DialogSettingsPage):
 class BlankSplitPage(_DialogSettingsPage):
     title = "空白页率拆单"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         auto_pairs = bool(getattr(win._printer_profile(), "auto_duplex", False))
         super().__init__(win, _GUI.BlankSplitDialog(
             None,
@@ -145,7 +149,7 @@ class BlankSplitPage(_DialogSettingsPage):
 class BigJobGuardPage(_DialogSettingsPage):
     title = "大作业保护"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         chunk_sides, threshold, pause_ms, gate = win._config.big_job_guard()
         super().__init__(win, _GUI.BigJobGuardDialog(
             None,
@@ -165,7 +169,7 @@ class BigJobGuardPage(_DialogSettingsPage):
 class PrintSpeedPage(_DialogSettingsPage):
     title = "打印速度"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         # 自动双面机型上这套参数没有消费者：原对话框整页置灰、保存按钮改成「关闭」，
         # 这里同样不给保存（灰掉的控件不回写配置）。
         self._readonly = win._printer_profile().auto_duplex is True
@@ -202,7 +206,7 @@ class PrintSpeedPage(_DialogSettingsPage):
 class DuplexCapabilityPage(_DialogSettingsPage):
     title = "打印机双面能力"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         self._queue = (win._config.printer_name or "").strip()
         dialog = _GUI.PrinterDuplexCapabilityDialog(
             self._queue or "(系统默认打印机)",
@@ -211,7 +215,7 @@ class DuplexCapabilityPage(_DialogSettingsPage):
             parent=None)
         super().__init__(win, dialog, parent)
         if not self._queue:
-            hint = _GUI.QLabel("先在顶栏选一台打印机，才能给它的双面能力盖章。")
+            hint = QLabel("先在顶栏选一台打印机，才能给它的双面能力盖章。")
             hint.setStyleSheet("color: #d68910; font-size: 12px;")
             self.layout().insertWidget(0, hint)
 
@@ -253,15 +257,15 @@ class StartupSettingsPage(SettingsPage):
 
     title = "常规"
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         super().__init__(win, parent)
         theme_manager = getattr(win, "_theme_manager", None)
-        box = _GUI.QVBoxLayout(self)
+        box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)
 
-        group = _GUI.QGroupBox("启动")
-        inner = _GUI.QVBoxLayout(group)
+        group = QGroupBox("启动")
+        inner = QVBoxLayout(group)
         inner.setSpacing(8)
 
         self._chk = _GUI.ThemedCheckBox("登录 Windows 后自动启动本工具", theme_manager=theme_manager)
@@ -277,15 +281,15 @@ class StartupSettingsPage(SettingsPage):
             "一开机就在托盘里待命，不挡在桌面上，双击托盘图标才打开主窗口。")
         inner.addWidget(self._silent)
 
-        self._detail = _GUI.QLabel("")
+        self._detail = QLabel("")
         self._detail.setWordWrap(True)
-        self._detail.setTextInteractionFlags(_GUI.Qt.TextSelectableByMouse)
+        self._detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._detail.setStyleSheet("color: #8a8f98; font-size: 12px;")
         inner.addWidget(self._detail)
 
         box.addWidget(group)
 
-        hint = _GUI.QLabel("提示：Windows 的「任务管理器 → 启动应用」里也能单独禁用它；"
+        hint = QLabel("提示：Windows 的「任务管理器 → 启动应用」里也能单独禁用它；"
                       "若在那里被禁用，本页仍会显示「已登记」。")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
@@ -366,20 +370,20 @@ class CloudSettingsPage(SettingsPage):
     # 后台网络结果的回程通道（2026-12-02 现场）：worker 线程里既不能碰控件、
     # 也不能用 QTimer.singleShot —— 普通 threading.Thread 没有 Qt 事件循环，
     # 那个「下一轮事件」回调永远不会执行。只有 Signal.emit 是线程安全的。
-    token_issued = _GUI.Signal(str, list, str)   # (token, scopes, error)
-    claim_hint_ready = _GUI.Signal(object)       # 云端设备列表取回后的接单状态缓存
+    token_issued = Signal(str, list, str)   # (token, scopes, error)
+    claim_hint_ready = Signal(object)       # 云端设备列表取回后的接单状态缓存
 
-    def __init__(self, win, parent: _GUI.QWidget | None = None):
+    def __init__(self, win, parent: QWidget | None = None):
         super().__init__(win, parent)
         self.token_issued.connect(self._on_device_token_issued)
         self.claim_hint_ready.connect(self._on_claim_hint_ready)
         self._tm = getattr(win, "_theme_manager", None)
         cfg = win._config
-        box = _GUI.QVBoxLayout(self)
+        box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)
 
-        box.addWidget(_GUI.QLabel("连接到你部署的后端服务器，接收小程序/APP 提交的打印任务。"))
+        box.addWidget(QLabel("连接到你部署的后端服务器，接收小程序/APP 提交的打印任务。"))
 
         self.cloud_switch = _GUI.ThemedCheckBox("启用云端功能", theme_manager=self._tm)
         self.cloud_switch.setToolTip(
@@ -404,10 +408,10 @@ class CloudSettingsPage(SettingsPage):
         self.convert_worker_switch.setChecked(bool(getattr(cfg, "cloud_convert_worker", True)))
         box.addWidget(self.convert_worker_switch)
 
-        self.order_schedule = _GUI.copy.deepcopy(
+        self.order_schedule = copy.deepcopy(
             _GUI._order_schedule.normalize_schedule(getattr(cfg, "cloud_order_schedule", {})))
-        schedule_row = _GUI.QHBoxLayout()
-        self.order_schedule_btn = _GUI.QPushButton("⏰ 暂停接单时间段设置…")
+        schedule_row = QHBoxLayout()
+        self.order_schedule_btn = QPushButton("⏰ 暂停接单时间段设置…")
         self.order_schedule_btn.setToolTip(
             "设置夜间/午休等暂停接单时段、手动暂停与本时段临时恢复。\n"
             "暂停接单期间不接收打印任务，订单留在云端排队，仍可提供转换服务。")
@@ -415,19 +419,19 @@ class CloudSettingsPage(SettingsPage):
         schedule_row.addWidget(self.order_schedule_btn)
         schedule_row.addStretch(1)
         box.addLayout(schedule_row)
-        self.pause_hint = _GUI.QLabel("")
+        self.pause_hint = QLabel("")
         self.pause_hint.setWordWrap(True)
         self.pause_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
         box.addWidget(self.pause_hint)
         self._refresh_pause_hint()
 
-        self.claim_hint = _GUI.QLabel("")
+        self.claim_hint = QLabel("")
         self.claim_hint.setWordWrap(True)
         self.claim_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
         box.addWidget(self.claim_hint)
 
         # 云端字体库（2026-11-29）：两项都默认关 —— 上传涉及字体授权，自动安装可能装到商业字体
-        box.addWidget(_GUI.QLabel("云端字体库："))
+        box.addWidget(QLabel("云端字体库："))
         self.font_auto_upload = _GUI.ThemedCheckBox(
             "自动上传云端缺的、本机装着的字体（仅用户自装）", theme_manager=self._tm)
         self.font_auto_upload.setToolTip(
@@ -444,40 +448,40 @@ class CloudSettingsPage(SettingsPage):
         self.font_auto_install.setChecked(bool(getattr(cfg, "cloud_font_auto_install", False)))
         box.addWidget(self.font_auto_install)
 
-        box.addWidget(_GUI.QLabel("API 地址："))
-        self.api_input = _GUI.QLineEdit(cfg.cloud_api_url)
+        box.addWidget(QLabel("API 地址："))
+        self.api_input = QLineEdit(cfg.cloud_api_url)
         self.api_input.setPlaceholderText("https://your-server.com")
         box.addWidget(self.api_input)
 
         # 地址体检就在输入框下面说清楚：出厂默认值 your-server.com 是模板占位域名，
         # 2026-12-02 现场就是它让云端对着不存在的服务器反复 SSL 报错（界面上没痕迹）。
-        self.api_warn = _GUI.QLabel("")
+        self.api_warn = QLabel("")
         self.api_warn.setWordWrap(True)
         self.api_warn.setStyleSheet("color: #c0392b; font-size: 12px;")
         box.addWidget(self.api_warn)
         self.api_input.textChanged.connect(self._refresh_api_warn)
         self._refresh_api_warn()
 
-        box.addWidget(_GUI.QLabel("WebSocket 地址："))
-        self.ws_input = _GUI.QLineEdit(cfg.cloud_ws_url)
+        box.addWidget(QLabel("WebSocket 地址："))
+        self.ws_input = QLineEdit(cfg.cloud_ws_url)
         self.ws_input.setPlaceholderText("wss://your-server.com")
         box.addWidget(self.ws_input)
 
-        box.addWidget(_GUI.QLabel("认证 Token："))
-        self.token_input = _GUI.QLineEdit(cfg.cloud_token)
+        box.addWidget(QLabel("认证 Token："))
+        self.token_input = QLineEdit(cfg.cloud_token)
         self.token_input.setPlaceholderText(
             "打印机认证 token（全局 token，或用下面的按钮换本机专用 token）")
-        self.token_input.setEchoMode(_GUI.QLineEdit.Password)
+        self.token_input.setEchoMode(QLineEdit.Password)
         box.addWidget(self.token_input)
 
-        self.device_tok_label = _GUI.QLabel("")
+        self.device_tok_label = QLabel("")
         self.device_tok_label.setWordWrap(True)
         self.device_tok_label.setStyleSheet("color: #8a8f98; font-size: 12px;")
         box.addWidget(self.device_tok_label)
         self._fill_device_token_hint()
 
-        issue_row = _GUI.QHBoxLayout()
-        self.issue_btn = _GUI.QPushButton("🔑 重新签发本机 token")
+        issue_row = QHBoxLayout()
+        self.issue_btn = QPushButton("🔑 重新签发本机 token")
         self.issue_btn.setToolTip(
             "用上面的认证 Token（需 admin 权限）为本机签发专用 token。\n"
             "签发后立即改用新 token 重连；服务端会作废旧 token（明文只显示这一次，工具自动保存）。")
@@ -489,11 +493,11 @@ class CloudSettingsPage(SettingsPage):
 
         text = ("🟢 已连接"
                 if (win._cloud_client and win._cloud_client.is_connected()) else "🔴 未连接")
-        self.status_label = _GUI.QLabel(text)
+        self.status_label = QLabel(text)
         box.addWidget(self.status_label)
 
         if win._cloud_client and win._cloud_client.is_connected():
-            self.disconnect_btn = _GUI.QPushButton("断开连接")
+            self.disconnect_btn = QPushButton("断开连接")
             self.disconnect_btn.setObjectName("cloudDisconnected")
             self.disconnect_btn.clicked.connect(self._on_disconnect)
             box.addWidget(self.disconnect_btn)
@@ -504,7 +508,7 @@ class CloudSettingsPage(SettingsPage):
 
         self._fill_claim_hint()
         if win._cloud_client and win._cloud_client.is_connected():
-            _GUI.threading.Thread(target=self._refresh_claim_hint, daemon=True).start()
+            threading.Thread(target=self._refresh_claim_hint, daemon=True).start()
         self.mark_saved()
 
     # ── 表单 ──
@@ -517,7 +521,7 @@ class CloudSettingsPage(SettingsPage):
             "take_orders": bool(self.take_orders_switch.isChecked()
                                 and self.cloud_switch.isChecked()),
             "convert_worker": bool(self.convert_worker_switch.isChecked()),
-            "order_schedule": _GUI.copy.deepcopy(self.order_schedule),
+            "order_schedule": copy.deepcopy(self.order_schedule),
             # 自动上传已随 P1 生效：勾选状态就是配置值
             "font_auto_upload": bool(self.font_auto_upload.isChecked()),
             "font_auto_install": bool(self.font_auto_install.isChecked()),
@@ -528,7 +532,7 @@ class CloudSettingsPage(SettingsPage):
         dlg = PauseScheduleDialog(
             self._win, self.order_schedule,
             take_orders=bool(self.take_orders_switch.isChecked()))
-        if dlg.exec() == _GUI.QDialog.DialogCode.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             self.order_schedule = dlg.result_config()
             self._refresh_pause_hint()
 
@@ -569,7 +573,7 @@ class CloudSettingsPage(SettingsPage):
         self.cloud_switch.setChecked(bool(cfg.cloud_enabled))
         self.take_orders_switch.setChecked(bool(cfg.cloud_take_orders))
         self.convert_worker_switch.setChecked(bool(getattr(cfg, "cloud_convert_worker", True)))
-        self.order_schedule = _GUI.copy.deepcopy(
+        self.order_schedule = copy.deepcopy(
             _GUI._order_schedule.normalize_schedule(getattr(cfg, "cloud_order_schedule", {})))
         self._refresh_pause_hint()
         self.font_auto_upload.setChecked(bool(getattr(cfg, "cloud_font_auto_upload", False)))
@@ -664,7 +668,7 @@ class CloudSettingsPage(SettingsPage):
             # 「⏳ 正在签发本机 token…」（按钮也一直灰着）。必须走 Signal。
             self.token_issued.emit(tok, list(scopes), err)
 
-        _GUI.threading.Thread(target=_net, daemon=True).start()
+        threading.Thread(target=_net, daemon=True).start()
 
     def _on_device_token_issued(self, tok: str, scopes: list, err: str) -> None:
         try:

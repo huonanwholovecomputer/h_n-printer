@@ -2,11 +2,12 @@
 """字体 Worker：FontCheckWorker / CloudAutoInstallWorker / CloudAutoUploadWorker。
 
 2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
-依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
-在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
+依赖解析：gui.py 自定义的模块级名字 / 本地模块导入 / 测试会 monkeypatch 的名字通过 ``_GUI.<name>``
+在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价；标准库与 PySide6 常规控件按需直接 import。
 """
 from __future__ import annotations
 
+from PySide6.QtCore import QThread, Signal
 
 
 import sys as _sys
@@ -21,7 +22,7 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class FontCheckWorker(_GUI.QThread):
+class FontCheckWorker(QThread):
     """后台查一批文件用到的字体、本机缺哪些（2026-10-31 用户需求）。
 
     为什么不能在主线程查：
@@ -33,7 +34,7 @@ class FontCheckWorker(_GUI.QThread):
 
     # (file_path, 本机缺的字体名列表, 查的时候的系统字体指纹, PDF 里没嵌入字形的字体名,
     #  文件里被写成列表的字体名 —— `黑体;黑体` 这种 Word 认不出的名字)
-    checked = _GUI.Signal(str, list, str, list, list)
+    checked = Signal(str, list, str, list, list)
 
     def __init__(self, file_paths: list[str], fingerprint: str, parent=None):
         super().__init__(parent)
@@ -70,14 +71,14 @@ class FontCheckWorker(_GUI.QThread):
 
 
 # ── 云端字体库：设置里的「缺字体时自动从云端装」（默认关）──────────────
-class CloudAutoInstallWorker(_GUI.QThread):
+class CloudAutoInstallWorker(QThread):
     """后台把「本机缺、云端有、可一键装」的字体装掉（设置项默认关）。
 
     走 CloudFontDialog.install_rows 的同一条串行路径（下载 → sha256 → font_install），
     只是不弹窗。任何异常都吞掉并当作"没装成"：自动装字体绝不能变成加文件的故障。
     """
 
-    done = _GUI.Signal(object)
+    done = Signal(object)
 
     def __init__(self, rows: list, cloud, parent=None):
         super().__init__(parent)
@@ -106,14 +107,14 @@ class CloudAutoInstallWorker(_GUI.QThread):
             return          # 窗口已销毁
 
 
-class CloudAutoUploadWorker(_GUI.QThread):
+class CloudAutoUploadWorker(QThread):
     """后台把「云端在等、本机装着」的用户字体传上去（设置项默认关）。
 
     只扫当前用户字体目录 —— 系统字体一律不传（不变量④）。每个文件独立成败，
     失败只记一句日志；上传只是「给别的机器补货」，绝不能影响本机打印。
     """
 
-    done = _GUI.Signal(object)
+    done = Signal(object)
 
     def __init__(self, items: list, cloud, parent=None):
         super().__init__(parent)
