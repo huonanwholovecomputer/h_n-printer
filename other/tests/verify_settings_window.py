@@ -56,7 +56,9 @@ def section(title):
     print(title)
 
 
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text()
 MAIN_SRC = open(os.path.join(LOCAL_TOOL, "main.py"), encoding="utf-8").read()
 
 # ══════════════════════════════════════════════════════════════════════
@@ -74,8 +76,9 @@ check("侧栏标题就是用户看到的那八项",
           "大作业保护", "打印速度", "打印机双面能力"],
       str([cls.title for _k, cls in gui._SETTINGS_PAGES]))
 check("设置窗口按 Windows 设置布局：左 QListWidget + 右 QStackedWidget",
-      "self._nav = QListWidget()" in SRC and "self._stack = QStackedWidget()" in SRC
-      and "self._nav.currentRowChanged.connect(self._on_nav_changed)" in SRC)
+      "self._nav = QListWidget()" in SRC.replace("_GUI.", "")
+      and "self._stack = QStackedWidget()" in SRC.replace("_GUI.", "")
+      and "self._nav.currentRowChanged.connect(self._on_nav_changed)" in SRC.replace("_GUI.", ""))
 check("「选项」菜单里只剩一条设置入口，原来那七条菜单项不再各占一条",
       "options_menu.addAction(settings_action)" in SRC
       and 'default_task_action = QAction(' not in SRC

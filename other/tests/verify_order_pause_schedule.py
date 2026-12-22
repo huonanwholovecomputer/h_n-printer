@@ -275,7 +275,9 @@ check("上传落盘后、入库前调用宏检测（失败即删临时文件 + 4
 # ============================================================
 section("C. 本地客户端 / GUI / 配置接线")
 # ============================================================
-gui_src = read(os.path.join(LOCAL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text()
 cc_src = read(os.path.join(LOCAL, "cloud_client.py"))
 cfg_src = read(os.path.join(LOCAL, "printer_config.py"))
 tray_src = read(os.path.join(LOCAL, "tray_icon.py"))

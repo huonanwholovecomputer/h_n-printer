@@ -80,7 +80,7 @@ def check(name, cond, detail=""):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_gui_tree_text  # noqa: E402
-SRC = read_gui_tree_text()
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 # ============================================================
 print("\n=== ① 静态接线（源码口径） ===")

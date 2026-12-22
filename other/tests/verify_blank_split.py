@@ -733,8 +733,9 @@ for _w in (_w1, _w2, _w3, _w4, _w5):
 # 5) 静态检查
 # ============================================================
 print("\n=== 5) 静态检查（接线齐全 / 只有一处口径）===")
-with open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8") as f:
-    gui_src = f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text()
 with open(os.path.join(LOCAL_TOOL, "blank_split.py"), encoding="utf-8") as f:
     bs_src = f.read()
 with open(os.path.join(LOCAL_TOOL, "printer_config.py"), encoding="utf-8") as f:
@@ -762,7 +763,8 @@ for _name, _needle in [
     ("信号已接线", "worker.blank_split_ask.connect("),
     ("取纸信号已接线", "worker.split_pickup.connect("),
 ]:
-    check(f"gui.py 有：{_name}", _needle in gui_src)
+    check(f"gui.py 有：{_name}", _needle in gui_src
+          or _needle in gui_src.replace("_GUI.", ""))
 
 # 静态锚点只用 ASCII 标识符/代码行：拿中文文案当契约会让"改一句提示"变成假失败
 # （verify_guard_quality 的 A1/A2 棘轮就是为此而设，别把计数推上去）。

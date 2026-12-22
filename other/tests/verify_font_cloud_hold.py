@@ -124,8 +124,9 @@ def main():
         print("\n[4] GUI / 客户端接线静态断言")
         gui_path = os.path.join(LOCAL_TOOL, "gui.py")
         client_path = os.path.join(LOCAL_TOOL, "cloud_client.py")
-        with open(gui_path, encoding="utf-8") as fh:
-            gui = fh.read()
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from _source_loader import read_gui_tree_text  # noqa: E402
+        gui = read_gui_tree_text()
         with open(client_path, encoding="utf-8") as fh:
             client = fh.read()
 

@@ -35,7 +35,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 GUI = os.path.join(LOCAL_TOOL, "gui.py")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_gui_tree_text  # noqa: E402
-SRC = read_gui_tree_text()
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 ok_all = True
 

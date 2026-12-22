@@ -101,7 +101,9 @@ for menu_action in win.menuBar().actions():
         texts.extend(a.text() for a in m.actions())
 check("「打印机双面能力」已并入「选项 → 设置…」（不再单独一条菜单）",
       not any("打印机双面能力" in t for t in texts), f"菜单动作: {texts}")
-_gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text()
 check("设置窗里有这一页、且旧入口仍能直达",
       "class DuplexCapabilityPage(" in _gui_src
       and 'win.open_page("duplex")' in _gui_src

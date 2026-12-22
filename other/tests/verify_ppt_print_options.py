@@ -362,7 +362,9 @@ finally:
 print("\n=== D. 静态接线 ===")
 csrc = open(os.path.join(LOCAL_TOOL, "converter.py"), encoding="utf-8").read()
 psrc = open(os.path.join(LOCAL_TOOL, "printer_config.py"), encoding="utf-8").read()
-gsrc = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gsrc = read_gui_tree_text().replace("_GUI.", "")
 asrc = open(os.path.join(LOCAL_TOOL, "agent_ops.py"), encoding="utf-8").read()
 
 chk("converter：_convert_ppt_to_pdf 走 ppt_printer.export_to_pdf",

@@ -82,15 +82,19 @@ def _signal_assigns(cls) -> dict[str, str]:
     for n in cls.body:
         if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
             fn = n.value.func
-            if isinstance(fn, ast.Name) and fn.id == "Signal":
+            is_signal = ((isinstance(fn, ast.Name) and fn.id == "Signal")
+                         or (isinstance(fn, ast.Attribute) and fn.attr == "Signal"))
+            if is_signal:
                 for t in n.targets:
                     if isinstance(t, ast.Name):
-                        out[t.id] = ast.unparse(n.value)
+                        out[t.id] = ast.unparse(n.value).replace("_GUI.", "")
     return out
 
 
 def main() -> int:
-    gui_src = GUI.read_text(encoding="utf-8")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui_src = read_gui_tree_text()
     cc_src = CC.read_text(encoding="utf-8")
     gui_tree = ast.parse(gui_src)
     page = _cls(gui_tree, "CloudSettingsPage")

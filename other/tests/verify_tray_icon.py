@@ -70,7 +70,9 @@ def ctrl_watch_state_matches(window, ctrl):
             and bool(ctrl._act_watch.isChecked()) == bool(action.isChecked()))
 
 
-_gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text()
 _tray_src = open(os.path.join(LOCAL_TOOL, "tray_icon.py"), encoding="utf-8").read()
 _spec_src = open(os.path.join(LOCAL_TOOL, "HN打印工具.spec"), encoding="utf-8").read()
 _ver_src = open(os.path.join(LOCAL_TOOL, "version_info.txt"), encoding="utf-8").read()

@@ -203,7 +203,9 @@ try:
     # 判据一律认结构（AST / 标识符顺序），不拿中文文案当契约 ——
     # verify_guard_quality.py 的棘轮只许降：比对源码中文文案的判据不得新增。
     print("\n=== 5. 源码接线：三处接入点都还在 ===")
-    gui_src = read_text(os.path.join(LOCAL_TOOL, "gui.py"))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui_src = read_gui_tree_text()
     main_src = read_text(os.path.join(LOCAL_TOOL, "main.py"))
     cfg_src = read_text(os.path.join(LOCAL_TOOL, "printer_config.py"))
 

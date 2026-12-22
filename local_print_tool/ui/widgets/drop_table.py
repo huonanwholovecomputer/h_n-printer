@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
 """DropTableWidget：支持文件拖放排序的表格控件。
 
-2026-12-22 单文件巨石拆分 G1：自 gui.py 纯搬运。对外类名 / 行为不变。
+2026-12-22 单文件巨石拆分：自 gui.py 纯搬运。对外类名 / 行为不变。
 依赖解析：对 gui.py 仍保留的模块级名字（常量 / 其他类与函数）一律通过 ``_GUI.<name>``
 在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
 """
 from __future__ import annotations
 
-import os
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QTableWidget
+
 
 import sys as _sys
 _GUI = _sys.modules.get("gui")
@@ -24,18 +21,18 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
-class DropTableWidget(QTableWidget):
+class DropTableWidget(_GUI.QTableWidget):
     """支持从资源管理器拖放文件到表格中。"""
 
-    filesDropped = Signal(list)
+    filesDropped = _GUI.Signal(list)
     # 内部拖动排序（Phase 1，2026-12-01）：`(落点行, 插入下标)`。
     # `插入下标` 已按「落点行的上半 = 插到它之前 / 下半 = 插到它之后」换算好
     # （见 `drop_target_index`）—— 画插入线用的是同一个数，线与落点不会各算一套。
-    internalMove = Signal(int, int)
+    internalMove = _GUI.Signal(int, int)
     # 回车 = 用系统默认程序打开选中的文件（2026-12-11 用户需求）。表格是只读的、回车本来
     # 没有任何含义，所以就地接住再发信号；**不做成全局 QShortcut** —— 全局回车会把
     # 「页码范围 / 份数 / 备注」这些输入框里的回车也一起吃掉。
-    openRequested = Signal()
+    openRequested = _GUI.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,9 +59,9 @@ class DropTableWidget(QTableWidget):
         Ctrl / Alt / Meta 一律放行给上层：Ctrl+Enter 是「开始打印」（ApplicationShortcut，
         通常轮不到 keyPressEvent，这里再让一道保险），Alt+Enter 留给以后。
         """
-        if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
+        if (event.key() in (_GUI.Qt.Key_Return, _GUI.Qt.Key_Enter)
                 and not (event.modifiers()
-                         & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                         & (_GUI.Qt.ControlModifier | _GUI.Qt.AltModifier | _GUI.Qt.MetaModifier))
                 and self.selectedIndexes()):
             self.openRequested.emit()
             event.accept()
@@ -89,7 +86,7 @@ class DropTableWidget(QTableWidget):
             files = []
             for url in urls:
                 path = url.toLocalFile()
-                if path and os.path.isfile(path):
+                if path and _GUI.os.path.isfile(path):
                     files.append(path)
             if files:
                 self.filesDropped.emit(files)
@@ -154,7 +151,7 @@ class DropTableWidget(QTableWidget):
             return 0
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._reorder_enabled:
+        if event.button() == _GUI.Qt.LeftButton and self._reorder_enabled:
             pos = event.position().toPoint()
             row = self.rowAt(pos.y())
             # 只有按在**已选中**的行上才可能进入移动模式：按在未选中行上是"点选这一行"
@@ -172,16 +169,16 @@ class DropTableWidget(QTableWidget):
     def mouseMoveEvent(self, event):
         if (self._reorder_enabled and self._press_row >= 0
                 and self._press_pos is not None
-                and (event.buttons() & Qt.LeftButton)):
+                and (event.buttons() & _GUI.Qt.LeftButton)):
             pos = event.position().toPoint()
             if not self._moving:
                 try:
                     moved = (pos - self._press_pos).manhattanLength()
                 except (AttributeError, TypeError):
                     moved = 0
-                if moved >= QApplication.startDragDistance():
+                if moved >= _GUI.QApplication.startDragDistance():
                     self._moving = True
-                    self.setCursor(Qt.ClosedHandCursor)
+                    self.setCursor(_GUI.Qt.ClosedHandCursor)
                     # 多选拖动：把整片选区定格成一张"拖拽牌"，松手后整块一起落地。
                     # 名字在进入移动模式这一刻取，拖动途中不再随鼠标下的行变化。
                     self._drag_names = [
@@ -206,7 +203,7 @@ class DropTableWidget(QTableWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        was_moving = self._moving and event.button() == Qt.LeftButton
+        was_moving = self._moving and event.button() == _GUI.Qt.LeftButton
         index = self._move_index
         pos = event.position().toPoint()
         self._reset_move_state()
@@ -222,8 +219,8 @@ class DropTableWidget(QTableWidget):
             return
         painter = None
         try:
-            painter = QPainter(self.viewport())
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter = _GUI.QPainter(self.viewport())
+            painter.setRenderHint(_GUI.QPainter.RenderHint.Antialiasing, True)
             pen = painter.pen()
             pen.setWidth(2)
             try:
@@ -244,7 +241,7 @@ class DropTableWidget(QTableWidget):
                 except RuntimeError:
                     pass
 
-    def _paint_drag_ghost(self, painter: QPainter) -> None:
+    def _paint_drag_ghost(self, painter: _GUI.QPainter) -> None:
         """跟随鼠标的「拖拽牌」：几张叠起来的卡片 + 文件数 + 前几个文件名。
 
         多选拖动时只画一条插入线，操作员看不出「另外几个文件也跟着走」；这块小牌子就是
@@ -269,7 +266,7 @@ class DropTableWidget(QTableWidget):
         try:
             base = self.palette().highlight().color()
         except (AttributeError, RuntimeError):
-            base = Qt.blue
+            base = _GUI.Qt.blue
         # 卡片本体用窗口色打底 + 主题高亮描边，保证深色/浅色主题都看得清
         body = self.palette().window().color()
         body.setAlpha(242)
@@ -281,39 +278,39 @@ class DropTableWidget(QTableWidget):
         for depth, offset in ((2, 8), (1, 4)):
             shadow = body
             shadow.setAlpha(140 if depth == 2 else 190)
-            painter.setPen(Qt.NoPen)
+            painter.setPen(_GUI.Qt.NoPen)
             painter.setBrush(shadow)
             painter.drawRoundedRect(x + offset, y + offset, card_w, card_h, 7, 7)
 
-        painter.setPen(QPen(border, 1.4))
+        painter.setPen(_GUI.QPen(border, 1.4))
         painter.setBrush(body)
         painter.drawRoundedRect(x, y, card_w, card_h, 7, 7)
 
         painter.setPen(text)
-        head_font = QFont(painter.font())
+        head_font = _GUI.QFont(painter.font())
         head_font.setBold(True)
         painter.setFont(head_font)
         head = f"拖动 {count} 个文件"
         if count > 1:
             head += "（整块一起移动）"
         painter.drawText(x + 10, y + 8, card_w - 20, 20,
-                         Qt.AlignLeft | Qt.AlignVCenter,
-                         painter.fontMetrics().elidedText(head, Qt.ElideRight, card_w - 20))
+                         _GUI.Qt.AlignLeft | _GUI.Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(head, _GUI.Qt.ElideRight, card_w - 20))
 
-        body_font = QFont(painter.font())
+        body_font = _GUI.QFont(painter.font())
         body_font.setBold(False)
         painter.setFont(body_font)
         fm = painter.fontMetrics()
         ty = y + 32
         for name in shown:
             painter.drawText(x + 10, ty, card_w - 20, line_h,
-                             Qt.AlignLeft | Qt.AlignVCenter,
-                             fm.elidedText(name, Qt.ElideMiddle, card_w - 20))
+                             _GUI.Qt.AlignLeft | _GUI.Qt.AlignVCenter,
+                             fm.elidedText(name, _GUI.Qt.ElideMiddle, card_w - 20))
             ty += line_h
         if count > len(shown):
             painter.setPen(text.lighter(130) if text.lightness() < 128 else text.darker(130))
             painter.drawText(x + 10, ty, card_w - 20, line_h,
-                             Qt.AlignLeft | Qt.AlignVCenter,
+                             _GUI.Qt.AlignLeft | _GUI.Qt.AlignVCenter,
                              f"… 另外 {count - len(shown)} 个")
 
 
