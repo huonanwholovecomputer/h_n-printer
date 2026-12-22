@@ -237,12 +237,13 @@ check("_drop_previews 把档位文件一起清掉", before and not after,
 check("清理后 GET 又回到 415", get_preview().status_code == 415)
 
 # ── 6. 列表口径（源码级：两处 has_preview 都要认客户端缩略图）──────────────
-with open(os.path.join(dst, "app.py"), encoding="utf-8") as fh:
-    src = " ".join(fh.read().split())          # 折掉换行，多行表达式才好做子串判断
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = " ".join(read_backend_tree_text().split())          # 折掉换行，多行表达式才好做子串判断
 check("my_files 的 has_preview 认客户端缩略图",
       '_has_preview_for(name_or_path) or _preview_tier_exists(row["id"])' in src)
 check("订单明细的 has_preview 认客户端缩略图",
-      '(_has_preview_for(of_row["file_name"] or "") or _preview_tier_exists(of_row["file_id"]))'
+      '(_APP._has_preview_for(of_row["file_name"] or "") or _APP._preview_tier_exists(of_row["file_id"]))'
       in src)
 
 shutil.rmtree(tmp, ignore_errors=True)

@@ -58,7 +58,7 @@ H.chk("校验侧比对 ver（不一致即吊销）",
 H.chk("版本缓存 60s（避免每请求打库）",
       "TOKEN_VERSION_CACHE_TTL = 60" in code and "_token_version_cache" in code)
 H.chk("logout_all 递增版本并立即失效缓存",
-      '@app.route("/api/logout_all"' in code and "def _bump_token_version(" in code
+      "('/api/logout_all', 'logout_all_devices'" in code and "def _bump_token_version(" in code
       and "_token_version_cache[openid] = (new_ver, time.time())" in code)
 H.chk("两个鉴权装饰器都走 _load_login_token（不再直接 loads）",
       block("def login_required(").count("_load_login_token(token)") == 1

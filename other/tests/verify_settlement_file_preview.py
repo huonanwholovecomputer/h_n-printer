@@ -235,32 +235,45 @@ def tok(srv):
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _route_body(src, rule):
-    """取某个 @app.route(...) 装饰的函数体（到下一个 @app.route 为止）。
+    """取某个路由的函数体：B4 起路由由 blueprints 的 _ROUTES(rule→endpoint) 注册。
 
-    路由字符串后面常带 methods=["GET"]，所以按正则找而不是按精确串。
+    先在 _ROUTES 元数据里找 rule 对应的 endpoint，再按 `def <endpoint>(` 切到下一个顶层 def；
+    找不到元数据时退回旧的 @app.route(...) 装饰写法（兼容未拆分的副本）。
     """
-    m = re.search(r"@app\.route\(\s*[\"']%s[\"']" % re.escape(rule), src)
-    if not m:
-        return ""
-    i = m.start()
-    j = src.find("@app.route(", i + 10)
-    body = src[i:(j if j > 0 else len(src))]
+    m = re.search(r"\(\s*[\"']%s[\"']\s*,\s*[\"'](\w+)[\"']" % re.escape(rule), src)
+    if m:
+        endpoint = m.group(1)
+        m2 = re.search(r"^def %s\(" % re.escape(endpoint), src, re.M)
+        if not m2:
+            return ""
+        i = m2.start()
+        j = src.find("\ndef ", i + 10)
+        body = src[i:(j if j > 0 else len(src))]
+    else:
+        m3 = re.search(r"@app\.route\(\s*[\"']%s[\"']" % re.escape(rule), src)
+        if not m3:
+            return ""
+        i = m3.start()
+        j = src.find("@app.route(", i + 10)
+        body = src[i:(j if j > 0 else len(src))]
     # 去掉注释行：两条路由之间的注释块常提到对方的参数名（allow_any 等），
     # 留着会让「用户端没漏管理端参数」这类判据假红。
     return "\n".join(ln for ln in body.splitlines()
                      if not ln.lstrip().startswith("#"))
 
-
 def static_admin_route(app_src):
     body = _route_body(app_src, "/api/admin/file_preview/<file_id>")
     if not body:
         return False
-    return ('@require_printer_scope("admin")' in body
+    # B4：require_printer_scope("admin") 从函数装饰器变成 _ROUTES 元数据里的 _APP 装饰器
+    meta_ok = re.search(
+        r"\(\s*['\"]/api/admin/file_preview/<file_id>['\"][^\n]*"
+        r"require_printer_scope\(['\"]admin['\"]\)", app_src) is not None
+    return (meta_ok
             and "allow_any=True" in body
             and '_preview_request_context(' in body
             and '_preview_page_response(' in body
             and 'actor="printer"' in body)
-
 
 def static_user_route_intact(app_src):
     body = _route_body(app_src, "/api/file_preview/<file_id>")
@@ -388,7 +401,9 @@ def static_page(html):
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
-    app_src = read_text(APP)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_backend_tree_text  # noqa: E402
+    app_src = read_backend_tree_text()
     server_src = read_text(SERVER)
     html = read_text(HTML)
 

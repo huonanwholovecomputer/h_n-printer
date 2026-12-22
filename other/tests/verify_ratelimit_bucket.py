@@ -59,7 +59,7 @@ H.chk("device_login 用 X-Forwarded-For 的真实 IP 前**先**校验 device_id"
 H.chk("device_id 先经 sha256 截断再进限速 key（原串当 key ⇒ 20MB/h 内存增长面）",
       'hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:32]' in dl)
 H.chk("IP 桶与设备桶**都**计数（先算 ok_ip / ok_dev 再判定，不再 `or` 短路）",
-      "ok_ip = _rate_limit(" in dl and "ok_dev = _rate_limit(" in dl
+      "ok_ip = _APP._rate_limit(" in dl and "ok_dev = _APP._rate_limit(" in dl
       and "if not (ok_ip and ok_dev):" in dl)
 H.chk("没有残留 `... or \\n ...` 的短路写法",
       "_rate_limit(f\"device_login:ip:{ip}\""

@@ -101,7 +101,9 @@ def backend_default_statuses(src):
 
 
 SRC = open(PAGE, encoding="utf-8").read()
-APP = open(BACKEND, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP = read_backend_tree_text()
 PAGE_ST = page_statuses(SRC) or []
 BE_ST = backend_default_statuses(APP) or []
 

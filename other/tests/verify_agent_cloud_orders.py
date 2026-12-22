@@ -42,8 +42,8 @@ APP_PY = os.path.join(BACKEND, "app.py")
 
 
 def read_app() -> str:
-    with open(APP_PY, "r", encoding="utf-8", newline="") as f:
-        return f.read()
+    from _source_loader import read_backend_tree_text
+    return read_backend_tree_text()
 
 
 def section(title: str) -> None:

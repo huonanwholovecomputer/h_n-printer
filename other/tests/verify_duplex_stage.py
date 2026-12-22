@@ -257,7 +257,9 @@ import gui  # noqa: E402
 
 _gui_src = open(os.path.join(LOCAL, "gui.py"), encoding="utf-8").read()
 _html = open(os.path.join(LOCAL, "finance", "settlement.html"), encoding="utf-8").read()
-_back = open(os.path.join(DST, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_back = read_backend_tree_text()
 
 
 def _ver_tuple(m):

@@ -269,7 +269,9 @@ print(f"     扫描 {len(_scanned)} 个文件（后端 app.py + 三个前端目�
 check("★ 后端与前端都没有把 `/uploads…` 当 URL 用", not refs,
       "；".join(f"{p}:{n} {s}" for p, n, s in refs[:8]))
 
-app_src = open(APP_PY, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 check("后端下发走 send_file（/api/file/<id> 形态）", "send_file(" in app_src)
 check("后端头像走 /api/avatar 路由（不是 /uploads/avatars 直链）",
       '"/api/avatar"' in app_src or "'/api/avatar'" in app_src)

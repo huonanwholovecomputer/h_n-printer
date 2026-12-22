@@ -61,7 +61,9 @@ def chk(name, cond, detail=""):
 
 
 html = open(HTML, encoding="utf-8").read()
-app_src = open(APP, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 
 # ============================================================================
 print("=== A. 静态接线 ===")
@@ -205,7 +207,7 @@ chk("本地模式不给订正入口（本地订单库存本地库、无对应写
 
 # A6 后端：printer token 鉴权 + 父/子一起改 + 事务
 chk("后端接口存在且需 printer token",
-    re.search(r"@app\.route\(\"/api/admin/order_status\", methods=\[\"POST\"\]\)", app_src) is not None and
+    r'''('/api/admin/order_status', 'admin_order_status', ('POST',), ("_APP.require_printer_scope('admin')",))''' in app_src and
     # F8b（2026-10-18）：窗口从 {0,900} 放宽到 {0,2500} —— `def admin_order_status():` 到
     # `_get_printer_token()` 的距离会随后端 docstring 增长（本批 F1/F2/F3 已从 848 涨到 1435，
     # 旧窗口余量只剩 52，docstring 再加一行就假红）。判据没变：接口存在 + 取 token 后再比对。
@@ -220,7 +222,7 @@ chk("父订单与全部子任务在**同一个事务**里改写（BEGIN IMMEDIAT
     # 一段，`def → BEGIN IMMEDIATE` 实测已涨到 2724，旧窗口 {0,2000} 直接假红）。
     # 判据没变：同一个函数里 BEGIN IMMEDIATE → 改 order_files → 改 orders 的顺序。
     re.search(r"def admin_order_status\(\):[\s\S]{0,4000}?BEGIN IMMEDIATE[\s\S]{0,2500}?"
-              r"UPDATE order_files SET status = \?[\s\S]{0,400}?UPDATE orders SET status = \?", app_src) is not None)
+              r"UPDATE order_files SET status = \?[\s\S]{0,400}?UPDATE orders SET status = \?", app_src.replace("_APP.", "")) is not None)
 chk("子任务改写同时清空 locked_at（终态不再被超时/孤儿回收盯上）",
     "UPDATE order_files SET status = ?, locked_at = '' WHERE order_id = ?" in app_src)
 chk("无子任务的历史老单也会把父订单改成目标状态（UPDATE orders 独立执行）",

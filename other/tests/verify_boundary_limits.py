@@ -77,7 +77,7 @@ H.chk("profile：碰 request.files **之前**看 content_length",
       "request.content_length" in profile
       and profile.find("request.content_length") < profile.find("request.files"))
 H.chk("theme：guest 不能写（require_printer_access）+ 每用户限速",
-      "@require_printer_access" in code[code.find('@app.route("/api/me/theme"'):][:200]
+      "('/api/me/theme', 'update_theme', ('PUT',), ('_APP.require_printer_access',))" in code
       and "theme:{g.openid}" in theme)
 H.chk("统一 JSON 解析 _json_dict()（非 dict 一律 None）",
       "def _json_dict(" in code and "isinstance(data, dict)" in block("def _json_dict("))

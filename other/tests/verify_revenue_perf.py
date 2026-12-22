@@ -176,9 +176,13 @@ backend._PREVIEW_INDEX_CACHE["ids"] = frozenset()
 # ═══════════════════ C. 接口源码口径 + nginx gzip 守卫 ═══════════════════
 print("=== C. 接口源码口径与 nginx gzip 配置守卫 ===")
 
-SRC = open(os.path.join(DST, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+SRC = read_backend_tree_text()
 _body_start = SRC.index("def admin_statistics_revenue():")
-_body_end = SRC.index("@app.route", _body_start)
+_body_end = SRC.find("\ndef ", _body_start + 10)
+if _body_end < 0:
+    _body_end = len(SRC)
 # 只看可执行代码：注释里会提到「去掉了 LEFT JOIN … / GROUP BY o.id」，那不是代码
 BODY = "\n".join(ln for ln in SRC[_body_start:_body_end].splitlines()
                  if not ln.lstrip().startswith("#"))

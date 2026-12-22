@@ -298,7 +298,7 @@ def _revenue_passes_simplex(src: str) -> bool:
     (_pc/_pr/_sim) 再传」，旧判据写死了 of_row[\"page_count\"] 内联形态，于是判绿变判红。
     判据只该问「第 5 个实参是不是 simplex」，不该规定实参怎么来的。
     """
-    assign = re.search(r"\b(_\w+)\s*=\s*_row_simplex_pages\(of_row\)", src)
+    assign = re.search(r"\b(_\w+)\s*=\s*(?:_APP\.)?_row_simplex_pages\(of_row\)", src)
     alias = assign.group(1) if assign else None
     for call in re.finditer(r"_file_range_stats\(([^()]|\([^()]*\))*\)", src):
         body = call.group(0)

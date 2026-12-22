@@ -51,7 +51,9 @@ def chk(name, cond, detail=""):
                          ("  -- " + str(detail)) if (not cond and detail != "") else ""))
 
 
-app_src = open(APP, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 
 TERMINAL = ("sent", "failed", "abandoned", "canceled", "rejected", "timeout")
 ACTIVE = ("queued", "printing", "waiting", "downloading", "scheduled", "accepted",
@@ -66,7 +68,7 @@ chk("A1 admin_order_status 存在", _i >= 0)
 chk("A2 函数体里有 409 分支（拒绝活跃态订正）",
     re.search(r"\), 409", _body) is not None)
 chk("A3 函数体里读了父订单当前状态并判定「不是终态」",
-    re.search(r"(not in MANUAL_FIX_STATUSES|_TERMINAL)", _body) is not None
+    re.search(r"(not in (?:_APP\.)?MANUAL_FIX_STATUSES|_TERMINAL)", _body) is not None
     and "终态" in _body)
 chk("A4 函数体里连子任务状态一起读（status 列 + FROM order_files WHERE order_id）",
     re.search(r"SELECT[^;]*\bstatus\b[^;]*FROM order_files[\s\S]{0,80}?WHERE order_id",

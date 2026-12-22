@@ -164,9 +164,7 @@ H.chk("★ /api/my_files 记 list/ok + count（不逐条记 file_id）",
       '_audit_file_access("list", "ok"' in list_block and "count=len(out)" in list_block)
 
 H.chk("管理路由 /api/admin/file_audit：login_required + admin/super_admin 角色门",
-      '@app.route("/api/admin/file_audit", methods=["GET"])' in code
-      and "@login_required" in code[code.find('"/api/admin/file_audit"'):
-                                       code.find('"/api/admin/file_audit"') + 2000]
+      "('/api/admin/file_audit', 'admin_file_audit', ('GET',), ('_APP.login_required',))" in code
       and 'role not in ("admin", "super_admin")' in adm_block)
 
 H.chk("管理路由：limit 1..500（默认 100）+ 每用户限速 30/60",

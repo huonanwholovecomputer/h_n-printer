@@ -35,7 +35,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BACKEND = os.path.join(REPO, "mobile_apps", "printer-backend")
-APP = os.path.join(BACKEND, "app.py")
+APP = os.path.join(BACKEND, "blueprints", "finance_bp.py")
 PRICING = os.path.join(BACKEND, "pricing.json")
 SETTLE = os.path.join(REPO, "local_print_tool", "finance", "settlement.html")
 STATS = os.path.join(REPO, "local_print_tool", "stats_server.py")

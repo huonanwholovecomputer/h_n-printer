@@ -48,7 +48,9 @@ def chk(name, cond, detail=""):
 
 
 html = open(HTML_PATH, encoding="utf-8").read()
-app_src = open(APP_PATH, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 stats_src = open(STATS_PATH, encoding="utf-8").read()
 
 # ============================================================================
@@ -140,13 +142,12 @@ chk("设置页追加了用户列归属说明",
 
 # A7 后端：路由/鉴权/事务/白名单字段
 chk("后端有 /api/admin/order_user 且要求 printer token",
-    re.search(r"@app\.route\(\"/api/admin/order_user\", methods=\[\"POST\"\]\)\s*\n"
-              r"@require_printer_scope\(\"admin\"\)", app_src) is not None)
+    r'''('/api/admin/order_user', 'admin_order_user', ('POST',), ("_APP.require_printer_scope('admin')",))''' in app_src)
 chk("后端 BEGIN IMMEDIATE 事务",
     re.search(r"def admin_order_user\(\)[\s\S]{0,3000}?BEGIN IMMEDIATE", app_src) is not None)
 chk("后端只 UPDATE orders.openid（不碰 order_files）",
     re.search(r"UPDATE orders SET openid = \?, manual_user_by = \?, manual_user_at = \?", app_src) is not None
-    and re.search(r"def admin_order_user\(\)([\s\S]*?)@app\.route", app_src).group(1).count(
+    and re.search(r"def admin_order_user\(\)([\s\S]*?)\ndef ", app_src).group(1).count(
         "UPDATE order_files") == 0)
 chk("后端拒绝 local / dev_ / 非法字符 openid",
     re.search(r"new_openid == \"local\" or new_openid\.startswith\(\"dev_\"\)", app_src) is not None

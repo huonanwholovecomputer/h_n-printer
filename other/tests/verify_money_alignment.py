@@ -67,7 +67,9 @@ import offline_sync  # noqa: E402
 
 HTML = read(SETTLE)
 SRC_GUI = read(os.path.join(LOCAL_TOOL, "gui.py"))
-SRC_BE = read(BACKEND)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+SRC_BE = read_backend_tree_text()
 
 print("── ① 前端结算页：timeout 不算应收（与后端同一口径）──")
 _m = re.search(r"var _EXCLUDE_STATUS = \{([^}]*)\}", HTML, re.S)

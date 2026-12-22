@@ -55,7 +55,9 @@ def chk(name, cond, detail=""):
                          ("  -- " + detail) if (not cond and detail) else ""))
 
 
-src = open(APP, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 
 # ============================================================
 # A. 静态接线
@@ -75,7 +77,7 @@ chk("两个接口都读订单级 orders.total_price（同一表达式，恰 2 �
 
 for name, sig in (("/api/order_price", "def get_order_price(order_id):"),
                   ("/api/license/finish", "def license_finish():")):
-    body = src.split(sig, 1)[1].split("\n@app.route", 1)[0] if sig in src else ""
+    body = src.split(sig, 1)[1].split("\ndef ", 1)[0] if sig in src else ""
     chk("%s 函数体内含订单级总价表达式" % name, TOTAL_EXPR.search(body) is not None)
 
 # A3 注释理由必须在（防"静默回退"到旧写法）
