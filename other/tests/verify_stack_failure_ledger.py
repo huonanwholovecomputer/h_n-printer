@@ -102,7 +102,9 @@ check("①-a file_plans() 跳过 STATE_FAILED 的单",
 check("①-b 跳过时仍按原始页数推进偏移（否则后面整叠错位）",
       "off +=" in _blk, _blk[:400])
 
-src_gui = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src_gui = read_gui_tree_text().replace("_GUI.", "")
 _fin = src_gui.split("def _finish_stack_entries(", 1)[1].split("\n    def ", 1)[0]
 check("①-c _finish_stack_entries() 对第 1 趟失败的单强制失败",
       'duplex_stack.STATE_FAILED' in _fin and "entry_ok = False" in _fin,

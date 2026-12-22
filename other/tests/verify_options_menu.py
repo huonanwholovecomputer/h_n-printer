@@ -392,7 +392,7 @@ check("差量存储后 resolve 仍得到完整默认值",
 check("整份都是默认值 ⇒ 存成空 dict（= 从未配置 = 旧行为）",
       "self._config.default_task_options = {\n"
       "                k: v for k, v in vals.items() if DEFAULT_TASK_OPTIONS.get(k) != v"
-      in io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read())
+      in read_gui_tree_text().replace("_GUI.", ""))
 
 _win3._cloud_client = None
 _win3.close()

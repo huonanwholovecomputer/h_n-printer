@@ -187,7 +187,9 @@ check("⑦-c 显示名撞车也能靠逐份 file_path 各归各",
       jc.sent is True and jd.sent is True, f"c={jc.sent} d={jd.sent}")
 
 print("== ⑥ 源码层 ==")
-_src = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _find = _src.split("def _find_job_for_stack_task", 1)[1].split("\n    def ", 1)[0]
 check("⑥-a 查找顺序第一级是 task_id", "getattr(job, \"task_id\"" in _find)
 check("⑥-b 有「先本单那一页、后全部标签页」的遍历（_iter_jobs）",

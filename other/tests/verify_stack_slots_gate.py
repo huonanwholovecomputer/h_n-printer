@@ -121,7 +121,9 @@ def make_stack(name, entries):
 
 
 print("── ① 静态：一致性检查在 reconcile gate 之前、且写明了不一致就拒绝 ──")
-_gui_src = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 _flush_src = _gui_src.split("def _on_stack_flush(self)", 1)[1].split("\n    def ", 1)[0]
 check("①-a 有 present 与 slots 的比较", "present != slots" in _flush_src,
       _flush_src[:200])

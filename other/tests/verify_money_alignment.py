@@ -66,7 +66,9 @@ import cloud_client as cc  # noqa: E402
 import offline_sync  # noqa: E402
 
 HTML = read(SETTLE)
-SRC_GUI = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC_GUI = read_gui_tree_text().replace("_GUI.", "")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 SRC_BE = read_backend_tree_text()

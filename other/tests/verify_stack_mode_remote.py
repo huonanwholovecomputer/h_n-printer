@@ -352,7 +352,9 @@ check("operator_display_name 不泄露 openid（昵称里绝不该出现 openid 
 
 # 本地工具侧：日志/窗口用的是设备端收到的 by（不是自己拼角色名）
 _cc_src = open(os.path.join(REPO, "local_print_tool", "cloud_client.py"), encoding="utf-8").read()
-_gui_src = open(os.path.join(REPO, "local_print_tool", "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("★ 本地工具把 payload.by 原样当操作者名显示（操作者：{by}）",
       'stack_mode_requested = Signal(bool, str)' in _cc_src
       and '（操作者：{by}）' in _gui_src)
@@ -385,7 +387,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()
 cc_src = open(os.path.join(REPO, "local_print_tool", "cloud_client.py"), encoding="utf-8").read()
-gui_src = open(os.path.join(REPO, "local_print_tool", "gui.py"), encoding="utf-8").read()
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 mp_js = open(os.path.join(REPO, "mobile_apps", "h_n_print", "pages", "index", "index.js"),
              encoding="utf-8").read()
 mp_wxml = open(os.path.join(REPO, "mobile_apps", "h_n_print", "pages", "index", "index.wxml"),
