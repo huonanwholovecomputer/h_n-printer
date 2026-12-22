@@ -7,14 +7,13 @@ URL、methods、endpoint、响应结构、鉴权与限流语义与原实现一�
 依赖注入约定（register_logs_blueprint）：
   * 会被测试 monkeypatch 的 app 模块属性（subprocess、shutil、_collect_request_id）
     通过 _APP.<name> 动态读取，保持测试替身生效；
-  * 其余跨模块依赖在注册时由 app.py 显式传入并写入本模块全局。
+  * 其余跨模块依赖（_SECURITY / _rate_limit / printer_clients 等）同样经 _APP.<name> 动态读取
+    （B7 收口：core/security.py 热改配置是整字典替换 _APP._SECURITY，静态快照会读不到新值）。
 """
 from __future__ import annotations
 
 import logging
 import os
-import shutil
-import subprocess
 import time
 from datetime import datetime
 
@@ -91,7 +90,7 @@ def _journalctl_tail(lines: int) -> str:
         return ""
     if proc.returncode != 0:
         return ""
-    return _scrub_secret(proc.stdout or "")
+    return _APP._scrub_secret(proc.stdout or "")
 
 
 _FRONTEND_LOG_MAX_BYTES = 50 * 1024 * 1024  # 超过 50MB 轮转（P1-6）
@@ -121,13 +120,13 @@ def log_report():
     message 长度限制 4KB（超长截断）、frontend.log 超 50MB 自动轮转。"""
     # 鉴权：打印机 token（X-Printer-Token / ?token=）或登录态（Bearer token）二选一
     authorized = False
-    if _authenticate_printer(_get_printer_token()):
+    if _APP._authenticate_printer(_APP._get_printer_token()):
         authorized = True
     else:
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer "):
             try:
-                _load_login_token(auth[7:])
+                _APP._load_login_token(auth[7:])
                 authorized = True
             except Exception:
                 authorized = False
@@ -136,7 +135,7 @@ def log_report():
 
     # 限速（P1-6 / 防滥用）：每 IP 每分钟日志上报条数上限（管理员可调，单 worker 内存计数）
     ip = request.remote_addr or "unknown"
-    if not _rate_limit(f"log_report:{ip}", _SECURITY["log_report_rate_limit"], 60):
+    if not _APP._rate_limit(f"log_report:{ip}", _APP._SECURITY["log_report_rate_limit"], 60):
         return jsonify({"success": False, "message": "请求过于频繁"}), 429
 
     data = request.get_json(silent=True) or {}
@@ -147,7 +146,7 @@ def log_report():
     if len(message) > 4096:
         message = message[:4096]  # 截断而非拒绝，防止日志文件被撑爆
     # S0-06：设备端上报的日志常带完整 URL（含 ?token=），落盘前脱敏
-    message = _scrub_secret(message)
+    message = _APP._scrub_secret(message)
     if level in ("error", "critical"):
         _write_frontend_log("error", message)
     else:
@@ -158,8 +157,8 @@ def log_report():
 def log_fetch():
     """本地打印工具拉取后端/前端日志（需 token 认证）。
     P2-14：支持 ?tail=N 只返回末尾 N 行（默认 500，0 = 不返回内容，仅取大小）。"""
-    token = _get_printer_token()
-    if not _authenticate_printer(token):
+    token = _APP._get_printer_token()
+    if not _APP._authenticate_printer(token):
         return jsonify({"success": False, "message": "token 无效"}), 403
     log_type = request.args.get("type", "server")
     if log_type not in ("server", "frontend"):
@@ -197,58 +196,58 @@ def log_collect_all():
     body: {"timeout": 秒（2-20，默认 8）}
     response: {"success": true, "logs": [{client_id, device_name, online, content | error}]}
     """
-    token = _get_printer_token()
-    if not _authenticate_printer(token):
+    token = _APP._get_printer_token()
+    if not _APP._authenticate_printer(token):
         return jsonify({"success": False, "message": "token 无效"}), 403
-    data = _json_dict() or {}
+    data = _APP._json_dict() or {}
     try:
         timeout = max(2, min(20, int(data.get("timeout", 8) or 8)))
     except (ValueError, TypeError):
         timeout = 8
     # S1-07：单次收集最长等 3 秒（原实现最多占线程 20 秒）
-    timeout = min(float(timeout), COLLECT_MAX_WAIT)
+    timeout = min(float(timeout), _APP.COLLECT_MAX_WAIT)
 
-    active = get_active_clients()
+    active = _APP.get_active_clients()
     if not active:
         return jsonify({"success": True, "logs": []})
 
     # S1-07：全局只允许一次收集在飞；第二次立即 503（快速失败，不排队）
-    if not _collect_sem.acquire(blocking=False):
+    if not _APP._collect_sem.acquire(blocking=False):
         return jsonify({"success": False,
                         "message": "上一次日志收集尚未结束，请稍后重试"}), 503
     try:
-        with _collect_cond:
+        with _APP._collect_cond:
             _APP._collect_request_id += 1
             request_id = _APP._collect_request_id
-            _collect_logs.clear()
+            _APP._collect_logs.clear()
 
         # 向所有在线打印机客户端下发收集指令
         for cid in active:
-            with printer_clients_lock:
-                info = printer_clients.get(cid)
+            with _APP.printer_clients_lock:
+                info = _APP.printer_clients.get(cid)
                 sid = info["sid"] if info else None
             if sid:
                 try:
-                    socketio.emit("request_log",
+                    _APP.socketio.emit("request_log",
                                   {"request_id": request_id,
-                                   "max_bytes": _COLLECT_LOG_MAX_BYTES,
-                                   "json_max_bytes": _LOG_JSON_MAX_BYTES}, to=sid)
+                                   "max_bytes": _APP._COLLECT_LOG_MAX_BYTES,
+                                   "json_max_bytes": _APP._LOG_JSON_MAX_BYTES}, to=sid)
                 except Exception as e:
                     print(f"  [LOG] 下发 request_log 到 {cid} 失败: {e}")
 
         # 等待各设备回报：Condition 唤醒（不再 sleep 轮询），最多 timeout 秒
         deadline = time.time() + timeout
-        with _collect_cond:
-            while len(_collect_logs) < len(active):
+        with _APP._collect_cond:
+            while len(_APP._collect_logs) < len(active):
                 remain = deadline - time.time()
                 if remain <= 0:
                     break
-                _collect_cond.wait(remain)
-            collected = dict(_collect_logs)
+                _APP._collect_cond.wait(remain)
+            collected = dict(_APP._collect_logs)
     finally:
-        _collect_sem.release()
+        _APP._collect_sem.release()
 
-    devices = load_devices()
+    devices = _APP.load_devices()
     logs = []
     for cid in active:
         entry = devices.get(cid) or {}
@@ -274,11 +273,11 @@ def log_devices():
     为什么要注册表全量而不只在线：现场机器常常刚被叫去「拉日志」时正好断在重连里，
     下拉里看得见它（灰着、标离线）比它凭空消失更好排查。
     """
-    token = _get_printer_token()
-    if not _authenticate_printer(token):
+    token = _APP._get_printer_token()
+    if not _APP._authenticate_printer(token):
         return jsonify({"success": False, "message": "token 无效"}), 403
-    active = set(get_active_clients())
-    devices = load_devices()
+    active = set(_APP.get_active_clients())
+    devices = _APP.load_devices()
     out = []
     for cid, entry in devices.items():
         entry = entry or {}
@@ -298,7 +297,7 @@ def log_devices():
         out.append({"client_id": cid, "device_name": cid, "online": True,
                     "log_proto": 0, "last_seen": ""})
     out.sort(key=lambda x: (not x["online"], x["device_name"]))
-    return jsonify({"success": True, "devices": out, "proto": _LOG_BROWSE_PROTO})
+    return jsonify({"success": True, "devices": out, "proto": _APP._LOG_BROWSE_PROTO})
 
 
 def log_browse():
@@ -311,16 +310,16 @@ def log_browse():
                        端自动对齐到下一行行首，所以 next_offset 一定在行首，不会拉出半行。
     大文件由调用方循环到 eof（每个分片一次 HTTP + 一次 SocketIO 往返，4 秒超时）。
     """
-    token = _get_printer_token()
-    if not _authenticate_printer(token):
+    token = _APP._get_printer_token()
+    if not _APP._authenticate_printer(token):
         return jsonify({"success": False, "message": "token 无效"}), 403
-    data = _json_dict() or {}
+    data = _APP._json_dict() or {}
     client_id = str(data.get("client_id") or "").strip()[:64]
     action = str(data.get("action") or "list").strip().lower()
     if not client_id:
         return jsonify({"success": False, "message": "缺少 client_id"}), 400
     if action == "list":
-        res = _log_browse_request(client_id, "request_log_files", {})
+        res = _APP._log_browse_request(client_id, "request_log_files", {})
         if res.get("_error"):
             return jsonify({"success": False, "client_id": client_id,
                             "message": res["_error"]})
@@ -336,11 +335,11 @@ def log_browse():
         except (TypeError, ValueError):
             offset = 0
         try:
-            max_bytes = int(data.get("max_bytes") or _LOG_CHUNK_DEFAULT_BYTES)
+            max_bytes = int(data.get("max_bytes") or _APP._LOG_CHUNK_DEFAULT_BYTES)
         except (TypeError, ValueError):
-            max_bytes = _LOG_CHUNK_DEFAULT_BYTES
-        max_bytes = max(1024, min(_LOG_CHUNK_MAX_BYTES, max_bytes))
-        res = _log_browse_request(client_id, "request_log_chunk",
+            max_bytes = _APP._LOG_CHUNK_DEFAULT_BYTES
+        max_bytes = max(1024, min(_APP._LOG_CHUNK_MAX_BYTES, max_bytes))
+        res = _APP._log_browse_request(client_id, "request_log_chunk",
                                   {"name": name, "offset": offset,
                                    "max_bytes": max_bytes})
         if res.get("_error"):
@@ -394,11 +393,11 @@ def register_logs_blueprint(app_obj, deps, app_module):
     """
     global _APP
     _APP = app_module
-    globals().update(deps)
+    # deps 入参保留兼容；实际依赖一律经 _APP.<name> 动态读取（B7 收口：热改 _SECURITY 等即时生效）
     for rule, endpoint, methods, scope in _ROUTES:
         view = globals()[endpoint]
         if scope:
-            view = require_printer_scope(scope)(view)
+            view = _APP.require_printer_scope(scope)(view)
             globals()[endpoint] = view
         app_obj.add_url_rule(rule, endpoint, view, methods=list(methods))
     return {name: globals()[name] for name in _EXPORT_NAMES}

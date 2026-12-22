@@ -264,7 +264,7 @@ _sp_body = _m_sp.group(1) if _m_sp else ""
 chk("start_printing 读父订单状态并按**三终态常量**跳过（改前只认 `== \"canceled\"`："
     "abandoned/rejected 的预约单到点仍会复活开打）",
     "NO_LONGER_PRINTABLE_STATUSES" in _sp_body
-    and re.search(r'\[\s*"status"\s*\]\s+in\s+NO_LONGER_PRINTABLE_STATUSES', _sp_body) is not None
+    and re.search(r'\[\s*"status"\s*\]\s+in\s+(?:_APP\.)?NO_LONGER_PRINTABLE_STATUSES', _sp_body) is not None
     and "FROM orders WHERE id = ?" in _sp_body)
 chk("start_printing 不再只认单一 canceled（改前形态已消失）",
     _sp_body != "" and '== "canceled"' not in _sp_body)

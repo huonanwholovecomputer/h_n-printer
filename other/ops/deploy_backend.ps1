@@ -12,10 +12,10 @@
           station_api.py、station_protocol.py、file_audit.py、update_cos.py、gunicorn_config.py。
   明确排除：config.py、*.db*、uploads/、backups/、venv/、__pycache__/（永远不会上传）。
 
-  生产脱敏回填：公开仓库的 app.py 有 4 处带运行时语义的占位符（见 docs/部署与发版.md）。
-  用 -OverlayDir 指向本地私有目录（与 printer-backend 同相对结构，通常只有一份回填后的
-  app.py）；脚本会把 overlay 覆盖到 staging 上再打包。若 staging 仍含占位符，非 DryRun
-  默认拒绝上传（fail-closed），除非显式 -AllowRedacted（仅测试环境）。
+  生产脱敏回填：公开仓库的 core/db.py 有带运行时语义的占位符（历史管理员 / 历史打印机名称，
+  见 docs/部署与发版.md）。用 -OverlayDir 指向本地私有目录（与 printer-backend 同相对结构，
+  通常是回填后的 core/db.py）；脚本会把 overlay 覆盖到 staging 上再打包。若 staging 的
+  可执行代码里仍含占位符，非 DryRun 默认拒绝上传（fail-closed），除非显式 -AllowRedacted。
 
   本脚本不含任何服务器地址/密钥/姓名；连接参数全部由调用方传入。
 
@@ -100,11 +100,36 @@ if ($OverlayDir) {
     Write-Host "[deploy] overlay applied: $ov ($($ovFiles.Count) file(s))"
 }
 
-# ---- 3. 脱敏占位符闸门 ----
+# ---- 3. 脱敏占位符闸门（只扫可执行代码行；注释 / docstring 里的说明不算）----
+# 运行期带语义的占位符都在 core/db.py（历史管理员 / 历史打印机名称，见 docs/部署与发版.md）。
+# app.py / services/devices.py / core/db.py 的注释与 docstring 里也会提到这些词（解释口径），
+# 那些不是待回填的代码；这里跳过注释行与三引号块后再匹配，避免正式部署被误拦。
 $placeholderHits = @()
 foreach ($rel in $relFiles) {
-    $text = Get-Content -LiteralPath (Join-Path $stage $rel) -Raw -Encoding UTF8
-    if ($text -match "DESKTOP-REDACTED|成员B|成员A") { $placeholderHits += $rel }
+    $path = Join-Path $stage $rel
+    $lines = Get-Content -LiteralPath $path -Encoding UTF8
+    $inDoc = $false
+    $docDelim = ""
+    $ln = 0
+    foreach ($line in $lines) {
+        $ln++
+        if ($inDoc) {
+            if ($line.Contains($docDelim)) { $inDoc = $false }
+            continue
+        }
+        $t = $line.Trim()
+        if ($t.StartsWith("#")) { continue }
+        $hasDoc = $false
+        foreach ($d in @('"""', "'''")) {
+            $count = ([regex]::Matches($line, [regex]::Escape($d))).Count
+            if ($count -gt 0) {
+                $hasDoc = $true
+                if ($count % 2 -eq 1) { $inDoc = $true; $docDelim = $d }
+            }
+        }
+        if ($hasDoc) { continue }
+        if ($line -match "DESKTOP-REDACTED|成员B|成员A") { $placeholderHits += ("{0}:{1}" -f $rel, $ln) }
+    }
 }
 if ($placeholderHits.Count -gt 0) {
     $msg = "staging 含公开仓库脱敏占位符（" + ($placeholderHits -join ", ") +

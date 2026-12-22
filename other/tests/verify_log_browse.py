@@ -314,11 +314,12 @@ gui_src = read(os.path.join(LP, "gui.py"))
 dlg_src = read(os.path.join(LP, "log_manager_dialog.py"))
 
 check("服务端两个回报 handler 走统一装饰器",
-      '@sio_event("log_files")' in app_src and '@sio_event("log_chunk")' in app_src)
+      '@_APP.sio_event("log_files")' in app_src and '@_APP.sio_event("log_chunk")' in app_src)
 check("服务端仍保持 256KB 单帧上限（S1-07 不许调大）",
       "max_http_buffer_size=262144" in app_src)
 check("collect_all 下发事件里带 json_max_bytes",
-      '"json_max_bytes": _LOG_JSON_MAX_BYTES' in app_src)
+      '"json_max_bytes": _APP._LOG_JSON_MAX_BYTES' in app_src
+      or '"json_max_bytes": _LOG_JSON_MAX_BYTES' in app_src)
 check("设备注册表记录 log_proto（连接时解析、可区分旧客户端）",
       "log_proto=_log_proto" in app_src and 'entry["log_proto"]' in app_src)
 check("客户端连上时声明 log_proto",

@@ -221,9 +221,9 @@ check("★ 恢复接单后 _device_accepting_orders=True、可选为派单目标
       and backend._pick_dest_client("on", [CID], {CID}) == CID)
 
 check("on_connect 从连接 query 原子写入模式（防启动竞态）",
-      "_mode_q = _extract_mode_fields(request.args)" in read(os.path.join(DST, "app.py"))
+      "_mode_q = _APP._extract_mode_fields(request.args)" in read(os.path.join(DST, "realtime.py"))
       and "&accept_orders=" in read(os.path.join(REPO, "local_print_tool", "cloud_client.py"))
-      and "_update_printer_mode(client_id, _mode_q)" in read(os.path.join(DST, "app.py")))
+      and "_APP._update_printer_mode(client_id, _mode_q)" in read(os.path.join(DST, "realtime.py")))
 
 from werkzeug.datastructures import MultiDict  # noqa: E402
 _q = backend._extract_mode_fields(MultiDict([

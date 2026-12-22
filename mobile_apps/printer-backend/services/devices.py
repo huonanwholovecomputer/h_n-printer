@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """设备服务：打印机模式、攒批远程开关、设备注册表/接管/心跳、双面能力（按队列名）、状态广播（B5 自 app.py 迁出，纯搬运）。
 
-2026-12-22 单文件巨石拆分 B2：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
+2026-12-22 单文件巨石拆分：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
 依赖解析：本模块内的函数/类互相直接用名字；对 app.py 仍保留的全局（配置、锁、其他模块函数）
 一律通过 ``_APP.<name>`` 在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
 """
@@ -9,45 +9,17 @@ from __future__ import annotations
 
 import os
 import copy
-import base64
-import glob
-import hashlib
-import hmac
-import io
 import json
-import logging
-import shutil
-import socket
-import sqlite3
-import string
-import secrets
-import subprocess
-import sys
-import tempfile
 import threading
 import time
 import uuid
-import math
-import re
-import urllib.parse
-from collections import OrderedDict, defaultdict
-from datetime import datetime, timedelta
-from functools import wraps
-from urllib import request as urlrequest, parse as urlparse
+from datetime import datetime
 
-from apscheduler.schedulers.background import BackgroundScheduler
-from flask import Flask, g, request, jsonify, send_file, redirect, Response
-from flask_socketio import SocketIO, emit, disconnect, join_room
-from flask_cors import CORS
-import requests
+from flask import request
 
-from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from werkzeug.exceptions import HTTPException
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 # S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
 # 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
-import file_audit
 
 # COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
 # 「通道未配置」，不会把服务拖挂。
@@ -283,7 +255,6 @@ def _stack_toggle_problem(client_id: str, enable=None) -> str:
 
 def load_stack_intent():
     """加载攒批期望状态（缺失/损坏 → 空；逐条清洗，脏条目直接丢掉而不是让整个文件失效）。"""
-    global _stack_intent
     data = {}
     if os.path.exists(_APP.STACK_INTENT_FILE):
         try:

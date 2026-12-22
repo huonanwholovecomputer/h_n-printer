@@ -1,53 +1,22 @@
 # -*- coding: utf-8 -*-
 """核心安全模块：安全响应头 / 限流 / 脱敏 / 安全与最近订单配置 / 输入清洗。
 
-2026-12-22 单文件巨石拆分 B2：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
+2026-12-22 单文件巨石拆分：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
 依赖解析：本模块内的函数/类互相直接用名字；对 app.py 仍保留的全局（配置、锁、其他模块函数）
 一律通过 ``_APP.<name>`` 在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
 """
 from __future__ import annotations
 
 import os
-import copy
-import base64
-import glob
 import hashlib
-import hmac
-import io
 import json
-import logging
-import shutil
-import socket
-import sqlite3
-import string
-import secrets
-import subprocess
-import sys
-import tempfile
-import threading
 import time
-import uuid
-import math
-import re
-import urllib.parse
-from collections import OrderedDict, defaultdict
-from datetime import datetime, timedelta
-from functools import wraps
-from urllib import request as urlrequest, parse as urlparse
 
-from apscheduler.schedulers.background import BackgroundScheduler
-from flask import Flask, g, request, jsonify, send_file, redirect, Response
-from flask_socketio import SocketIO, emit, disconnect, join_room
-from flask_cors import CORS
-import requests
+from flask import request
 
-from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from werkzeug.exceptions import HTTPException
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 # S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
 # 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
-import file_audit
 
 # COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
 # 「通道未配置」，不会把服务拖挂。
@@ -99,7 +68,6 @@ def _apply_security_headers(resp):
 
 def load_security_config():
     """加载防滥用配置（文件缺失/损坏时回退默认值），返回配置副本。"""
-    global _SECURITY
     cfg = dict(_APP.DEFAULT_SECURITY)
     if os.path.exists(_APP.SECURITY_CONFIG_FILE):
         try:
@@ -116,7 +84,6 @@ def load_security_config():
 
 def save_security_config(cfg):
     """保存防滥用配置并立即更新内存副本（运行时生效，无需重启）。"""
-    global _SECURITY
     _APP._SECURITY = dict(cfg)
     os.makedirs(_APP.UPLOAD_DIR, exist_ok=True)
     with open(_APP.SECURITY_CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -129,7 +96,6 @@ def load_recent_orders_config():
     越界值也回退：手改文件写出 limit=99999 时，宁可显示默认 10 条，
     也不让一张卡片把 /api/admin/recent_orders 变成全表扫描入口。
     """
-    global _RECENT_ORDERS_LIMIT
     limit = _APP.DEFAULT_RECENT_ORDERS_LIMIT
     if os.path.exists(_APP.RECENT_ORDERS_CONFIG_FILE):
         try:
@@ -151,7 +117,6 @@ def save_recent_orders_config(limit):
     先落盘再改内存：写盘失败时旧值仍然有效，接口层能如实回 500，
     不会出现"接口报错但内存已经变了、重启又变回去"的错位。
     """
-    global _RECENT_ORDERS_LIMIT
     limit = int(limit)
     os.makedirs(_APP.UPLOAD_DIR, exist_ok=True)
     tmp = _APP.RECENT_ORDERS_CONFIG_FILE + ".tmp"

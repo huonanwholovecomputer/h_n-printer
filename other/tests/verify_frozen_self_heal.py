@@ -171,9 +171,12 @@ check("5-a 没冻结的订单不动", _f5["status"] == "waiting" and int(_o5["sc
       f'{_f5["status"]}/{_o5["schedule_frozen"]}')
 
 print("\n=== 6. 静态：定时任务已注册 + 解冻逻辑只这一处 ===")
-_src = open(APP_PY, encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_src = read_backend_tree_text()
 check("6-a 定时任务注册了 release_stuck_frozen",
-      'scheduler.add_job(release_stuck_frozen_orders' in _src)
+      ('scheduler.add_job(release_stuck_frozen_orders' in _src
+       or 'scheduler.add_job(_APP.release_stuck_frozen_orders' in _src))
 check("6-b 冻结时写了 schedule_frozen_at",
       "schedule_frozen = 1, schedule_frozen_at = ?" in _src)
 check("6-c file_ready 解冻时清掉 schedule_frozen_at",

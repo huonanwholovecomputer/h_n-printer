@@ -180,7 +180,8 @@ check("submit_order 不再有 `get_file_page_count(...) or 1` 写回",
 check("存在补推判据函数 _pending_page_analysis_rows",
       "def _pending_page_analysis_rows(" in src)
 check("on_connect 使用统一判据（不再内联 page_count = 0 查询）",
-      "pending = _pending_page_analysis_rows(conn)" in src)
+      "pending = _APP._pending_page_analysis_rows(conn)" in src
+      or "pending = _pending_page_analysis_rows(conn)" in src)
 
 print("\n" + ("=" * 60))
 print("页数未知提交 · 验收: " + ("全部通过 ✅" if ok_all else "存在失败 ❌"))

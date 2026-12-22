@@ -91,7 +91,9 @@ backend.get_claiming_device_ids = lambda: [CID, CID_OTHER]
 
 client = backend.app.test_client()
 PRINTER_HDR = {"X-Printer-Token": "test-token"}
-APP_SRC = open(os.path.join(DST, "app.py"), "r", encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP_SRC = read_backend_tree_text()
 
 
 def ts_minutes_ago(minutes):

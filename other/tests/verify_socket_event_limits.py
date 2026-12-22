@@ -77,7 +77,9 @@ H.chk("collect_all 全局只允许一次在飞（Semaphore 非阻塞 → 503）"
       "_collect_sem = threading.Semaphore(1)" in code
       and "_collect_sem.acquire(blocking=False)" in collect and "503" in collect)
 H.chk("collect_all 等待上限 3s（原 20s）",
-      "COLLECT_MAX_WAIT = 3.0" in code and "min(float(timeout), COLLECT_MAX_WAIT)" in collect)
+      "COLLECT_MAX_WAIT = 3.0" in code
+      and ("min(float(timeout), COLLECT_MAX_WAIT)" in collect
+           or "min(float(timeout), _APP.COLLECT_MAX_WAIT)" in collect))
 H.chk("设备回报时唤醒等待者", "_collect_cond.notify_all()" in code)
 H.chk("on_ping 走 sid→client 映射（O(1)）",
       "_sid_to_client.get(request.sid)" in block("def on_ping(")

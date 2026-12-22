@@ -80,7 +80,9 @@ def read_queue(c):
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== 1. 服务端：两个回报处理函数都回 ack ===")
-_src = open(APP_PY, encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_src = read_backend_tree_text()
 
 
 def body_of(fn, src):

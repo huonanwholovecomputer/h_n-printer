@@ -134,7 +134,7 @@ _FONTS_SCHEMA = (
 def _fonts_log_warn(message: str) -> None:
     """写 server logger；极端导入顺序下 logger 未定义就退回 print（日志失败不影响主流程）。"""
     try:
-        _server_log.warning(message)
+        _APP._server_log.warning(message)
     except Exception:  # noqa: BLE001
         print("  " + message)
 
@@ -506,7 +506,7 @@ def _fonts_client_id(body=None) -> str:
     if not claimed and isinstance(body, dict):
         claimed = str(body.get("client_id") or "").strip()
     try:
-        rec = _authenticate_printer(_get_printer_token())
+        rec = _APP._authenticate_printer(_APP._get_printer_token())
     except Exception:
         rec = None
     if rec and not rec.get("legacy") and rec.get("client_id"):
@@ -546,7 +546,7 @@ def fonts_catalog():
       · wants 只回 wanted/available（exempt = 「这台设备不用补」，回给它反而诱导下载）；
       · wants 最多 2000 条 —— 超过这个量已经没法人工处理，先看 counts。
     """
-    if not _authenticate_printer(_get_printer_token()):
+    if not _APP._authenticate_printer(_APP._get_printer_token()):
         return _fonts_err("token 无效")
     if not _fonts_ensure_ready():
         return _fonts_err("字体库暂不可用")
@@ -602,7 +602,7 @@ def fonts_download(font_id):
     路径安全：磁盘文件名只用库内 id + 白名单扩展名拼，**从不**用客户端文件名；
     响应里也不放绝对路径（send_file 出错时不回显路径）。
     """
-    if not _authenticate_printer(_get_printer_token()):
+    if not _APP._authenticate_printer(_APP._get_printer_token()):
         return jsonify({"success": False, "message": "token 无效"}), 403
     if not _FONTS_ID_RE.match(font_id or ""):
         return jsonify({"success": False, "message": "字体不存在"}), 404
@@ -652,7 +652,7 @@ def fonts_download(font_id):
         return jsonify({"success": False, "message": "字体文件缺失"}), 404
     resp.headers["X-Font-Sha256"] = row["sha256"] or ""
     # 复用中文安全的 Content-Disposition（ASCII 兜底一定有主名，真名走 filename*）
-    resp.headers["Content-Disposition"] = _content_disposition(display + ext)
+    resp.headers["Content-Disposition"] = _APP._content_disposition(display + ext)
     resp.headers["Accept-Ranges"] = "bytes"
     try:
         resp.headers["Content-Length"] = str(os.path.getsize(path))
@@ -669,9 +669,9 @@ def fonts_report_wants():
     device_count 不涨 —— 否则 4 台设备每 10 分钟各报一次，「有几台设备缺这个字体」
     这个唯一有用的信息会涨成几百。服务端不改写 key；形态不合法的条目静默跳过。
     """
-    if not _authenticate_printer(_get_printer_token()):
+    if not _APP._authenticate_printer(_APP._get_printer_token()):
         return _fonts_err("token 无效")
-    data = _json_dict() or {}
+    data = _APP._json_dict() or {}
     client_id = _fonts_client_id(data)
     items = data.get("items")
     items = items if isinstance(items, list) else []
@@ -759,9 +759,9 @@ def fonts_report_holds():
     混在一起会让别的设备以为云端能直接下发。wants_satisfied 只告诉调用方本次声明对上了
     哪些待补 key（P1 的 socket 推送再用它）。
     """
-    if not _authenticate_printer(_get_printer_token()):
+    if not _APP._authenticate_printer(_APP._get_printer_token()):
         return _fonts_err("token 无效")
-    data = _json_dict() or {}
+    data = _APP._json_dict() or {}
     client_id = _fonts_client_id(data)
     if not client_id:
         return _fonts_err("缺少设备标识")
@@ -890,7 +890,7 @@ def fonts_upload():
     设备侧缓存键与云端 dedup 全靠它，一旦写入错误哈希就再也对不回来。
     「绝不使用客户端文件名做磁盘路径」：落盘名 = 库内 id + 白名单扩展名。
     """
-    if not _authenticate_printer(_get_printer_token()):
+    if not _APP._authenticate_printer(_APP._get_printer_token()):
         return _fonts_err("token 无效")
     store = request.files.get("file")
     if store is None or not str(getattr(store, "filename", "") or "").strip():
@@ -1457,11 +1457,11 @@ def register_fonts_blueprint(app_obj, deps, app_module):
     """把 11 条字体库路由注册回 Flask app（endpoint 名与原 @app.route 完全一致）。"""
     global _APP
     _APP = app_module
-    globals().update(deps)
+    # deps 入参保留兼容；实际依赖一律经 _APP.<name> 动态读取（B7 收口：热改 _SECURITY 等即时生效）
     for rule, endpoint, methods, scope in _ROUTES:
         view = globals()[endpoint]
         if scope:
-            view = require_printer_scope(scope)(view)
+            view = _APP.require_printer_scope(scope)(view)
             globals()[endpoint] = view
         app_obj.add_url_rule(rule, endpoint, view, methods=list(methods))
     return {name: globals()[name] for name in _EXPORT_NAMES}

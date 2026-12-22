@@ -1385,9 +1385,9 @@ finally:
 # ============================================================
 print("\n=== ④ 静态接线 ===")
 G = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
-APP = open(os.path.join(REPO, "mobile_apps", "printer_backend_placeholder.txt"),
-           encoding="utf-8").read() if False else open(
-    os.path.join(REPO, "mobile_apps", "printer-backend", "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP = read_backend_tree_text()
 CC = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
 DS = open(os.path.join(LOCAL_TOOL, "duplex_stack.py"), encoding="utf-8").read()
 PC = open(os.path.join(LOCAL_TOOL, "printer_config.py"), encoding="utf-8").read()

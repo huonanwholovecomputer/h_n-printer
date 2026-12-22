@@ -1,49 +1,28 @@
 # -*- coding: utf-8 -*-
 """文件服务：上传核心 / MD5 索引 / 保留期清理 / 预览图与缩略图。
 
-2026-12-22 单文件巨石拆分 B2：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
+2026-12-22 单文件巨石拆分：自 app.py 纯搬运。对外 URL / 响应 / 事务边界不变。
 依赖解析：本模块内的函数/类互相直接用名字；对 app.py 仍保留的全局（配置、锁、其他模块函数）
 一律通过 ``_APP.<name>`` 在调用时动态读取，保证测试 monkeypatch 与运行时重赋值语义等价。
 """
 from __future__ import annotations
 
 import os
-import copy
-import base64
 import glob
 import hashlib
-import hmac
 import io
 import json
-import logging
 import shutil
-import socket
-import sqlite3
-import string
-import secrets
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import uuid
-import math
 import re
-import urllib.parse
-from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta
-from functools import wraps
-from urllib import request as urlrequest, parse as urlparse
 
-from apscheduler.schedulers.background import BackgroundScheduler
-from flask import Flask, g, request, jsonify, send_file, redirect, Response
-from flask_socketio import SocketIO, emit, disconnect, join_room
-from flask_cors import CORS
-import requests
+from flask import request, jsonify, send_file
 
-from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from werkzeug.exceptions import HTTPException
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 # S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
 # 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
@@ -1041,7 +1020,6 @@ def _preview_meta_index() -> dict:
     列表一次要给 N 个文件算页数，逐文件 glob 是 O(N × 缓存文件数)；这里整目录扫一次
     并缓存，预热/删除会改目录 mtime ⇒ 自动失效。
     """
-    global _preview_meta_index_cache
     try:
         stamp = os.stat(_APP.PREVIEW_DIR).st_mtime_ns
     except OSError:
@@ -1254,7 +1232,6 @@ def _soffice_bin() -> str:
     2026-11-13 线上实测就踩了这个：apt 装的 /usr/bin/soffice 明明在，预览却报
     「服务端没有 Office 渲染能力（缺 LibreOffice）」。所以 which 之后必须再查固定路径。
     """
-    global _soffice_path
     if _APP._soffice_path is None:
         hit = ""
         for name in ("soffice", "libreoffice"):
@@ -1753,7 +1730,6 @@ def _prune_local_thumbs() -> int:
     本地单是一年 2000+ 张的流水，「订单永远不会被删」意味着缩略图目录只增不减。
     这里按目录 mtime 删 45 天前的，再按 mtime 从旧到新删到只剩 _LOCAL_THUMB_MAX_ORDERS 个。
     """
-    global _local_thumb_prune_ts
     now = time.time()
     with _APP._local_thumb_prune_lock:
         if now - _APP._local_thumb_prune_ts < 3600:

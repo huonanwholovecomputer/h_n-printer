@@ -26,6 +26,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BACKEND = os.path.join(REPO, "mobile_apps", "printer-backend")
 APP_PY = os.path.join(BACKEND, "app.py")
 GUNICORN = os.path.join(BACKEND, "gunicorn_config.py")
+SCHED_PY = os.path.join(BACKEND, "scheduler_jobs.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
 
 RESULTS = []
 
@@ -56,13 +59,19 @@ def main():
     gunicorn_src = open(GUNICORN, "r", encoding="utf-8").read()
     app_tree = ast.parse(app_src)
     gun_tree = ast.parse(gunicorn_src)
+    sched_src = open(SCHED_PY, "r", encoding="utf-8").read()
+    tree_src = read_backend_tree_text()
 
-    # ① 直跑分支的 add_job 清单
+    # ① 直跑分支的 add_job 清单（B7 起在 scheduler_jobs.register_scheduler_jobs 里）
     main_node = next((n for n in app_tree.body
                       if isinstance(n, ast.If)
                       and "__main__" in ast.dump(n.test)), None)
     check("app.py 有 __main__ 直跑分支", main_node is not None)
-    dev_ids, dev_fns = _add_job_ids(main_node) if main_node is not None else ([], [])
+    reg_node = next((n for n in ast.parse(sched_src).body
+                     if isinstance(n, ast.FunctionDef)
+                     and n.name == "register_scheduler_jobs"), None)
+    check("scheduler_jobs.py 有 register_scheduler_jobs(scheduler)", reg_node is not None)
+    dev_ids, dev_fns = _add_job_ids(reg_node) if reg_node is not None else ([], [])
     check("直跑分支注册了定时任务", len(dev_ids) >= 10, f"count={len(dev_ids)}")
     check("直跑分支 add_job 都带 id", len(dev_ids) == len(set(dev_ids)),
           f"ids={sorted(dev_ids)}")
@@ -86,7 +95,7 @@ def main():
 
     # ④ 生产注册的任务函数必须真的存在于 app.py（防笔误 import 崩 worker）
     for fn in sorted(set(gun_fns)):
-        check(f"app.py 存在被注册的函数 {fn}()", f"def {fn}(" in app_src)
+        check(f"后端存在被注册的函数 {fn}()", f"def {fn}(" in tree_src)
 
     ok = all(RESULTS)
     print("\n" + "=" * 68)
