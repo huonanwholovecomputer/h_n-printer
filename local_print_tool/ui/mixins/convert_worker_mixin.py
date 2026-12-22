@@ -1164,3 +1164,101 @@ class ConvertWorkerMixin:
                 self._cloudConnSyncLog.emit(f"⚠️ 预留订单同步失败: {e}")
 
         threading.Thread(target=_net, daemon=True).start()
+
+    def _restart_convert_for_engine_change(self, rows_with_old_engine) -> int:
+        """转换引擎被改过 → 作废旧 PDF 并按新引擎重新转换。
+
+        为什么必须重转（2026-11-04 用户需求）：引擎只决定「转 PDF 那一步」由谁排版，
+        而 PDF 在文件落地时就已经转好、挂在 `job.cached_pdf` 上。只改 `job.engine`
+        不碰这份产物 ⇒ 面板写着 Word、实际打印的还是 WPS 转出来的那份；页数/方向/费用
+        也全停在旧引擎的排版上（`.doc` 更硬：它的缓存 key 不带引擎后缀，再查一次缓存
+        还会把旧 PDF 命中回来）。
+
+        `rows_with_old_engine`：[(行号, 旧引擎)]，只含**真的换了引擎**的行 —— 改份数/
+        双面等参数不会走到这里，否则每点一次面板都要重转一遍全部文件。
+
+        返回真正发起重转的文件数。
+        """
+        jobs = self._get_current_jobs()
+        pending = sorted({(int(r), str(old or "")) for r, old in (rows_with_old_engine or [])
+                          if isinstance(r, int) and 0 <= r < len(jobs)})
+        if not pending:
+            return 0
+        labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice"}
+        started = 0
+        for row, old_engine in pending:
+            job = jobs[row]
+            path = getattr(job, "file_path", "") or ""
+            if not path:
+                continue
+            new_engine = self._resolve_engine(job)
+            # ① 旧产物：新引擎会命中同一文件名时**必须删文件**，否则 _start_convert_worker
+            #    又走缓存命中分支，等于没重转（判定见 _invalidate_pdf_for_engine）。
+            self._invalidate_pdf_for_engine(job, old_engine, new_engine)
+            # ② 页数归零：旧页数是旧引擎排版出来的。重转期间「开始打印」必须等新页数
+            #    （_pending_page_count_stats：页数 0 + 线程仍在跑 ⇒ 拦住并提示），否则
+            #    用户此刻点打印，PrintWorker 会拿「没有缓存的这一行」自己转一次，
+            #    走的是自动降级链，未必是刚选的那个引擎。
+            job.page_count = 0
+            job.blank_tail = 0
+            try:
+                self._fill_table_row(row, job)
+            except Exception:
+                _GUI.logger.debug("引擎切换后重画行失败", exc_info=True)
+            # ③ 按新引擎重转（云端任务能不能用 Office COM 仍由 ConvertWorker 内的 S1-04 闸门判定）
+            _from_cloud = _GUI.job_is_from_cloud(job)
+            try:
+                self._start_convert_worker(
+                    row, path, new_engine, tab_key=self._current_tab,
+                    from_cloud=_from_cloud,
+                    allow_cloud_com=bool(_from_cloud and self._cloud_com_allowed(job)))
+                started += 1
+            except Exception:
+                _GUI.logger.debug("引擎切换后重新转换启动失败: %s", path, exc_info=True)
+                self._log(f"⚠ 切换引擎后重新转换失败: {os.path.basename(path)}")
+        if started:
+            try:
+                self._update_total_cost()
+            except Exception:
+                _GUI.logger.debug("重转后刷新合计失败", exc_info=True)
+            _names = "/".join(sorted({labels.get(self._resolve_engine(jobs[r]), "?")
+                                      for r, _old in pending}))
+            self._log(f"🔄 转换引擎已改为「{_names}」，正在重新转换 {started} 个文件")
+        return started
+
+    def _invalidate_pdf_for_engine(self, job, old_engine: str, new_engine: str) -> bool:
+        """作废这个任务引用的缓存 PDF（切引擎时用）。返回是否真的删了文件。
+
+        判定方式：按**新引擎**重算一次缓存文件名 ——
+        · 与旧 `cached_pdf` 同名 ⇒ 新引擎的下一次缓存查询会直接命中这份旧产物，必须删文件
+          （LibreOffice、图片、表格是"一份源文件一个 key"，不带引擎身份）；
+        · 不同名 ⇒ `.doc` / `.docx` 的 `_eword`/`_ewps` 分引擎缓存。只清引用、留文件：切回
+          原引擎时还能直接命中，不必再开一次 Word/WPS。
+        （2026-11-25 前 `.doc` 属于上面那类"不带引擎身份"的；现在它也按引擎隔离 ——
+        WPS 生成的 .doc 页码是页脚文本框，Word 渲染会丢数字。）
+        算不出 key（没有 MD5 / 路径异常）时按"会命中"处理 —— 宁可多转一次，也不能把旧引擎
+        的排版当成新引擎的产物打出去。
+        """
+        cached = getattr(job, "cached_pdf", "") or ""
+        if not cached or not os.path.isfile(cached):
+            job.cached_pdf = ""
+            return False
+        _md5 = getattr(job, "source_md5", "") or ""
+        _same_key = True
+        if _md5:
+            try:
+                _expected = _GUI.pdf_cache_key(
+                    _md5,
+                    getattr(job, "image_orientation", "auto") or "",
+                    _GUI.cache_engine_for(getattr(job, "file_path", "") or "", new_engine,
+                                     self._effective_md_engine(job))) + ".pdf"
+                _same_key = (os.path.normcase(os.path.basename(cached))
+                             == os.path.normcase(_expected))
+            except Exception:
+                _same_key = True
+        if not _same_key:
+            job.cached_pdf = ""
+            return False
+        _GUI.logger.debug("引擎切换（%s→%s）：删除旧引擎产物 %s",
+                     old_engine or "?", new_engine, os.path.basename(cached))
+        return self._purge_job_pdf_cache(job)
