@@ -73,7 +73,9 @@ def _read(path):
 # A. 静态接线
 # ============================================================
 print("=== A. 静态接线（后端 + 设备端 + 前端）===")
-src = _read(os.path.join(DST, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 cc = _read(CLOUD_CLIENT)
 mp = _read(MP_INDEX)
 ap = _read(APP_PRINT)

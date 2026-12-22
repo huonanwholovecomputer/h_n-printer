@@ -69,12 +69,12 @@ H.chk("家族表区分 OLE(doc/xls/ppt) 与 ZIP(docx/xlsx/pptx)",
 H.chk("文本类走「伪二进制」判据（无魔数）",
       "_TEXT_UPLOAD_EXTS" in code and "_looks_like_binary(" in check_fn)
 H.chk("★ 白名单判定在**落盘之前**（压缩包/未知类型连临时文件都不写）",
-      0 < upload.find("if ext_lower not in UPLOAD_EXT_WHITELIST:") < upload.find("f.save(temp_path)"))
+      0 < upload.find("if ext_lower not in _APP.UPLOAD_EXT_WHITELIST:") < upload.find("f.save(temp_path)"))
 H.chk("★ 魔数校验在保存之后、失败即删临时文件",
-      upload.find("f.save(temp_path)") < upload.find("_check_upload_type(ext_lower, _head, _client_mime)")
+      upload.find("f.save(temp_path)") < upload.find("_APP._check_upload_type(ext_lower, _head, _client_mime)")
       and "os.remove(temp_path)" in upload)
 H.chk("denylist 仍在（两层防线，S0-05 不回退）",
-      "if ext_lower in DANGEROUS_UPLOAD_EXTS:" in upload)
+      "if ext_lower in _APP.DANGEROUS_UPLOAD_EXTS:" in upload)
 H.chk("危险 MIME 与具体 MIME 冲突都拒绝、octet-stream 放行",
       '_DANGEROUS_MIMES' in code and "octet-stream" in code)
 

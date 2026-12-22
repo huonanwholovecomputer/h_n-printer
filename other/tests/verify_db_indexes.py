@@ -83,9 +83,9 @@ H.chk("_load_claim_impl 走缓存且**不自己取锁**（调用方已持 _claim
       "_cached_json_read(CLAIM_FILE, _claim_cache, None)" in claim_block)
 H.chk("_save_claim_impl 写盘后刷新缓存", "_claim_cache[\"sig\"] = _json_file_sig(CLAIM_FILE)" in code)
 H.chk("_load_paper_prices 走缓存（原来每一笔计价都读盘）",
-      "_cached_json_read(path, _paper_prices_cache, _paper_prices_lock)" in prices_block)
+      "_cached_json_read(path, _APP._paper_prices_cache, _APP._paper_prices_lock)" in prices_block)
 H.chk("calculate_price 支持传入单价（批量计价不再每个文件各读一次）",
-      "prices=None" in calc_block and "prices or _load_paper_prices()" in calc_block)
+      "prices=None" in calc_block and "prices or _APP._load_paper_prices()" in calc_block)
 H.chk("单价只读一次、不随文件循环重复读取（S2-02 起改为传进 _plan_order_files）",
       "schedule_mode, _load_paper_prices()" in code and "prices=prices" in code
       and "_paper_prices = _load_paper_prices()" not in code)

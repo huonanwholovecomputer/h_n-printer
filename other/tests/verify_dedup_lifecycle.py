@@ -73,11 +73,11 @@ print("=== A. 静态接线 ===")
 H.chk("★ 上传块不再把新行指向别人的物理文件（无 existing_path 复用分支）",
       upload != "" and "existing_path" not in upload, "upload 块仍有 existing_path")
 H.chk("★ 上传块在算完 MD5 之后不再删临时文件（没有「命中就删掉本次上传」）",
-      upload.find("file_md5 = get_file_md5(temp_path)") >= 0 and
-      "os.remove(temp_path)" not in upload[upload.find("file_md5 = get_file_md5(temp_path)"):],
+      upload.find("file_md5 = _APP.get_file_md5(temp_path)") >= 0 and
+      "os.remove(temp_path)" not in upload[upload.find("file_md5 = _APP.get_file_md5(temp_path)"):],
       "MD5 之后还出现 os.remove(temp_path)")
 H.chk("★ 每个上传都落一份自己的副本（shutil.move 在 MD5 之后）",
-      0 < upload.find("file_md5 = get_file_md5(temp_path)") <
+      0 < upload.find("file_md5 = _APP.get_file_md5(temp_path)") <
       upload.find("shutil.move(temp_path, final_path)"))
 H.chk("★ 响应不再带 reused 字段 / 不再有「文件已存在」文案",
       '"reused"' not in upload and "文件已存在" not in upload)

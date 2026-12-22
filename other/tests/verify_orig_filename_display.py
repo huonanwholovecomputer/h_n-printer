@@ -70,7 +70,7 @@ H.chk("后端：临时名识别 + 展示名规整两个辅助函数存在",
       and "_TEMP_UPLOAD_NAME_RE" in code)
 H.chk("后端：/api/upload 优先吃客户端自报的真实文件名",
       'request.form.get("file_name")' in code
-      and "display_name = clean_original_name(" in code)
+      and "display_name = _APP.clean_original_name(" in code)
 H.chk("后端：落库/MD5 索引/页数分析/响应都改用 display_name（不再写 f.filename）",
       "original_name=display_name" in code
       and "(file_id, display_name, saved_name, file_path, file_size," in code
@@ -273,7 +273,7 @@ H.chk("★ C1 变异（my_files 不兜底）⇒ 列表回的是 tmp_ 名（判�
 
 # C2. 变异：上传不再吃 file_name
 tmpm2, dstm2 = H.mutated_copy([(
-    'display_name = clean_original_name(request.form.get("file_name"), ext_lower) or f.filename',
+    'display_name = _APP.clean_original_name(request.form.get("file_name"), ext_lower) or f.filename',
     'display_name = f.filename',
 )], prefix="hn_origname_mut2_")
 proc = H.run_probe(dstm2, PROBE_BODY)

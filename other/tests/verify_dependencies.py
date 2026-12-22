@@ -34,7 +34,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BACKEND = os.path.join(REPO, "mobile_apps", "printer-backend")
 REQ = os.path.join(BACKEND, "requirements.txt")
 req_text = open(REQ, encoding="utf-8").read()
-app_src = open(os.path.join(BACKEND, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 
 # app.py 的第三方顶层 import → 发行包名（只列直接依赖；传递依赖不在此表）
 IMPORT_PACKAGES = {

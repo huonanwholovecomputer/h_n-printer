@@ -235,9 +235,11 @@ check("★ 连接 query（ImmutableMultiDict）也能提取模式字段（不是
       and _q.get("pause_reason") == "夜间不接单", str(_q))
 
 # 普通用户页数分析不推本地（upload 分支 + file_page + 请求入口）
-app_src = read(os.path.join(DST, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 check("★ 普通用户 Office 上传不再推送 analyze_page_count（服务端 LO 数页）",
-      "if _file_uploader_is_admin(file_id):" in app_src
+      "if _APP._file_uploader_is_admin(file_id):" in app_src
       and "_spawn_server_page_count(file_id)" in app_src
       and "普通用户文件不走本地 COM 分析" in app_src)
 check("_pending_page_analysis_rows 只收管理员/本机发布端文件",

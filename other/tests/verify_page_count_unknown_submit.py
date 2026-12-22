@@ -172,8 +172,9 @@ check("★ 父订单 page_count 同步为 7×2 = 14（不再停在兜底值）",
       orow["page_count"] == 14, str(dict(orow)))
 
 print("\n=== E. 静态回归：兜底值不得再写回 files ===")
-with open(os.path.join(DST, "app.py"), encoding="utf-8") as fh:
-    src = fh.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 check("submit_order 不再有 `get_file_page_count(...) or 1` 写回",
       'get_file_page_count(frow["path"], ext) or 1' not in src)
 check("存在补推判据函数 _pending_page_analysis_rows",

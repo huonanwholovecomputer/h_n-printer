@@ -43,7 +43,7 @@ const APP_ME_JS = read(path.join(APP, 'me.js'));
 const APP_APP_JS = read(path.join(APP, 'app.js'));
 const APP_INDEX = read(path.join(APP, 'index.html'));
 const APP_CSS = read(path.join(APP, 'styles.css'));
-const APP_PY = read(BACKEND);
+const APP_PY = read(BACKEND) + '\n' + read(path.join(REPO, 'mobile_apps', 'printer-backend', 'services', 'files.py'));
 
 /* ---------- 工具：从真实源码里抠函数体（不用正则猜边界，按花括号配平） ---------- */
 function extractFn(src, name) {

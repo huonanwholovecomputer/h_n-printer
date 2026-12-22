@@ -124,7 +124,9 @@ _pending = [
 ]
 check("unverified wps/et/rtf => price_pending",
       backend._order_price_pending(_pending) is True)
-app_src = _read(os.path.join(DST, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 for ext in ("wps", "et", "rtf"):
     check("pending SQL covers .%s" % ext, ("LIKE '%%.%s'" % ext) in app_src)
 

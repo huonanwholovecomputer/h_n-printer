@@ -283,7 +283,9 @@ check("回归：攒批开关字段仍在（没被顺手删掉）",
 # ==================== ⑥ 三端静态接线 ====================
 section("⑥ 三端静态接线（本地工具 / 后端两条通道 / 小程序 / APP）")
 
-app_src = open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 cc_src = open(os.path.join(REPO, "local_print_tool", "cloud_client.py"), encoding="utf-8").read()
 gui_src = open(os.path.join(REPO, "local_print_tool", "gui.py"), encoding="utf-8").read()
 conv_src = open(os.path.join(REPO, "local_print_tool", "converter.py"), encoding="utf-8").read()
@@ -370,7 +372,7 @@ check("★ 页数分析路径不再把 Office 产物写进打印缓存（.doc �
 
 def _p_backend_analysis(src):
     """页数分析载荷按文件上传者算 uploader_is_admin（publisher 文件按管理员算）。"""
-    return '"uploader_is_admin": _file_uploader_is_admin(file_id),' in src
+    return '"uploader_is_admin": _APP._file_uploader_is_admin(file_id),' in src
 
 
 def _p_analysis_com(src):
@@ -464,7 +466,7 @@ _mut = gui_src.replace(
 check("B8 去掉「无引擎身份缓存」闸门（.doc 又会被 LO 产物顶掉）→ 判据变红",
       _mut != gui_src and not _p_doc_cache_guard(_mut))
 
-_mut = app_src.replace('"uploader_is_admin": _file_uploader_is_admin(file_id),', "False,")
+_mut = app_src.replace('"uploader_is_admin": _APP._file_uploader_is_admin(file_id),', "False,")
 check("B9 分析载荷恒 False（管理员文档的分析永远走 LO）→ 判据变红",
       _mut != app_src and not _p_backend_analysis(_mut))
 

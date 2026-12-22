@@ -179,7 +179,7 @@ HUGE_GUI = [
 print("=" * 70)
 print("① 后端 app.py::_parse_page_range_set（AST 抽取真实函数体，不 import Flask）")
 
-src = open(os.path.join(BACKEND, "app.py"), encoding="utf-8").read()
+src = open(os.path.join(BACKEND, "services", "page_analysis.py"), encoding="utf-8").read()
 tree = ast.parse(src)
 target = next((n for n in tree.body
                if isinstance(n, ast.FunctionDef) and n.name == "_parse_page_range_set"), None)

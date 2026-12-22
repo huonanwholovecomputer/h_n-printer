@@ -54,10 +54,10 @@ print("=== A. 静态接线 ===")
 for ext in ("html", "htm", "shtml", "xhtml", "svg", "js", "mjs"):
     H.chk("denylist 含 .%s（D-2 永久拒绝）" % ext, '"%s"' % ext in consts, consts)
 H.chk("denylist 拒绝位于**落盘之前**（不写临时文件）",
-      0 < upload.find("if ext_lower in DANGEROUS_UPLOAD_EXTS:")
+      0 < upload.find("if ext_lower in _APP.DANGEROUS_UPLOAD_EXTS:")
       < upload.find("f.save(temp_path)"))
 H.chk("Markdown 危险语法扫描函数存在且被上传路由调用",
-      "def _scan_unsafe_markdown(" in code and "_scan_unsafe_markdown(_md_text)" in upload)
+      "def _scan_unsafe_markdown(" in code and "_APP._scan_unsafe_markdown(_md_text)" in upload)
 for tok, label in (("<script", "script"), ("<iframe", "iframe"), ("<object", "object"),
                    ("<embed", "embed"), ("on-event", "on 事件属性"),
                    ("data:text/html", "data:text/html"), ("file-url", "file: URL"),
@@ -144,8 +144,8 @@ H.chk("★ 生产侧 .html 的拒绝文案来自 denylist（HTML/SVG/JS）",
 # 变异：只把 denylist 那一条关掉 ⇒ .html 仍 400（白名单兜底），但**文案变了** ——
 # 说明生产上那条 400 确实是 denylist 给的。S2-03 的白名单是第二层，两者都要在。
 mut_tmp, mut_dst = H.mutated_copy([
-    ("    if ext_lower in DANGEROUS_UPLOAD_EXTS:",
-     "    if False and ext_lower in DANGEROUS_UPLOAD_EXTS:"),
+    ("    if ext_lower in _APP.DANGEROUS_UPLOAD_EXTS:",
+     "    if False and ext_lower in _APP.DANGEROUS_UPLOAD_EXTS:"),
 ], prefix="hn_upload_mut_")
 proc = H.run_probe(mut_dst, """
 backend.PRINTER_TOKEN = "probe-tok"

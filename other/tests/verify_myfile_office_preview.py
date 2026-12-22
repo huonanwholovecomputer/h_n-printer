@@ -62,8 +62,12 @@ def check(name, cond, detail=None):
 
 
 SRC = io.open(APP_PY, encoding="utf-8").read()
+FILES_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "services", "files.py")
+SRC_FILES = io.open(FILES_PY, encoding="utf-8").read()
 TREE = ast.parse(SRC)
 LINES = SRC.splitlines(True)
+FILES_TREE = ast.parse(SRC_FILES)
+FILES_LINES = SRC_FILES.splitlines(True)
 
 
 def node_src(node):
@@ -80,12 +84,12 @@ check("_PREVIEW_OFFICE_EXTS 覆盖 Word/Excel/PPT 六种扩展名",
       re.search(r'_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\.docx[^)]*\.xlsx[^)]*\.pptx', SRC) is not None,
       re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC).group(0) if re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC) else "未找到")
 check("_has_preview_for 认 Office 扩展名",
-      "ext in _PREVIEW_OFFICE_EXTS" in SRC)
+      "ext in _APP._PREVIEW_OFFICE_EXTS" in SRC_FILES)
 check("file_preview 端点按扩展名分发（图片 → 原图缩放；PDF/Office → 光栅化分页）",
-      "_render_preview_page(src_path, display, file_id, mtime_token" in SRC
-      and "_PREVIEW_OFFICE_EXTS" in SRC)
+      "_APP._render_preview_page(src_path, display, file_id, mtime_token" in SRC_FILES
+      and "_PREVIEW_OFFICE_EXTS" in SRC_FILES)
 check("渲染失败写进负缓存（_preview_fail_note），下次点击不重转",
-      "_preview_fail_note(fail_key" in SRC and "_preview_fail_hit(fail_key)" in SRC)
+      "_APP._preview_fail_note(fail_key" in SRC_FILES and "_APP._preview_fail_hit(fail_key)" in SRC_FILES)
 check("files.path 用 _resolve_files_path 解析（旧写法二次拼 uploads/ ⇒ 预览接口恒 404）",
       '_resolve_files_path(row["path"])' in SRC)
 check("files.path 二次拼接的老写法已清除（这才是「一直没有缩略图」的真因，不是渲染能力）",
@@ -119,23 +123,26 @@ WANTED_FUNC = {"_has_preview_for", "_soffice_bin", "_preview_fail_hit", "_previe
                "_sniff_image_fmt", "_encode_preview_image"}
 
 pieces = []
-for node in TREE.body:
-    if isinstance(node, ast.Assign):
-        for t in node.targets:
-            if isinstance(t, ast.Name) and t.id in WANTED_CONST:
-                pieces.append(node_src(node))
-    elif isinstance(node, ast.FunctionDef) and node.name in WANTED_FUNC:
-        pieces.append(node_src(node))
 FOUND = set()
-for node in TREE.body:
-    if isinstance(node, ast.Assign):
-        for t in node.targets:
-            if isinstance(t, ast.Name):
-                FOUND.add(t.id)
-    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        FOUND.add(node.name)
+_SEEN = set()
+for _tree, _lines in ((FILES_TREE, FILES_LINES), (TREE, LINES)):
+    for node in _tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    FOUND.add(t.id)
+                    if t.id in WANTED_CONST and t.id not in _SEEN:
+                        _SEEN.add(t.id)
+                        pieces.append("".join(_lines[node.lineno - 1:node.end_lineno]))
+        elif isinstance(node, ast.FunctionDef):
+            FOUND.add(node.name)
+            if node.name in WANTED_FUNC and node.name not in _SEEN:
+                _SEEN.add(node.name)
+                pieces.append("".join(_lines[node.lineno - 1:node.end_lineno]))
+        elif isinstance(node, ast.AsyncFunctionDef):
+            FOUND.add(node.name)
 missing = sorted((WANTED_CONST | WANTED_FUNC) - FOUND)
-check("能在 app.py 里定位到全部预览常量/函数（改结构时会在这里红，提示同步本脚本）",
+check("能在 app.py + services/files.py 里定位到全部预览常量/函数（改结构时会在这里红，提示同步本脚本）",
       not missing, "missing=" + repr(missing))
 CODE = "\n\n".join(pieces)
 
@@ -205,6 +212,20 @@ def build_ns(which_hit="/usr/bin/soffice", produced=True, run_hook=None):
         "__total_box__": total_box,
         "_PREVIEW_RENDER_LOCK": threading.Lock(),
     }
+
+    class _AppProxy(object):
+        """抽取出的函数体里对 app.py 全局的引用都是 _APP.<name>：转回本 ns（含测试注入的桩）。"""
+
+        def __getattr__(self, name):
+            try:
+                return ns[name]
+            except KeyError:
+                raise AttributeError(name)
+
+        def __setattr__(self, name, value):
+            ns[name] = value
+
+    ns["_APP"] = _AppProxy()
     exec(compile(CODE, APP_PY, "exec"), ns)  # noqa: S102 —— 只执行本项目自己的源码片段
     return ns, calls
 
@@ -430,17 +451,17 @@ check("有 /api/file_detail/<file_id> 端点（订单卡片点文件 → 独立�
       '/api/file_detail/<file_id>' in SRC and 'def get_file_detail' in SRC)
 check("列表项下发 preview_pages（详情不用再问一次接口）", '"preview_pages"' in SRC)
 check("上传成功后挂后台预热线程（不是等用户点开才生成）",
-      "_spawn_preview_prewarm(file_id, display_name)" in SRC)
+      "_APP._spawn_preview_prewarm(file_id, display_name)" in SRC_FILES)
 check("_drop_previews 清的不只是 .jpg（还有中间 PDF / 页数元信息）",
-      'f"{safe_id}_*"' in SRC)
+      'f"{safe_id}_*"' in SRC_FILES)
 # 2026-11-13 线上事故：_preview_request_context 成功分支也曾返回 tuple，
 # 而调用方用 isinstance(ctx, tuple) 判"这是错误响应" ⇒ 视图把 ctx 交给 Flask 当响应元组
 # ⇒ 所有预览请求一律 500 `TypeError: The view function did not return a valid response tuple.`
 check("预览前置成功分支返回 dict（不能是 tuple，否则调用方判错 / 视图 500）",
-      '"mtime_token": mtime_token}' in SRC
-      and "return row, src_path, display, mtime_token" not in SRC)
+      '"mtime_token": mtime_token}' in SRC_FILES
+      and "return row, src_path, display, mtime_token" not in SRC_FILES)
 check("调用方从 dict 取字段（src_path/display/mtime_token）",
-      'src_path = ctx["src_path"]' in SRC and 'mtime_token = ctx["mtime_token"]' in SRC)
+      'src_path = ctx["src_path"]' in SRC_FILES and 'mtime_token = ctx["mtime_token"]' in SRC_FILES)
 
 ns, _ = build_ns()
 ns["PREVIEW_DIR"] = tempfile.mkdtemp(prefix="hn_prev_dir_")
