@@ -312,7 +312,9 @@ def test_route():
 def test_wiring():
     section("C. 接线（打印收尾入队 + 结算页取图 + 版本号）")
 
-    gui_src = read_text(os.path.join(LOCAL_TOOL, "gui.py"))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui_src = read_gui_tree_text().replace("_GUI.", "")
     html = read_text(os.path.join(LOCAL_TOOL, "finance", "settlement.html"))
 
     # C1 每个任务打完都入队（不然只有"碰巧有 file_id"的单才有图）

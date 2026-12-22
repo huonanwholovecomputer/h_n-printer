@@ -313,7 +313,7 @@ check("已 sent 的任务保留（不删已打出的记录）",
 #   ③ 取不到函数体时，下面三条也一律判红（不留「空体恒真」的假绿）。
 _CANCEL_SIG = ('def _on_cloud_order_canceled(self, order_id: int, task_ids: list,'
                ' fix_status: str = ""):')
-_gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 _m_sig = re.search(r"(?m)^    " + re.escape(_CANCEL_SIG) + r"\s*$", _gui_src)
 check("★ gui.py 的 _on_cloud_order_canceled 仍是冻结的三参签名"
       "（第 3 参 fix_status: str = \"\" 有默认值）：签名一变红在这一条，不再 IndexError 抛穿",

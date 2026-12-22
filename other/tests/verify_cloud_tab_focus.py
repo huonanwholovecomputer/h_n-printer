@@ -247,7 +247,9 @@ check("清空已确认 → 被清空的云端任务已通知后端放弃（不�
 check("清空按钮文案已恢复", "撤回清空" not in w8._btn_clear.text(), w8._btn_clear.text())
 
 print("\n=== ⑨ 静态：后台建页点都汇入同一漏斗（判据不会漏改）===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 check("判据唯一实现在 `_cloud_new_tab_should_focus`",
       src.count("def _cloud_new_tab_should_focus") == 1
       and "def _cloud_new_tab_should_focus" in src)

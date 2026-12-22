@@ -155,7 +155,9 @@ check("note 截 120 / request_id 截 64（别把事件撑爆）",
 print()
 print("③ 静态接线：offline_intent 走独立信号，GUI 两个槽都连着")
 cc_src = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
-gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("cloud_client：有 stack_intent_requested 信号",
       "stack_intent_requested = Signal(bool, str, str)" in cc_src)
 check("cloud_client：旧 stack_mode_requested 签名原样保留（既有判据不许被改）",

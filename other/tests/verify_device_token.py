@@ -221,7 +221,9 @@ def _read_local(name):
 
 
 cc_src = _read_local("cloud_client.py")
-gui_src = _read_local("gui.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 os_src = _read_local("offline_sync.py")
 pc_src = _read_local("printer_config.py")
 

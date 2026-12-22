@@ -248,7 +248,9 @@ check("老设备（只有顶层结论、没有队列名）→ capabilities 为�
 # ============================================================
 print("\n=== ④ 静态接线核对 ===")
 cc_src = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
-gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()

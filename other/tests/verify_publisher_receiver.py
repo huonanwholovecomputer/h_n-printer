@@ -78,7 +78,9 @@ check("D4 无 server_ts（offset=0）→ 与本机时钟一致",
       gui.sched_now({"target_ts": 0}, local_ts=local_now) == local_now,
       gui.sched_now({"target_ts": 0}, local_ts=local_now))
 
-_gui_src = open(os.path.join(LOCAL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("D2 预约评估/超时检查都改用 _sched_now()",
       "_evaluate_scheduled_order" in _gui_src
       and "now = self._sched_now(st)" in _gui_src

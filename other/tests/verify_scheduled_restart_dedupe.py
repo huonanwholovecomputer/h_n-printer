@@ -179,7 +179,9 @@ check("⑤-b 订单 1252 的页没被塞进别的单的文件",
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== ⑥ 静态接线 ===")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _save_fn = _src.split("def _save_scheduled_state", 1)[1].split("\n    def ", 1)[0]
 check("⑥-a _save_scheduled_state 落 tab_key", '"tab_key"' in _save_fn)
 _load_fn = _src.split("def _load_scheduled_state", 1)[1].split("\n    def ", 1)[0]

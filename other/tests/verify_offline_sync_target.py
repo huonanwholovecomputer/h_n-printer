@@ -125,7 +125,9 @@ sync.stop_background_sync()
 
 # ==================== D. 静态接线 ====================
 print("=== D. 静态接线：配置保存路径同步后台同步目标 ===")
-gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 _osync_src = open(os.path.join(LOCAL_TOOL, "offline_sync.py"), encoding="utf-8").read()
 
 # 4.7：云端设置搬进「设置 → 云端连接」页，保存体在 _apply_cloud_settings（页面调它）

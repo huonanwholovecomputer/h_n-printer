@@ -233,7 +233,9 @@ for label, over, expect in [
 
 print("\n=== 6. 客户端侧：这段修复的静态接线在位（防止有人把节流摘掉/把静默丢弃写回去）===")
 GUI = os.path.join(REPO, "local_print_tool", "gui.py")
-gui_src = open(GUI, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("★ 客户端 start_print 落空时会讲原因（不再静默 return）",
       "_explain_ignored_start_print(order_id, task_ids)" in gui_src)
 check("★ 讲原因有 10 分钟节流（否则后端重发又会刷屏）",

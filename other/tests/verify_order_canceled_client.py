@@ -91,7 +91,9 @@ sys.modules["socketio"] = _fake_module
 import cloud_client as cc                     # noqa: E402
 
 CC_SRC = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
-GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 
 print("=== 1. 信号契约（3 参）与 gui 槽默认值（既有两参调用不破） ===")
 _cancel_sig = re.search(r"order_canceled = Signal\(([^)]*)\)", CC_SRC)

@@ -390,7 +390,9 @@ chk("B2 空参数直接 0（不拼 URL、不发请求）",
 cloud_client.http_requests = _orig_http
 
 # B3 接线静态：只有真的连着云端才回传（离线时为几张图等 6×30s 超时没有意义）
-GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 _thumb_worker = GUI_SRC.split("def _thumb_worker(")[1][:4000] if "def _thumb_worker(" in GUI_SRC else ""
 chk("B3 打印收尾的缩略图线程会调 upload_order_thumb_pages",
     "upload_order_thumb_pages(" in _thumb_worker)

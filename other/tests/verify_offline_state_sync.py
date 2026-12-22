@@ -171,7 +171,9 @@ check("③ 注销后不再回调", len(hits) == _h and sync.count_unsynced() == 
 # ══════════════════════════════════════════════════════════════════
 section("④ gui.py：信号 → 主线程刷角标 + 明细窗")
 
-_GUI = _src("gui.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_GUI = read_gui_tree_text().replace("_GUI.", "")
 _INIT = _method_body(_GUI, "def _init_cloud_client(")
 _SLOT = _method_body(_GUI, "def _on_offline_state_changed(")
 _OS_SRC = _src("offline_sync.py")

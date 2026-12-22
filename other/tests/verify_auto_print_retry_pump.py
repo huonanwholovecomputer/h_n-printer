@@ -270,7 +270,9 @@ check("⑤b 上一批收尾时仍然会补打（事件驱动没被抽水逻辑�
       not _raised and bool(STARTED), _raised or str(STARTED))
 
 # ═══════════════ ⑥ 入队日志不再把两种原因混为一谈 ═══════════════
-_src = inspect.getsource(_gui.MainWindow)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 check("⑥a 入队日志区分「页数还没统计完」与「打印机正忙」",
       "页数还没统计完（Office 正在转 PDF）" in _src and "打印机正忙" in _src)
 check("⑥b 旧文案「打印完成后自动补打」不再出现（它正是「要等下一批收尾」的病根）",

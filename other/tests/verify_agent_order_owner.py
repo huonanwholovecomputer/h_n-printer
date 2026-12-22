@@ -42,7 +42,9 @@ def section(title):
 
 OPS = read(os.path.join(LOCAL_TOOL, "agent_ops.py"))
 API = read(os.path.join(LOCAL_TOOL, "agent_api.py"))
-GUI = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI = read_gui_tree_text().replace("_GUI.", "")
 DOC = read(os.path.join(REPO, "docs", "智能助手控制接口.md"))
 
 # ============================================================

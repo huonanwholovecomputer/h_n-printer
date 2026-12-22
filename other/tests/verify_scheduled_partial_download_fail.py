@@ -159,7 +159,9 @@ check("③-c 仍然单独回报了失败", w3._cloud_client.fails and w3._cloud_
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== ④ 静态接线：error 分支里 cleanup 必须有前置条件 ===")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _fn = _src.split("def _update_scheduled_task", 1)[1].split("\n    def ", 1)[0]
 _err = _fn.split('if task.status == "error":', 1)[1].split('if task.status == "ready":', 1)[0]
 check("④-a error 分支里仍有 _cleanup_scheduled_order", "_cleanup_scheduled_order" in _err)

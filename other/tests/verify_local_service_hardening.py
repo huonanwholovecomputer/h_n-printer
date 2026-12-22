@@ -293,7 +293,9 @@ def read_text(path):
 def section_static():
     section("A. 静态接线（stats_server.py / gui.py / settlement.html）")
     src = read_text(SERVER)
-    gui_src = read_text(GUI)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui_src = read_gui_tree_text().replace("_GUI.", "")
     html = read_text(HTML)
 
     chk("④ _token_equal 用 hmac.compare_digest，且 header/query/nonce 三条路径都走它",

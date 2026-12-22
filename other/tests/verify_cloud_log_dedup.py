@@ -44,7 +44,9 @@ def section(title):
 
 
 CC = open(CC_PATH, encoding="utf-8").read()
-GUI = open(GUI_PATH, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI = read_gui_tree_text().replace("_GUI.", "")
 
 
 def _cancel_single(cc, gui):
