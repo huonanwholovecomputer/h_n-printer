@@ -552,7 +552,9 @@ def run_static():
             check("sig 存在但验签失败 → 硬拒绝（绝不降级成告警）", True)
 
     section("A7. 关闭「启动即自动装」：启动只提示、默认「稍后」、静默默认拒绝")
-    gui = read_text(GUI_PY)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui = read_gui_tree_text().replace("_GUI.", "")
     check('GUI 源码可读', bool(gui), GUI_PY)
     result_fn = func_source(gui, "_on_update_check_result")
     check("启动检查路径写明「启动时不会自动更新」", "启动时不会自动更新" in result_fn)

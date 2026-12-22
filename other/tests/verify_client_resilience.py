@@ -66,6 +66,9 @@ FILES = {}
 for _k, _p in PATHS.items():
     with open(_p, encoding="utf-8") as _f:
         FILES[_k] = _f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+FILES["gui"] = read_gui_tree_text()
 
 
 def _blank_comment_lines(text):

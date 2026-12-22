@@ -286,7 +286,9 @@ def main() -> int:
           list(_left) == [_job], str(len(_left)))
 
     print("⑥ 源码接线（漏一处功能等于没做）")
-    src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8", errors="replace").read()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    src = read_gui_tree_text().replace("_GUI.", "")
     check("_queue_font_checks 会 refresh_installed（装完字体加文件不能沿用旧快照）",
           "font_check.refresh_installed(QFontDatabase.families())" in src)
     check("右键菜单有「🖋 字体缺失详情…」入口",

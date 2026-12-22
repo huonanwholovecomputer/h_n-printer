@@ -747,7 +747,9 @@ if _has_gui:
           "本机没装这些字体" not in _tip_css_tip, _tip_css_tip[:400])
 
     print("⑪ GUI 接线（源码级断言：这些位置漏一处，功能等于没做）")
-    _src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8", errors="replace").read()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    _src = read_gui_tree_text().replace("_GUI.", "")
     check("_start_print_worker 有 interactive 参数", "interactive: bool = True" in _src)
     check("闸门在 _start_print_worker 里被调用",
           "self._font_gate(flat_jobs, interactive=interactive)" in _src)

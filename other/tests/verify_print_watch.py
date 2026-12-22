@@ -611,8 +611,9 @@ section("⑩ gui.py 静态接线（菜单勾选项 / 对话框 / Signal / 非模
 # ══════════════════════════════════════════════════════════════════
 
 gui_path = os.path.join(LOCAL_TOOL, "gui.py")
-with open(gui_path, "r", encoding="utf-8") as f:
-    gui_src = f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 tree = ast.parse(gui_src)
 
 
@@ -769,7 +770,7 @@ check("pdf_printer 的 Sumatra 兜底在提交前登记作业名（note_self_job
       "note_self_job(" in sumatra_src and "os.path.basename(pdf_path)" in sumatra_src)
 check("登记发生在真正调用 SumatraPDF 之前（否则登记晚于作业入队，等于没登记）",
       sumatra_src.find("note_self_job(") < sumatra_src.find("subprocess.run("))
-gui_src2 = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+gui_src2 = read_gui_tree_text().replace("_GUI.", "")
 check("GUI 把 recent_self_titles **作为可调用对象**传进去（不是调用结果）",
       "self_titles=print_watch.recent_self_titles" in gui_src2)
 check("登记失败不影响打印（try/except 兜住，退回 HN| 前缀那一层）",
@@ -1024,7 +1025,7 @@ check("⑭-g 老账本文件没有 submitted 键也照读（绝不因新增字�
 # 现场（2026-11-19）：监视在跑却一条不记，查日志才发现整份文件 WARNING/ERROR 是 0 行 ——
 # 文件 handler 只挂在 "hn_local_tool" 上，`logging.getLogger(__name__)` 的模块日志全丢。
 section("⑮ 文件日志必须覆盖模块 logger，且不重复写镜像行")
-_gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("⑮-a 文件 handler 也挂到 root（模块 WARNING 才进得了文件）",
       "_root.addHandler(_handler)" in _gui_src)
 check("⑮-b 「hn_local_tool」不再向 root 传播（同一行不写两遍）",
