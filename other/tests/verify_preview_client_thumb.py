@@ -241,7 +241,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 src = " ".join(read_backend_tree_text().split())          # 折掉换行，多行表达式才好做子串判断
 check("my_files 的 has_preview 认客户端缩略图",
-      '_has_preview_for(name_or_path) or _preview_tier_exists(row["id"])' in src)
+      ('_has_preview_for(name_or_path) or _preview_tier_exists(row["id"])' in src
+       or '_APP._has_preview_for(name_or_path) or _APP._preview_tier_exists(row["id"])' in src))
 check("订单明细的 has_preview 认客户端缩略图",
       '(_APP._has_preview_for(of_row["file_name"] or "") or _APP._preview_tier_exists(of_row["file_id"]))'
       in src)

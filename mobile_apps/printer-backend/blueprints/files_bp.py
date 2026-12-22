@@ -12,14 +12,11 @@ import base64
 import hashlib
 import secrets
 import re
-from datetime import timedelta
+from datetime import timedelta, datetime
 
-from flask import g, request, jsonify, send_file, redirect
+from flask import g, request, jsonify, send_file, redirect, Response
 
 from itsdangerous import BadSignature, SignatureExpired
-
-# S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
-# 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
 
 # COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
 # 「通道未配置」，不会把服务拖挂。
@@ -29,13 +26,6 @@ except Exception as _e:  # noqa: BLE001
     update_cos = None
     print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
 
-try:
-    from PIL import Image
-    HAS_PIL = True
-    # 防解压炸弹（P0-2）：单张图片像素数上限 5000 万，超限抛 DecompressionBombError
-    Image.MAX_IMAGE_PIXELS = 50_000_000
-except ImportError:
-    HAS_PIL = False
 
 import sys as _sys
 _APP = _sys.modules.get("app")
@@ -869,12 +859,490 @@ def dl_fetch(token):
     return resp
 
 
+def normalize_md_engine(raw) -> str:
+    """Markdown 引擎白名单归一：非法值一律 ""（按 auto / 跟随本机默认）。"""
+    e = str(raw or "").strip().lower()
+    return e if e in _APP.MD_ENGINE_CHOICES else ""
+
+
+def _is_md_ext(ext_or_name) -> bool:
+    s = str(ext_or_name or "").lower()
+    ext = s if s.startswith(".") else os.path.splitext(s)[1]
+    return ext in _APP._MD_EXT_SET
+
+
+def _preview_engine(param) -> str:
+    """预览缓存的 engine 隔离键：只有 wkhtmltopdf/browser/pandoc 才隔离，auto/空走旧路径。"""
+    e = str(param or "").strip().lower()
+    return e if e in _APP.MD_PREVIEW_ENGINES else ""
+
+
+def _parse_md_engines_report(raw):
+    """解析设备上报的可用 Markdown 引擎（查询串逗号分隔 / 列表）；未上报返回 None。"""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        items = {x.strip().lower() for x in raw.split(",") if x.strip()}
+    elif isinstance(raw, (list, tuple, set)):
+        items = {str(x).strip().lower() for x in raw if str(x).strip()}
+    else:
+        return None
+    out = [v for v in _APP._MD_ENGINE_ORDER if v in items]
+    return out or ["auto"]
+
+
+def _md_engines_of(client_id: str) -> list[str]:
+    """某设备上报的可用 Markdown 引擎；未上报的老客户端默认 ["auto"]。"""
+    entry = _APP.get_device_entry(client_id) or {}
+    raw = entry.get("md_engines")
+    parsed = _APP._parse_md_engines_report(raw if raw is not None else "auto")
+    return parsed or ["auto"]
+
+
+def _my_file_item(row, display_name: str, order_item: dict, busy: bool,
+                  global_hours: int) -> dict:
+    """一行 files 记录 + 上下文 → 列表项（`/api/my_files` 与 `/api/file_detail` 共用）。
+
+    两个接口必须同形状：订单卡片里的「文件列表」点开的详情弹窗要跟「我的文件」
+    长得一模一样（用户 2026-11-13 原话「行为与文件管理界面一致，可复用代码逻辑」）。
+    """
+    own_hours = int(row["retention_hours"] or 0)
+    immediate = own_hours == _APP.IMMEDIATE_DELETE_RETENTION_HOURS
+    eff_hours = own_hours if own_hours > 0 else global_hours
+    auto_delete_at = ""
+    if not immediate and eff_hours > 0 and row["created_at"]:
+        try:
+            auto_delete_at = (datetime.strptime(row["created_at"], "%Y-%m-%d %H:%M:%S")
+                              + timedelta(hours=eff_hours)).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            auto_delete_at = ""
+    if immediate:
+        retention_label = "打印完成后立即删除"
+    elif eff_hours > 0:
+        retention_label = (
+            f"保留 {eff_hours // 24} 天"
+            if eff_hours >= 24 and eff_hours % 24 == 0
+            else f"保留 {eff_hours} 小时"
+        )
+    else:
+        retention_label = "不自动删除"
+    name_or_path = row["original_name"] or row["path"] or ""
+    _is_md = _APP._is_md_ext(name_or_path)
+    _mtime = "0"
+    try:
+        _p = _APP._resolve_files_path(row["path"]) if row["path"] else ""
+        if _p and os.path.isfile(_p):
+            _mtime = str(int(os.path.getmtime(_p)))
+    except Exception:  # noqa: BLE001
+        _mtime = "0"
+    _md_engine = _APP._latest_md_engine(row["id"], _mtime) if _is_md else ""
+    # 2026-11-19 阶段二：txt/csv/md 这类服务端不会渲的类型，只要本地打印工具回传过
+    # 首页缩略图也照样算「有预览」—— 判定要和 GET 的 415 闸门保持同一份语义。
+    has_preview = _APP._has_preview_for(name_or_path) or _APP._preview_tier_exists(row["id"])
+    if _is_md and not has_preview:
+        has_preview = bool(_APP._md_engine_preview_ready(row["id"], _mtime, _md_engine))
+    _preview_pages = _APP._preview_pages_hint(row["id"], name_or_path,
+                                         int(row["page_count"] or 0))
+    if _is_md:
+        _md_pages = _APP._md_engine_preview_pages(row["id"], _mtime, _md_engine)
+        if _md_pages > 0:
+            _preview_pages = _md_pages
+    return {
+        "file_id": row["id"],
+        # 展示名：老客户端上传留下的微信临时名（tmp_<hex>.pdf）用
+        # order_files.file_name（该文件最近一次下单用的名字）兜底；没有下单记录时照实回。
+        "original_name": display_name,
+        # 原始落库值（诊断用：想区分「这行到底存了什么」时看它）
+        "stored_original_name": row["original_name"],
+        "size": int(row["size"] or 0),
+        "page_count": int(row["page_count"] or 0),
+        "created_at": row["created_at"],
+        "retention_hours": -1 if immediate else eff_hours,
+        "retention_mode": "immediate" if immediate else "server",
+        "retention_label": retention_label,
+        "auto_delete_at": auto_delete_at,
+        "in_active_order": bool(busy),
+        # 2026-11：详情页需要「所属订单」与「预览图」两件事
+        "order_id": int((order_item or {}).get("order_id") or 0),
+        "order_number": (order_item or {}).get("order_number", "") or "",
+        "has_preview": has_preview,
+        # 2026-11-13：多页预览的页数（0=前端要再问 /api/file_preview/<id>/info）
+        "preview_pages": _preview_pages,
+        # 2026-12：Markdown 最近一次分析/渲染用的引擎（前端拼预览 URL 时带 &engine=）
+        "md_engine": _md_engine,
+        # 前端（小程序 <image>/APP <img>）不能带 Authorization 头 ⇒ 预览鉴权支持 ?token=，
+        # 拼接方式是 `<base>/api/file_preview/<id>?token=<登录token>`，前端自己拼。
+        "preview_url": (f"/api/file_preview/{row['id']}" if has_preview else ""),
+    }
+
+
+def _file_detail_payload(conn, row, global_hours: int) -> dict:
+    """单个文件的详情项（补齐「最近一次下单用的名字/订单」「是否被活跃订单占用」）。"""
+    fid = row["id"]
+    active_statuses = ('queued', 'printing', 'accepted', 'reserved',
+                       'scheduled', 'waiting', 'downloading')
+    _sp = ",".join("?" for _ in active_statuses)
+    busy = bool(conn.execute(
+        f"SELECT 1 FROM order_files WHERE file_id = ? AND status IN ({_sp}) LIMIT 1",
+        (fid, *active_statuses)).fetchone())
+    if not busy:
+        busy = bool(conn.execute(
+            f"SELECT 1 FROM orders WHERE file_id = ? AND status IN ({_sp}) LIMIT 1",
+            (fid, *active_statuses)).fetchone())
+    name_row = conn.execute(
+        "SELECT file_name FROM order_files WHERE file_id = ? AND file_name != '' "
+        "ORDER BY id DESC LIMIT 1", (fid,)).fetchone()
+    order_row = conn.execute(
+        "SELECT of1.file_id AS fid, o.id AS oid, o.order_number AS onum "
+        "FROM order_files of1 LEFT JOIN orders o ON o.id = of1.order_id "
+        "WHERE of1.file_id = ? ORDER BY of1.id DESC LIMIT 1", (fid,)).fetchone()
+    order_item = {}
+    if order_row is not None:
+        order_item = {"order_id": int(order_row["oid"] or 0),
+                      "order_number": (order_row["onum"] or "").strip()}
+    display = ((name_row["file_name"] or "").strip() if name_row is not None else "") \
+        or row["original_name"]
+    return _APP._my_file_item(row, display, order_item, busy, global_hours)
+
+
+def _openid_for_media() -> str:
+    """媒体端点（<image src> 用）的登录判定：请求头优先，其次 ?token=。
+
+    返回空串 = 未登录/凭证失效（过期、撤销、坏签名在这一层**不区分**，
+    与 login_required 一致：不外泄失败原因）。
+    """
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    if not token:
+        token = (request.args.get("token") or request.args.get("access_token") or "").strip()
+    if not token:
+        return ""
+    try:
+        return _APP._load_login_token(token)
+    except Exception:  # noqa: BLE001  任何凭证异常都当未登录
+        return ""
+
+
+def _local_order_row(order_number: str):
+    conn = _APP.get_db()
+    try:
+        return conn.execute(
+            "SELECT id, order_number, openid, source, owner_name FROM orders WHERE order_number = ?",
+            (order_number,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def _local_order_visible(row, openid: str) -> bool:
+    """本地单的可见性：与 /api/orders 默认分支同口径（自己的 / 管理员 / 绑定成员名下的）。"""
+    if row is None:
+        return False
+    if _APP.is_admin(openid):
+        return True
+    if str(row["openid"] or "") == str(openid or ""):
+        return True
+    try:
+        bound = _APP._get_bound_owner_name(openid)
+    except Exception:  # noqa: BLE001  绑定表异常别把预览也弄挂
+        bound = ""
+    if bound and str(row["source"] or "") in ("", "local") \
+            and str(row["owner_name"] or "") == bound:
+        return True
+    return False
+
+
+def _dl_now():
+    return datetime.now()
+
+
+def _dl_fmt(dt):
+    return dt.strftime(_APP._DL_FMT)
+
+
+def _dl_parse(s):
+    try:
+        return datetime.strptime(str(s or "").strip(), _APP._DL_FMT)
+    except Exception:
+        return None
+
+
+def _dl_norm_code(raw):
+    """用户输入的码归一化：去掉连字符/空格，统一大写。"""
+    return re.sub(r"[^0-9A-Za-z]", "", str(raw or "")).upper()
+
+
+def _dl_format_code(code):
+    """展示形态 XXXX-XXXX（念给对方听、手抄都不容易错）。"""
+    c = _APP._dl_norm_code(code)
+    if len(c) == _APP._DL_CODE_LEN:
+        return f"{c[:4]}-{c[4:]}"
+    return c
+
+
+def _dl_gen_code():
+    return "".join(secrets.choice(_APP._DL_ALPHABET) for _ in range(_APP._DL_CODE_LEN))
+
+
+def _dl_cos_ready():
+    return bool(update_cos is not None and _APP.UPDATE_COS_SECRET_ID and _APP.UPDATE_COS_SECRET_KEY
+                and _APP.UPDATE_COS_BUCKET and _APP.UPDATE_COS_REGION)
+
+
+def _dl_presign(version, ttl=None):
+    """给某个版本的安装包签一条只读直链；通道未配置返回空串。"""
+    if not _APP._dl_cos_ready():
+        return ""
+    key = str(_APP.UPDATE_OBJECT_TEMPLATE or "h_n-printer_setup_{version}.exe").format(version=version)
+    t = _APP.UPDATE_COS_URL_TTL if ttl is None else ttl
+    return update_cos.presign_get_url(_APP.UPDATE_COS_SECRET_ID, _APP.UPDATE_COS_SECRET_KEY,
+                                      _APP.UPDATE_COS_BUCKET, _APP.UPDATE_COS_REGION, key, ttl=t)
+
+
+def _dl_flag_get(name, default=""):
+    try:
+        conn = _APP.get_user_db()
+        try:
+            row = conn.execute("SELECT value FROM app_flags WHERE name = ?", (name,)).fetchone()
+            return row["value"] if row else default
+        finally:
+            conn.close()
+    except Exception:
+        return default
+
+
+def _dl_flag_set(name, value, by=""):
+    conn = _APP.get_user_db()
+    try:
+        conn.execute(
+            "INSERT INTO app_flags(name, value, updated_at, updated_by) VALUES(?,?,?,?) "
+            "ON CONFLICT(name) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+            (name, str(value), _APP._dl_fmt(_APP._dl_now()), str(by or "")),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _dl_channel_enabled():
+    """总闸：没显式设过就以「COS 配置齐全」为准。"""
+    v = _APP._dl_flag_get("dl_channel_enabled", "")
+    if v == "":
+        return _APP._dl_cos_ready()
+    return v == "1"
+
+
+def _dl_row_status(row, now_str):
+    """算当前状态（不改库）：revoked / expired / exhausted / active。"""
+    st = (row["status"] or "active")
+    if st != "active":
+        return st
+    if row["expires_at"] and str(row["expires_at"]) <= now_str:
+        return "expired"
+    if row["max_uses"] is not None and int(row["used_count"] or 0) >= int(row["max_uses"]):
+        return "exhausted"
+    return "active"
+
+
+def _dl_today_prefix():
+    return _APP._dl_fmt(_APP._dl_now())[:10]
+
+
+def _dl_quota_used(conn):
+    row = conn.execute("SELECT COUNT(*) AS n FROM download_grants WHERE created_at LIKE ?",
+                       (_APP._dl_today_prefix() + "%",)).fetchone()
+    return int(row["n"] or 0) if row else 0
+
+
+def _dl_new_code(conn, family="temp", mode="periodic", expires_at=None, rotate_every_days=0,
+                 grace_hours=0, max_uses=None, max_devices=None, note="", by=""):
+    """生成并插入一个新码，返回 (id, 原始码)。"""
+    code = ""
+    for _ in range(30):
+        cand = _APP._dl_gen_code()
+        if not conn.execute("SELECT 1 FROM download_codes WHERE code = ?", (cand,)).fetchone():
+            code = cand
+            break
+    if not code:
+        raise RuntimeError("下载码生成失败（连续 30 次撞码）")
+    cur = conn.execute(
+        "INSERT INTO download_codes(code, family, mode, created_by, created_at, expires_at,"
+        " rotate_every_days, grace_hours, max_uses, max_devices, status, note)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,'active',?)",
+        (code, family, mode, str(by or ""), _APP._dl_fmt(_APP._dl_now()), expires_at,
+         int(rotate_every_days or 0), int(grace_hours or 0), max_uses, max_devices,
+         str(note or "")),
+    )
+    return cur.lastrowid, code
+
+
+def _dl_current_internal(conn):
+    return conn.execute(
+        "SELECT * FROM download_codes WHERE family = 'internal' AND status = 'active'"
+        " AND superseded_by IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def _dl_new_internal(conn, mode="periodic", days=_APP._DL_INTERNAL_DAYS,
+                     grace_hours=_APP._DL_INTERNAL_GRACE, note="内部工作人员下载码", by="system"):
+    now = _APP._dl_now()
+    if mode == "permanent":
+        expires, rotate_days = None, 0
+    else:
+        days = max(1, int(days or _APP._DL_INTERNAL_DAYS))
+        expires, rotate_days = _APP._dl_fmt(now + timedelta(days=days)), days
+    return _APP._dl_new_code(conn, family="internal", mode=mode, expires_at=expires,
+                        rotate_every_days=rotate_days, grace_hours=grace_hours,
+                        note=note, by=by)
+
+
+def _dl_rotate_internal(conn, row, by="system", mode=None, days=None):
+    """换一个内部码：新码立刻生效，旧码保留 grace_hours 过渡期。
+
+    `mode` / `days` 是可选覆盖（管理端「设为永不过期 / 改成定期更换」用）：
+    不传就沿用旧码的策略，所以单纯「立即更换」不会悄悄改掉有效期设置。
+    """
+    now = _APP._dl_now()
+    mode = mode if mode in ("periodic", "permanent") else (row["mode"] or "periodic")
+    days = int(days or row["rotate_every_days"] or 0) or _APP._DL_INTERNAL_DAYS
+    grace = int(row["grace_hours"] or 0)
+    new_id, new_code = _APP._dl_new_internal(
+        conn, mode=mode, days=days or _APP._DL_INTERNAL_DAYS, grace_hours=grace,
+        note=(row["note"] or "内部工作人员下载码"), by=by)
+    old_exp = _APP._dl_fmt(now + timedelta(hours=grace)) if grace > 0 else _APP._dl_fmt(now)
+    conn.execute("UPDATE download_codes SET superseded_by = ?, expires_at = ? WHERE id = ?",
+                 (new_id, old_exp, row["id"]))
+    return new_id, new_code
+
+
+def ensure_internal_download_code(conn=None, by="system"):
+    """保证「当前内部码」存在且有效；没有就建，过期了就轮换。返回行 dict。"""
+    own = conn is None
+    if own:
+        conn = _APP.get_user_db()
+    try:
+        now_str = _APP._dl_fmt(_APP._dl_now())
+        row = _APP._dl_current_internal(conn)
+        if row is not None and _APP._dl_row_status(row, now_str) == "active":
+            return dict(row)
+        if row is not None:
+            new_id, _ = _APP._dl_rotate_internal(conn, row, by=by)
+        else:
+            new_id, _ = _APP._dl_new_internal(conn, by=by)
+        conn.commit()
+        nrow = conn.execute("SELECT * FROM download_codes WHERE id = ?", (new_id,)).fetchone()
+        return dict(nrow) if nrow is not None else {}
+    finally:
+        if own:
+            conn.close()
+
+
+def _dl_is_super_admin():
+    return bool(_APP.SUPER_ADMIN_OPENID) and getattr(g, "openid", None) == _APP.SUPER_ADMIN_OPENID
+
+
+def _dl_client_ip():
+    fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return fwd or (request.headers.get("X-Real-IP") or "").strip() or (request.remote_addr or "")
+
+
+def _dl_html(msg, status=403):
+    body = (
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>安装包下载</title></head>"
+        "<body style=\"font:16px/1.7 system-ui,-apple-system,'Microsoft YaHei',sans-serif;"
+        "padding:40px 24px;color:#1f2329;background:#f6f7f9;max-width:640px;margin:0 auto\">"
+        f"<h2 style=\"font-size:18px;margin:0 0 12px;font-weight:600\">{msg}</h2>"
+        "<p style=\"color:#6b7280;margin:0 0 8px\">请回到「HN 打印工具」客户端，"
+        "在更新窗口里重新申请下载；</p>"
+        f"<p style=\"color:#6b7280;margin:0\">或直接到 <a href=\"{_APP.UPDATE_GITHUB_RELEASE_URL}\">"
+        "GitHub Release</a> 下载安装包（推荐，永久免费）。</p>"
+        "</body></html>"
+    )
+    resp = Response(body, status=status, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _dl_fail(code, message, status=400):
+    return jsonify({
+        "success": False,
+        "code": code,
+        "message": message,
+        "github_url": _APP.UPDATE_GITHUB_RELEASE_URL,
+    }), status
+
+
+def _dl_row_to_dict(row, now=None):
+    now = now or _APP._dl_now()
+    expires = _APP._dl_parse(row["expires_at"])
+    days_left = None
+    if expires is not None:
+        days_left = round((expires - now).total_seconds() / 86400.0, 1)
+    return {
+        "id": row["id"],
+        "code": _APP._dl_format_code(row["code"]),
+        "cdkey": row["code"],
+        "family": row["family"] or "temp",
+        "mode": row["mode"] or "periodic",
+        "status": _APP._dl_row_status(row, _APP._dl_fmt(now)),
+        "created_by": row["created_by"] or "",
+        "created_at": row["created_at"] or "",
+        "expires_at": row["expires_at"] or "",
+        "days_left": days_left,
+        "rotate_every_days": int(row["rotate_every_days"] or 0),
+        "grace_hours": int(row["grace_hours"] or 0),
+        "max_uses": row["max_uses"],
+        "max_devices": row["max_devices"],
+        "used_count": int(row["used_count"] or 0),
+        "device_count": int(row["device_count"] or 0),
+        "note": row["note"] or "",
+        "superseded_by": row["superseded_by"],
+        "last_used_at": row["last_used_at"] or "",
+        "revoked_at": row["revoked_at"] or "",
+    }
+
+
 _EXPORT_NAMES = (
+    "_dl_channel_enabled",
+    "_dl_client_ip",
+    "_dl_cos_ready",
+    "_dl_current_internal",
+    "_dl_fail",
+    "_dl_flag_get",
+    "_dl_flag_set",
+    "_dl_fmt",
+    "_dl_format_code",
+    "_dl_gen_code",
+    "_dl_html",
+    "_dl_is_super_admin",
+    "_dl_new_code",
+    "_dl_new_internal",
+    "_dl_norm_code",
+    "_dl_now",
+    "_dl_parse",
+    "_dl_presign",
+    "_dl_quota_used",
+    "_dl_rotate_internal",
+    "_dl_row_status",
+    "_dl_row_to_dict",
+    "_dl_today_prefix",
+    "_file_detail_payload",
+    "_is_md_ext",
+    "_local_order_row",
+    "_local_order_visible",
+    "_md_engines_of",
+    "_my_file_item",
+    "_openid_for_media",
+    "_parse_md_engines_report",
+    "_preview_engine",
     "cancel_page_analysis",
     "delete_my_file",
     "dl_fetch",
     "dl_grant",
     "download_file",
+    "ensure_internal_download_code",
     "file_preview",
     "file_preview_info",
     "get_file_detail",
@@ -884,6 +1352,7 @@ _EXPORT_NAMES = (
     "local_order_thumb_get",
     "local_order_thumb_info",
     "local_order_thumb_upload",
+    "normalize_md_engine",
     "retention_config",
     "upload_file",
 )

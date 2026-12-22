@@ -798,7 +798,7 @@ check('预览端点接受 ?token=（<image>/<img> 带不了请求头）',
 check('/api/my_files 每项回 has_preview + preview_pages + preview_url',
   /def _my_file_item\(/.test(APP_PY) &&
   /"has_preview": has_preview/.test(APP_PY) &&
-  /has_preview = _has_preview_for\(/.test(APP_PY) &&
+  /has_preview = _APP\._has_preview_for\(/.test(APP_PY) &&
   /"preview_pages":/.test(APP_PY) &&
   /"preview_url":/.test(APP_PY));
 check('/api/my_files 每项回 order_number（详情里的「所属订单」）',

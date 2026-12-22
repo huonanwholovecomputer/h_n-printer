@@ -14,24 +14,6 @@ import time
 
 
 
-# S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
-# 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
-
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
-try:
-    from PIL import Image
-    HAS_PIL = True
-    # 防解压炸弹（P0-2）：单张图片像素数上限 5000 万，超限抛 DecompressionBombError
-    Image.MAX_IMAGE_PIXELS = 50_000_000
-except ImportError:
-    HAS_PIL = False
 
 import sys as _sys
 _APP = _sys.modules.get("app")

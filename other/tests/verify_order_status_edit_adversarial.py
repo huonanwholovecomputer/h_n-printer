@@ -701,7 +701,8 @@ chk("锁清空只作用于该单（canary 与其它订单的 locked_at 未被动
 sec("6. 口径漂移（前端 ORDER_FIXABLE_STATUSES ⇄ 后端 MANUAL_FIX_STATUSES）")
 
 html = open(HTML, encoding="utf-8").read()
-app_src = open(os.path.join(DST, "app.py"), encoding="utf-8").read()
+app_src = (open(os.path.join(DST, "app.py"), encoding="utf-8").read()
+           + "\n" + open(os.path.join(DST, "core", "state.py"), encoding="utf-8").read())
 
 m_fe = re.search(r"var ORDER_FIXABLE_STATUSES = \[([^\]]*)\]", html)
 m_be = re.search(r"MANUAL_FIX_STATUSES = \(([^)]*)\)", app_src)

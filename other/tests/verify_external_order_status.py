@@ -92,7 +92,12 @@ def read_html():
 
 def read_app():
     with open(APP_PATH, "r", encoding="utf-8") as f:
-        return f.read()
+        app = f.read()
+    state_path = os.path.join(os.path.dirname(APP_PATH), "core", "state.py")
+    if os.path.exists(state_path):
+        with open(state_path, "r", encoding="utf-8") as f:
+            app += "\n" + f.read()
+    return app
 
 
 # ══════════════════════════════════════════════════════════════════

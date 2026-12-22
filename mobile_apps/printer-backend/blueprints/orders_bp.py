@@ -16,25 +16,8 @@ from datetime import datetime
 from flask import g, request, jsonify
 
 
-# S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
-# 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
 
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
-try:
-    from PIL import Image
-    HAS_PIL = True
-    # 防解压炸弹（P0-2）：单张图片像素数上限 5000 万，超限抛 DecompressionBombError
-    Image.MAX_IMAGE_PIXELS = 50_000_000
-except ImportError:
-    HAS_PIL = False
-
+import json
 import sys as _sys
 _APP = _sys.modules.get("app")
 if _APP is None or not hasattr(_APP, "app"):
@@ -1028,6 +1011,94 @@ def order_file_coverage(order_file_id):
                     "file_name": fr["file_name"], "runs": runs})
 
 
+def get_pricing():
+    """返回打印定价配置（地点、优先级、首页费等），前端加载后与本地打印工具保持一致。"""
+    pricing_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json")
+    try:
+        with open(pricing_path, "r", encoding="utf-8") as f:
+            pricing = json.load(f)
+        return jsonify({"success": True, "pricing": pricing})
+    except (FileNotFoundError, json.JSONDecodeError) as e:
+        return jsonify({"success": False, "message": f"定价配置不可用: {e}"}), 500
+
+
+def save_pricing():
+    """更新打印定价配置（pricing.json，需 printer token 认证）。
+    价格权威源：小程序/APP 计费显示、后端订单计价（calculate_price / submit_order）、
+    本地打印工具打印首页全部从 pricing.json 读取，因此统一在此处维护。
+    body: { "pricing": { ...完整 pricing.json 结构... } }（兼容直接传 pricing 对象）
+    """
+    token = _APP._get_printer_token() or (request.get_json(silent=True) or {}).get("token", "")
+    if not _APP._authenticate_printer(token):
+        return jsonify({"success": False, "message": "token 无效"}), 403
+    data = request.get_json(silent=True) or {}
+    payload = data.get("pricing", data)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "message": "缺少 pricing"}), 400
+
+    pricing_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json")
+    # 读取现有配置作为缺失字段的兜底（允许部分更新）
+    try:
+        with open(pricing_path, "r", encoding="utf-8") as f:
+            current = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        current = {}
+
+    merged = dict(current)
+
+    # P1-4：边界钳制 + 类型校验，非法值直接 400 拒绝（不写盘）。
+    # 选择性合并：标量字段按 payload 覆盖；delivery_percentages / urgency_prices 为空 dict
+    # 时视为未修改（保留现有），防御前端误传空表清空服务器配置。
+    try:
+        for _k in ("simplex_price", "duplex_price", "cover_page_price", "pickup_address"):
+            if _k in payload:
+                merged[_k] = payload[_k]
+        merged["simplex_price"] = max(0.01, min(99.99, float(merged.get("simplex_price", 0.2))))
+        merged["duplex_price"] = max(0.01, min(99.99, float(merged.get("duplex_price", 0.3))))
+        merged["cover_page_price"] = max(0.0, min(99.99, float(merged.get("cover_page_price", 0.1))))
+        merged["pickup_address"] = str(merged.get("pickup_address", "") or "")[:100]
+        dp = payload.get("delivery_percentages")
+        if dp is not None and not isinstance(dp, dict):
+            return jsonify({"success": False, "message": "delivery_percentages 格式不正确"}), 400
+        if dp:
+            merged["delivery_percentages"] = {
+                str(k): max(0.0, min(100.0, float(v))) for k, v in dp.items()
+            }
+        merged["delivery_locations"] = [str(x) for x in (merged.get("delivery_locations") or list(merged.get("delivery_percentages", {}).keys()))]
+        up = payload.get("urgency_prices")
+        if up is not None and not isinstance(up, dict):
+            return jsonify({"success": False, "message": "urgency_prices 格式不正确"}), 400
+        if up:
+            ordered_up = {str(k): max(0.0, min(99.99, float(v))) for k, v in up.items()}
+            # 按档位业务顺序重排（低→中→高），未知档位按原顺序追加在后
+            sorted_up = {lvl: ordered_up[lvl] for lvl in ("低", "中", "高") if lvl in ordered_up}
+            for _k, _v in ordered_up.items():
+                if _k not in sorted_up:
+                    sorted_up[_k] = _v
+            merged["urgency_prices"] = sorted_up
+        merged["urgency_levels"] = [str(x) for x in (merged.get("urgency_levels") or list(merged.get("urgency_prices", {}).keys()))]
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "定价参数格式不正确"}), 400
+
+    # 原子写盘：先写临时文件再替换，避免进程中断留下半个 pricing.json
+    tmp_path = pricing_path + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(merged, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, pricing_path)
+    except OSError:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return jsonify({"success": False, "message": "定价配置写入失败"}), 500
+
+    print(f"定价配置已更新: 单面={merged['simplex_price']} 双面={merged['duplex_price']} "
+          f"首页费={merged['cover_page_price']} 派送地点={len(merged['delivery_percentages'])} 个")
+    return jsonify({"success": True, "message": "定价配置已更新", "pricing": merged})
+
+
 _EXPORT_NAMES = (
     "abandon_order",
     "abandon_reserved_order",
@@ -1036,10 +1107,12 @@ _EXPORT_NAMES = (
     "get_order_detail",
     "get_order_price",
     "get_orders",
+    "get_pricing",
     "next_order_number",
     "order_file_coverage",
     "pull_queued_orders",
     "reject_order",
+    "save_pricing",
     "submit_order",
 )
 
@@ -1057,6 +1130,8 @@ _ROUTES = (
     ('/api/abandon_order', 'abandon_order', ('POST',), ()),
     ('/api/abandon_reserved_order', 'abandon_reserved_order', ('POST',), ()),
     ('/api/order_file/<int:order_file_id>/coverage', 'order_file_coverage', ('GET',), ()),
+    ('/api/pricing', 'get_pricing', ('GET',), ()),
+    ('/api/pricing', 'save_pricing', ('POST',), ("_APP.require_printer_scope('admin')",)),
 )
 
 

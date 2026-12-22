@@ -28,14 +28,6 @@ from flask import request, jsonify, send_file
 # 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
 import file_audit
 
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
 try:
     from PIL import Image
     HAS_PIL = True

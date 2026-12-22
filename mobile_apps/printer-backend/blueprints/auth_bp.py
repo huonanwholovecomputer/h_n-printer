@@ -17,17 +17,6 @@ from datetime import datetime, timedelta
 from flask import g, request, jsonify, send_file
 
 
-# S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
-# 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
-
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
 try:
     from PIL import Image
     HAS_PIL = True
@@ -773,12 +762,59 @@ def get_avatar():
     return jsonify({"success": False, "message": "无头像"}), 404
 
 
+def _is_valid_avatar(stream):
+    """校验头像文件魔数（P0-2）：仅允许 jpeg/png/webp/gif 头，读前 8 字节。
+    读取后把流位置复位到 0，供后续 save 使用。"""
+    head = stream.read(8)
+    stream.seek(0)
+    if not head:
+        return False
+    if head.startswith(b"\xff\xd8\xff"):            # JPEG
+        return True
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):       # PNG
+        return True
+    if head[:4] == b"RIFF" and head[4:8] == b"WEBP":  # WebP (RIFF....WEBP)
+        return True
+    if head.startswith(b"GIF8"):                    # GIF87a / GIF89a
+        return True
+    return False
+
+
+def compress_avatar(file_path, max_size=200):
+    """压缩头像：缩放到 max_size×max_size 以内，转 JPEG 质量 80。
+    返回压缩后的文件路径（可能不同于原路径，因为扩展名变为 .jpg）；
+    无法处理（损坏/解压炸弹/非图片）时返回 None，由调用方删除已保存文件并拒绝（P0-2）。"""
+    if not _APP.HAS_PIL:
+        return file_path  # 没有 Pillow 就原样存储
+
+    try:
+        img = Image.open(file_path)
+        img.load()  # 提前完整解码，尽早暴露损坏文件/解压炸弹
+        # 统一为 RGB（去掉透明通道）
+        if img.mode in ('RGBA', 'P'):
+            img = img.convert('RGB')
+        # 等比缩放到 max_size 以内
+        img.thumbnail((max_size, max_size), Image.LANCZOS)
+        # 输出为 JPEG
+        jpg_path = os.path.splitext(file_path)[0] + '.jpg'
+        img.save(jpg_path, 'JPEG', quality=80, optimize=True)
+        # 如果原文件与压缩文件不同，删除原文件
+        if jpg_path != file_path and os.path.exists(file_path):
+            os.remove(file_path)
+        return jpg_path
+    except Exception as e:
+        print(f"[WARN] 头像压缩失败: {e}")
+        return None
+
+
 _EXPORT_NAMES = (
+    "_is_valid_avatar",
     "bind_devices",
     "bind_key_create",
     "bind_key_redeem",
     "bind_rename",
     "bind_revoke",
+    "compress_avatar",
     "device_login",
     "get_avatar",
     "get_me",

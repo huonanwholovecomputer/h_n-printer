@@ -66,6 +66,13 @@ FILES_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "services", "fil
 SRC_FILES = io.open(FILES_PY, encoding="utf-8").read()
 FILES_BP_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "blueprints", "files_bp.py")
 SRC_FILES_BP = io.open(FILES_BP_PY, encoding="utf-8").read()
+STATE_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "core", "state.py")
+SRC_STATE = io.open(STATE_PY, encoding="utf-8").read()
+SRC_ALL = SRC + "\n" + SRC_STATE + "\n" + SRC_FILES_BP
+STATE_TREE = ast.parse(SRC_STATE)
+STATE_LINES = SRC_STATE.splitlines(True)
+FILES_BP_TREE = ast.parse(SRC_FILES_BP)
+FILES_BP_LINES = SRC_FILES_BP.splitlines(True)
 TREE = ast.parse(SRC)
 LINES = SRC.splitlines(True)
 FILES_TREE = ast.parse(SRC_FILES)
@@ -83,8 +90,8 @@ print("\n--- 1) 接线：Office 进预览白名单 + 分发 + 依赖 ---")
 
 OFFICE_EXTS = (".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx")
 check("_PREVIEW_OFFICE_EXTS 覆盖 Word/Excel/PPT 六种扩展名",
-      re.search(r'_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\.docx[^)]*\.xlsx[^)]*\.pptx', SRC) is not None,
-      re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC).group(0) if re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC) else "未找到")
+      re.search(r'_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\.docx[^)]*\.xlsx[^)]*\.pptx', SRC_ALL) is not None,
+      re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC_ALL).group(0) if re.search(r"_PREVIEW_OFFICE_EXTS\s*=\s*\([^)]*\)", SRC_ALL) else "未找到")
 check("_has_preview_for 认 Office 扩展名",
       "ext in _APP._PREVIEW_OFFICE_EXTS" in SRC_FILES)
 check("file_preview 端点按扩展名分发（图片 → 原图缩放；PDF/Office → 光栅化分页）",
@@ -93,9 +100,9 @@ check("file_preview 端点按扩展名分发（图片 → 原图缩放；PDF/Off
 check("渲染失败写进负缓存（_preview_fail_note），下次点击不重转",
       "_APP._preview_fail_note(fail_key" in SRC_FILES and "_APP._preview_fail_hit(fail_key)" in SRC_FILES)
 check("files.path 用 _resolve_files_path 解析（旧写法二次拼 uploads/ ⇒ 预览接口恒 404）",
-      '_resolve_files_path(row["path"])' in SRC)
+      '_resolve_files_path(row["path"])' in SRC_ALL)
 check("files.path 二次拼接的老写法已清除（这才是「一直没有缩略图」的真因，不是渲染能力）",
-      'os.path.join(UPLOAD_DIR, rel_path)' not in SRC)
+      'os.path.join(UPLOAD_DIR, rel_path)' not in SRC_ALL)
 check("requirements.txt 钉住 pymupdf==1.26.7（2.x 会拖 onnxruntime 等重依赖）",
       re.search(r"^pymupdf==1\.26\.7$", io.open(REQUIREMENTS, encoding="utf-8").read(),
                 re.MULTILINE) is not None)
@@ -127,7 +134,8 @@ WANTED_FUNC = {"_has_preview_for", "_soffice_bin", "_preview_fail_hit", "_previe
 pieces = []
 FOUND = set()
 _SEEN = set()
-for _tree, _lines in ((FILES_TREE, FILES_LINES), (TREE, LINES)):
+for _tree, _lines in ((FILES_TREE, FILES_LINES), (TREE, LINES),
+                      (STATE_TREE, STATE_LINES), (FILES_BP_TREE, FILES_BP_LINES)):
     for node in _tree.body:
         if isinstance(node, ast.Assign):
             for t in node.targets:
@@ -451,7 +459,7 @@ check("有 /api/file_preview/<file_id>/info 端点（先预热再回总页数）
       '/api/file_preview/<file_id>/info' in SRC_FILES_BP)
 check("有 /api/file_detail/<file_id> 端点（订单卡片点文件 → 独立详情弹窗）",
       '/api/file_detail/<file_id>' in SRC_FILES_BP and 'def get_file_detail' in SRC_FILES_BP)
-check("列表项下发 preview_pages（详情不用再问一次接口）", '"preview_pages"' in SRC)
+check("列表项下发 preview_pages（详情不用再问一次接口）", '"preview_pages"' in SRC_ALL)
 check("上传成功后挂后台预热线程（不是等用户点开才生成）",
       "_APP._spawn_preview_prewarm(file_id, display_name)" in SRC_FILES)
 check("_drop_previews 清的不只是 .jpg（还有中间 PDF / 页数元信息）",

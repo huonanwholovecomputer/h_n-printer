@@ -19,21 +19,6 @@ from flask import g, request, jsonify
 # 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
 import file_audit
 
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
-try:
-    from PIL import Image
-    HAS_PIL = True
-    # 防解压炸弹（P0-2）：单张图片像素数上限 5000 万，超限抛 DecompressionBombError
-    Image.MAX_IMAGE_PIXELS = 50_000_000
-except ImportError:
-    HAS_PIL = False
 
 import sys as _sys
 _APP = _sys.modules.get("app")
@@ -1690,7 +1675,85 @@ def admin_recent_orders_limit():
     return jsonify({"success": True, "limit": _APP._RECENT_ORDERS_LIMIT, "range": [lo, hi]})
 
 
+def _target_openid_arg() -> str:
+    """S2-09（DS-22）：管理员"查看指定用户"的目标 openid。
+
+    优先读请求头 `X-Target-Openid`，回退 query 参数 `?openid=`（老客户端兼容）。
+    换成头的原因：openid 是跨设备稳定的用户标识，放进 URL 会落进 nginx/gunicorn
+    访问日志、浏览器历史与 Referer。**它本身不是凭据** —— 两个调用点（/api/orders、
+    /api/admin/user_detail）在取到目标后仍各自做角色/授权校验，伪造头得不到额外数据。
+    """
+    val = (request.headers.get("X-Target-Openid", "") or "").strip()
+    if not val:
+        val = (request.args.get("openid", "") or "").strip()
+    return val
+
+
+def _storage_live_subtasks():
+    """返回「还在等文件」的子任务（status, 个数）与几个订单号样本。
+
+    D5 第 8 条：/api/admin/storage 的 DELETE 会把 UPLOAD_DIR 里的文件删光并清空
+    `files.path`，却不检查有没有**在飞/预约**的子任务 —— 预约单的文件到点前一直躺在服务器上，
+    清空后到点必然「文件不存在」，订单永久打不出来（旧实现连二次确认都没有）。
+    判据取**白名单式排除**（只把明确已终结的状态排除），未知状态一律算"还在等"，宁可拦住也不误删。
+    """
+    conn = _APP.get_db()
+    try:
+        rows = conn.execute(
+            """SELECT status, COUNT(*) AS n FROM order_files
+               WHERE status NOT IN ('sent', 'failed', 'timeout', 'canceled', 'rejected', 'abandoned')
+               GROUP BY status ORDER BY n DESC"""
+        ).fetchall()
+        samples = [r[0] for r in conn.execute(
+            """SELECT DISTINCT o.order_number FROM order_files of
+               JOIN orders o ON of.order_id = o.id
+               WHERE of.status NOT IN ('sent', 'failed', 'timeout', 'canceled', 'rejected', 'abandoned')
+                 AND o.order_number != ''
+               ORDER BY of.id DESC LIMIT 5"""
+        ).fetchall()]
+        return [dict(r) for r in rows], samples
+    finally:
+        conn.close()
+
+
+def _format_size(size_bytes):
+    """将字节数格式化为人类可读的字符串"""
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    elif size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    elif size_bytes < 1024 * 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    else:
+        return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _recent_orders_owner(row, profiles):
+    """订单「谁下的」显示名（脱敏由调用方用 _mask_person_name 做，这里给真名）。
+
+    · source='local'（本机打印工具直打）没有用户账号，owner 就是 orders.owner_name
+      （打印时盖章的成员名）；连这个都没有 → "本机打印"。
+    · 云端单（wechat/app）优先 users.nickname；没填昵称才退回 orders.owner_name
+      （那通常是执行打印的管理员），最后退回 openid 末四位。
+    """
+    source = str(row["source"] or "")
+    openid = str(row["openid"] or "")
+    owner_name = str(row["owner_name"] or "").strip()
+    if source == "local" or openid in ("", "local"):
+        return owner_name or "本机打印"
+    nick = str((profiles.get(openid) or {}).get("nickname") or "").strip()
+    if nick:
+        return nick
+    if owner_name:
+        return owner_name
+    return ("用户" + openid[-4:]) if len(openid) >= 4 else "微信用户"
+
+
 _EXPORT_NAMES = (
+    "_format_size",
+    "_recent_orders_owner",
+    "_storage_live_subtasks",
+    "_target_openid_arg",
     "admin_admins_list",
     "admin_device_pin_order",
     "admin_file_audit",

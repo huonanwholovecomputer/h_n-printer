@@ -155,7 +155,7 @@ try:
     # 客户端/服务端常量必须一致
     cc_src = read(os.path.join(LP, "cloud_client.py"))
     m = re.search(r"^LOG_JSON_MAX_BYTES = (\d+)", cc_src, re.M)
-    m2 = re.search(r"^_LOG_JSON_MAX_BYTES = (\d+)", read(os.path.join(BE, "app.py")), re.M)
+    m2 = re.search(r"^_LOG_JSON_MAX_BYTES = (\d+)", read(os.path.join(BE, "core", "state.py")), re.M)
     check("客户端与服务端的单帧 JSON 预算一致",
           bool(m and m2) and int(m.group(1)) == int(m2.group(1)),
           f"{m.group(1) if m else '?'} vs {m2.group(1) if m2 else '?'}")

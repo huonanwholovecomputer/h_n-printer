@@ -18,24 +18,6 @@ from datetime import datetime
 from flask import request
 
 
-# S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
-# 独立模块：不 import Flask、不依赖 app 的任何全局量；坏了也只影响"记不记"，不影响主流程。
-
-# COS 只读预签名（下载码体系）。这个模块是纯标准库实现，缺文件时整体降级为
-# 「通道未配置」，不会把服务拖挂。
-try:
-    import update_cos
-except Exception as _e:  # noqa: BLE001
-    update_cos = None
-    print(f"[WARN] update_cos 模块加载失败，COS 下载通道不可用: {type(_e).__name__}: {_e}")
-
-try:
-    from PIL import Image
-    HAS_PIL = True
-    # 防解压炸弹（P0-2）：单张图片像素数上限 5000 万，超限抛 DecompressionBombError
-    Image.MAX_IMAGE_PIXELS = 50_000_000
-except ImportError:
-    HAS_PIL = False
 
 import sys as _sys
 _APP = _sys.modules.get("app")
@@ -1131,6 +1113,40 @@ def broadcast_printer_state():
             print(f"  [CLAIM] 推送接单状态到 {cid} 失败: {e}")
 
 
+def is_test_device_id(client_id: str) -> bool:
+    """是否像测试/联调脚本注册的设备（只认明确前缀，避免误伤真机）。"""
+    cid = (client_id or "").strip()
+    if not cid:
+        return False
+    return cid in _APP.TEST_DEVICE_IDS or cid.startswith(_APP.TEST_DEVICE_PREFIXES)
+
+
+def _delete_devices(client_ids, reason: str = "") -> list[str]:
+    """批量删除设备并清掉它们的接单记录（返回真正删掉的 id 列表）。"""
+    ids = [c for c in dict.fromkeys(client_ids or []) if c]
+    if not ids:
+        return []
+    devices = _APP.load_devices()
+    removed = [c for c in ids if devices.pop(c, None) is not None]
+    if removed:
+        _APP.save_devices(devices)
+    cleared = []
+    with _APP._claim_lock:
+        claim = _APP._load_claim_impl()
+        claiming = claim.get("claiming_devices")
+        if isinstance(claiming, dict):
+            for c in ids:
+                if claiming.pop(c, None) is not None:
+                    cleared.append(c)
+            if cleared:
+                _APP._save_claim_impl(claim)
+    if removed or cleared:
+        _APP.broadcast_printer_state()
+        print(f"[DEV] 清理设备 {len(removed)} 台（{reason}）"
+              f"{f'，同时清空 {len(cleared)} 条接单记录' if cleared else ''}: {removed[:8]}")
+    return removed
+
+
 _EXPORT_NAMES = (
     "_apply_stack_intent_on_online",
     "_as_bool_or_none",
@@ -1138,6 +1154,7 @@ _EXPORT_NAMES = (
     "_clear_stack_intent",
     "_client_sched_proto",
     "_default_printer_mode",
+    "_delete_devices",
     "_device_accepting_orders",
     "_device_capability_fields",
     "_extract_mode_fields",
@@ -1185,6 +1202,7 @@ _EXPORT_NAMES = (
     "is_admin_uploader",
     "is_claiming",
     "is_printer_available",
+    "is_test_device_id",
     "load_claim",
     "load_device_pin_order",
     "load_devices",
