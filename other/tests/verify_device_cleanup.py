@@ -221,14 +221,16 @@ check("再跑一次是幂等的（返回 0）", backend.purge_test_devices() == 
 # ⑥ 静态接线（后端路由/定时 + 授权页按钮 + 版本记录）
 # ============================================================
 print("\n=== ⑥ 静态接线 ===")
-src = open(os.path.join(SRC, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 html = open(os.path.join(REPO, "local_print_tool", "finance", "settlement.html"),
             encoding="utf-8").read()
 check("后端有识别函数 + 前缀常量", "def is_test_device_id(" in src
       and "TEST_DEVICE_PREFIXES = (" in src)
 check("列表接口隐藏并回报计数", "hidden_test_devices" in src
-      and "if is_test_device_id(cid):" in src)
-check("有批量清理接口 + dry-run 默认", '@app.route("/api/printer/devices/cleanup"' in src
+      and "if _APP.is_test_device_id(cid):" in src)
+check("有批量清理接口 + dry-run 默认", "('/api/printer/devices/cleanup', 'printer_devices_cleanup', ('POST',)" in src
       and 'dry_run = bool(data.get("dry_run", True))' in src)
 check("删除走统一的 _delete_devices（同时清接单记录）",
       "def _delete_devices(" in src and "claiming.pop(c, None)" in src)

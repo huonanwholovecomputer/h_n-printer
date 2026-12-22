@@ -43,7 +43,7 @@ const APP_ME_JS = read(path.join(APP, 'me.js'));
 const APP_APP_JS = read(path.join(APP, 'app.js'));
 const APP_INDEX = read(path.join(APP, 'index.html'));
 const APP_CSS = read(path.join(APP, 'styles.css'));
-const APP_PY = read(BACKEND) + '\n' + read(path.join(REPO, 'mobile_apps', 'printer-backend', 'services', 'files.py'));
+const APP_PY = read(BACKEND) + '\n' + read(path.join(REPO, 'mobile_apps', 'printer-backend', 'services', 'files.py')) + '\n' + read(path.join(REPO, 'mobile_apps', 'printer-backend', 'blueprints', 'files_bp.py'));
 
 /* ---------- 工具：从真实源码里抠函数体（不用正则猜边界，按花括号配平） ---------- */
 function extractFn(src, name) {
@@ -792,7 +792,7 @@ console.log('\n--- 5) 后端契约（别让前端拼的 URL 落空）---');
 check('后端 PREVIEW_MAX_PX = 1024（用户要求的 1024×1024）',
   /PREVIEW_MAX_PX = 1024/.test(APP_PY));
 check('后端有 GET /api/file_preview/<file_id>',
-  /@app\.route\("\/api\/file_preview\/<file_id>"/.test(APP_PY));
+  /'\/api\/file_preview\/<file_id>', 'file_preview'/.test(APP_PY));
 check('预览端点接受 ?token=（<image>/<img> 带不了请求头）',
   /request\.args\.get\("token"\)/.test(APP_PY) && /def _openid_for_media/.test(APP_PY));
 check('/api/my_files 每项回 has_preview + preview_pages + preview_url',

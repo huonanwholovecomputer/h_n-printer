@@ -75,13 +75,13 @@ H.chk("缓存命中返回**深拷贝**（调用方可以随意改返回值）",
 H.chk("文件缺失/损坏返回 None（由调用方给缺省值，不是抛异常）",
       "except (json.JSONDecodeError, OSError)" in cache_helper)
 H.chk("load_devices 走缓存",
-      "_cached_json_read(DEVICES_FILE, _devices_cache, _devices_lock)" in load_devices_block)
+      "_cached_json_read(_APP.DEVICES_FILE, _APP._devices_cache, _APP._devices_lock)" in load_devices_block)
 H.chk("save_devices 写盘后刷新缓存（紧随其后的读一定看到新值）",
-      "_devices_cache[\"sig\"] = _json_file_sig(DEVICES_FILE)" in save_devices_block
-      and "_devices_cache[\"data\"] = copy.deepcopy(data)" in save_devices_block)
+      "_APP._devices_cache[\"sig\"] = _APP._json_file_sig(_APP.DEVICES_FILE)" in save_devices_block
+      and "_APP._devices_cache[\"data\"] = copy.deepcopy(data)" in save_devices_block)
 H.chk("_load_claim_impl 走缓存且**不自己取锁**（调用方已持 _claim_lock，取锁会自锁）",
-      "_cached_json_read(CLAIM_FILE, _claim_cache, None)" in claim_block)
-H.chk("_save_claim_impl 写盘后刷新缓存", "_claim_cache[\"sig\"] = _json_file_sig(CLAIM_FILE)" in code)
+      "_cached_json_read(_APP.CLAIM_FILE, _APP._claim_cache, None)" in claim_block)
+H.chk("_save_claim_impl 写盘后刷新缓存", "_APP._claim_cache[\"sig\"] = _APP._json_file_sig(_APP.CLAIM_FILE)" in code)
 H.chk("_load_paper_prices 走缓存（原来每一笔计价都读盘）",
       "_cached_json_read(path, _APP._paper_prices_cache, _APP._paper_prices_lock)" in prices_block)
 H.chk("calculate_price 支持传入单价（批量计价不再每个文件各读一次）",
@@ -314,12 +314,12 @@ H.chk("★ 变异（删掉那条索引）⇒ 计划退回全表扫（判据能�
       "idx_order_files_order" not in mut_plan and "SCAN order_files" in mut_plan, mut_plan)
 
 mut2_tmp, mut2_dst = H.mutated_copy([
-    ("    data = _cached_json_read(DEVICES_FILE, _devices_cache, _devices_lock)\n"
+    ("    data = _APP._cached_json_read(_APP.DEVICES_FILE, _APP._devices_cache, _APP._devices_lock)\n"
      "    return data if isinstance(data, dict) else {}\n",
-     "    if not os.path.exists(DEVICES_FILE):\n"
+     "    if not os.path.exists(_APP.DEVICES_FILE):\n"
      "        return {}\n"
      "    try:\n"
-     "        with open(DEVICES_FILE, \"r\", encoding=\"utf-8\") as f:\n"
+     "        with open(_APP.DEVICES_FILE, \"r\", encoding=\"utf-8\") as f:\n"
      "            data = json.load(f)\n"
      "    except (json.JSONDecodeError, IOError):\n"
      "        return {}\n"

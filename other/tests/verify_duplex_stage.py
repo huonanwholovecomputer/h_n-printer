@@ -443,7 +443,7 @@ chk("B7f 金额/页数口径不受影响：状态列之外的统计仍用 o.stat
 
 # B8 后端源码口径（belt & braces）
 chk("B8 后端有 /api/local/order_stage 路由",
-    '@app.route("/api/local/order_stage"' in _back)
+    "('/api/local/order_stage', 'local_order_stage', ('POST',)" in _back)
 chk("B8b 后端只认本地单 + 人工终态不覆盖",
     "该订单属于云端订单" in _back and '"canceled", "abandoned", "rejected"' in _back)
 chk("B8c revenue SELECT 取 duplex_stage / duplex_note",

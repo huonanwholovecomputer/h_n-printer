@@ -43,7 +43,7 @@ SRC = os.path.join(REPO, "mobile_apps", "printer-backend")
 MUTATIONS = {
     "pending": ('"pending": True,', '"pending": False,'),
     "dispatch": ('"reason": "offline_intent",', '"reason": "manual",'),
-    "persist": ('json.dump(_stack_intent, f, ensure_ascii=False, indent=2)',
+    "persist": ('json.dump(_APP._stack_intent, f, ensure_ascii=False, indent=2)',
                 'json.dump({}, f, ensure_ascii=False, indent=2)'),
     "consistent": ('if st["mode"] is want:',
                    'if False:'),
@@ -75,15 +75,20 @@ shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "device_pin_order.json", "printer_claim.json", "devices.json"))
 
 if MUTATE:
-    app_path = os.path.join(dst, "app.py")
     old, new = MUTATIONS[MUTATE]
-    with open(app_path, "r", encoding="utf-8") as f:
-        src = f.read()
-    if old not in src:
+    _hit = None
+    for _rel in ("app.py", "services/devices.py", "blueprints/printer_bp.py"):
+        _p = os.path.join(dst, _rel)
+        with open(_p, "r", encoding="utf-8") as f:
+            src = f.read()
+        if old in src:
+            with open(_p, "w", encoding="utf-8") as f:
+                f.write(src.replace(old, new, 1))
+            _hit = _rel
+            break
+    if not _hit:
         sys.exit(f"[mutate] 锚点消失，请更新 MUTATIONS['{MUTATE}'] 的锚点字符串")
-    with open(app_path, "w", encoding="utf-8") as f:
-        f.write(src.replace(old, new, 1))
-    print(f"[mutate] 已把 app.py 改坏一处（{MUTATE}），期望本脚本转红")
+    print(f"[mutate] 已把 {_hit} 改坏一处（{MUTATE}），期望本脚本转红")
 
 sys.path.insert(0, dst)
 os.chdir(dst)
@@ -97,7 +102,9 @@ except Exception:
 
 backend.init_db()
 
-APP_SRC = open(os.path.join(dst, "app.py"), "r", encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP_SRC = read_backend_tree_text()
 
 # ==================== 桩环境 ====================
 CID = "DESKTOP-OFFLINE-9f2c"       # 需人工翻纸的机型（攒批对它有意义）

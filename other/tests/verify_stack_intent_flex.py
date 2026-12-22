@@ -68,7 +68,9 @@ except Exception:
     sys.exit("无法导入 app.py")
 
 backend.init_db()
-APP_SRC = open(os.path.join(DST, "app.py"), "r", encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP_SRC = read_backend_tree_text()
 
 # ==================== 桩环境 ====================
 CID = "DESKTOP-FLEX-5c5c"

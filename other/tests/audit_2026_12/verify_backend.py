@@ -79,7 +79,9 @@ except Exception as e:
     check("新 SQL 执行", False, repr(e))
 
 # 确认源码里已无旧写法，且新写法在源码中真实存在
-src_text = open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.join(REPO, "other", "tests"))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src_text = read_backend_tree_text()
 check("源码不含旧 `... order_id IS NULL ORDER BY id DESC LIMIT 1\")` 直改写法",
       'AND order_id IS NULL ORDER BY id DESC LIMIT 1",' not in src_text)
 check("源码含子查询写法 `WHERE id = (\\n                    \"  SELECT id FROM license_keys\"`",

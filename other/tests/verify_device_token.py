@@ -89,11 +89,11 @@ H.chk("_printer_token_ok 只作为\"全局 TOKEN 兼容\"留在 _authenticate_pr
 H.chk("scope 装饰器 require_printer_scope 存在",
       "def require_printer_scope(" in code and "@require_printer_scope(\"admin\")" in code)
 H.chk("管理类路由都挂了 admin scope",
-      sum(code.count('@require_printer_scope("admin")') for _ in [0]) >= 10,
-      code.count('@require_printer_scope("admin")'))
+      (code.count('@require_printer_scope("admin")') + code.count("require_printer_scope('admin')")) >= 10,
+      code.count('@require_printer_scope("admin")') + code.count("require_printer_scope('admin')"))
 H.chk("签发/吊销接口存在",
-      '@app.route("/api/printer/token/create"' in code
-      and '@app.route("/api/printer/token/revoke"' in code)
+      "('/api/printer/token/create', 'printer_token_create'" in code
+      and "('/api/printer/token/revoke', 'printer_token_revoke'" in code)
 H.chk("per-device token 只能以自己的 client_id 连接（防冒充）",
       "_auth[\"client_id\"] != client_id" in code)
 

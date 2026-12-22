@@ -381,7 +381,9 @@ fake.auto_reply = True
 
 # ==================== ⑤ 三端静态接线 ====================
 print("\n=== ⑤ 三端静态接线 ===")
-app_src = open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 cc_src = open(os.path.join(REPO, "local_print_tool", "cloud_client.py"), encoding="utf-8").read()
 gui_src = open(os.path.join(REPO, "local_print_tool", "gui.py"), encoding="utf-8").read()
 mp_js = open(os.path.join(REPO, "mobile_apps", "h_n_print", "pages", "index", "index.js"),
@@ -395,18 +397,18 @@ apk_app = open(os.path.join(REPO, "mobile_apps", "android_app", "www", "app.js")
 check("后端：socketio `stack_state` 通道存在",
       '@sio_event("stack_state")' in app_src or '@socketio.on("stack_state")' in app_src)
 check("后端：`/api/printer/stack_mode` 需登录",
-      '"/api/printer/stack_mode"' in app_src and "@login_required" in app_src)
+      "'/api/printer/stack_mode', 'printer_stack_mode', ('POST',), ('_APP.login_required',)" in app_src)
 check("后端：claiming_devices 下发四个 stack 字段",
       all(k in app_src for k in ('"stack_mode"', '"stack_busy"',
                                  '"stack_can_toggle"', '"stack_reason"')))
 check("★ 后端适用性判据：只认「已确认不支持自动双面」（_stack_needs_manual_flip）",
       "def _stack_needs_manual_flip" in app_src
-      and 'get_device_capability(client_id).get("auto_duplex") is False' in app_src)
+      and '_APP.get_device_capability(client_id).get("auto_duplex") is False' in app_src)
 check("★ 后端闸门先判适用性再看忙闲（顺序即优先级）",
-      app_src.index("if not _stack_needs_manual_flip(client_id):")
-      < app_src.index('st = _stack_state_of(client_id)\n    if st["mode"] is None:')
-      if ("if not _stack_needs_manual_flip(client_id):" in app_src
-          and 'st = _stack_state_of(client_id)\n    if st["mode"] is None:' in app_src) else False)
+      app_src.index("if not _APP._stack_needs_manual_flip(client_id):")
+      < app_src.index('st = _APP._stack_state_of(client_id)\n    if st["mode"] is None:')
+      if ("if not _APP._stack_needs_manual_flip(client_id):" in app_src
+          and 'st = _APP._stack_state_of(client_id)\n    if st["mode"] is None:' in app_src) else False)
 check("★ 后端忙闲口径含「等待人工翻纸打第二趟」与「有排队待打的请求」",
       "等待人工翻纸打第二趟" in app_src and "有排队待打的请求" in app_src)
 

@@ -63,10 +63,11 @@ def block(start_marker: str, size: int = 4000) -> str:
     return code[idx:idx + size] if idx >= 0 else ""
 
 
-H.chk("后端有 GET /api/printer/orders", '@app.route("/api/printer/orders", methods=["GET"])' in code)
+H.chk("后端有 GET /api/printer/orders",
+      "('/api/printer/orders', 'printer_orders_view', ('GET',), (\"_APP.require_printer_scope('admin')\",))" in code)
 H.chk("接口要求 admin scope（printer token）",
       'def printer_orders_view()' in code
-      and '@require_printer_scope("admin")' in block('@app.route("/api/printer/orders"'))
+      and "('/api/printer/orders', 'printer_orders_view', ('GET',), (\"_APP.require_printer_scope('admin')\",))" in code)
 H.chk("接口是只读的：没有 UPDATE/INSERT/DELETE",
       not any(k in block('def printer_orders_view()')
               for k in ("UPDATE ", "INSERT INTO", "DELETE FROM", "conn.commit()")))

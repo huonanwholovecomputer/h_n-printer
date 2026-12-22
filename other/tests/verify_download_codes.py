@@ -50,10 +50,10 @@ print("=== A. 静态接线 ===")
 src = H.read_app_source()
 code = H.strip_comments(src)
 
-chk("路由：公开换令牌 /api/dl/grant", code.count('@app.route("/api/dl/grant"') == 1,
-    code.count('@app.route("/api/dl/grant"'))
-chk("路由：令牌取货 /dl/<path:token>", code.count('@app.route("/dl/<path:token>"') == 1,
-    code.count('@app.route("/dl/<path:token>"'))
+chk("路由：公开换令牌 /api/dl/grant", code.count("'/api/dl/grant', 'dl_grant', ('POST',)") == 1,
+    code.count("'/api/dl/grant', 'dl_grant', ('POST',)"))
+chk("路由：令牌取货 /dl/<path:token>", code.count("'/dl/<path:token>', 'dl_fetch', ('GET',)") == 1,
+    code.count("'/dl/<path:token>', 'dl_fetch', ('GET',)"))
 for _p in ("/api/admin/dl/codes", "/api/admin/dl/switch", "/api/admin/dl/grants"):
     chk("路由：超管 %s" % _p, _p in code)
 chk("路由：设备端只读当前码 /api/printer/dl/code",
@@ -365,7 +365,7 @@ MUTATIONS = [
     ("M1 令牌 TTL 改负", ("_DL_TOKEN_TTL = 600", "_DL_TOKEN_TTL = -5"), "令牌可重入"),
     ("M2 设备数判据短路", ("        if max_dev:\n", "        if False:\n"), "第二台设备被拒"),
     ("M3 每日配额判据短路",
-     ("if UPDATE_DL_DAILY_QUOTA > 0 and _dl_quota_used(conn) >= UPDATE_DL_DAILY_QUOTA:",
+     ("if _APP.UPDATE_DL_DAILY_QUOTA > 0 and _APP._dl_quota_used(conn) >= _APP.UPDATE_DL_DAILY_QUOTA:",
       "if False:"), "配额用尽"),
     ("M4 已使用不可删短路",
      ('        if int(row["used_count"] or 0) > 0:\n', "        if False:\n"),

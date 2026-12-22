@@ -86,7 +86,7 @@ H.chk("★ 全局=永不过期时仍执行自选 TTL（早退在自选清理之�
 H.chk("启动时也做一次清理（双触发）",
       "def _cleanup_once_on_startup(" in code and "_cleanup_once_on_startup()" in code)
 H.chk("保留期口径接口 /api/retention_config",
-      '@app.route("/api/retention_config"' in code)
+      "('/api/retention_config', 'retention_config'" in code)
 H.chk("删除接口：仅属主", "(row[\"openid\"] or \"\") != g.openid" in del_block)
 H.chk("删除接口：被活跃订单引用时拒绝", "status IN ({placeholders}) LIMIT 1" in del_block
       and "409" in del_block)

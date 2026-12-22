@@ -295,7 +295,9 @@ check("auth_headers 无 client_id 时不出该头（旧调用不炸）", "X-Clie
 check("auth_headers 带 client_id 时出该头",
       _ah("tok", "pc-test-abc123").get("X-Client-Id") == "pc-test-abc123")
 _APP = os.path.join(REPO, "mobile_apps", "printer-backend", "app.py")
-_src = open(_APP, encoding="utf-8").read() if os.path.exists(_APP) else ""
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+_src = read_backend_tree_text()
 check("后端读 X-Client-Id 头兜底（改动只在本地有 app.py 时可判）",
       ("X-Client-Id" in _src) if _src else True,
       "app.py 不可访问" if not _src else "")

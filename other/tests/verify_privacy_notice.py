@@ -111,7 +111,7 @@ def checks(t):
                         and "'/api/file/' + encodeURIComponent(fileId)" in t["app_me_js"]
                         and "method: 'DELETE'" in t["app_me_js"])
     # ---- 后端 ----
-    c["backend_my_files"] = ('@app.route("/api/my_files"' in b
+    c["backend_my_files"] = ("('/api/my_files', 'list_my_files'" in b
                              and "WHERE openid = ? AND path != ''" in b
                              and '"in_active_order"' in b
                              and '"auto_delete_at"' in b)

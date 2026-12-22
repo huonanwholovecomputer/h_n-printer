@@ -578,9 +578,9 @@ print("AUDIT_OK=%d" % len(backend.file_audit.query(file_id="f-9001", action="dow
 
 # 对照：正常副本上同一探针必须 AUDIT_OK=1（主探针已证），变异副本必须 0。
 _mut_tmp, _mut_dst = H.mutated_copy([
-    ('    _audit_file_access("download", "ok", file_id=file_id, openid=bound_openid,\n'
+    ('    _APP._audit_file_access("download", "ok", file_id=file_id, openid=bound_openid,\n'
      '                       task_id=bound_task, actor="signed_url",\n'
-     '                       ext=_audit_ext(row["original_name"] or row["path"]))\n',
+     '                       ext=_APP._audit_ext(row["original_name"] or row["path"]))\n',
      '    # 变异：删掉下载成功路径的审计调用\n'),
 ], prefix="hn_audit_mut1_")
 _pm = H.run_probe(_mut_dst, _MUT_DL_BODY, timeout=180)

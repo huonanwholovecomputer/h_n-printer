@@ -139,13 +139,15 @@ IMG1 = png_bytes(color="white")
 IMG2 = png_bytes(color="black")
 
 # A0 静态：三端点都在，且不进 /api/proxy 白名单（图片会被 JSON 代理吃成"响应格式错误"）
-src = open(os.path.join(DST, "app.py"), encoding="utf-8", errors="replace").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 chk("A0 三个路由都存在（POST 上传 / info / GET 取图）",
-    '@app.route("/api/local/order_thumb", methods=["POST"])' in src
-    and '@app.route("/api/local_order_thumb/info", methods=["GET"])' in src
-    and '@app.route("/api/local_order_thumb", methods=["GET"])' in src)
+    "('/api/local/order_thumb', 'local_order_thumb_upload', ('POST',)" in src
+    and "('/api/local_order_thumb/info', 'local_order_thumb_info', ('GET',)" in src
+    and "('/api/local_order_thumb', 'local_order_thumb_get', ('GET',)" in src)
 chk("A0 上传端点在 require_printer_scope('admin') 之下（本地工具才有的权限）",
-    '@require_printer_scope("admin")\ndef local_order_thumb_upload' in src)
+    "('/api/local/order_thumb', 'local_order_thumb_upload', ('POST',), (\"_APP.require_printer_scope('admin')\",))," in src)
 proxy_block = src.split("def proxy(")[1][:4000] if "def proxy(" in src else ""
 chk("A0 取图端点没有被塞进 JSON 代理白名单", "local_order_thumb" not in proxy_block,
     "proxy 段落里不该出现 local_order_thumb")

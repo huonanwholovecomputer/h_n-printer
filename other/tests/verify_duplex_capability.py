@@ -280,7 +280,9 @@ check("printer_state 旧字段未被破坏（claiming_devices/is_active/owner_na
 # 本节钉住"确实已经不拦了"，防止哪天被误加回来；能力字段本身照常收集/下发（见 ①-⑤⑦）。
 print("\n=== ⑥ 无障碍 × 双面 拦截已放开（不再拦单）===")
 
-app_src = open(os.path.join(dst, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 check("★ 服务端冲突校验函数已整体移除",
       not hasattr(backend, "check_auto_print_duplex_conflict")
       and not hasattr(backend, "_device_needs_manual_flip"))

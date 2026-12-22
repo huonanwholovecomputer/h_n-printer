@@ -236,7 +236,7 @@ chk("请求体先做 dict 守卫再取 token（畸形 JSON 数组/字符串不�
     # 静态只钉写法；**真正的证据是 B7**（depth 1000/2000/5000：无 token 403 / 带 token 400、500 计数 0）。
     re.search(r"try:\s*\n\s*data = request\.get_json\(silent=True\)\s*\n\s*except Exception:\s*\n"
               r"[\s\S]{0,200}?data = None\s*\n\s*if not isinstance\(data, dict\):\s*\n\s*data = \{\}\s*\n\s*token = "
-              r"_get_printer_token\(\) or str\(data\.get\(\"token\"\) or \"\"\)", app_src) is not None)
+              r"_get_printer_token\(\) or str\(data\.get\(\"token\"\) or \"\"\)", app_src.replace("_APP.", "")) is not None)
 chk("order_id 只认规范十进制（纯数字、无前后空白、无前导零）—— 防 SQLite 数值亲和性折算",
     re.search(r's_id = raw_id if isinstance\(raw_id, str\) else str\(raw_id\)\s*\n\s*if not re\.fullmatch'
               r'\(r"\[0-9\]\+", s_id\) or \(len\(s_id\) > 1 and s_id\[0\] == "0"\)', app_src) is not None)

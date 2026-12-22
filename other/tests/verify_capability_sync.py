@@ -249,7 +249,9 @@ check("老设备（只有顶层结论、没有队列名）→ capabilities 为�
 print("\n=== ④ 静态接线核对 ===")
 cc_src = open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
 gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
-app_src = open(os.path.join(SRC, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 check("cloud_client 有 report_printer_capabilities()（POST /api/printer/capability）",
       "def report_printer_capabilities(" in cc_src
       and "/api/printer/capability" in cc_src)
@@ -262,7 +264,7 @@ check("printer_state 到达时回填本地档案（_apply_cloud_capabilities）"
 check("人工盖章后顺手上报云端（push=True 默认，回填时 push=False 防回声）",
       "push: bool = True" in gui_src and "if push:" in gui_src)
 check("后端 _device_capability_fields 带 capabilities 键",
-      '"capabilities": get_device_capabilities(client_id)' in app_src)
+      '"capabilities": _APP.get_device_capabilities(client_id)' in app_src)
 check("后端按队列解析（_resolve_queue_capability + printer.queues）",
       "def _resolve_queue_capability(" in app_src and "printer.queues" in app_src)
 

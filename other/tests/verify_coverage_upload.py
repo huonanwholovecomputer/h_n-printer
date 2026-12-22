@@ -203,7 +203,7 @@ chk("print_success 把 data['coverage'] 交给 _record_coverage",
 chk("print_runs 有 UNIQUE(order_id, order_file_id, file_key, client_run_id)",
     "UNIQUE(order_id, order_file_id, file_key, client_run_id)" in src)
 chk("本地单明细接口要求 token 认证",
-    '@app.route("/api/local_order_metrics", methods=["POST"])' in src
+    "('/api/local_order_metrics', 'local_order_metrics', ('POST',)" in src
     and "_authenticate_printer(token)" in src)
 chk("覆盖率记录失败只告警、不阻断成功回执",
     "记录覆盖率失败（已忽略）" in src)

@@ -93,7 +93,7 @@ H.chk("★ 共享保护必须在 os.remove(file_path) 之前（否则文件已�
       0 <= cleanup.find("_ref_ids and len(_ref_ids - {file_id})")
       < cleanup.find("os.remove(file_path)"))
 H.chk("★ 删除接口的共享保护：共享时不删盘",
-      shared_fn != "" and "shared = _path_shared_by_others(conn, path, file_id)" in del_block
+      shared_fn != "" and "shared = _APP._path_shared_by_others(conn, path, file_id)" in del_block
       and "if path and not shared and os.path.exists(path):" in del_block)
 H.chk("删除接口共享时不清 MD5 索引（另一方还要靠它命中页数）",
       "if path and not shared:" in del_block)
@@ -295,7 +295,8 @@ H.chk("★ 变异（删掉清理的共享保护）⇒ 物理文件被删、而�
 
 # C2：关掉删除接口的共享保护 ⇒ 属主删除把另一方文件删掉
 mut_tmp, mut_dst = H.mutated_copy([
-    ("        shared = _path_shared_by_others(conn, path, file_id)\n", "        shared = False\n"),
+    ("        # 只删自己这一行、不删盘 —— 否则另一方当场悬空（下载 404、订单永久卡住）。\n        shared = _APP._path_shared_by_others(conn, path, file_id)\n",
+     "        # 只删自己这一行、不删盘 —— 否则另一方当场悬空（下载 404、订单永久卡住）。\n        shared = False\n"),
 ], prefix="hn_dedup_mut2_")
 proc = H.run_probe(mut_dst, r"""
 import io, os

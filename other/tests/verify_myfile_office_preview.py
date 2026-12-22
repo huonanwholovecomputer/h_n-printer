@@ -64,6 +64,8 @@ def check(name, cond, detail=None):
 SRC = io.open(APP_PY, encoding="utf-8").read()
 FILES_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "services", "files.py")
 SRC_FILES = io.open(FILES_PY, encoding="utf-8").read()
+FILES_BP_PY = os.path.join(REPO, "mobile_apps", "printer-backend", "blueprints", "files_bp.py")
+SRC_FILES_BP = io.open(FILES_BP_PY, encoding="utf-8").read()
 TREE = ast.parse(SRC)
 LINES = SRC.splitlines(True)
 FILES_TREE = ast.parse(SRC_FILES)
@@ -444,11 +446,11 @@ check("失败原因截断到 200 字（不把整段栈存进内存）",
 print("\n--- 7) 多页预览 / 上传预热 / 缓存清理 ---")
 check("file_preview 支持 ?page=N（多页翻页）", 'request.args.get("page"' in SRC)
 check("响应头带 X-Preview-Page / X-Preview-Pages（前端据此渲染页码）",
-      '"X-Preview-Page"' in SRC and '"X-Preview-Pages"' in SRC)
+      '"X-Preview-Page"' in SRC_FILES and '"X-Preview-Pages"' in SRC_FILES)
 check("有 /api/file_preview/<file_id>/info 端点（先预热再回总页数）",
-      '/api/file_preview/<file_id>/info' in SRC)
+      '/api/file_preview/<file_id>/info' in SRC_FILES_BP)
 check("有 /api/file_detail/<file_id> 端点（订单卡片点文件 → 独立详情弹窗）",
-      '/api/file_detail/<file_id>' in SRC and 'def get_file_detail' in SRC)
+      '/api/file_detail/<file_id>' in SRC_FILES_BP and 'def get_file_detail' in SRC_FILES_BP)
 check("列表项下发 preview_pages（详情不用再问一次接口）", '"preview_pages"' in SRC)
 check("上传成功后挂后台预热线程（不是等用户点开才生成）",
       "_APP._spawn_preview_prewarm(file_id, display_name)" in SRC_FILES)

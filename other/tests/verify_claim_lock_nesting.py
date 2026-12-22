@@ -73,7 +73,7 @@ CLAIM_READERS = ("broadcast_printer_state", "_printer_state_payload",
 
 def scan_nested_calls(path):
     """返回 [(行号, 调用名, 该行)]：出现在 with _claim_lock: 块内的读 claim 调用。"""
-    lines = open(path, encoding="utf-8").read().splitlines()
+    lines = open(path, encoding="utf-8").read().replace("_APP.", "").splitlines()
     hits = []
     for idx, line in enumerate(lines):
         m = re.match(r"(\s*)with _claim_lock\s*:", line)
@@ -95,10 +95,16 @@ def scan_nested_calls(path):
 
 
 section("A. 静态：with _claim_lock 块内不得再取锁")
-hits = scan_nested_calls(APP_PY)
+hits = []
+for _rel in ("app.py", "services/devices.py", "blueprints/printer_bp.py"):
+    _p = os.path.join(SRC, _rel)
+    if os.path.exists(_p):
+        hits += scan_nested_calls(_p)
 check("app.py 的 _claim_lock 块内没有读 claim 的调用（自锁=全站冻结）", not hits,
       "; ".join("app.py:%d: %s()" % (n, name) for n, name, _ in hits))
-src_text = open(APP_PY, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src_text = read_backend_tree_text()
 norm_src = src_text.replace("\r\n", "\n")
 check("printer_release 的 broadcast 在锁外（事故修复点仍在位）",
       "    if not released:\n        return jsonify({\"success\": True, \"message\": \"当前设备未启用接单\"})"
@@ -203,7 +209,7 @@ except subprocess.TimeoutExpired:
 
 section("C. 变异自证：把 broadcast 塞回锁内，B 必须红")
 mut = make_copy(prefix="hn_claimlock_mut_")
-mpath = os.path.join(mut, "app.py")
+mpath = os.path.join(mut, "blueprints", "printer_bp.py")
 with open(mpath, "r", encoding="utf-8", newline="") as f:
     msrc = f.read()
 nl = "\r\n" if "\r\n" in msrc else "\n"
@@ -212,7 +218,7 @@ if msrc.count(anchor) != 1:
     check("变异锚点唯一命中（release 的 released=True 赋值）", False,
           "命中 %d 次" % msrc.count(anchor))
 else:
-    msrc = msrc.replace(anchor, "            broadcast_printer_state()" + nl + anchor)
+    msrc = msrc.replace(anchor, "            _APP.broadcast_printer_state()" + nl + anchor)
     with open(mpath, "w", encoding="utf-8", newline="") as f:
         f.write(msrc)
     mhits = scan_nested_calls(mpath)

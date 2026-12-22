@@ -170,12 +170,13 @@ try:
           "pdf_path=pdf_path" in cc and "get_converter" not in cc.split("_upload_thumb")[1][:2600])
 
     # ── ⑦ 后端契约 ───────────────────────────────────────────────────────
-    app_src = open(os.path.join(REPO, "mobile_apps", "printer-backend", "app.py"),
-                   encoding="utf-8").read()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_backend_tree_text  # noqa: E402
+    app_src = read_backend_tree_text()
     check("print_task 载荷带 file_id",
           '"file_id": file_id,' in app_src and '"file_url": download_url,' in app_src)
     check("后端有 /api/local/file_thumb 且只要首页",
-          '@app.route("/api/local/file_thumb", methods=["POST"])' in app_src)
+          "('/api/local/file_thumb', 'local_file_thumb', ('POST',)" in app_src)
     check("后端拒收服务端编不出的 WebP", "_preview_webp_ready()" in app_src)
 finally:
     import shutil
