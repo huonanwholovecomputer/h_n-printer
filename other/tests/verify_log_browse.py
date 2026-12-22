@@ -306,7 +306,9 @@ finally:
 # D. 静态接线
 # ============================================================
 print("=== D. 静态接线 ===")
-app_src = read(os.path.join(BE, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+app_src = read_backend_tree_text()
 cc_src = read(os.path.join(LP, "cloud_client.py"))
 gui_src = read(os.path.join(LP, "gui.py"))
 dlg_src = read(os.path.join(LP, "log_manager_dialog.py"))

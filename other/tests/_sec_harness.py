@@ -145,8 +145,14 @@ def cleanup():
 
 
 def read_app_source():
-    with open(APP_PY, "r", encoding="utf-8", newline="") as f:
-        return f.read()
+    """整棵后端源码树（app.py + blueprints/ core/ services/ realtime.py scheduler_jobs.py）。
+
+    2026-12-22 单文件巨石拆分：全局静态守卫必须覆盖拆出的全部子文件（范围更严密，
+    不因路由/辅助函数搬到蓝图而失效）。精确的类 / 方法守卫请用
+    ``_source_loader.load_class_source()``。
+    """
+    from _source_loader import read_backend_tree_text
+    return read_backend_tree_text()
 
 
 def strip_comments(text):

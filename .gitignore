@@ -253,4 +253,6 @@ mobile_apps/printer-backend/ops/reports/
 /other/logs/
 
 # 站点接入包（含服务器地址、tailnet 网段规划与运维命令，只留本地；公开仓库别带）
-other/ops/
+# 例外：deploy_backend.ps1 是脱敏后的后端目录白名单部署脚本（单文件巨石拆分 B1），可入库。
+other/ops/*
+!other/ops/deploy_backend.ps1
