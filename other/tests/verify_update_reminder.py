@@ -37,7 +37,9 @@ def check(name, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
 
-src = open(GUI_PATH, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 
 print("=== 1. 静态：周期静默复检接线 ===")
 check("存在周期复检定时器 _updateRecheckTimer", "_updateRecheckTimer" in src)

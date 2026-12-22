@@ -57,7 +57,9 @@ def check(label, cond, detail=""):
         print(f"[FAIL] {label}  --  {detail}")
 
 
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 print("\n① 静态接线：量高度必须先确认「已排版」")
 check("`_normalize_input_heights()` 独立成方法（可被 showEvent 复用）",

@@ -128,7 +128,9 @@ def main():
     ok('_layout_snapshot(window, "启动完成·show 之前")' in main_src, "构造完成即记录一次")
 
     print("== 5. gui.py 接线 ==")
-    gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui_src = read_gui_tree_text().replace("_GUI.", "")
     seg = gui_src[gui_src.index("def _minimize_to_tray(self):"):][:1500]
     ok('_diag(self, "转入托盘")' in seg, "_minimize_to_tray 末尾取证")
     seg2 = gui_src[gui_src.index("def _restore_from_tray(self):"):][:3000]

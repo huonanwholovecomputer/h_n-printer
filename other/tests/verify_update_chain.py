@@ -136,7 +136,10 @@ def _class_method_node(src: str, cls: str, func: str):
     except SyntaxError:
         return None
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.ClassDef) and node.name == cls):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        # G6 起 MainWindow 的方法散在 ui/mixins/*Mixin 里（继承而来）
+        if node.name != cls and not (cls == "MainWindow" and node.name.endswith("Mixin")):
             continue
         for sub in node.body:
             if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name == func:
@@ -169,7 +172,10 @@ def self_assigns(src: str, cls: str = "MainWindow") -> dict:
     except SyntaxError:
         return out
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.ClassDef) and node.name == cls):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        # G6 起 MainWindow 的方法散在 ui/mixins/*Mixin 里（继承而来）
+        if node.name != cls and not (cls == "MainWindow" and node.name.endswith("Mixin")):
             continue
         for fn in node.body:
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):

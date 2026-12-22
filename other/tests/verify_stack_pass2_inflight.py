@@ -140,7 +140,9 @@ def make_stack(name, entries):
 
 
 print("── ① 静态：开打前落盘 inflight，且不用 UI 文案当判据 ──")
-_gui_src = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 _flush_src = _gui_src.split("def _on_stack_flush(self)", 1)[1].split("\n    def ", 1)[0]
 check("①-a _on_stack_flush 里调用了 mark_pass2_inflight",
       "mark_pass2_inflight" in _flush_src, _flush_src[:200])
@@ -259,7 +261,7 @@ _f2 = duplex_stack.load_manifest(win._stack_batch_dir())
 check("⑤-d 磁盘清单 inflight 已清", _f2 is None or not inflight_active(_f2),
       getattr(_f2, "pass2_inflight", None))
 # 全文件有 2 个 closeEvent（另一个是薄包装窗），必须限定在 MainWindow 里找
-_mw_src = _gui_src.split("class MainWindow(QMainWindow):", 1)[1]
+_mw_src = _gui_src.split("class MainWindow(", 1)[1].split("\nclass ", 1)[0]
 _cg = _mw_src.split("def closeEvent(self, event):", 1)[1].split("\n    def ", 1)[0]
 check("⑤-e closeEvent 走 _cancel_stack_flush（不是裸 wait 后放弃）",
       "_cancel_stack_flush(8000)" in _cg

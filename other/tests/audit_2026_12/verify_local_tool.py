@@ -86,7 +86,9 @@ print("\n=== 🔴3 _save_config 线程安全 ===")
 from PySide6.QtCore import QThread
 from gui import MainWindow
 
-gui_src = src_of("gui.py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("源码含主线程判定 _is_gui_thread", "def _is_gui_thread" in gui_src)
 check("_save_config 内含 sync_ui 自动判定分支",
       "sync_ui = self._is_gui_thread()" in gui_src)

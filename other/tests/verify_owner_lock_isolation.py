@@ -272,7 +272,9 @@ finally:
     win._config.admin_names = list(_saved_admins)
 
 print("=== ⑦ 静态接线：判据必须落在源码里（防回退）===")
-GUI = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI = read_gui_tree_text().replace("_GUI.", "")
 
 check("`_update_owner_combo_items` 接收 tab 参数（渲染哪个页由调用方指定）",
       re.search(r"def _update_owner_combo_items\(self,\s*tab=None\)", GUI) is not None)

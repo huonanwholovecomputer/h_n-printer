@@ -94,7 +94,9 @@ def read(rel):
 
 # ─────────────────────── ① 静态：接线与默认值 ───────────────────────
 print("=== ① 静态接线 ===")
-gui_src = read("local_print_tool/gui.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 ops_src = read("local_print_tool/agent_ops.py")
 tray_src = read("local_print_tool/tray_icon.py")
 

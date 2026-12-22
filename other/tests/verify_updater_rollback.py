@@ -88,7 +88,9 @@ check("②-f 仍然会尝试重新启动程序（装了但没起来的情况）"
       "start" in _fail_block.split("notepad", 1)[-1], _fail_block[-200:])
 
 print("── ③ 主程序侧：启动安装器之前就写好说明（源码层）──")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 
 
 def _method(name):
@@ -105,8 +107,10 @@ _worker = _method("_update_download_worker")
 _prep = _method("_prepare_update_install")
 _launch = _method("_run_pending_update_install")
 _confirm = _method("_confirm_install_update")
-# gui.py 里有 4 个 closeEvent（2074/3188/8794/26548 行），主窗口的是最后一个
-_close = _src.rsplit("    def closeEvent(", 1)[1].split("\n    def ", 1)[0]
+# G6 起 MainWindow 的方法散在 ui/mixins/*Mixin 里；主窗口的 closeEvent 仍在 gui.py 的
+# class MainWindow 里 —— 先切出 MainWindow 类体再取它的 closeEvent。
+_mw_body = _src.split("class MainWindow(", 1)[1].split("\nclass ", 1)[0]
+_close = _mw_body.rsplit("    def closeEvent(", 1)[1].split("\n    def ", 1)[0]
 
 check("③-a 下载线程不再自己写说明、也不启动安装器（都得等用户确认）",
       "write_update_note(" not in _worker and "_run_cmd_minimized(" not in _worker,
