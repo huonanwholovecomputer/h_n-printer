@@ -1,0 +1,184 @@
+{
+  "app_version_type": "str",
+  "classes": {
+    "BigJobGuardDialog": {
+      "kind": "QDialog"
+    },
+    "BigJobGuardPage": {
+      "kind": "QWidget"
+    },
+    "BlankSplitDialog": {
+      "kind": "QDialog"
+    },
+    "BlankSplitPage": {
+      "kind": "QWidget"
+    },
+    "CloudAutoInstallWorker": {
+      "kind": "QThread"
+    },
+    "CloudAutoUploadWorker": {
+      "kind": "QThread"
+    },
+    "CloudSettingsPage": {
+      "kind": "QWidget"
+    },
+    "CloudTaskListWindow": {
+      "kind": "QDialog"
+    },
+    "ConvertWorker": {
+      "kind": "QThread"
+    },
+    "CounterWidget": {
+      "kind": "QWidget"
+    },
+    "DefaultTaskOptionsDialog": {
+      "kind": "QDialog"
+    },
+    "DefaultTaskOptionsPage": {
+      "kind": "QWidget"
+    },
+    "DropTableWidget": {
+      "kind": "QTableWidget"
+    },
+    "DuplexCapabilityPage": {
+      "kind": "QWidget"
+    },
+    "DuplexFlushWorker": {
+      "kind": "QThread"
+    },
+    "DuplexRemedyDialog": {
+      "kind": "QDialog"
+    },
+    "DuplexRemedyWorker": {
+      "kind": "QThread"
+    },
+    "ExternalPagesPromptDialog": {
+      "kind": "QDialog"
+    },
+    "ExternalPrintBridge": {
+      "kind": "QObject"
+    },
+    "ExternalPrintDialog": {
+      "kind": "QDialog"
+    },
+    "FontCheckWorker": {
+      "kind": "QThread"
+    },
+    "FontHelpDialog": {
+      "kind": "QDialog"
+    },
+    "MainWindow": {
+      "kind": "QMainWindow"
+    },
+    "ManualDuplexDialog": {
+      "kind": "QDialog"
+    },
+    "OfflineOrdersDialog": {
+      "kind": "QDialog"
+    },
+    "PrevOrderDialog": {
+      "kind": "QDialog"
+    },
+    "PrintScaleDialog": {
+      "kind": "QDialog"
+    },
+    "PrintScalePage": {
+      "kind": "QWidget"
+    },
+    "PrintSpeedDialog": {
+      "kind": "QDialog"
+    },
+    "PrintSpeedPage": {
+      "kind": "QWidget"
+    },
+    "PrintWorker": {
+      "kind": "QThread"
+    },
+    "PrinterDuplexCapabilityDialog": {
+      "kind": "QDialog"
+    },
+    "RangeListWidget": {
+      "kind": "QWidget"
+    },
+    "SettingsPage": {
+      "kind": "QWidget"
+    },
+    "SettingsWindow": {
+      "kind": "QDialog"
+    },
+    "SpeedCalibrationWorker": {
+      "kind": "QThread"
+    },
+    "StackQueueDialog": {
+      "kind": "QDialog"
+    },
+    "StageFilesWorker": {
+      "kind": "QThread"
+    },
+    "StartupSettingsPage": {
+      "kind": "QWidget"
+    },
+    "UpdateChannelDialog": {
+      "kind": "QDialog"
+    },
+    "_DeferManualDuplex": {
+      "kind": "Exception"
+    },
+    "_DialogSettingsPage": {
+      "kind": "QWidget"
+    },
+    "_MsgBoxAboveFlipWindow": {
+      "kind": "QObject"
+    },
+    "_OwnerComboRefreshFilter": {
+      "kind": "QObject"
+    },
+    "_TimeVariantsLabel": {
+      "kind": "QLabel"
+    },
+    "_WheelToScrollAreaFilter": {
+      "kind": "QObject"
+    }
+  },
+  "functions": [
+    "_adopt_dialog_body",
+    "_cleanup_temp",
+    "_cloud_annot",
+    "_combo",
+    "_convert_slots",
+    "_disable_combo_wheel",
+    "_disable_spin_wheel",
+    "_enable_smooth_scroll",
+    "_file_md5",
+    "_file_pass_text",
+    "_fit_message_box_buttons",
+    "_fit_resident_window_on_screen",
+    "_fmt_page_seq",
+    "_font_help_names",
+    "_font_name_list",
+    "_format_cn_duration",
+    "_format_engine_label",
+    "_get_persistent_client_id",
+    "_hide_spin_buttons",
+    "_index_of",
+    "_is_orders_paused",
+    "_make_resident_tool_window",
+    "_md_engine_entries",
+    "_now_stamp",
+    "_order_time_variants",
+    "_pdf_cache_usable",
+    "_soft_wrap_text",
+    "_sort_urgency_keys",
+    "_stack_entry_sheet_count",
+    "_stack_entry_ui_lines",
+    "_stack_original_sheet_count",
+    "_stack_present_sheet_count",
+    "_stack_resume_hazards",
+    "_truncate_filename",
+    "count_pending_print_jobs",
+    "drop_stale_pdf_for_broken_fonts",
+    "font_help_text",
+    "repair_landscape_duplex_modes",
+    "sched_now"
+  ]
+}
