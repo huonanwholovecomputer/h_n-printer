@@ -52,9 +52,9 @@ H.chk("token_version 落独立表（guest 账号在 users 表里没有行）",
       and "ON CONFLICT(openid) DO UPDATE SET version = version + 1" in code)
 H.chk("token payload 带 openid / ver / jti",
       'def _issue_login_token(' in code and '"o": openid' in code
-      and '"v": _token_version_of(openid)' in code and '"j": uuid.uuid4().hex' in code)
+      and '"v": _APP._token_version_of(openid)' in code and '"j": uuid.uuid4().hex' in code)
 H.chk("校验侧比对 ver（不一致即吊销）",
-      "if ver != _token_version_of(openid):" in code and "raise TokenRevoked(" in code)
+      "if ver != _APP._token_version_of(openid):" in code and "raise _APP.TokenRevoked(" in code)
 H.chk("版本缓存 60s（避免每请求打库）",
       "TOKEN_VERSION_CACHE_TTL = 60" in code and "_token_version_cache" in code)
 H.chk("logout_all 递增版本并立即失效缓存",
@@ -117,8 +117,8 @@ H.chk("无 token → 401", http.get("/api/me").status_code == 401)
 # ============================================================
 print("\n=== C. 变异自证（去掉 ver 校验）===")
 mut_tmp, mut_dst = H.mutated_copy([
-    ("    if ver != _token_version_of(openid):\n        raise TokenRevoked(openid)",
-     "    if False:\n        raise TokenRevoked(openid)"),
+    ("    if ver != _APP._token_version_of(openid):\n        raise _APP.TokenRevoked(openid)",
+     "    if False:\n        raise _APP.TokenRevoked(openid)"),
 ], prefix="hn_sess_mut_")
 proc = H.run_probe(mut_dst, """
 backend.ADMIN_OPENIDS = {"sess-admin"}

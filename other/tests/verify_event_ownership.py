@@ -187,7 +187,9 @@ def audit_static(src):
     return v
 
 
-src = open(APP, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 
 # ============================================================
 # A. 静态接线

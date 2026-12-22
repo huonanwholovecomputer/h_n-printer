@@ -67,13 +67,13 @@ H.chk("两种 payload 形态都处理（dict 新 / str 旧）",
       "if isinstance(payload, dict):" in dl_block and "elif isinstance(payload, str):" in dl_block)
 H.chk("设备密钥：哈希落盘 + 原子写 + 锁",
       "DEVICE_SECRETS_FILE" in code and "def _hash_device_secret(" in code
-      and "os.replace(tmp, DEVICE_SECRETS_FILE)" in code and "_device_secrets_lock" in code)
+      and "os.replace(tmp, _APP.DEVICE_SECRETS_FILE)" in code and "_device_secrets_lock" in code)
 H.chk("设备密钥：宽限期常量存在且 > 0",
       "DEVICE_SECRET_GRACE_SECONDS = 14 * 24 * 3600" in code)
 H.chk("device_login 调用密钥校验（不再只凭自报 device_id）",
       "_check_device_secret(" in block("def device_login("))
 H.chk("只下发 secret 的哈希（明文只在响应里出现一次）",
-      '"secret_hash": _hash_device_secret(' in code and '"secret": new_secret' not in code)
+      '"secret_hash": _APP._hash_device_secret(' in code and '"secret": new_secret' not in code)
 
 # ============================================================
 # B. 行为

@@ -78,19 +78,41 @@ def mutated_copy(replacements, prefix="hn_sec_mut_"):
     """复制一份后端源码，并逐条做**字面替换**（每条必须命中 1 次，否则抛错）。
 
     用来把修复"改回去"，证明判据能红。
+
+    2026-12-22 单文件巨石拆分：替换锚点不再限定 app.py —— 依次在 app.py 与
+    core/ services/ blueprints/ realtime.py scheduler_jobs.py 里找，命中哪个文件就改哪个。
+    这样函数搬到子模块后，同一份变异自证仍然有效。
     """
     tmp, dst = make_copy(prefix)
-    path = os.path.join(dst, "app.py")
-    with open(path, "r", encoding="utf-8", newline="") as f:
-        src = f.read()
-    nl = "\r\n" if "\r\n" in src else "\n"
+    files = [os.path.join(dst, "app.py")]
+    for sub in ("core", "services", "blueprints"):
+        subdir = os.path.join(dst, sub)
+        if os.path.isdir(subdir):
+            for dirpath, _dirnames, filenames in os.walk(subdir):
+                if "__pycache__" in dirpath:
+                    continue
+                files.extend(os.path.join(dirpath, fn) for fn in sorted(filenames)
+                             if fn.endswith(".py"))
+    for name in ("realtime.py", "scheduler_jobs.py"):
+        p = os.path.join(dst, name)
+        if os.path.isfile(p):
+            files.append(p)
     for old, new in replacements:
-        o = old.replace("\n", nl)
-        if src.count(o) < 1:
+        hit = False
+        for path in files:
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                src = f.read()
+            nl = "\r\n" if "\r\n" in src else "\n"
+            o = old.replace("\n", nl)
+            if src.count(o) < 1:
+                continue
+            src = src.replace(o, new.replace("\n", nl))
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(src)
+            hit = True
+            break
+        if not hit:
             raise AssertionError("变异锚点未命中：%r" % old[:120])
-        src = src.replace(o, new.replace("\n", nl))
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(src)
     return tmp, dst
 
 

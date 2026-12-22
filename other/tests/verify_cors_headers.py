@@ -94,7 +94,7 @@ H.chk("管理接口不受影响（/api/printer/devices 仍回真名）",
       '"owner_name": entry.get("owner_name", "") or ""' in code)
 
 H.chk("安全响应头中间件存在且覆盖 nosniff/XFO/CSP/Referrer/Permissions",
-      "@app.after_request" in code and "_apply_security_headers" in code
+      "app.after_request(" in code and "_apply_security_headers" in code
       and "X-Content-Type-Options" in code and "X-Frame-Options" in code
       and "Content-Security-Policy" in code and "Referrer-Policy" in code
       and "Permissions-Policy" in code)

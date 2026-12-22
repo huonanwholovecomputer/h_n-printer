@@ -70,7 +70,7 @@ def block(marker):
 # ============================================================
 print("=== A. 静态接线 ===")
 H.chk("devices.json 记录 token_hash / scopes / 签发与吊销时间",
-      '"token_hash": _hash_printer_token(token)' in code
+      '"token_hash": _APP._hash_printer_token(token)' in code
       and '"scopes": scopes' in code and '"token_issued_at": now_str' in code
       and '"revoked_at": ""' in code)
 H.chk("只存哈希：签发函数里没有把明文写进 devices.json",
@@ -193,9 +193,9 @@ H.chk("重复吊销 → 404（如实报告没有可吊销的 token）",
 # ============================================================
 print("\n=== C. 变异自证（scope 校验改成永真）===")
 mut_tmp, mut_dst = H.mutated_copy([
-    ("def _printer_scope_ok(tok, scope):\n    rec = _authenticate_printer(tok)\n"
+    ("def _printer_scope_ok(tok, scope):\n    rec = _APP._authenticate_printer(tok)\n"
      "    return bool(rec and scope in rec[\"scopes\"])",
-     "def _printer_scope_ok(tok, scope):\n    rec = _authenticate_printer(tok)\n"
+     "def _printer_scope_ok(tok, scope):\n    rec = _APP._authenticate_printer(tok)\n"
      "    return bool(rec)"),
 ], prefix="hn_devtok_mut_")
 proc = H.run_probe(mut_dst, """

@@ -60,7 +60,9 @@ except Exception:
 
 backend.init_db()
 
-APP_SRC = io.open(os.path.join(DST, "app.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP_SRC = read_backend_tree_text()
 
 CID = "DESKTOP-ORDERBUNDLE-1"
 backend.PRINTER_TOKEN = "test-token"

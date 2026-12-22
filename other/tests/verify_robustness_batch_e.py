@@ -69,7 +69,9 @@ THEME_SRC = read(os.path.join(LOCAL_TOOL, "theme_manager.py"))
 CLOUD_SRC = read(os.path.join(LOCAL_TOOL, "cloud_client.py"))
 OFFLINE_SRC = read(os.path.join(LOCAL_TOOL, "offline_sync.py"))
 SETTLE_SRC = read(os.path.join(LOCAL_TOOL, "finance", "settlement.html"))
-APP_SRC = read(os.path.join(SRC_BACKEND, "app.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+APP_SRC = read_backend_tree_text()
 
 _tempdirs = []
 

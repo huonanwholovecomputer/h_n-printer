@@ -61,7 +61,9 @@ def db():
     return c
 
 
-SRC = open(os.path.join("app.py"), "r", encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+SRC = read_backend_tree_text()
 
 print("── ① 静态：列、标记、补算函数、调度器都在 ──")
 check("①-a 迁移里有 needs_repricing 列",

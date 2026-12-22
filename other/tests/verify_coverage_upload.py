@@ -194,7 +194,9 @@ if mine:
 
 # ------------------------------------------------------------
 print("=== E. 源码闸门 ===")
-src = open(APP_PY, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_backend_tree_text  # noqa: E402
+src = read_backend_tree_text()
 chk("print_success 把 data['coverage'] 交给 _record_coverage",
     '_record_coverage(conn, row["order_id"], task_id' in src
     and 'data.get("coverage")' in src)

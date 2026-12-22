@@ -51,7 +51,7 @@ def read(p):
 
 CODE = {n: read(os.path.join(SCRIPTS, n)) for n in NAMES
         if os.path.isfile(os.path.join(SCRIPTS, n))}
-CODE["app"] = H.strip_comments(read(APP_PY))
+CODE["app"] = H.strip_comments(H.read_app_source())
 CODE["rate_test"] = read(RATE_TEST)
 
 
@@ -104,11 +104,11 @@ def checks(c):
 
     # 全文件只允许**一处**「主动调用清扫」的语句行（60s 周期那处）；def 行不算调用。
     sweep_calls = [ln.strip() for ln in c["app"].splitlines()
-                   if ln.strip().startswith("_sweep_rate_limits_locked(now)")]
+                   if ln.strip().startswith("_APP._sweep_rate_limits_locked(now)")]
     r["A8 S2-12 修复：满容量淘汰时不再每次全量清扫"] = (
         # 淘汰分支的结构里不得夹着清扫；且主动调用清扫的语句只允许一处
-        re.search(r"if len\(_rate_limits\) >= _RATE_LIMIT_MAX_KEYS:\s*\n"
-                  r"\s*while len\(_rate_limits\) >= _RATE_LIMIT_MAX_KEYS:", c["app"]) is not None
+        re.search(r"if len\(_APP\._rate_limits\) >= _APP\._RATE_LIMIT_MAX_KEYS:\s*\n"
+                  r"\s*while len\(_APP\._rate_limits\) >= _APP\._RATE_LIMIT_MAX_KEYS:", c["app"]) is not None
         and len(sweep_calls) == 1,
         "app.py 的淘汰分支又被塞回全量清扫（O(N×M) 放大器）：主动清扫调用 %d 处"
         % len(sweep_calls))
@@ -242,11 +242,11 @@ mutate("08_staging_tiers.py",
        'default="3,6,10"', 'default="3"',
        "A6 08 三档默认 3/6/10 + §11.2 公式")
 mutate("app",
-       "            if len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:\n"
-       "                while len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:",
-       "            if len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:\n"
-       "                _sweep_rate_limits_locked(now)\n"
-       "                while len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:",
+       "            if len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:\n"
+       "                while len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:",
+       "            if len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:\n"
+       "                _APP._sweep_rate_limits_locked(now)\n"
+       "                while len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:",
        "A8 S2-12 修复：满容量淘汰时不再每次全量清扫")
 
 H.finish()

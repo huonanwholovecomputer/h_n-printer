@@ -54,7 +54,7 @@ H.chk("过渡期双接受：PRINTER_TOKEN_PREV 从 config.py 的 TOKEN_PREV 读�
 H.chk("恒时比较 hmac.compare_digest（不走按字节短路）",
       "hmac.compare_digest(" in code and "import hmac" in code)
 H.chk("未配置现行 token 时失败关闭（PREV 只是补充，不能替代现行值）",
-      "if not isinstance(PRINTER_TOKEN, str) or not PRINTER_TOKEN:" in code)
+      "if not isinstance(_APP.PRINTER_TOKEN, str) or not _APP.PRINTER_TOKEN:" in code)
 
 H.chk("app.py 自带脱敏 _scrub_secret + 正则只吃敏感查询参数",
       "def _scrub_secret(" in code and "_SCRUB_RE = re.compile(" in code)
@@ -136,10 +136,10 @@ except Exception as e:  # noqa: BLE001
 # ============================================================
 print("\n=== C. 变异自证（去掉 TOKEN_PREV 候选）===")
 mut_tmp, mut_dst = H.mutated_copy([
-    ("    if isinstance(PRINTER_TOKEN_PREV, str) and PRINTER_TOKEN_PREV:\n"
-     "        candidates.append(PRINTER_TOKEN_PREV)",
+    ("    if isinstance(_APP.PRINTER_TOKEN_PREV, str) and _APP.PRINTER_TOKEN_PREV:\n"
+     "        candidates.append(_APP.PRINTER_TOKEN_PREV)",
      "    if False:\n"
-     "        candidates.append(PRINTER_TOKEN_PREV)"),
+     "        candidates.append(_APP.PRINTER_TOKEN_PREV)"),
 ], prefix="hn_tok_mut_")
 proc = H.run_probe(mut_dst, """
 backend.PRINTER_TOKEN = "new-token-abc"

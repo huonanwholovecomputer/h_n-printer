@@ -166,11 +166,11 @@ H.chk("去掉容量上限后 6 万个 key 全留下（判据能红）",
 
 # 变异 2：把「满容量后每插一个 key 就全量清扫」加回去 ⇒ 插入耗时应爆掉（S2-12 的回归守卫）
 mut2_tmp, mut2_dst = H.mutated_copy([(
-    "            if len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:\n"
-    "                while len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:",
-    "            if len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:\n"
-    "                _sweep_rate_limits_locked(now)\n"
-    "                while len(_rate_limits) >= _RATE_LIMIT_MAX_KEYS:",
+    "            if len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:\n"
+    "                while len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:",
+    "            if len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:\n"
+    "                _APP._sweep_rate_limits_locked(now)\n"
+    "                while len(_APP._rate_limits) >= _APP._RATE_LIMIT_MAX_KEYS:",
 )], prefix="hn_rlmem_mut2_")
 import subprocess as _sp
 try:
