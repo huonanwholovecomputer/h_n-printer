@@ -55,9 +55,10 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
 def gui_src():
-    with open(GUI_PATH, "r", encoding="utf-8") as f:
-        return f.read()
+    return read_gui_tree_text().replace("_GUI.", "")
 
 
 FILES = [{"name": "第三次作业-选择结构1.docx", "pages": 4, "copies": 5, "duplex": True}]

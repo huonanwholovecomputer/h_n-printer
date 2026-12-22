@@ -317,13 +317,13 @@ _lines = [ln for ln in _drain().splitlines() if ln.strip()]
 check("所有诊断行都以 [顺序] 开头（现场只 grep 这一串）",
       bool(_lines) and all(ln.startswith("[顺序] ") for ln in _lines),
       str(_lines[:1]))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
 check("diag 槽挂在 selectionChanged 上（与编辑面板同一个信号）",
-      "_order_dbg_selection_event" in open(os.path.join(LOCAL_TOOL, "gui.py"),
-                                           encoding="utf-8").read())
+      "_order_dbg_selection_event" in read_gui_tree_text().replace("_GUI.", ""))
 check("_apply_job_order 有 source 参数（区分是谁改的顺序）",
-      "source: str = \"\"" in open(os.path.join(LOCAL_TOOL, "gui.py"),
-                                   encoding="utf-8").read())
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+      "source: str = \"\"" in read_gui_tree_text().replace("_GUI.", ""))
+_src = read_gui_tree_text().replace("_GUI.", "")
 check("开打前调用 _order_dbg_print_plan（不是只在测试里手调）",
       "self._order_dbg_print_plan(flat_jobs" in _src)
 # 打印分组 / 块规划的 [顺序] 行不在这里对着源码文本断言（判据写法约定：源码中文串不是契约），

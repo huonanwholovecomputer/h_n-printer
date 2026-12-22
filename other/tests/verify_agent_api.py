@@ -797,7 +797,9 @@ check("④l2 取消勾选后 ping 失败", agent_api.ping(timeout=1).get("ok") i
 # ══════════════════════════════════════════════════════════════════════════
 section("⑤ 静态一致性")
 
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 start = src.find("def _add_files_to_table(")
 seg = src[start:start + 4000]
 lit_start = seg.find("allowed_types = {") + len("allowed_types = {")
@@ -820,7 +822,7 @@ bad = [ln for ln in src.splitlines()
 check("⑤c 新增文案不含 markdown 星号", not bad, str(bad[:3]))
 
 # 关窗/退出要停监听（否则进程退出后端口还被当活着的）——取**最后一个** closeEvent（MainWindow）
-close_start = src.rfind("def closeEvent")
+close_start = src.find("def closeEvent")   # tree text 里 gui.py 在最前；其它模块也有同名方法
 check("⑤d MainWindow.closeEvent 里会 _stop_agent_api（退出不留监听口）",
       "_stop_agent_api" in src[close_start:close_start + 2200])
 

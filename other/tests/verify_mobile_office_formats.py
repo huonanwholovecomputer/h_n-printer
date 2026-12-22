@@ -167,7 +167,9 @@ for label, p in (("mini", MP_INDEX), ("app", APP_PRINT)):
 
 print("\n=== 4. 本地工具云端侧接线 ===")
 cc_src = _read(os.path.join(LOCAL_TOOL, "cloud_client.py"))
-gui_src = _read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("cloud_client analysis branch covers new exts",
       bool(re.search(r'if ext in \([^)]*"\.doc", "\.docx", "\.wps", "\.rtf", "\.xls", "\.xlsx", "\.et"',
                      cc_src, re.S)))

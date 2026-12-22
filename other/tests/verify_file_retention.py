@@ -321,7 +321,9 @@ def _read(path):
 
 
 ret_src = _read(RET_PATH)
-gui_src = _read(GUI_PATH)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 cc_src = _read(CC_PATH)
 app_src = H.read_app_source()
 

@@ -139,7 +139,9 @@ check("doc 的键也按引擎隔离（2026-11-25：WPS 生成的 .doc 页码是�
 
 # ─────────────────────────────────────────────────────────────
 print("\n=== 3. 静态守卫：gui.py 缓存 API 的引擎参数必须来自 cache_engine_for ===")
-GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 _tree = ast.parse(GUI_SRC)
 
 # 收集「被赋值为 cache_engine_for(...)」的变量名（含属性赋值的简单名）

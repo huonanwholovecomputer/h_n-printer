@@ -255,7 +255,9 @@ _gui.QMessageBox.question = staticmethod(lambda *a, **k: _gui.QMessageBox.Yes)
 _gui.QMessageBox.warning = staticmethod(lambda *a, **k: _gui.QMessageBox.Ok)
 _gui.QMessageBox.information = staticmethod(lambda *a, **k: _gui.QMessageBox.Ok)
 
-GUI_SRC = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 CC_SRC = io.open(os.path.join(LOCAL_TOOL, "cloud_client.py"), encoding="utf-8").read()
 PP_SRC = io.open(os.path.join(LOCAL_TOOL, "pdf_printer.py"), encoding="utf-8").read()
 MAIN_SRC = io.open(os.path.join(LOCAL_TOOL, "main.py"), encoding="utf-8").read()

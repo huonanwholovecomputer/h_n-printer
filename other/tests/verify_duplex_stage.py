@@ -255,7 +255,9 @@ print("=== B. 客户端：阶段上报 / 补救重修正 / 结算页展示 ===")
 sys.path.insert(0, LOCAL)
 import gui  # noqa: E402
 
-_gui_src = open(os.path.join(LOCAL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 _html = open(os.path.join(LOCAL, "finance", "settlement.html"), encoding="utf-8").read()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402

@@ -319,7 +319,9 @@ check("★ ⑤ 变异后缓存命中的行确实停在「检测中」（证明 �
 # ══════════════════════════════════════════════════════════════════
 section("⑥ 静态：缓存命中与真转换共用一个收尾（防止下次又只补一边）")
 
-_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_SRC = read_gui_tree_text().replace("_GUI.", "")
 _START = method_body(_SRC, "def _start_convert_worker(")
 _CONV = method_body(_SRC, "def _on_convert_finished(")
 _SETTLE = method_body(_SRC, "def _settle_pdf_ready(")

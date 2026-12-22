@@ -174,7 +174,9 @@ def static_converter_checks() -> None:
 
 def static_gui_checks() -> None:
     section("B. 静态断言：gui.py / version_info.txt")
-    gui = (ROOT / GUI_PATH).read_text(encoding="utf-8")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    gui = read_gui_tree_text().replace("_GUI.", "")
     vi = (ROOT / VI_PATH).read_text(encoding="utf-8")
 
     # ── 文件对话框过滤 / 引擎标签 ──

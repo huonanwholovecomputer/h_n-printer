@@ -287,7 +287,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()
 cc_src = open(os.path.join(REPO, "local_print_tool", "cloud_client.py"), encoding="utf-8").read()
-gui_src = open(os.path.join(REPO, "local_print_tool", "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 conv_src = open(os.path.join(REPO, "local_print_tool", "converter.py"), encoding="utf-8").read()
 cfg_src = open(os.path.join(REPO, "local_print_tool", "printer_config.py"), encoding="utf-8").read()
 mp_js = open(os.path.join(REPO, "mobile_apps", "h_n_print", "pages", "index", "index.js"),

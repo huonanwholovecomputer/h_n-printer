@@ -86,7 +86,9 @@ check("方向未知 \"\" → long-edge（保守，与历史一致）", m("") == 
 check("mixed → long-edge（不猜）", m("mixed") == "long-edge")
 check("None / 大小写 / 空格都归一", m(None) == "long-edge" and m(" LANDSCAPE ") == "short-edge")
 
-gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 # 本地加文件那条在 PrintJob(...) 里写成了「配置值 or 推导」，云端那条是直接赋值；
 # 两种写法都算同一个入口，判据仍是「恰好 2 处推导」（多一处 = 又有人手写一套）。
 _m_derive = (gui_src.count("duplex_mode = self._duplex_mode_for_orientation(orientation)")

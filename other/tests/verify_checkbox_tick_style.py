@@ -63,7 +63,9 @@ def check(name, cond, detail=""):
 
 
 print("=== 1. 静态：不允许直接构造原生 QCheckBox ===")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 # 2026-11-30：ThemedCheckBox 已抽到 theme_widgets.py（独立子窗口也要 import，从 gui.py 拿
 # 会形成循环依赖）。判据跟着走：绘制逻辑看 theme_widgets，gui 必须从这里 import 而不是自建。
 _tw_src = open(os.path.join(LOCAL_TOOL, "theme_widgets.py"), encoding="utf-8").read()

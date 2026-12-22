@@ -71,7 +71,9 @@ def main() -> int:
     print("verify_http_diag.py — 取号/上报失败留下状态码（P0-2 第 1 步）")
     print("=" * 78)
 
-    src = GUI.read_text(encoding="utf-8", errors="replace")
+    sys.path.insert(0, str(HERE))
+    from _source_loader import read_gui_tree_text  # noqa: E402
+    src = read_gui_tree_text().replace("_GUI.", "")
     tree = ast.parse(src)
 
     # ── 1. 取号线程不再静默 ─────────────────────────────────────────

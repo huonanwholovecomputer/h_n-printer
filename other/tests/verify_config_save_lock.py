@@ -94,7 +94,9 @@ def audit(source: str) -> list:
     return problems
 
 
-src = open(GUI, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 
 print("=== A. 现行源码 ===")
 _problems = audit(src)
