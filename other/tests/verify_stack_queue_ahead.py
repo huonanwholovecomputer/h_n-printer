@@ -257,7 +257,9 @@ finally:
 # ④ 静态接线
 # ============================================================
 print("\n=== ④ 静态接线 ===")
-_gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 check("★ worker 构造时把「后面还排着单吗」回调传下去",
       "stack_more_pending=lambda: bool(getattr(self, \"_stack_entry_wait\", None))" in _gui_src)
 check("★ 主线程连上 stack_entry_drained",

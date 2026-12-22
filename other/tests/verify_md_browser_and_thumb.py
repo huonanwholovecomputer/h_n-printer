@@ -133,7 +133,9 @@ check("effective_md_engine：全局非法值回落 auto",
       P.effective_md_engine(_J(""), {"md_engine": "firefox"}) == "auto")
 
 print("\n=== ④ GUI 接线（PrintWorker / ConvertWorker / 缓存键按任务 md_engine） ===")
-GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 check("④ MainWindow._effective_md_engine 接受 job",
       "def _effective_md_engine(self, job=None)" in GUI_SRC)
 check("★ ④ PrintWorker 兜底转换传 md_engine",

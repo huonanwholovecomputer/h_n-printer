@@ -64,7 +64,9 @@ def read_json(path):
         return None
 
 
-GUI_SRC = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 THEME_SRC = read(os.path.join(LOCAL_TOOL, "theme_manager.py"))
 CLOUD_SRC = read(os.path.join(LOCAL_TOOL, "cloud_client.py"))
 OFFLINE_SRC = read(os.path.join(LOCAL_TOOL, "offline_sync.py"))

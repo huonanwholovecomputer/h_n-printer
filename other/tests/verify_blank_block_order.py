@@ -499,7 +499,9 @@ check("空闲 ⇒ 按钮恢复可点", win._btn_simplex_first.isEnabled() is Tru
 # 5) 静态接线 + 变异自证
 # ══════════════════════════════════════════════════════════════════════
 print("\n=== 5) 静态接线 + 变异自证 ===")
-_src = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _bs_src = io.open(os.path.join(LOCAL_TOOL, "blank_split.py"), encoding="utf-8").read()
 
 check("blank_split 加了块规划四个入口",

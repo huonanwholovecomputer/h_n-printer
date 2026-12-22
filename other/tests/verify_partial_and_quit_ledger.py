@@ -68,7 +68,9 @@ def make_pdf(path, pages):
     return path
 
 
-SRC_GUI = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC_GUI = read_gui_tree_text().replace("_GUI.", "")
 
 print("── ① 「已经出了纸」这个事实必须能被上层看见 ──")
 check("①-a 中途失败带上 PARTIAL_MARKER",

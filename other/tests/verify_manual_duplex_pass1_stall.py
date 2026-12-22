@@ -86,7 +86,9 @@ def read(p):
         return f.read()
 
 
-SRC = read(os.path.join(LOCAL_TOOL, "gui.py"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 _BATCH = SRC.split("def _print_manual_batch(", 1)[1].split("\n    def ", 1)[0]
 _FAIL1 = _BATCH.split("if not ok1:", 1)[1].split("# 第 1 趟的纸已经", 1)[0] \
     if "if not ok1:" in _BATCH else ""

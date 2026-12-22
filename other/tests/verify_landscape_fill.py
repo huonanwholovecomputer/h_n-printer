@@ -364,7 +364,9 @@ check("第 1 趟：逐面表全 False（不拿第 2 趟的补偿去打第 1 趟�
 # ============================================================
 print("\n=== D. 静态接线 ===")
 src_pp = open(os.path.join(LOCAL_TOOL, "pdf_printer.py"), encoding="utf-8").read()
-src_gui = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src_gui = read_gui_tree_text().replace("_GUI.", "")
 src_md = open(os.path.join(LOCAL_TOOL, "manual_duplex.py"), encoding="utf-8").read()
 _flat_gui = " ".join(src_gui.split())
 
