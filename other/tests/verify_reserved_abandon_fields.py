@@ -46,7 +46,9 @@ def chk(name, cond, detail=""):
     print("[%s] %s%s" % ("PASS" if cond else "FAIL", name, ("  -- " + detail) if (not cond and detail) else ""))
 
 
-gui = open(GUI, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui = read_gui_tree_text().replace("_GUI.", "")
 client = open(CLIENT, encoding="utf-8").read()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _source_loader import read_backend_tree_text  # noqa: E402

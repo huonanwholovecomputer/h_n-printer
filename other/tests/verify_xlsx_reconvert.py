@@ -391,7 +391,9 @@ check("⑦ 参数没变 ⇒ 不起 worker", len(CREATED) == 0, f"workers={len(CR
 head("⑧ 静态断言：xlsx 分支不许当场重导；字段必须是瞬态")
 
 _src_path = os.path.join(LOCAL_TOOL, "gui.py")
-_src = open(_src_path, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 
 # 表格分支 = 「表格版式：只写表格文件」到「# 更新表格行显示」之间那段
 _start = _src.find("# 表格版式：只写表格文件")

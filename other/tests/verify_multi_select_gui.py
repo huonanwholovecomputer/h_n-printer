@@ -201,7 +201,9 @@ def act(menu, keyword):
 # ═══════════════ 0. 静态源码口径 ═══════════════
 
 print("=== 0. 静态接线 ===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 check("主表格选择模式 = ExtendedSelection（多选入口）",
       bool(re.search(r"self\._table\.setSelectionMode\(QAbstractItemView\.ExtendedSelection\)", src)))
 check("主表格已显式关闭内部拖动（否则拖框会被拖动抢掉）",

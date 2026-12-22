@@ -63,7 +63,9 @@ def check(name, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
 
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 print("\n① 静态接线（源码口径）")
 

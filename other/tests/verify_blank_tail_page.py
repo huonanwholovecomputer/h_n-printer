@@ -287,9 +287,11 @@ _j3 = PrintJob(file_path=p_1blank, page_count=2, duplex="on", page_range="")
 _j3.page_range, _ = split_tail_blank("", 2, 1)
 check("★ 2 页（1 页内容 + 1 页空白）排除后有效页数 == 1 ⇒ 单页硬闸门按单面打",
       _count_pages_in_range(_j3.page_range, _j3.page_count) == 1, _j3.page_range)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
 check("单页硬闸门/手动双面判定读的就是 page_range（不是 page_count）",
       "_count_pages_in_range(getattr(job, \"page_range\", \"\") or \"\"," in
-      open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read())
+      read_gui_tree_text().replace("_GUI.", ""))
 
 print("\n④ PrintJob 持久化往返")
 _rt = PrintJob.from_dict(PrintJob(file_path="x.pdf", blank_tail=2,
@@ -427,7 +429,7 @@ print("\n⑥ 云端单：只有顾客勾了「排除末尾空白页」才真排�
 # 旧口径是「云端单一律只标不排」（价格后端已定）；2026-11-02 起顾客可以在小程序/APP
 # 按文件勾「排除末尾空白页」—— 勾了就必须真排除，并由设备回报 page_range_truncated
 # 让后端重算价格（排掉的空白页不收钱）。没勾的云端单仍然只标不排。
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+_src = read_gui_tree_text().replace("_GUI.", "")
 check("⑥a 建 job 处仍写 blank_tail（UI 照旧标 ⚠）",
       "blank_tail=blank_tail," in _src)
 check("⑥b 云端自动排除被顾客的开关把住（blank_tail_exclude）",

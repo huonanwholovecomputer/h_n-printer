@@ -593,7 +593,9 @@ check("store 里没有这组 ⇒ 镜像上的 bundle_id 被清掉（以 tab_bund
 
 # ══════════════ ⑨ 静态接线 + 变异自证 ══════════════
 print("\n⑨ 静态接线 + 变异自证")
-_src = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _orig_move = _gui.MainWindow._move_jobs
 check("_rebuild_table 里确实刷新了集合索引",
       "_refresh_bundle_index()" in _src)

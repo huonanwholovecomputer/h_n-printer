@@ -71,7 +71,9 @@ def make_pdf(path, pages=1):
     doc.close()
 
 
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 print("\n① 静态接线（源码口径，只用 ASCII 片段免得撞 guard_quality 的中文判据预算）")
 

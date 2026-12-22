@@ -276,7 +276,9 @@ check("清空列表后同一刷新点隐藏", not w._print_estimate_label.isVisi
 
 # ════════════════════════════════════════════════════════════════════
 section("6. 静态检查：位置 / QSS / 单一刷新点")
-gui_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 i_stretch = gui_src.find("total_row.addStretch()")
 i_label = gui_src.find('self._print_estimate_label = QLabel("")')
 i_total = gui_src.find('self._total_label = QLabel("合计')

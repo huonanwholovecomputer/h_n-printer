@@ -55,7 +55,9 @@ def check(name, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
 
-SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text().replace("_GUI.", "")
 
 print("\n① 静态接线（口径只有一处）")
 check("「页数」格由 _pages_cell_text / _set_pages_cell 统一给出",

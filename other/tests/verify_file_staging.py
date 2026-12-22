@@ -208,7 +208,9 @@ check("重新加载后 source_path 指向原件", rj.source_path == SRC)
 check("重新加载后副本仍可用于打印", os.path.isfile(rj.file_path))
 
 print("=== 8. GUI / 云客户端接线检查（字符串级防回归）===")
-gui_src = src_of("gui.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text().replace("_GUI.", "")
 cloud_src = src_of("cloud_client.py")
 check("添加文件核心逻辑调用 staging.stage_file",
       "staging.stage_file(src)" in gui_src)

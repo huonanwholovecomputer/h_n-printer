@@ -457,7 +457,9 @@ check("重排后总价仍在算（有计价函数）", hasattr(win, "_update_tot
 
 # ══════════════ ⑨ 静态接线 + 变异自证 ══════════════
 print("\n⑨ 静态接线与变异自证")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _ft = _src[_src.index("def _setup_file_table"):]
 _ft = _ft[:_ft.index("def ", 100)]
 check("行内拖动由状态机接管、外部队列拖入不受影响（setDragEnabled(False) 保留）",

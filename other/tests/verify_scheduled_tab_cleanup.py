@@ -207,7 +207,9 @@ check("补排了自恢复定时器（改前：`if not pending: continue` ⇒ 每
 
 # ══════════════════════════════════════════════════════════════════════════
 print("\n=== 7. 删除入口必须走统一清理（三处闭包 + 清空全部）===")
-src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+src = read_gui_tree_text().replace("_GUI.", "")
 check("源码中已无『逐个 del 标签页后仅 _renumber_tabs』的旧写法",
       "self._config.tabs = {\"1\": self._make_new_tab()}\n            self._current_tab = \"1\"" not in src)
 check("_clear_all_tabs 存在且被「清空全部」调用", "self._clear_all_tabs(" in src)

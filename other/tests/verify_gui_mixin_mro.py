@@ -135,8 +135,14 @@ def main() -> int:
                     if m == "__init__":
                         continue
                     func = cls.__dict__.get(m)
-                    resolved = mw.__dict__.get(m) or getattr(mw, m, None)
-                    if func is not None and resolved is not func:
+                    if func is None:
+                        continue
+                    resolved = mw.__dict__.get(m)
+                    if resolved is None:
+                        resolved = getattr(mw, m, None)
+                    # staticmethod / classmethod / property 要取底层函数再比（裸对象身份不同）
+                    if (getattr(resolved, "__func__", resolved)
+                            is not getattr(func, "__func__", func)):
                         shadowed.append("%s.%s" % (n.name, m))
         check("每个 Mixin 方法在 MainWindow 上解析到的仍是它自己定义的函数", not shadowed,
               str(shadowed[:15]))

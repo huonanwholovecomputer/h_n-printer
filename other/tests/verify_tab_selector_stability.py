@@ -212,7 +212,9 @@ win._refresh_tab_display()
 app.processEvents()
 
 print("\n=== 4. 静态：旧机制（状态/说明塞进文字 + 改宽度）已彻底移除 ===")
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 check("数字标签不再带状态前缀", "🔒{self._current_tab}" not in _src
       and 'f"⏸{self._current_tab}"' not in _src)
 check("不再有随状态切换的标签宽度（数字标签只设一次固定尺寸）",

@@ -81,7 +81,9 @@ def section(title):
 # ══════════════════════════════════════════════════════════════════
 section("① 静态：转换完成 → 无条件刷新面板")
 
-_src = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 
 
 def _method_body(src: str, header: str) -> str:

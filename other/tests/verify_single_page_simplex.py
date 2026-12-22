@@ -383,7 +383,9 @@ check("★ ①c 切回后台标签页 ⇒ 按生效值显示「单面」",
 
 # 静态：文案只有一处（变异自证的另一半 —— 改回「直接抄 job.duplex」必须红）
 print("\n=== ①c 静态：单/双面文案只有 _duplex_cell_text 一处 ===")
-_GUI_SRC = open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 check("★ ①c _fill_table_row 走 _duplex_cell_text（不自拼文案）",
       "duplex_text, duplex_tip = self._duplex_cell_text(job)" in _GUI_SRC)
 check("★ ①c 旧口径「直接抄 job.duplex 拼 双面(xx)」已不存在",

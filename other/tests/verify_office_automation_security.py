@@ -369,6 +369,10 @@ def _cloud_com_ownership(src):
         for base in node.bases:
             if isinstance(base, ast.Name):
                 allowed |= methods.get(base.id, set())
+        if node.name.endswith("Mixin"):
+            # G6 起 MainWindow 的方法散在 ui/mixins/*Mixin 里：Mixin 里的 self 调用
+            # 由 MainWindow 继承提供，按 MRO 把 MainWindow 的方法也算进 allowed。
+            allowed |= methods.get("MainWindow", set())
         for sub in ast.walk(node):
             if (isinstance(sub, ast.Call)
                     and isinstance(sub.func, ast.Attribute)

@@ -60,7 +60,9 @@ from printer_config import (PrintJob, XLSX_OPTION_KEYS,  # noqa: E402
                             normalize_task_options, resolve_xlsx_print_options,
                             task_options_to_print_options)
 
-GUI_SRC = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+GUI_SRC = read_gui_tree_text().replace("_GUI.", "")
 ENGINE_SRC = io.open(os.path.join(LOCAL_TOOL, "xlsx_printer.py"), encoding="utf-8").read()
 CFG_SRC = io.open(os.path.join(LOCAL_TOOL, "printer_config.py"), encoding="utf-8").read()
 

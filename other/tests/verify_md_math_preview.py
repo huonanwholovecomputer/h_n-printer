@@ -150,12 +150,15 @@ check("回落分支仍调用 _convert_html_to_pdf（wkhtmltopdf）",
 
 # ────────────────────────── 5) gui：预览判据 + 现转排队接线 ──────────────────────────
 print("\n=== 5) gui 侧：md 也能点「预览 PDF」 ===")
-_gui_src = read(GUI)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui_src = read_gui_tree_text().replace("_GUI.", "")
 _tree = ast.parse(_gui_src)
 _want = {"_preview_pdf_available", "_preview_pdf_convertible", "_preview_queue_convert",
          "_preview_convert_finished", "_preview_pdf_rows"}
 _imported = [n for n in _tree.body if isinstance(n, (ast.Import, ast.ImportFrom))
-             and not (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "ui")]
+             and not (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "ui")
+             and not (isinstance(n, ast.ImportFrom) and n.module == "__future__")]
 # 这几个都是 MainWindow 的方法 ⇒ 必须 ast.walk（类体里的 FunctionDef 不在 _tree.body 顶层）
 _funcs = {n.name: n for n in ast.walk(_tree)
           if isinstance(n, ast.FunctionDef) and n.name in _want}

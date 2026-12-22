@@ -122,7 +122,9 @@ check("③-b 被删页那一单真没 job 了 → 不许静默，必须留痕并
       f"logs={_logs}")
 
 print("== 源码层 ==")
-_src = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+import sys as _sys_g8; _sys_g8.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_src = read_gui_tree_text().replace("_GUI.", "")
 _ren = _src.split("def _renumber_tabs", 1)[1].split("\n    def ", 1)[0]
 check("④-a _renumber_tabs 里调了 _remap_stack_tab_keys", "_remap_stack_tab_keys(key_map)" in _ren)
 _remap = _src.split("def _remap_stack_tab_keys", 1)[1].split("\n    def ", 1)[0]
