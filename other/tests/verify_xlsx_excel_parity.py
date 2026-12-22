@@ -245,7 +245,9 @@ class FakeApp:
 print("=== A. 静态接线 ===")
 conv_src = read_src("converter.py")
 xsl_src = read_src("xlsx_printer.py")
-gui_src = read_src("gui.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+gui_src = read_gui_tree_text()
 card_src = read_src("order_tabs.py")
 
 chk("converter 定义了 _convert_xlsx_to_pdf（表格走 Excel/WPS 自己的排版）",

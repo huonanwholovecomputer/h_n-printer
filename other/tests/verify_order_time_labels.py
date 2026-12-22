@@ -53,7 +53,9 @@ _gui.QMessageBox.information = staticmethod(lambda *a, **k: _gui.QMessageBox.Ok)
 from gui import MainWindow  # noqa: E402
 from printer_config import PrintJob, TabSettings  # noqa: E402
 
-SRC = io.open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+SRC = read_gui_tree_text()
 ok_all = True
 
 

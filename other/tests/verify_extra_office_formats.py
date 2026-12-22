@@ -196,8 +196,9 @@ check(".wps / .doc 既有口径不变",
 
 # ─────────────────────────────────────────────────────────────
 print("\n=== 6. GUI / agent_ops 白名单与接线 ===")
-with open(os.path.join(LOCAL_TOOL, "gui.py"), encoding="utf-8") as f:
-    _gui = f.read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_loader import read_gui_tree_text  # noqa: E402
+_gui = read_gui_tree_text()
 _start = _gui.index("def _add_files_to_table(")
 _seg2 = _gui[_gui.index("allowed_types = {", _start):]
 _seg2 = _seg2[:_seg2.index("}") + 1]
