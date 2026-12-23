@@ -136,7 +136,14 @@ def mentions(expr, names):
 def main():
     report_only = "--report" in sys.argv
 
-    BLOB = "\n".join(read(os.path.join(REPO, *rel)) for rel in PRODUCT_FILES)
+    if TESTS not in sys.path:
+        sys.path.insert(0, TESTS)
+    from _source_loader import read_backend_tree_text, read_gui_tree_text
+
+    BLOB = "\n".join(
+        [read(os.path.join(REPO, *rel)) for rel in PRODUCT_FILES]
+        + [read_gui_tree_text(include_gui=False), read_backend_tree_text(include_app=False)]
+    )
     check("A0 能读到产品源码（否则源码文案分类失效）", len(BLOB) > 500000, "blob=" + str(len(BLOB)))
 
     files = []
@@ -150,8 +157,13 @@ def main():
     log_hits, src_hits = [], []
     for name in files:
         text = read(os.path.join(TESTS, name))
-        # 读产品源码文本的变量（src/gui/PAGE/... = open(...).read() / read_text() / .read()）
-        src_vars = assigned_vars(text, r"open\s*\(|read_text\s*\(|\.read\s*\(\s*\)|Path\([^)]*\)\.read")
+        # 读产品源码文本的变量（open/read_text/.read() 以及拆包后的 _source_loader / read_app_source）
+        src_vars = assigned_vars(
+            text,
+            r"open\s*\(|read_text\s*\(|\.read\s*\(\s*\)|Path\([^)]*\)\.read"
+            r"|read_gui_tree_text\s*\(|read_backend_tree_text\s*\("
+            r"|load_class_source\s*\(|load_function_source\s*\(|read_app_source\s*\(",
+        )
         # 读日志/子进程输出的变量
         log_vars = assigned_vars(text, r"\.text\s*\(\s*\)|toPlainText|\.stdout|\.stderr|LOGS|\.lines")
         log_vars |= {"LOGS", "OUT", "STDOUT"} & set(re.findall(r"^\s*([A-Z_]\w*)\s*=", text, re.M))
