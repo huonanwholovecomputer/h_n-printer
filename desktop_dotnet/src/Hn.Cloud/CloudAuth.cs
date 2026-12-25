@@ -81,6 +81,29 @@ public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<str
 
         return new CloudRealtimeEndpoint(builder.Uri, query);
     }
+
+    /// <summary>C# Hn.Backend 原生 WebSocket 端点：ws(s)://host/ws/printer；认证只走请求头，query 为空。</summary>
+    public static CloudRealtimeEndpoint ForNative(string apiBaseUrl, string clientId)
+    {
+        if (!Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var baseUri)
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("云端地址必须是 http/https 绝对地址", nameof(apiBaseUrl));
+        }
+
+        if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 64)
+        {
+            throw new ArgumentException("client_id 必须非空且不超过 64 字符", nameof(clientId));
+        }
+
+        var builder = new UriBuilder(baseUri)
+        {
+            Scheme = baseUri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
+            Path = "/ws/printer",
+            Query = "",
+        };
+        return new CloudRealtimeEndpoint(builder.Uri, new Dictionary<string, string>(StringComparer.Ordinal));
+    }
 }
 
 public sealed record CloudTokenIssueResult(

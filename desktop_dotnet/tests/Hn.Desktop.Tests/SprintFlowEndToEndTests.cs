@@ -115,6 +115,18 @@ public class SprintFlowEndToEndTests
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-3));
     }
 
+    private static byte[] PngWhitePixel()
+    {
+        var pixels = new byte[] { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 };
+        var source = System.Windows.Media.Imaging.BitmapSource.Create(
+            2, 2, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, 8);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(source));
+        using var ms = new MemoryStream();
+        encoder.Save(ms);
+        return ms.ToArray();
+    }
+
     [Fact]
     public void MainWindow_end_to_end_local_manual_skip_and_cloud_task_print_receipt_thumbnail_retention()
     {
@@ -198,7 +210,7 @@ public class SprintFlowEndToEndTests
                 var fakeRuntime = new FakeCloudRuntime();
                 var desktopLogs = new ConcurrentQueue<string>();
                 cloudWindow.PrintSinkFactory = () => new DesktopPrintSink(() => fakeRuntime, message => desktopLogs.Enqueue(message));
-                cloudWindow.PrintThumbnailFactory = _ => new byte[] { 9, 8, 7 };
+                cloudWindow.PrintThumbnailFactory = _ => PngWhitePixel();
                 cloudWindow.PrintBackendFactory = _ => new RecordOnlyBackend();
                 var heldTask = CloudTask(77, "HN20261221-0077", "cloud-test.pdf", "TEST-FILE-77", copies: 2, duplex: "off", pageRange: "1-2");
                 var downloaded = Path.Combine(dataDir, "file_cache", "cloud_77", "cloud-test.pdf");
@@ -225,8 +237,8 @@ public class SprintFlowEndToEndTests
                 Assert.Equal("TEST-FILE-77", cloudThumb.FileId);
                 Assert.Equal(1, cloudThumb.Page);
                 Assert.Equal("z", cloudThumb.Size);
-                Assert.Equal("png", cloudThumb.Fmt);
-                Assert.Equal(new byte[] { 9, 8, 7 }, cloudThumb.Data);
+                Assert.Equal("jpeg", cloudThumb.Fmt);
+                Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF }, cloudThumb.Data.Take(3).ToArray());
                 var localThumb = Assert.Single(fakeRuntime.LocalThumbs);
                 Assert.Equal("HN20261221-0077", localThumb.OrderNumber);
                 Assert.Equal("cloud-test.pdf", localThumb.FileName); // order_files.file_name = 展示名，不是 original_name

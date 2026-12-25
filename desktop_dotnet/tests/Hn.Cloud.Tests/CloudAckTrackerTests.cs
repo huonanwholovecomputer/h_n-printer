@@ -274,4 +274,40 @@ public class CloudAckTrackerTests
             Cleanup(dir);
         }
     }
+
+    [Fact]
+    public void Recognizes_csharp_native_ack_frames_and_does_not_clear_on_ok_false()
+    {
+        var tracker = new CloudAckTracker();
+        tracker.Register(41, "sent", new JsonObject { ["task_id"] = 41 });
+        Assert.True(tracker.TryAcknowledgeFromEvent(new RealtimeEvent("ack", new JsonObject
+        {
+            ["type"] = "ack", ["event"] = "print_success", ["task_id"] = 41, ["ok"] = false, ["message"] = "error",
+        }), out var failedId));
+        Assert.Equal(41, failedId);
+        Assert.Equal(1, tracker.PendingCount); // ok=false 不能当作已确认
+
+        Assert.True(tracker.TryAcknowledgeFromEvent(new RealtimeEvent("ack", new JsonObject
+        {
+            ["type"] = "ack", ["event"] = "print_success", ["task_id"] = 41, ["ok"] = true, ["status"] = "sent",
+        }), out var okId));
+        Assert.Equal(41, okId);
+        Assert.Equal(0, tracker.PendingCount);
+
+        tracker.Register(42, "failed", new JsonObject { ["task_id"] = 42 });
+        Assert.True(tracker.TryAcknowledgeFromEvent(new RealtimeEvent("ack", new JsonObject
+        {
+            ["event"] = "print_fail", ["task_id"] = 42, ["ok"] = true,
+        }), out _));
+        Assert.Equal(0, tracker.PendingCount);
+
+        Assert.False(tracker.TryAcknowledgeFromEvent(new RealtimeEvent("ack", new JsonObject
+        {
+            ["event"] = "print_task", ["task_id"] = 99, ["ok"] = true,
+        }), out _));
+        Assert.False(tracker.TryAcknowledgeFromEvent(new RealtimeEvent("ack", new JsonObject
+        {
+            ["task_id"] = 99, ["ok"] = true,
+        }), out _));
+    }
 }

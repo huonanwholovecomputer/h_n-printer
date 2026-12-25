@@ -83,6 +83,13 @@ public sealed record CloudClientOptions
     public string DeviceName { get; init; } = "";
     public bool AutoAccept { get; init; }
     public string OwnerName { get; init; } = "";
+    /// <summary>配置 cloud_take_orders：启用接单（连接后向后端 claim，成为可接单设备）。</summary>
+    public bool TakeOrders { get; init; }
+    /// <summary>
+    /// 实时协议：auto = 先试 C# 后端原生 /ws/printer，非认证失败再回落 Socket.IO（兼容旧 Python 后端）；
+    /// socketio / native = 强制。仅 FromConfig 未配置 cloud_realtime 时默认 auto；直接 new 的既有测试保持 socketio。
+    /// </summary>
+    public string RealtimeProtocol { get; init; } = "socketio";
 
     public bool HasLegacyToken => !string.IsNullOrWhiteSpace(Token);
     public bool HasDeviceToken => !string.IsNullOrWhiteSpace(DeviceToken);
@@ -111,6 +118,8 @@ public sealed record CloudClientOptions
         var clientId = !string.IsNullOrWhiteSpace(explicitClientId) && explicitClientId.Length <= 64
             ? explicitClientId
             : CloudClientIdentity.Resolve(dataDirectory, host);
+        var realtime = Str("cloud_realtime").Trim().ToLowerInvariant();
+        if (realtime is not ("auto" or "socketio" or "native")) realtime = "auto";
         return new CloudClientOptions
         {
             Enabled = Bool("cloud_enabled"),
@@ -121,9 +130,11 @@ public sealed record CloudClientOptions
             DeviceName = host.Length > 64 ? host[..64] : host,
             AutoAccept = Bool("cloud_auto_accept"),
             OwnerName = Str("cloud_owner_name"),
+            TakeOrders = Bool("cloud_take_orders"),
+            RealtimeProtocol = realtime,
         };
     }
 
     public override string ToString() =>
-        $"CloudClientOptions {{ Enabled = {Enabled}, ApiUrl = {ApiUrl}, ClientId = {ClientId}, HasDeviceToken = {HasDeviceToken}, HasLegacyToken = {HasLegacyToken} }}";
+        $"CloudClientOptions {{ Enabled = {Enabled}, ApiUrl = {ApiUrl}, ClientId = {ClientId}, HasDeviceToken = {HasDeviceToken}, HasLegacyToken = {HasLegacyToken}, TakeOrders = {TakeOrders}, RealtimeProtocol = {RealtimeProtocol} }}";
 }

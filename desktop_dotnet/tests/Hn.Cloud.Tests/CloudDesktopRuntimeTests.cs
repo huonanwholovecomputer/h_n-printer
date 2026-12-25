@@ -295,4 +295,96 @@ public class CloudDesktopRuntimeTests
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task Take_orders_claims_after_connect_with_device_headers_and_releases_on_stop()
+    {
+        var dir = TempDir();
+        try
+        {
+            var claimBodies = new List<string>();
+            var releaseCount = 0;
+            var claimTokenHeaderOk = false;
+            var handler = new RoutedHandler((request, body) => request.RequestUri!.AbsolutePath switch
+            {
+                "/api/printer/claim" => HandleClaim(request, body),
+                "/api/printer/release" => HandleRelease(),
+                "/api/pull_queued_orders" => Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[]}"),
+                "/api/pricing" => Json(HttpStatusCode.OK, "{\"success\":true,\"pricing\":{\"simplex_price\":0.3}}"),
+                _ => Json(HttpStatusCode.NotFound, "{}"),
+            });
+            HttpResponseMessage HandleClaim(HttpRequestMessage request, string body)
+            {
+                lock (claimBodies) claimBodies.Add(body);
+                claimTokenHeaderOk = request.Headers.TryGetValues("X-Printer-Token", out var values)
+                    && values.Any(v => v == "legacy-token");
+                return Json(HttpStatusCode.OK, "{\"success\":true,\"message\":\"接单已启用\"}");
+            }
+            HttpResponseMessage HandleRelease()
+            {
+                Interlocked.Increment(ref releaseCount);
+                return Json(HttpStatusCode.OK, "{\"success\":true,\"message\":\"接单已关闭\"}");
+            }
+
+            var channel = new StubChannel();
+            var options = Options() with { TakeOrders = true, OwnerName = "测试店主" };
+            await using var runtime = new CloudDesktopRuntime(options, dir, new HttpClient(handler), () => channel, delay: (_, _) => Task.CompletedTask);
+            var messages = new List<string>();
+            runtime.TakeOrdersMessage += (_, m) => { lock (messages) messages.Add(m); };
+            runtime.Start();
+            await WaitUntilAsync(() => runtime.TakeOrdersActive && runtime.Session.State == RealtimeChannelState.Connected, "连接后 claim 成功");
+
+            var body = JsonNode.Parse(Assert.Single(claimBodies))!.AsObject();
+            Assert.Equal("client-1", body["client_id"]!.GetValue<string>());
+            Assert.Equal("PC-01", body["device_name"]!.GetValue<string>());
+            Assert.Equal("测试店主", body["owner_name"]!.GetValue<string>());
+            Assert.True(claimTokenHeaderOk);
+            Assert.Contains(messages, m => m.Contains("接单已启用", StringComparison.Ordinal));
+
+            await runtime.StopAsync();
+            Assert.Equal(1, releaseCount);
+            Assert.False(runtime.TakeOrdersActive);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Minimal_print_task_notification_triggers_http_pull_and_no_claim_when_take_orders_false()
+    {
+        var dir = TempDir();
+        try
+        {
+            var pulls = 0;
+            var handler = new RoutedHandler((request, _) => request.RequestUri!.AbsolutePath switch
+            {
+                "/api/pull_queued_orders" => Interlocked.Increment(ref pulls) == 1
+                    ? Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[]}")
+                    : Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[{\"task_id\":301,\"order_id\":31,\"file_name\":\"TEST-301.pdf\",\"source\":\"wechat\",\"options\":{\"copies\":1,\"duplex\":\"off\"},\"auto_print\":true}]}"),
+                "/api/pricing" => Json(HttpStatusCode.OK, "{\"success\":true,\"pricing\":{}}"),
+                _ => Json(HttpStatusCode.NotFound, "{}"),
+            });
+            var channel = new StubChannel();
+            await using var runtime = new CloudDesktopRuntime(Options(), dir, new HttpClient(handler), () => channel, delay: (_, _) => Task.CompletedTask);
+            runtime.Start();
+            await WaitUntilAsync(() => runtime.Session.State == RealtimeChannelState.Connected && pulls == 1, "连接首次拉单");
+            Assert.DoesNotContain(handler.Requests, r => r.Path == "/api/printer/claim");
+
+            // C# Hn.Backend 的推送只有 order_id/target_client_id，没有 task_id；客户端应触发 HTTP 拉单。
+            channel.Emit(CloudEventNames.PrintTask, new JsonObject
+            {
+                ["order_id"] = 31, ["order_number"] = "HN-TEST-31", ["target_client_id"] = "client-1", ["server_ts"] = 123,
+            });
+            await WaitUntilAsync(() => runtime.TryGetPending(301, out _), "通知触发 HTTP 拉单");
+            Assert.True(pulls >= 2);
+            Assert.True(runtime.TryGetPending(301, out var task));
+            Assert.True(task!.AutoPrint);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
 }

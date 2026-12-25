@@ -77,7 +77,8 @@ public class CloudClientIdentityTests
         {
             var root = Obj("""
             {"cloud_enabled":true,"cloud_api_url":"https://cloud.example.test/","cloud_token":"legacy-secret",
-             "cloud_device_token":"device-secret","cloud_auto_accept":true,"cloud_owner_name":"测试店主","cloud_client_id":"client-1"}
+             "cloud_device_token":"device-secret","cloud_auto_accept":true,"cloud_owner_name":"测试店主","cloud_client_id":"client-1",
+             "cloud_take_orders":true,"cloud_realtime":"native"}
             """);
             var options = CloudClientOptions.FromConfig(root, dir, "TEST-HOST");
             Assert.True(options.Enabled);
@@ -88,6 +89,8 @@ public class CloudClientIdentityTests
             Assert.Equal("测试店主", options.OwnerName);
             Assert.Equal("client-1", options.ClientId);
             Assert.Equal("TEST-HOST", options.DeviceName);
+            Assert.True(options.TakeOrders);
+            Assert.Equal("native", options.RealtimeProtocol);
             Assert.True(options.HasLegacyToken);
             Assert.True(options.HasDeviceToken);
             Assert.True(options.IsConfigured);
@@ -101,6 +104,10 @@ public class CloudClientIdentityTests
             var fallback = CloudClientOptions.FromConfig(Obj("{\"cloud_enabled\":true,\"cloud_api_url\":\"https://cloud.example.test\",\"cloud_token\":\"t\"}"), dir, "TEST-HOST");
             Assert.StartsWith("TEST-HOST-", fallback.ClientId);
             Assert.True(fallback.IsConfigured);
+            Assert.False(fallback.TakeOrders);
+            Assert.Equal("auto", fallback.RealtimeProtocol);
+            Assert.Equal("auto", CloudClientOptions.FromConfig(Obj("{\"cloud_enabled\":true,\"cloud_realtime\":\"bogus\"}"), dir).RealtimeProtocol);
+            Assert.Equal("socketio", new CloudClientOptions().RealtimeProtocol);
 
             Assert.False(CloudClientOptions.FromConfig(Obj("{\"cloud_enabled\":false,\"cloud_api_url\":\"https://cloud.example.test\",\"cloud_token\":\"t\"}"), dir).IsConfigured);
             Assert.False(CloudClientOptions.FromConfig(Obj("{\"cloud_enabled\":true,\"cloud_api_url\":\"https://your-server.com\",\"cloud_token\":\"t\"}"), dir).IsConfigured);

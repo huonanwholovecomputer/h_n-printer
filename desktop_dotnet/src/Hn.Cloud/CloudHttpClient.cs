@@ -20,6 +20,7 @@ public sealed record CloudUploadResult(
     long ServerTs,
     string? Error);
 public sealed record CloudThumbnailResult(bool Success, string? Error);
+public sealed record CloudTakeOrdersResult(bool Success, int Status, string Message);
 
 /// <summary>
 /// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
@@ -235,6 +236,33 @@ public sealed class CloudHttpClient
 
     public async Task<CloudStatusSendOutcome> PostAbandonOrderAsync(int orderId, CancellationToken cancellationToken = default) =>
         await PostOrderActionAsync("abandon_order", orderId, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// 启用到本机接单：POST /api/printer/claim {client_id, device_name, owner_name}。
+    /// 与 Python CloudClient.claim_printer 同契约；被其他在线设备占用时后端返回 success=false，本方法不抛。
+    /// </summary>
+    public Task<CloudTakeOrdersResult> ClaimPrinterAsync(string deviceName, string ownerName, CancellationToken cancellationToken = default) =>
+        PostTakeOrdersAsync("claim", new JsonObject
+        {
+            ["client_id"] = _clientId,
+            ["device_name"] = deviceName ?? "",
+            ["owner_name"] = ownerName ?? "",
+        }, cancellationToken);
+
+    /// <summary>关闭本机接单：POST /api/printer/release {client_id}。</summary>
+    public Task<CloudTakeOrdersResult> ReleasePrinterAsync(CancellationToken cancellationToken = default) =>
+        PostTakeOrdersAsync("release", new JsonObject { ["client_id"] = _clientId }, cancellationToken);
+
+    private async Task<CloudTakeOrdersResult> PostTakeOrdersAsync(string action, JsonObject body, CancellationToken cancellationToken)
+    {
+        var (httpOk, status, json, error) = await CallAuthorizedJsonAsync(
+            HttpMethod.Post, "/api/printer/" + action, body, cancellationToken).ConfigureAwait(false);
+        var ok = httpOk && json?["success"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+        var message = json?["message"] is JsonValue mv && mv.TryGetValue<string>(out var msg)
+            ? msg
+            : (error ?? (ok ? "" : "HTTP " + status));
+        return new CloudTakeOrdersResult(ok, status, message);
+    }
 
     private async Task<CloudStatusSendOutcome> PostOrderActionAsync(string action, int orderId, CancellationToken cancellationToken)
     {

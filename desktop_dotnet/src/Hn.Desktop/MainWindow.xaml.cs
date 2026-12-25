@@ -99,6 +99,7 @@ public partial class MainWindow : Window
     private CloudDesktopRuntime? _ownedCloudRuntime;
     private ICloudPrintRuntime? _cloudRuntime;
     private PrintSprintCoordinator? _printCoordinator;
+    private readonly SemaphoreSlim _printOperationGate = new(1, 1);
 
     /// <summary>冲刺 A 测试钩子：数据目录（含 file_cache/print_config.json/补救台账）；默认 AppPaths.DataDirectory。</summary>
     internal string SprintDataDirectory { get; set; } = AppPaths.DataDirectory;
@@ -1015,18 +1016,9 @@ public partial class MainWindow : Window
         {
             var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
             var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
-            if (_ownedCloudRuntime is null && options.IsConfigured)
+            if (options.IsConfigured)
             {
-                try
-                {
-                _ownedCloudRuntime = new CloudDesktopRuntime(options, AppPaths.DataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
-                _ownedCloudRuntime.Http.MdEnginesReport = () => Hn.Documents.External.MarkdownEngineCatalog.AvailableCsv();
-                _cloudRuntime = _ownedCloudRuntime;
-                }
-                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
-                {
-                    PushLog("云端运行时未就绪：" + exception.Message);
-                }
+                await EnsureCloudRuntimeAsync().ConfigureAwait(true);
             }
 
             var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory, _ownedCloudRuntime, autoStart: true, disposeRuntimeOnClose: false) { Owner = this };
@@ -1123,7 +1115,21 @@ public partial class MainWindow : Window
     /// </summary>
     internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default, bool? interactive = null)
     {
-        var jobs = await BuildPrintJobsAsync(gate, mode, cancellationToken).ConfigureAwait(true);
+        await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
+        {
+            var jobs = await BuildPrintJobsAsync(gate, mode, cancellationToken).ConfigureAwait(true);
+            return await RunPrintJobsAsync(jobs, gate, cancellationToken, interactive).ConfigureAwait(true);
+        }
+        finally
+        {
+            _printOperationGate.Release();
+        }
+    }
+
+    /// <summary>串行执行已构建好的打印任务（调用方必须已持有 _printOperationGate）。</summary>
+    private async Task<PrintSprintSnapshot> RunPrintJobsAsync(List<PrintSprintJob> jobs, PrintSafetyGate gate, CancellationToken cancellationToken, bool? interactive = null)
+    {
         if (jobs.Count == 0)
         {
             var failed = new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, "文件列表没有可打印的 PDF（或页数未就绪）", null, 0, 0, null, null);
@@ -1139,7 +1145,8 @@ public partial class MainWindow : Window
             sink,
             PrintThumbnailFactory,
             PrintBackendFactory,
-            () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
+            () => Files.SelectMany(row => new[] { row.Path, row.StagedPath })
+                .Concat(jobs.SelectMany(job => new[] { job.SourcePath, job.StagedPath })));
         _printCoordinator = coordinator;
         var allowInteractive = interactive ?? ReadBlankSplitInteractive();
         var trayPath = TrayLedgerPath ?? Path.Combine(SprintDataDirectory, "tray_sheets.json");
@@ -1193,26 +1200,34 @@ public partial class MainWindow : Window
 
     internal async Task<PrintSprintSnapshot?> ResumePrintQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
     {
-        if (_printCoordinator is null)
+        await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
         {
-            var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
-            _printCoordinator = new PrintSprintCoordinator(
-                SprintDataDirectory,
-                sink,
-                PrintThumbnailFactory,
-                PrintBackendFactory,
-                () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
-        }
+            if (_printCoordinator is null)
+            {
+                var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
+                _printCoordinator = new PrintSprintCoordinator(
+                    SprintDataDirectory,
+                    sink,
+                    PrintThumbnailFactory,
+                    PrintBackendFactory,
+                    () => Files.SelectMany(row => new[] { row.Path, row.StagedPath }));
+            }
 
-        var result = await _printCoordinator.ResumeQueueAsync(gate, cancellationToken).ConfigureAwait(true);
-        LastPrintSnapshot = result ?? LastPrintSnapshot;
-        PushLog(result is null ? "继续队列：当前有打印任务进行中，未自动续打。" : $"继续队列：{result.Label ?? "队列"} phase={result.Phase} pages={result.PagesSent}");
-        if (result?.Phase == PrintJobPhase.AwaitingOperator)
-        {
-            await ShowManualFlipAsync(_printCoordinator).ConfigureAwait(true);
-            LastPrintSnapshot = _printCoordinator.CurrentSnapshot;
+            var result = await _printCoordinator.ResumeQueueAsync(gate, cancellationToken).ConfigureAwait(true);
+            LastPrintSnapshot = result ?? LastPrintSnapshot;
+            PushLog(result is null ? "继续队列：当前有打印任务进行中，未自动续打。" : $"继续队列：{result.Label ?? "队列"} phase={result.Phase} pages={result.PagesSent}");
+            if (result?.Phase == PrintJobPhase.AwaitingOperator)
+            {
+                await ShowManualFlipAsync(_printCoordinator).ConfigureAwait(true);
+                LastPrintSnapshot = _printCoordinator.CurrentSnapshot;
+            }
+            return result;
         }
-        return result;
+        finally
+        {
+            _printOperationGate.Release();
+        }
     }
 
     private async Task ShowManualFlipAsync(PrintSprintCoordinator coordinator)
@@ -1233,84 +1248,97 @@ public partial class MainWindow : Window
         var localIndex = 0;
         foreach (var row in Files.ToList())
         {
-            if (!File.Exists(row.StagedPath))
-            {
-                PushLog($"打印：跳过不存在文件：{row.Label}");
-                continue;
-            }
-
-            _rowCloudTasks.TryGetValue(row, out var cloudTask);
-            var printablePath = row.StagedPath;
-            int pageCount;
-            if (!row.IsPdf)
-            {
-                if (!DocumentConversionService.IsPrintableSource(printablePath))
-                {
-                    PushLog($"打印：跳过不支持转换的文件类型：{row.Label}");
-                    continue;
-                }
-
-                var converted = await ConvertToPdfAsync(row, cloudTask, localIndex, cancellationToken).ConfigureAwait(true);
-                if (converted is null) continue;
-                printablePath = converted;
-                pageCount = 0;
-            }
-            else
-            {
-                pageCount = row.PageCount ?? 0;
-            }
-
-            if (pageCount <= 0)
-            {
-                try { pageCount = PdfRasterizer.GetPageCount(printablePath); }
-                catch (Exception exception) when (exception is PdfRasterException or IOException or UnauthorizedAccessException or ArgumentException) { pageCount = 0; }
-            }
-
-            if (pageCount <= 0)
-            {
-                PushLog($"打印：跳过页数未就绪的 {row.Label}（请先添加/读取页数，或转换后重试）。");
-                continue;
-            }
-
-            var pageRange = cloudTask is null ? row.PageRange : (cloudTask.PageRange ?? "");
-            List<int> pages;
-            try { pages = CorePageRange.SelectedPages(pageRange, pageCount).ToList(); }
-            catch (ArgumentException) { pages = Enumerable.Range(1, pageCount).ToList(); }
-            if (pages.Count == 0) pages = Enumerable.Range(1, pageCount).ToList();
-            var copies = cloudTask?.Copies > 0 ? cloudTask.Copies : (row.Copies ?? 1);
-            var jobMode = cloudTask is null ? mode : MapCloudDuplex(cloudTask.Duplex);
             localIndex++;
-            var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
-                ? cloudTask.OrderNumber
-                : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}";
-            jobs.Add(new PrintSprintJob
-            {
-                SourcePath = row.Path,
-                StagedPath = printablePath,
-                DisplayName = row.Label,
-                OrderNumber = orderNumber,
-                CloudTaskId = cloudTask?.TaskId,
-                CloudFileId = cloudTask is null ? null : (cloudTask.FileId ?? ""),
-                OwnerName = cloudTask?.OwnerName,
-                IsAdminPrint = cloudTask?.IsAdminPrint ?? false,
-                PageRange = pageRange ?? "",
-                Pages = pages,
-                Copies = Math.Max(1, copies),
-                Mode = jobMode,
-                First = Options.First,
-                ReverseSecond = Options.ReverseSecond,
-                SecondRotate180 = PlanRequestBuilder.RotateSecondFor(Options),
-                PrinterName = gate.PrinterName,
-                Paper = "A4",
-                Orientation = "portrait",
-                DuplexMode = Options.Binding,
-                Monochrome = true,
-                RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
-                MdEngine = EffectiveMdEngine(row, cloudTask),
-            });
+            _rowCloudTasks.TryGetValue(row, out var cloudTask);
+            var job = await BuildPrintJobAsync(row, cloudTask, gate, mode, localIndex, cancellationToken).ConfigureAwait(true);
+            if (job is not null) jobs.Add(job);
         }
 
         return jobs;
+    }
+
+    /// <summary>把一行（本地列表行或云端任务自持副本）构造成打印任务；页数/页码范围/份数均按既有口径。</summary>
+    private async Task<PrintSprintJob?> BuildPrintJobAsync(
+        FileRow row,
+        CloudPrintTask? cloudTask,
+        PrintSafetyGate gate,
+        PrintSequenceMode mode,
+        int localIndex,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(row.StagedPath))
+        {
+            PushLog($"打印：跳过不存在文件：{row.Label}");
+            return null;
+        }
+
+        var printablePath = row.StagedPath;
+        int pageCount;
+        if (!row.IsPdf)
+        {
+            if (!DocumentConversionService.IsPrintableSource(printablePath))
+            {
+                PushLog($"打印：跳过不支持转换的文件类型：{row.Label}");
+                return null;
+            }
+
+            var converted = await ConvertToPdfAsync(row, cloudTask, localIndex, cancellationToken).ConfigureAwait(true);
+            if (converted is null) return null;
+            printablePath = converted;
+            pageCount = 0;
+        }
+        else
+        {
+            pageCount = row.PageCount ?? 0;
+        }
+
+        if (pageCount <= 0)
+        {
+            try { pageCount = PdfRasterizer.GetPageCount(printablePath); }
+            catch (Exception exception) when (exception is PdfRasterException or IOException or UnauthorizedAccessException or ArgumentException) { pageCount = 0; }
+        }
+
+        if (pageCount <= 0)
+        {
+            PushLog($"打印：跳过页数未就绪的 {row.Label}（请先添加/读取页数，或转换后重试）。");
+            return null;
+        }
+
+        var pageRange = cloudTask is null ? row.PageRange : (cloudTask.PageRange ?? "");
+        List<int> pages;
+        try { pages = CorePageRange.SelectedPages(pageRange, pageCount).ToList(); }
+        catch (ArgumentException) { pages = Enumerable.Range(1, pageCount).ToList(); }
+        if (pages.Count == 0) pages = Enumerable.Range(1, pageCount).ToList();
+        var copies = cloudTask?.Copies > 0 ? cloudTask.Copies : (row.Copies ?? 1);
+        var jobMode = cloudTask is null ? mode : MapCloudDuplex(cloudTask.Duplex);
+        var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
+            ? cloudTask.OrderNumber
+            : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}";
+        return new PrintSprintJob
+        {
+            SourcePath = row.Path,
+            StagedPath = printablePath,
+            DisplayName = row.Label,
+            OrderNumber = orderNumber,
+            CloudTaskId = cloudTask?.TaskId,
+            CloudFileId = cloudTask is null ? null : (cloudTask.FileId ?? ""),
+            OwnerName = cloudTask?.OwnerName,
+            IsAdminPrint = cloudTask?.IsAdminPrint ?? false,
+            PageRange = pageRange ?? "",
+            Pages = pages,
+            Copies = Math.Max(1, copies),
+            Mode = jobMode,
+            First = Options.First,
+            ReverseSecond = Options.ReverseSecond,
+            SecondRotate180 = PlanRequestBuilder.RotateSecondFor(Options),
+            PrinterName = gate.PrinterName,
+            Paper = "A4",
+            Orientation = "portrait",
+            DuplexMode = Options.Binding,
+            Monochrome = true,
+            RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
+            MdEngine = EffectiveMdEngine(row, cloudTask),
+        };
     }
 
     /// <summary>打印前文档转换：Word/Excel/WPS/Markdown/图片等经 Hn.Documents 统一管线转 PDF 后再送打印；云端任务禁用 COM。</summary>
@@ -1838,6 +1866,7 @@ public partial class MainWindow : Window
     {
         TryEnsureTray();
         if (_preferencesLoaded && AgentApiEnabled) _ = EnsureAgentApiAsync();
+        if (_preferencesLoaded && !IsHeadlessInvocation()) _ = AutoStartCloudRuntimeAsync();
     }
 
     /// <summary>

@@ -372,6 +372,100 @@ public class BackendZeroPythonEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task Cloud_runtime_auto_protocol_claims_receives_notification_pull_and_sent_ack()
+    {
+        var host = await StartAsync("auto-protocol");
+        await using var hostGuard = host;
+        var cid = "TEST-AUTO-DESKTOP";
+        var deviceToken = await IssueDeviceTokenAsync(host, cid, "print", "admin");
+        var options = new CloudClientOptions
+        {
+            Enabled = true,
+            ApiUrl = host.Http.BaseAddress!.ToString().TrimEnd('/'),
+            DeviceToken = deviceToken,
+            ClientId = cid,
+            DeviceName = "AUTO-PC",
+            OwnerName = "自动测试",
+            TakeOrders = true,
+            RealtimeProtocol = "auto",
+        };
+        var deskDir = Path.Combine(_root, "desk-auto");
+        Directory.CreateDirectory(deskDir);
+        await using var runtime = new CloudDesktopRuntime(options, deskDir);
+        var taskReceived = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.TaskReceived += (_, task) => taskReceived.TrySetResult(task.TaskId);
+        runtime.Start();
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!(runtime.Session.State == RealtimeChannelState.Connected && runtime.TakeOrdersActive))
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"等待自动协议连接+claim 超时：state={runtime.Session.State} claim={runtime.LastTakeOrdersMessage} err={runtime.LastError}");
+            await Task.Delay(25);
+        }
+        await using (var conn = await host.Factory.OpenAsync())
+        await using (var q = conn.CreateCommand())
+        {
+            q.CommandText = "SELECT claiming FROM devices WHERE client_id=$c";
+            q.Parameters.AddWithValue("$c", cid);
+            Assert.Equal(1L, (long)(await q.ExecuteScalarAsync())!);
+        }
+
+        var bearer = await LoginAsync(host, "TEST-ADMIN-A");
+        var fileId = await UploadAsync(host, bearer, "TEST-auto.pdf", Encoding.UTF8.GetBytes("%PDF-1.4 TEST-AUTO " + new string('A', 512)));
+        var submit = await SendJsonAsync(host, HttpMethod.Post, "/api/submit_order", new JsonObject
+        {
+            ["target_client_id"] = cid, ["schedule_mode"] = "now", ["auto_print"] = true,
+            ["client_request_id"] = "TEST-AUTO-REQ-1", ["owner_name"] = "自动测试",
+            ["files"] = new JsonArray(new JsonObject
+            {
+                ["file_id"] = fileId, ["file"] = "TEST-auto.pdf", ["copies"] = 1, ["duplex"] = "off",
+                ["page_count"] = 2, ["page_count_verified"] = true,
+            }),
+        }, bearer: bearer);
+        Assert.True(submit["success"]!.GetValue<bool>(), submit.ToJsonString());
+        var orderId = submit["order_id"]?.GetValue<long>() ?? submit["order"]!["id"]!.GetValue<long>();
+        var orderNumber = submit["order_number"]?.GetValue<string>() ?? submit["order"]!["order_number"]!.GetValue<string>();
+
+        // 不手工 pull：C# 后端的 print_task 是新单通知；客户端应通过原生 WS 收到通知后自行 HTTP 拉单。
+        var taskId = await taskReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(runtime.TryGetPending(taskId, out var task));
+        Assert.Equal(orderNumber, task!.OrderNumber);
+        Assert.True(task.AutoPrint);
+        Assert.Equal("wechat", task.Source);
+
+        // 模拟 RecordOnly 打印完成 → print_success → C# 原生 ack 清掉待确认（不是等 15s 超时重放）。
+        var submission = await runtime.CompleteTaskAsync(taskId, new CloudTaskSuccessData(1, "off", "", 2, "自动测试", false));
+        Assert.Equal(CloudReportResult.SentPendingAck, submission!.Result);
+        deadline = DateTime.UtcNow.AddSeconds(6);
+        while (runtime.AckTracker.PendingCount != 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "原生 ack 未清掉待确认回执");
+            await Task.Delay(25);
+        }
+        deadline = DateTime.UtcNow.AddSeconds(6);
+        string status;
+        while (true)
+        {
+            await using var conn = await host.Factory.OpenAsync();
+            await using var q = conn.CreateCommand();
+            q.CommandText = "SELECT status FROM orders WHERE id=$id"; q.Parameters.AddWithValue("$id", orderId);
+            status = (string?)await q.ExecuteScalarAsync() ?? "";
+            if (status == "sent") break;
+            Assert.True(DateTime.UtcNow < deadline, $"订单未变 sent（当前 {status}）");
+            await Task.Delay(25);
+        }
+        Assert.Equal(0, runtime.Outbox.Count);
+
+        await runtime.StopAsync();
+        await using (var conn = await host.Factory.OpenAsync())
+        await using (var q = conn.CreateCommand())
+        {
+            q.CommandText = "SELECT claiming FROM devices WHERE client_id=$c"; q.Parameters.AddWithValue("$c", cid);
+            Assert.Equal(0L, (long)(await q.ExecuteScalarAsync() ?? 0L));
+        }
+    }
+
+    [Fact]
     public async Task Legacy_v3_database_upgrades_to_v6_and_reads_missing_columns_with_loose_values()
     {
         // 先用旧版本迁移（v1..v3，即 P4-C 时代库）建库并写入旧列行（SQLite 0/1、null/''、北京时间无时区字符串）

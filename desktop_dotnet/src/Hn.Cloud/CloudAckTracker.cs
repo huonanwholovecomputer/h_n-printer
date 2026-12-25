@@ -54,13 +54,38 @@ public sealed class CloudAckTracker
     public bool TryAcknowledgeFromEvent(RealtimeEvent? realtimeEvent, out int taskId)
     {
         taskId = 0;
-        if (realtimeEvent is null || realtimeEvent.Name is not ("print_success_ack" or "print_fail_ack"))
+        if (realtimeEvent is null)
+        {
+            return false;
+        }
+
+        var isAck = realtimeEvent.Name is "print_success_ack" or "print_fail_ack";
+        var ok = true;
+        if (!isAck && realtimeEvent.Name == "ack")
+        {
+            // C# Hn.Backend 原生帧：{type:"ack", event:"print_success"|"print_fail", task_id, ok, ...}
+            // （字段在根上；NativeWebSocketChannel 把无 payload 的根对象整体作为 Payload）。
+            var payload = realtimeEvent.Payload as JsonObject;
+            var ackEvent = payload?["event"] is JsonValue ev && ev.TryGetValue<string>(out var name) ? name : "";
+            if (ackEvent is not ("print_success" or "print_fail"))
+            {
+                return false;
+            }
+
+            isAck = true;
+            if (payload?["ok"] is JsonValue okValue && okValue.TryGetValue<bool>(out var okFlag))
+            {
+                ok = okFlag;
+            }
+        }
+
+        if (!isAck)
         {
             return false;
         }
 
         taskId = ReadTaskId(realtimeEvent.Payload);
-        if (taskId > 0)
+        if (taskId > 0 && ok)
         {
             Acknowledge(taskId);
         }

@@ -5,6 +5,8 @@ using Hn.Desktop.Cloud;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
 using Hn.Printing;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Hn.Desktop.Tests;
 
@@ -17,6 +19,7 @@ public class DesktopPrintSinkTests
         public List<(int TaskId, CloudTaskSuccessData Data)> UncheckedCompleted { get; } = new();
         public List<(int TaskId, string Error)> UncheckedFailed { get; } = new();
         public List<string> Thumbs { get; } = new();
+        public List<(string Path, string Fmt, byte[] Data)> ThumbUploads { get; } = new();
 
         public Task<CloudReportSubmission?> CompleteTaskAsync(int taskId, CloudTaskSuccessData data, CancellationToken cancellationToken = default)
         {
@@ -45,12 +48,14 @@ public class DesktopPrintSinkTests
         public Task<CloudThumbnailResult> UploadCloudThumbAsync(string fileId, int page, string size, string fmt, byte[] data, CancellationToken cancellationToken = default)
         {
             Thumbs.Add("cloud");
+            ThumbUploads.Add(("cloud", fmt, data));
             return Task.FromResult(new CloudThumbnailResult(true, null));
         }
 
         public Task<CloudThumbnailResult> UploadLocalOrderThumbAsync(string orderNumber, string fileName, int page, string fmt, byte[] data, CancellationToken cancellationToken = default)
         {
             Thumbs.Add("local");
+            ThumbUploads.Add(("local", fmt, data));
             return Task.FromResult(new CloudThumbnailResult(true, null));
         }
     }
@@ -182,5 +187,48 @@ public class DesktopPrintSinkTests
         await sink.HandleAsync(new PrintSprintEvent(PrintSprintEventKind.Printed, job with { CloudTaskId = 79 }, Snapshot(job with { CloudTaskId = 79 }, PrintJobPhase.Completed), simplexPlan, result));
         Assert.Equal("off", runtime.Completed[^1].Data.Duplex);
         Assert.DoesNotContain(runtime.Completed, item => item.Data.Duplex == "manual");
+    }
+
+    [Fact]
+    public async Task Printed_thumbnail_is_transcoded_from_png_to_jpeg_before_cloud_and_local_uploads()
+    {
+        var runtime = new FakeRuntime();
+        var logs = new List<string>();
+        var sink = new DesktopPrintSink(() => runtime, logs.Add);
+        var job = CloudJob(91) with { Copies = 1 };
+        var plan = new PrintSequencePlan
+        {
+            Mode = "simplex",
+            SingleJob = new PrintJobSpec { PrinterName = "TEST-Queue", Duplex = "off", Copies = 1 },
+            SingleSides = new[] { new PrintSide { PageNumber = 1 } },
+            Sheets = 1,
+            TotalSides = 1,
+        };
+        var result = new PrintJobRunResult(1, 1, Array.Empty<PrintChunkPlan>(), Array.Empty<DrainResult>());
+        var pixels = new byte[4 * 4 * 4];
+        for (var i = 0; i < pixels.Length; i += 4) { pixels[i] = 240; pixels[i + 1] = 240; pixels[i + 2] = 240; pixels[i + 3] = 255; }
+        var source = BitmapSource.Create(4, 4, 96, 96, PixelFormats.Bgra32, null, pixels, 4 * 4);
+        var pngEncoder = new PngBitmapEncoder();
+        pngEncoder.Frames.Add(BitmapFrame.Create(source));
+        byte[] png;
+        using (var ms = new MemoryStream()) { pngEncoder.Save(ms); png = ms.ToArray(); }
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, png.Take(4).ToArray()); // 输入确实是 PNG
+
+        await sink.HandleAsync(new PrintSprintEvent(
+            PrintSprintEventKind.Printed, job, Snapshot(job, PrintJobPhase.Completed), plan, result, ThumbnailPng: png));
+
+        Assert.Empty(logs.Where(line => line.Contains("HTTP", StringComparison.Ordinal)));
+        Assert.Equal(2, runtime.ThumbUploads.Count);
+        Assert.All(runtime.ThumbUploads, upload =>
+        {
+            Assert.Equal("jpeg", upload.Fmt);
+            Assert.True(upload.Data.Length > 4);
+            Assert.Equal(0xFF, upload.Data[0]);
+            Assert.Equal(0xD8, upload.Data[1]);
+            Assert.Equal(0xFF, upload.Data[2]);
+        });
+        var decoded = new JpegBitmapDecoder(new MemoryStream(runtime.ThumbUploads[0].Data), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        Assert.Equal(4, decoded.Frames[0].PixelWidth);
+        Assert.Equal(4, decoded.Frames[0].PixelHeight);
     }
 }

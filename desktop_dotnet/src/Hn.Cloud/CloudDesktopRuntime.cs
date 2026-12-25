@@ -39,6 +39,9 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     private readonly TimeSpan _sweepInterval;
     private readonly Func<CloudClientOptions, Task>? _onTokenIssued;
     private readonly object _startGate = new();
+    private readonly SemaphoreSlim _claimGate = new(1, 1);
+    private int _takeOrdersSynced;
+    private int _claimActive;
     private bool _started;
     private bool _stopped;
     private bool _disposed;
@@ -86,8 +89,26 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         _recovery = new CloudDeviceTokenRecovery(_options.ToCredentials(), issuer, OnTokenPersistedAsync);
         _httpApi = new CloudHttpClient(_http, _options.ApiUrl, _options.ClientId, _recovery);
 
-        var endpoint = CloudRealtimeEndpoint.ForSocketIo(_options.ApiUrl, _options.ClientId, _options.DeviceName);
-        _channel = channelFactory?.Invoke() ?? SocketIoWebSocketChannel.CreateDefault();
+        var protocol = (_options.RealtimeProtocol ?? "auto").Trim().ToLowerInvariant();
+        CloudRealtimeEndpoint endpoint;
+        if (protocol == "native")
+        {
+            endpoint = CloudRealtimeEndpoint.ForNative(_options.ApiUrl, _options.ClientId);
+            _channel = channelFactory?.Invoke() ?? NativeWebSocketChannel.CreateDefault();
+        }
+        else if (protocol == "socketio")
+        {
+            endpoint = CloudRealtimeEndpoint.ForSocketIo(_options.ApiUrl, _options.ClientId, _options.DeviceName);
+            _channel = channelFactory?.Invoke() ?? SocketIoWebSocketChannel.CreateDefault();
+        }
+        else
+        {
+            // auto：先试 C# 原生 /ws/printer；非认证失败再回落 Socket.IO（旧 Python 后端）。
+            endpoint = CloudRealtimeEndpoint.ForSocketIo(_options.ApiUrl, _options.ClientId, _options.DeviceName);
+            _channel = channelFactory?.Invoke() ?? new AutoRealtimeChannel(
+                SocketIoWebSocketChannel.CreateDefault,
+                NativeWebSocketChannel.CreateDefault);
+        }
         _session = new CloudRealtimeSession(_channel, endpoint, _recovery);
         _supervisor = new CloudConnectionSupervisor(_session, new CloudReconnectPolicy(clock: _clock), delay, _clock);
         _downloader = new CloudTaskDownloader(_http, _downloadStore);
@@ -115,6 +136,8 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public bool AuthFailStopped => _supervisor.Policy.AuthFailStopped;
     public Exception? LastError => _supervisor.LastError;
     public CloudReconnectDecision? LastDecision => _supervisor.LastDecision;
+    public bool TakeOrdersActive => Volatile.Read(ref _claimActive) == 1;
+    public string LastTakeOrdersMessage { get; private set; } = "";
 
     public event EventHandler<RealtimeChannelStateChanged>? ConnectionStateChanged;
     public event EventHandler<RealtimeEvent>? EventReceived;
@@ -124,6 +147,7 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public event EventHandler<Exception>? ConnectionLost;
     public event EventHandler<int>? OfflineItemsQueued;
     public event EventHandler<Exception>? SyncFailed;
+    public event EventHandler<string>? TakeOrdersMessage;
 
     private async Task OnTokenPersistedAsync(CloudCredentials credentials, CancellationToken cancellationToken)
     {
@@ -171,6 +195,16 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         if (e.Name == CloudEventNames.PrintTask && CloudPrintTaskParser.TryParse(e.Payload, out var task))
         {
             _inbox.TryAccept(task!, out _);
+            return;
+        }
+
+        // C# Hn.Backend 的 print_task 推送是“新单通知”（只有 order_id/target_client_id 等，
+        // 不含完整 task 字段）；桌面收到后立即 HTTP 拉取完整任务（与旧 Python 后端完整推送兼容）。
+        if (e.Name == CloudEventNames.PrintTask
+            && e.Payload is JsonObject notice
+            && (notice.ContainsKey("order_id") || notice.ContainsKey("target_client_id") || notice.ContainsKey("order_number")))
+        {
+            TriggerAutoSync();
         }
     }
 
@@ -179,6 +213,8 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         ConnectionStateChanged?.Invoke(this, e);
         if (e.State == RealtimeChannelState.Connected)
         {
+            // 每次重连重新 claim（对齐 Python _post_connect_sync：掉线期间被他人接管会被拒）。
+            Interlocked.Exchange(ref _takeOrdersSynced, 0);
             TriggerAutoSync();
         }
     }
@@ -232,6 +268,23 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
 
         _lifetimeCts.Cancel();
         await _supervisor.StopAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _claimActive, 0) == 1)
+        {
+            try
+            {
+                using var releaseCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken.None);
+                releaseCts.CancelAfter(TimeSpan.FromSeconds(3));
+                var released = await _httpApi.ReleasePrinterAsync(releaseCts.Token).ConfigureAwait(false);
+                LastTakeOrdersMessage = released.Success ? "接单已关闭" : "关闭接单失败：" + released.Message;
+                TakeOrdersMessage?.Invoke(this, LastTakeOrdersMessage);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or HttpRequestException or IOException or InvalidOperationException)
+            {
+                LastTakeOrdersMessage = "关闭接单失败：" + exception.Message;
+            }
+        }
+
+        Interlocked.Exchange(ref _takeOrdersSynced, 0);
         var sweep = _sweepTask;
         if (sweep is not null)
         {
@@ -300,9 +353,60 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public async Task SyncOnceAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        await EnsureTakeOrdersAsync(cancellationToken).ConfigureAwait(false);
         await _httpApi.PullQueuedOrdersAsync(_inbox, cancellationToken: cancellationToken).ConfigureAwait(false);
         await _httpApi.FetchAndSavePricingAsync(_pricingCache, cancellationToken).ConfigureAwait(false);
         await _httpApi.ReplayOutboxAsync(_outbox, ReplayOutboxItemAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 配置 cloud_take_orders=true 时向后端 claim 本机，成功后顺序做拉单；每个连接只成功后标记一次。
+    /// 允许手动刷新/自动同步重复调用（幂等），并发合并。失败不抛网络异常，返回 false 并保留错误文案。
+    /// </summary>
+    public async Task<bool> EnsureTakeOrdersAsync(CancellationToken cancellationToken = default)
+    {
+        if (!_options.TakeOrders)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref _takeOrdersSynced) == 1)
+        {
+            return true;
+        }
+
+        await _claimGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _takeOrdersSynced) == 1)
+            {
+                return true;
+            }
+
+            CloudTakeOrdersResult result;
+            try
+            {
+                result = await _httpApi.ClaimPrinterAsync(_options.DeviceName, _options.OwnerName, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidOperationException or TaskCanceledException)
+            {
+                result = new CloudTakeOrdersResult(false, 0, exception.Message);
+            }
+
+            LastTakeOrdersMessage = result.Message;
+            Interlocked.Exchange(ref _takeOrdersSynced, result.Success ? 1 : 0);
+            Interlocked.Exchange(ref _claimActive, result.Success ? 1 : 0);
+            TakeOrdersMessage?.Invoke(this, result.Success ? "接单已启用：" + result.Message : "接单启用失败：" + result.Message);
+            return result.Success;
+        }
+        finally
+        {
+            _claimGate.Release();
+        }
     }
 
     private async Task<bool> ReplayOutboxItemAsync(CloudStatusItem item, CancellationToken cancellationToken)
@@ -333,8 +437,12 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         return delivered;
     }
 
-    public Task<CloudPullResult> PullPendingAsync(CancellationToken cancellationToken = default) =>
-        _httpApi.PullQueuedOrdersAsync(_inbox, cancellationToken: cancellationToken);
+    public async Task<CloudPullResult> PullPendingAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await EnsureTakeOrdersAsync(cancellationToken).ConfigureAwait(false);
+        return await _httpApi.PullQueuedOrdersAsync(_inbox, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
 
     public Task<CloudPricingSyncResult> SyncPricingAsync(CancellationToken cancellationToken = default) =>
         _httpApi.FetchAndSavePricingAsync(_pricingCache, cancellationToken);
@@ -412,6 +520,7 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         _supervisor.ReconnectScheduled -= OnSupervisorReconnectScheduled;
         await _supervisor.DisposeAsync().ConfigureAwait(false);
         _lifetimeCts.Dispose();
+        _claimGate.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();

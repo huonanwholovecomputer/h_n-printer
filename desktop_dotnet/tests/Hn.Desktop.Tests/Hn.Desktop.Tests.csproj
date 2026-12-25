@@ -18,6 +18,10 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Hn.Desktop\Hn.Desktop.csproj" />
     <ProjectReference Include="..\..\src\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Backend\Hn.Backend.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures\mixed_sizes.pdf" CopyToOutputDirectory="PreserveNewest" />

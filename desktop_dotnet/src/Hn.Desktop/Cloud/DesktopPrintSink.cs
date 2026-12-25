@@ -1,5 +1,7 @@
 using Hn.Cloud;
 using Hn.Desktop.ViewModels;
+using System.IO;
+using System.Windows.Media.Imaging;
 
 namespace Hn.Desktop.Cloud;
 
@@ -100,9 +102,18 @@ public sealed class DesktopPrintSink : IPrintSprintSink
             return;
         }
 
+        // 后端 /api/local/file_thumb 与 /api/local/order_thumb 只收 JPEG / WebP（Python 桌面传 webp/jpeg）。
+        // 本机打印管线产出 PNG；上传前在进程内转成 JPEG（白底缩略图），不再把 PNG 原样发给后端吃 400。
+        var jpegThumbnail = TryConvertPngToJpeg(thumbnail, _log);
+        if (jpegThumbnail is null)
+        {
+            _log("缩略图：PNG 转 JPEG 失败，跳过云端回传。");
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(job.CloudFileId) && runtime is not null)
         {
-            var cloudResult = await runtime.UploadCloudThumbAsync(job.CloudFileId!, 1, "z", "png", thumbnail, job.MdEngine, cancellationToken).ConfigureAwait(false);
+            var cloudResult = await runtime.UploadCloudThumbAsync(job.CloudFileId!, 1, "z", "jpeg", jpegThumbnail, job.MdEngine, cancellationToken).ConfigureAwait(false);
             _log(cloudResult.Success ? $"云端文件缩略图已回传：{job.DisplayName}" : $"云端文件缩略图回传失败：{cloudResult.Error}");
         }
 
@@ -111,13 +122,36 @@ public sealed class DesktopPrintSink : IPrintSprintSink
             try
             {
                 var key = LocalOrderThumbnailKey.Create(job.OrderNumber!, job.DisplayName);
-                var localResult = await runtime.UploadLocalOrderThumbAsync(key.OrderNumber, key.FileName, 1, "png", thumbnail, cancellationToken).ConfigureAwait(false);
+                var localResult = await runtime.UploadLocalOrderThumbAsync(key.OrderNumber, key.FileName, 1, "jpeg", jpegThumbnail, cancellationToken).ConfigureAwait(false);
                 _log(localResult.Success ? $"本地单缩略图已回传：{key.FileName}（键={key.OrderNumber},{key.FileNameMd5}）" : $"本地单缩略图回传失败：{localResult.Error}");
             }
             catch (ArgumentException exception)
             {
                 _log("本地单缩略图键无效，未上传：" + exception.Message);
             }
+        }
+    }
+
+    /// <summary>把打印管线的 PNG 缩略图转成 JPEG（质量 82）；透明像素由编码器落在白底上。失败返回 null。</summary>
+    internal static byte[]? TryConvertPngToJpeg(byte[] png, Action<string>? log = null)
+    {
+        try
+        {
+            using var input = new MemoryStream(png, writable: false);
+            var source = BitmapFrame.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            var encoder = new JpegBitmapEncoder { QualityLevel = 82 };
+            var frame = new FormatConvertedBitmap(source, System.Windows.Media.PixelFormats.Bgr24, null, 0);
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using var output = new MemoryStream();
+            encoder.Save(output);
+            return output.ToArray();
+        }
+        catch (Exception exception) when (exception is NotSupportedException or ArgumentException or IOException
+            or InvalidOperationException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException
+            or System.Runtime.InteropServices.ExternalException)
+        {
+            log?.Invoke("缩略图 PNG→JPEG 转码异常：" + exception.Message);
+            return null;
         }
     }
 
