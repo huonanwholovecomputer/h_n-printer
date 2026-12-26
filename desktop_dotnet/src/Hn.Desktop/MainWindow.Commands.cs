@@ -629,11 +629,14 @@ public partial class MainWindow
         protected override void OnRender(DrawingContext drawingContext)
         {
             if (Marquee.Width <= 0 || Marquee.Height <= 0) return;
+            var bounds = new Rect(0, 0, AdornedElement.RenderSize.Width, AdornedElement.RenderSize.Height);
+            drawingContext.PushClip(new RectangleGeometry(bounds));
             var fill = new SolidColorBrush(Color.FromArgb(42, 0, 120, 212));
             fill.Freeze();
             var pen = new Pen(new SolidColorBrush(Color.FromRgb(0, 120, 212)), 1);
             pen.Freeze();
             drawingContext.DrawRectangle(fill, pen, Marquee);
+            drawingContext.Pop();
         }
     }
 
@@ -730,9 +733,12 @@ public partial class MainWindow
                 }
             }
 
-            var left = Math.Min(_marqueeStart.X, position.X);
-            var top = Math.Min(_marqueeStart.Y, position.Y);
-            var rect = new Rect(left, top, Math.Abs(position.X - _marqueeStart.X), Math.Abs(position.Y - _marqueeStart.Y));
+            // 捕获鼠标期间光标可移到右侧面板/日志/窗口外：选框端点夹在文件表格自身边界内，绝不溢出到别的控件上。
+            var clampedX = Math.Clamp(position.X, 0, Math.Max(0, FileList.ActualWidth));
+            var clampedY = Math.Clamp(position.Y, 0, Math.Max(0, FileList.ActualHeight));
+            var left = Math.Min(_marqueeStart.X, clampedX);
+            var top = Math.Min(_marqueeStart.Y, clampedY);
+            var rect = new Rect(left, top, Math.Abs(clampedX - _marqueeStart.X), Math.Abs(clampedY - _marqueeStart.Y));
             if (_marqueeAdorner is not null)
             {
                 _marqueeAdorner.Marquee = rect;
