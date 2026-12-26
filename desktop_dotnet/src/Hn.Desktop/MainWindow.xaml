@@ -30,7 +30,8 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="100" MinHeight="44" />
+            <!-- 默认只留约两行半日志（对齐 Python v_splitter.setSizes([650, 50])）；可拖 GridSplitter 调高，下限 44。 -->
+            <RowDefinition Height="54" MinHeight="44" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
