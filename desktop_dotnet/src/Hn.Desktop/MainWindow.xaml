@@ -535,7 +535,7 @@
                                                  TextAlignment="Center" LostFocus="OnPanelScalePercentLostFocus"
                                                  KeyDown="OnPanelScalePercentKeyDown" ToolTip="自定义缩放百分比（10–400）" />
                                     </Grid>
-                                    <TextBlock x:Name="PanelScaleHintText" Style="{StaticResource CaptionTextStyle}" Margin="2,2,0,0"
+                                    <TextBlock x:Name="PanelScaleHintText" Style="{StaticResource CaptionTextStyle}" FontSize="10" Margin="2,2,0,0"
                                                Text="超出才缩，小页面不放大（默认）；全局设置，下一批生效，表格不受影响" />
 
                                     <TextBlock Text="图片方向：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
