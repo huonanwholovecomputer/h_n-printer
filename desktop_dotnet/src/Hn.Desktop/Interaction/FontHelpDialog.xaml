@@ -1,0 +1,66 @@
+<Window x:Class="Hn.Desktop.Interaction.FontHelpDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="字体缺失详情" Width="680" Height="470" MinWidth="560" MinHeight="380"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="🖋 字体缺失详情" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock x:Name="FileNameText" FontWeight="Bold" Margin="0,6,0,0" TextWrapping="Wrap" />
+            <TextBlock x:Name="SummaryText" Margin="0,4,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <TextBlock Grid.Row="1" Text="该文件缺失/未嵌入以下字体（双击或点按钮复制字体名）："
+                   Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,0,0,4" />
+
+        <Border Grid.Row="2" Background="{DynamicResource TableBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <ListBox x:Name="FontList" Background="Transparent" BorderThickness="0"
+                     MouseDoubleClick="OnFontListDoubleClick" SelectionMode="Single">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" FontFamily="{DynamicResource MonoFontFamily}" FontSize="13"
+                                   Padding="2,3" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <TextBlock Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                   Text="安装本地字体只会复制到当前用户（无需管理员）；Word 云字体/子集字体可能无法仅靠本机安装补齐，可到云端字体库查询。" />
+
+        <WrapPanel Grid.Row="4" Margin="0,10,0,0">
+            <Button x:Name="CopyButton" Content="📋 复制字体名" Click="OnCopyClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
+            <Button x:Name="CopyAllButton" Content="📋 复制全部字体名" Click="OnCopyAllClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
+            <Button x:Name="InstallLocalButton" Content="📂 浏览安装本地字体（.ttf/.otf）…" Click="OnInstallLocalClick"
+                    MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
+            <Button x:Name="CloudButton" Content="☁ 打开云端字体库" Click="OnCloudClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" />
+        </WrapPanel>
+
+        <Grid Grid.Row="5" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" Text="就绪。" />
+            <Button Grid.Column="1" Content="关闭" Click="OnCloseClick" MinWidth="92" Margin="8,0,0,0" />
+        </Grid>
+    </Grid>
+</Window>

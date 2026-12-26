@@ -47,6 +47,7 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _agentXlsxOptionsJson = "{}";
     private bool _blankTailExclude;
     private string _bundleId = "";
+    private List<string> _missingFonts = new();
 
     public FileRow(string path, string? stagedPath = null)
     {
@@ -185,6 +186,32 @@ public sealed class FileRow : INotifyPropertyChanged
     }
 
     public string BundleDisplay => BundleId.Length > 0 ? "🧷" : "";
+
+    /// <summary>该文件检查出的缺失/未嵌入字体名（来自 PdfFontInspector，不含系统常见内置字体）。</summary>
+    public IReadOnlyList<string> MissingFonts => _missingFonts;
+
+    public bool HasMissingFonts => _missingFonts.Count > 0;
+
+    public string MissingFontBadge => _missingFonts.Count > 0 ? "⚠" : "";
+
+    public string MissingFontTooltip => _missingFonts.Count > 0
+        ? $"缺少 {_missingFonts.Count} 个字体：{string.Join("、", _missingFonts.Take(6))}" + (_missingFonts.Count > 6 ? "…" : "")
+        : "";
+
+    /// <summary>写入/刷新该文件的缺失字体检查结果（通知界面 ⚠ 徽标与右键详情窗）。</summary>
+    public void SetMissingFonts(IEnumerable<string>? names)
+    {
+        var next = (names ?? Array.Empty<string>())
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _missingFonts = next;
+        OnPropertyChanged(nameof(MissingFonts));
+        OnPropertyChanged(nameof(HasMissingFonts));
+        OnPropertyChanged(nameof(MissingFontBadge));
+        OnPropertyChanged(nameof(MissingFontTooltip));
+    }
 
     /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>
     public string StagedPath { get; }

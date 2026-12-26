@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Hn.Desktop.Batch;
+using Hn.Desktop.Interaction;
 
 namespace Hn.Desktop;
 
@@ -571,5 +572,21 @@ public partial class MainWindow
         RefreshTotals();
         StatusBlock.Text = $"重新转换/检测完成：{rows.Count} 个文件。";
         PushLog($"🔄 重新转换/检测：{rows.Count} 个文件。");
+    }
+
+    private void OnCtxFontHelpClick(object sender, RoutedEventArgs e)
+    {
+        var row = SelectedRows().FirstOrDefault();
+        if (row is null)
+        {
+            StatusBlock.Text = "请先选中一个文件再查看字体缺失详情。";
+            return;
+        }
+
+        var dialog = new FontHelpDialog(
+            row,
+            openCloudFonts: () => Dispatcher.BeginInvoke(new Action(() => OnCloudFontsClick(this, new RoutedEventArgs()))))
+        { Owner = this };
+        dialog.ShowDialog();
     }
 }

@@ -571,6 +571,11 @@ public partial class MainWindow : Window
             PushLog($"转换：{row.Label} 已转 PDF 并回填页数（{row.PageCount ?? 0} 页）。");
         }
 
+        if (convertible.Count > 0)
+        {
+            await CheckMissingPdfFontsAsync(convertible).ConfigureAwait(true);
+        }
+
         RefreshTotals();
         UpdateRowSelectionUi();
     }
@@ -606,7 +611,8 @@ public partial class MainWindow : Window
     /// <summary>W4a 接入：新加入的 PDF 用 PdfFontInspector + 本机已装字体表做缺字检查；缺失时写日志并在云端已配置时自动上报。</summary>
     private async Task CheckMissingPdfFontsAsync(IReadOnlyList<FileRow> rows)
     {
-        var pdfs = rows.Where(row => row.IsPdf && File.Exists(row.Path)).ToList();
+        string InspectPath(FileRow row) => _convertedPreview.TryGetValue(row, out var converted) ? converted : row.Path;
+        var pdfs = rows.Where(row => (row.IsPdf || _convertedPreview.ContainsKey(row)) && File.Exists(InspectPath(row))).ToList();
         if (pdfs.Count == 0) return;
         InstalledFontTable? table = null;
         try { table = WindowsInstalledFonts.Collect(); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException) { }
@@ -622,8 +628,10 @@ public partial class MainWindow : Window
         {
             try
             {
-                var result = PdfFontInspector.Inspect(row.Path, IsInstalled);
+                var result = PdfFontInspector.Inspect(InspectPath(row), IsInstalled);
                 if (!result.Ok) { failed++; continue; }
+                // 逐文件记录缺失/未嵌入字体（表格 ⚠ 徽标 + 右键「字体缺失详情」）。
+                row.SetMissingFonts(result.MissingFontNames);
                 foreach (var name in result.MissingFontNames)
                 {
                     if (!missing.Contains(name, StringComparer.OrdinalIgnoreCase)) missing.Add(name);
@@ -641,7 +649,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        PushLog($"字体检查：{pdfs.Count} 个 PDF 发现 {missing.Count} 个缺失字体（{string.Join("、", missing)}）；可在「工具→云端字体库…」查看/安装。");
+        PushLog($"字体检查：{pdfs.Count} 个文件发现 {missing.Count} 个缺失字体（{string.Join("、", missing)}）；可右键「字体缺失详情…」或到「帮助→云端字体库…」查看/安装。");
         await TryReportMissingFontsAsync(missing).ConfigureAwait(true);
     }
 

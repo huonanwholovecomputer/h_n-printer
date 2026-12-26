@@ -258,14 +258,20 @@
                                     <Separator />
                                     <MenuItem x:Name="CtxToggleBlankTail" Header="排除末尾空白页" Click="OnCtxToggleBlankTailClick" />
                                     <MenuItem x:Name="CtxReconvert" Header="🔄 重新转换（重新检测字体）" Click="OnCtxReconvertClick" />
+                                    <MenuItem x:Name="CtxFontHelp" Header="🖋 字体缺失详情…" Click="OnCtxFontHelpClick" />
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="文件名" Width="1.5*" MinWidth="160">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}"
-                                                       Style="{StaticResource DataGridTextCellStyle}" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}"
+                                                           Style="{StaticResource DataGridTextCellStyle}" />
+                                                <TextBlock Text="{Binding MissingFontBadge}" Foreground="{DynamicResource WarningBrush}"
+                                                           FontWeight="Bold" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                           ToolTip="{Binding MissingFontTooltip}" />
+                                            </StackPanel>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>

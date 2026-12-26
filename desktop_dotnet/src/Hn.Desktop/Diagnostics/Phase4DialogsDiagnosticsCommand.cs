@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Text.Json.Nodes;
 using Hn.Cloud;
+using Hn.Desktop.Batch;
 using Hn.Desktop.Interaction;
 using Hn.Desktop.Themes;
 using Hn.PrintWatch;
@@ -78,6 +79,12 @@ internal static class Phase4DialogsDiagnosticsCommand
                         Status = "confirmed", Submitted = DateTimeOffset.Now.ToUnixTimeSeconds() - 1800,
                     });
                     dialog = new ExternalPrintDialog(window);
+                }
+                else if (string.Equals(kind, "fonthelp", StringComparison.OrdinalIgnoreCase))
+                {
+                    var row = new FileRow(Path.Combine(tempDir, "TEST-缺字文档.pdf"));
+                    row.SetMissingFonts(new[] { "TEST-思源宋体 CN", "TEST-方正小标宋简体", "TEST-NotoSerifCJK-Regular" });
+                    dialog = new FontHelpDialog(row);
                 }
                 else
                 {
