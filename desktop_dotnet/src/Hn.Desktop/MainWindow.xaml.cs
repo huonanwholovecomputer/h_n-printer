@@ -2079,6 +2079,17 @@ public partial class MainWindow : Window
         if (_preferencesLoaded && !IsHeadlessInvocation()) _ = AutoStartCloudRuntimeAsync();
     }
 
+    /// <summary>静默启动（print_config.json silent_start=true）：创建托盘后隐藏主窗口，仅托盘待命。</summary>
+    internal void EnterSilentTrayMode()
+    {
+        if (SuppressLoadedSideEffects) return;
+        TryEnsureTray();
+        if (_tray is not null)
+        {
+            Hide();
+        }
+    }
+
     /// <summary>
     /// 主窗口安全启动 W6 AgentApiServer：只绑 127.0.0.1 + Host 校验 + 随机 X-Agent-Token；agent_api.json 落在数据目录
     /// （SprintDataDirectory；无头/诊断不加载偏好，不启动，也不触碰真实 %APPDATA% 状态文件）。

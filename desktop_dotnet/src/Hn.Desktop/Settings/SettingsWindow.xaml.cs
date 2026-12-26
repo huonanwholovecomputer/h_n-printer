@@ -78,6 +78,7 @@ public partial class SettingsWindow : Window
             ChunkPauseBox.Text = settings.BigJobChunkPauseMs.ToString(CultureInfo.InvariantCulture);
             HealthGateBox.IsChecked = settings.PrinterHealthGate;
             StartupCheckBox.IsChecked = StartupRegistration.IsEnabledFor(StartupRegistration.CurrentExecutablePath());
+            SilentStartCheckBox.IsChecked = _document.Root["silent_start"] is JsonValue sv && sv.TryGetValue<bool>(out var silentOn) && silentOn;
 
             // 云端连接页（print_config.json 顶层 cloud_* 键；设备令牌只读展示不回写）。
             string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
@@ -274,6 +275,12 @@ public partial class SettingsWindow : Window
         UpdateDirtyHint();
     }
 
+    private void OnSilentStartChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        MarkDirty("silent_start");
+    }
+
     private void ApplyStartupSetting()
     {
         if (!_startupDirty)
@@ -412,7 +419,8 @@ public partial class SettingsWindow : Window
             }
         }
 
-        var written = PrintConfigSettingsWriter.ApplyTo(_document, edited, keys.Where(k => !k.StartsWith("cloud_", StringComparison.Ordinal)).ToList()).ToList();
+        var silentKeys = keys.Where(k => string.Equals(k, "silent_start", StringComparison.Ordinal)).ToList();
+        var written = PrintConfigSettingsWriter.ApplyTo(_document, edited, keys.Where(k => !k.StartsWith("cloud_", StringComparison.Ordinal) && !string.Equals(k, "silent_start", StringComparison.Ordinal)).ToList()).ToList();
         foreach (var key in cloudKeys)
         {
             _document.Root[key] = key switch
@@ -423,6 +431,12 @@ public partial class SettingsWindow : Window
                 "cloud_token" => JsonValue.Create((CloudTokenBox.Text ?? "").Trim()),
                 _ => JsonValue.Create((CloudOwnerNameBox.Text ?? "").Trim()),
             };
+            written.Add(key);
+        }
+
+        foreach (var key in silentKeys)
+        {
+            _document.Root[key] = JsonValue.Create(SilentStartCheckBox.IsChecked == true);
             written.Add(key);
         }
 
@@ -441,6 +455,7 @@ public partial class SettingsWindow : Window
     /// <summary>当前分类页对应的配置键（用于「保存本页」只写本页脏键）。</summary>
     private static HashSet<string> KeysForPage(int page) => page switch
     {
+        0 => new HashSet<string>(StringComparer.Ordinal) { "silent_start" },
         1 => new HashSet<string>(StringComparer.Ordinal)
         {
             "cloud_enabled", "cloud_api_url", "cloud_token", "cloud_take_orders", "cloud_owner_name",
@@ -467,6 +482,7 @@ public partial class SettingsWindow : Window
         {
             case 0:
                 StartupCheckBox.IsChecked = false;
+                SilentStartCheckBox.IsChecked = false;
                 break;
             case 1:
                 CloudEnabledCheck.IsChecked = false;
@@ -508,13 +524,14 @@ public partial class SettingsWindow : Window
         {
             if (_currentPage == 0)
             {
+                var saved = SaveDirtySettings(KeysForPage(0));
                 if (_startupDirty)
                 {
                     ApplyStartupSetting();
                     UpdateDirtyHint();
                 }
 
-                MessageBox.Show(this, _startupDirty || StartupChanged ? "已保存本页（开机启动设置不写 print_config.json）。" : "本页没有修改项。",
+                MessageBox.Show(this, saved.Count > 0 || StartupChanged ? "已保存本页（开机启动设置不写 print_config.json）。" : "本页没有修改项。",
                     "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }

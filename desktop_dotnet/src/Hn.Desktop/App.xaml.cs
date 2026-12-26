@@ -418,6 +418,20 @@ public partial class App : Application
         MainWindow = window;
         SessionEnding += (_, _) => window.AllowCloseForShutdown();
         window.Show();
+        try
+        {
+            var config = Hn.Persistence.PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            if (config.Root["silent_start"] is System.Text.Json.Nodes.JsonValue silentValue
+                && silentValue.TryGetValue<bool>(out var silentStart) && silentStart)
+            {
+                window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                    new Action(() => window.EnterSilentTrayMode()));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            DesktopLog.Append(AppPaths.DataDirectory, "静默启动读取配置失败（按正常显示处理）：" + exception.Message);
+        }
     }
 
     /// <summary>启动时幂等迁移绿色版/程序目录旧数据到新数据目录；新数据优先，已存在文件跳过，源不删。</summary>
