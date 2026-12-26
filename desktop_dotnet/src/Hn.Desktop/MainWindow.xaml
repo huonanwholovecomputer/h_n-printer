@@ -374,9 +374,9 @@
                                        Text="在上方表格选中文件后可在这里编辑；按住 Ctrl/Shift 多选可批量修改。"
                                        Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" TextWrapping="Wrap" />
 
-                            <GroupBox x:Name="EditGroup" Header="编辑选中任务">
+                            <GroupBox x:Name="EditGroup" Header="编辑选中任务" Margin="0,4,0,0" Padding="8,18,8,8">
                                 <StackPanel>
-                                    <TextBlock Text="份数：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
+                                    <TextBlock Text="份数：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,3" />
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -385,79 +385,145 @@
                                         </Grid.ColumnDefinitions>
                                         <Button Grid.Column="0" Content="−" Width="32" MinWidth="0" Padding="0" Height="30"
                                                 Click="OnCopiesMinusClick" ToolTip="份数减 1（多选时应用到全部选中行）" />
-                                        <TextBox x:Name="CopiesBox" Grid.Column="1"
-                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesText, UpdateSourceTrigger=PropertyChanged}"
-                                                 MinWidth="0" Margin="4,0" TextAlignment="Center" HorizontalAlignment="Stretch"
-                                                 ToolTip="每行份数（1–1000）" />
+                                        <Grid Grid.Column="1" Margin="4,0">
+                                            <TextBox x:Name="CopiesBox"
+                                                     Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesText, UpdateSourceTrigger=PropertyChanged}"
+                                                     MinWidth="0" TextAlignment="Center" HorizontalAlignment="Stretch"
+                                                     ToolTip="每行份数（1–1000）" />
+                                            <TextBlock Text="1" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=CopiesBox}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
                                         <Button Grid.Column="2" Content="+" Width="32" MinWidth="0" Padding="0" Height="30"
                                                 Click="OnCopiesPlusClick" ToolTip="份数加 1（多选时应用到全部选中行）" />
                                     </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesError}"
-                                               Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalErrorHintStyle}" Margin="0,2,0,0" />
 
-                                    <TextBlock Text="页数：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
-                                    <TextBox Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountText, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先）" />
+                                    <TextBlock Text="页数：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
+                                    <Grid>
+                                        <TextBox x:Name="PageCountBox"
+                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountText, UpdateSourceTrigger=PropertyChanged}"
+                                                 ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先）" />
+                                        <TextBlock Text="自动读取，也可手填覆盖" IsHitTestVisible="False" Margin="8,0,6,0"
+                                                   VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Text, ElementName=PageCountBox}" Value="">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountSourceText}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="2,3,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                               Style="{StaticResource OptionalCaptionTextStyle}" Margin="2,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.LandscapeHint}"
-                                               Style="{StaticResource WarningHintStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalWarningHintStyle}" Margin="2,2,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.InspectErrorText}"
-                                               Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalErrorHintStyle}" Margin="2,2,0,0" />
 
-                                    <TextBlock Text="单/双面：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <TextBlock Text="单/双面：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
                                     <ComboBox x:Name="RowDuplexCombo" SelectionChanged="OnRowDuplexChanged" ToolTip="逐文件单/双面（1 页文件请求双面会自动降为单面）">
-                                        <ComboBoxItem Content="双面" Tag="on" />
-                                        <ComboBoxItem Content="单面" Tag="off" />
+                                        <ComboBoxItem Content="双面打印" Tag="on" />
+                                        <ComboBoxItem Content="单面打印" Tag="off" />
                                     </ComboBox>
+                                    <TextBlock x:Name="DuplexHintText" Text="分两趟打印 · 中途需翻纸" FontSize="11"
+                                               Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap"
+                                               Margin="6,4,0,0" Visibility="Collapsed"
+                                               ToolTip="本机打印队列无自动双面器（能力已人工确认）：双面由程序分两趟打印（全程单面），第 1 趟出纸后需按提示搬纸、再点继续打第 2 趟。" />
 
-                                    <TextBlock Text="双面模式：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
-                                    <ComboBox x:Name="RowDuplexModeCombo" SelectionChanged="OnRowDuplexModeChanged" ToolTip="双面翻转方向（长边/短边）">
+                                    <TextBlock Text="双面模式：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
+                                    <ComboBox x:Name="RowDuplexModeCombo" SelectionChanged="OnRowDuplexModeChanged" ToolTip="双面翻转方向（长边/短边；单面打印时本项无效）">
                                         <ComboBoxItem Content="自动（按页面方向）" Tag="" />
                                         <ComboBoxItem Content="长边翻转" Tag="long-edge" />
                                         <ComboBoxItem Content="短边翻转" Tag="short-edge" />
                                     </ComboBox>
 
-                                    <TextBlock Text="封面单独打印 / 单面页（多段可选，如 1 或 1,16-23）："
-                                               Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,4" />
-                                    <Grid>
+                                    <CheckBox x:Name="SimplexEnabledCheck" Content="封面单独打印" Margin="0,8,0,0"
+                                              Checked="OnSimplexEnabledChanged" Unchecked="OnSimplexEnabledChanged"
+                                              ToolTip="勾上后，下面填写的页每页各占一张纸、背面留空（按单面纸计费），其余页照旧两页一张；默认预填第 1 页；整单由程序分两趟打印。" />
+                                    <Grid x:Name="SimplexPagesRow" Margin="0,5,0,0" Visibility="Collapsed">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="SimplexPagesBox" Grid.Column="0"
-                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.SimplexPages, UpdateSourceTrigger=PropertyChanged}"
-                                                 ToolTip="留空 = 不单独单面；可填多段页码（如 1,16-23）。这些页按单面单独打印，其余页按单/双面设置打印；多份文件的每份都会包含" />
+                                        <Grid Grid.Column="0">
+                                            <TextBox x:Name="SimplexPagesBox"
+                                                     Text="{Binding ElementName=FileList, Path=SelectedItem.SimplexPages, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="要按单面单独打印的页（多段可选，如 1 或 1,16-23）；其余页按单/双面设置打印，多份文件的每份都会包含" />
+                                            <TextBlock Text="如: 1 或 1,16-23" IsHitTestVisible="False" Margin="8,0,6,0"
+                                                       VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=SimplexPagesBox}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
                                         <Button x:Name="PickSimplexPagesButton" Grid.Column="1" Content="选择…" Click="OnPickSimplexPagesClick"
                                                 Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,3" Margin="6,0,0,0"
                                                 ToolTip="像移动端一样按页点选封面 / 单面页" />
                                     </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplexHint}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="0,3,0,0" />
+                                               Style="{StaticResource OptionalCaptionTextStyle}" Margin="2,2,0,0" />
 
-                                    <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="PageRangeBox" Grid.Column="0"
-                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.PageRange, UpdateSourceTrigger=PropertyChanged}"
-                                                 ToolTip="示例：1-3,5；留空 = 全部页；非法输入只在行内标红，不弹窗阻塞" />
+                                        <Grid Grid.Column="0">
+                                            <TextBox x:Name="PageRangeBox"
+                                                     Text="{Binding ElementName=FileList, Path=SelectedItem.PageRange, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="示例：1-3,5；留空 = 全部页；非法输入只在行内标红，不弹窗阻塞" />
+                                            <TextBlock Text="如: 1-5 或 7" IsHitTestVisible="False" Margin="8,0,6,0"
+                                                       VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=PageRangeBox}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
                                         <Button x:Name="PickPageRangeButton" Grid.Column="1" Content="选择…" Click="OnPickPageRangeClick"
                                                 Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,3" Margin="6,0,0,0"
                                                 ToolTip="像移动端一样按页点选页码范围" />
                                     </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeError}"
-                                               Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalErrorHintStyle}" Margin="2,2,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeWarning}"
-                                               Style="{StaticResource WarningHintStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalWarningHintStyle}" Margin="2,2,0,0" />
 
                                     <CheckBox x:Name="BlankTailExcludeCheck" Content="排除末尾空白页"
                                               IsChecked="{Binding ElementName=FileList, Path=SelectedItem.BlankTailExclude, Mode=TwoWay}"
-                                              Margin="0,10,0,0" ToolTip="打印前排除该文件末尾的空白页" />
+                                              Margin="0,8,0,0" ToolTip="打印前排除该文件末尾的空白页" />
 
-                                    <TextBlock Text="PDF 转换引擎：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <TextBlock Text="PDF 转换引擎：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
                                     <ComboBox x:Name="RowEngineCombo" SelectionChanged="OnRowEngineChanged" ToolTip="Office/Markdown 转 PDF 使用的引擎（PDF 原文件无需转换）">
                                         <ComboBoxItem Content="自动" Tag="" />
                                         <ComboBoxItem Content="Word / WPS（COM）" Tag="word" />
@@ -467,21 +533,46 @@
                                         <ComboBoxItem Content="pandoc" Tag="pandoc" />
                                     </ComboBox>
 
-                                    <TextBlock Text="逐文件 DPI（留空跟随顶栏全局 DPI）：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
-                                    <TextBox x:Name="RowDpiBox" Text="{Binding ElementName=FileList, Path=SelectedItem.DpiText, UpdateSourceTrigger=LostFocus}"
-                                             ToolTip="每文件 DPI 覆盖（如 300）；留空 = 跟随全局 DPI" />
+                                    <TextBlock Text="DPI：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
+                                    <ComboBox x:Name="RowDpiCombo" SelectionChanged="OnRowDpiChanged"
+                                              ToolTip="该文件渲染 DPI；「跟随全局(默认)」使用顶栏全局 DPI">
+                                        <ComboBoxItem Content="跟随全局(默认)" Tag="0" />
+                                        <ComboBoxItem Content="高速(200)" Tag="200" />
+                                        <ComboBoxItem Content="标清(300)" Tag="300" />
+                                        <ComboBoxItem Content="清晰(400)" Tag="400" />
+                                        <ComboBoxItem Content="高清(600)" Tag="600" />
+                                    </ComboBox>
 
-                                    <TextBlock Text="图片方向：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <TextBlock x:Name="PanelScaleLabel" Text="缩放：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="58" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="PanelScaleModeBox" Grid.Column="0" SelectionChanged="OnPanelScaleModeChanged"
+                                                  ToolTip="把页面按多大比例画到纸上：适合可打印区 = 超出才缩、小页面不放大（默认）；实际大小 = 100% 居中裁掉超出；自定义百分比 = 10–400%。全局设置，下一批生效，表格不受影响。">
+                                            <ComboBoxItem Content="适合可打印区" Tag="fit" />
+                                            <ComboBoxItem Content="实际大小（100%）" Tag="actual" />
+                                            <ComboBoxItem Content="自定义百分比" Tag="percent" />
+                                        </ComboBox>
+                                        <TextBox x:Name="PanelScalePercentBox" Grid.Column="1" Margin="6,0,0,0" Text="100%"
+                                                 TextAlignment="Center" LostFocus="OnPanelScalePercentLostFocus"
+                                                 KeyDown="OnPanelScalePercentKeyDown" ToolTip="自定义缩放百分比（10–400）" />
+                                    </Grid>
+                                    <TextBlock x:Name="PanelScaleHintText" Style="{StaticResource CaptionTextStyle}" Margin="2,2,0,0"
+                                               Text="超出才缩，小页面不放大（默认）；全局设置，下一批生效，表格不受影响" />
+
+                                    <TextBlock Text="图片方向：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
                                     <ComboBox x:Name="RowImageOrientationCombo" SelectionChanged="OnRowImageOrientationChanged" ToolTip="图片转 PDF 时的页面方向">
-                                        <ComboBoxItem Content="自动" Tag="auto" />
+                                        <ComboBoxItem Content="自动方向" Tag="auto" />
                                         <ComboBoxItem Content="横向" Tag="landscape" />
-                                        <ComboBoxItem Content="纵向" Tag="portrait" />
+                                        <ComboBoxItem Content="竖向" Tag="portrait" />
                                     </ComboBox>
 
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.FormatNote}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,0" />
+                                               Style="{StaticResource OptionalCaptionTextStyle}" Margin="0,7,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.Path}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,0" />
+                                               Style="{StaticResource OptionalCaptionTextStyle}" Margin="0,2,0,0" TextWrapping="Wrap" MaxHeight="48" />
                                 </StackPanel>
                             </GroupBox>
 
@@ -526,7 +617,7 @@
                                 </StackPanel>
                             </GroupBox>
 
-                            <TextBlock Text="全局打印缩放与默认任务参数：选项 → 默认任务参数…" Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,2" />
+                            <TextBlock Text="默认任务参数：选项 → 默认任务参数…" Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,2" />
                         </StackPanel>
                     </ScrollViewer>
 
@@ -536,13 +627,30 @@
 
                     <Border Grid.Row="3" Background="{DynamicResource PanelAltBackgroundBrush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                            CornerRadius="{DynamicResource ControlCornerRadius}" Padding="8,4,8,6">
+                            CornerRadius="{DynamicResource ControlCornerRadius}" Padding="8,5,8,6">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Top" Text="📝 备注（最多 100 字）"
-                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontWeight="Bold" Margin="0,0,0,4" />
-                            <TextBox x:Name="NotesBox" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="100"
-                                     TextChanged="OnNotesChanged" VerticalScrollBarVisibility="Auto"
-                                     ToolTip="订单备注（选填，最多 100 字；随标签页保存）" />
+                            <TextBlock DockPanel.Dock="Top" Text="备注" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,0,0,3" />
+                            <TextBlock DockPanel.Dock="Top" Text="订单备注（选填，最多 100 字；云端订单自动同步）"
+                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
+                            <Grid>
+                                <TextBox x:Name="NotesBox" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="100"
+                                         TextChanged="OnNotesChanged" VerticalScrollBarVisibility="Auto"
+                                         ToolTip="订单备注（选填，最多 100 字；随标签页保存）" />
+                                <TextBlock Text="给该订单添加备注（最多 100 字）" IsHitTestVisible="False" Margin="6,3,6,0"
+                                           VerticalAlignment="Top" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=NotesBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
                         </DockPanel>
                     </Border>
                 </Grid>

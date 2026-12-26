@@ -37,6 +37,8 @@ public partial class MainWindow
     private bool _inRefreshTotals;
     private decimal _coverPagePrice = 0.10m;
     private bool _suppressConvertedCopyPrompt;
+    private bool _syncingScalePanel;
+    private bool _scaleRowUsable;
     private DateTime _prevOrderWatchDeadline;
     private double _prevOrderEstimateSeconds;
     private string _prevOrderLabel = "";
@@ -45,7 +47,9 @@ public partial class MainWindow
     private void InitializeWorkspace()
     {
         LogList.ItemsSource = Logs;
-        foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox })
+        foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox,
+                                    RowDuplexCombo, RowDuplexModeCombo, RowEngineCombo, RowDpiCombo,
+                                    RowImageOrientationCombo, PanelScaleModeBox })
         {
             if (box is not null && box.SelectedIndex < 0 && box.Items.Count > 0) box.SelectedIndex = 0;
         }
@@ -70,6 +74,7 @@ public partial class MainWindow
         PrintProgressBar.Value = 0;
         UpdateGlobalDpiFromCombo();
         UpdateCloudBadge();
+        UpdateDuplexComboLabel(IsManualDuplexPrinter());
         _suppressConvertedCopyPrompt = true;
         try
         {
@@ -541,6 +546,7 @@ public partial class MainWindow
         {
         }
 
+        SyncScalePanelFromConfig();
         foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
     }
 
@@ -744,6 +750,25 @@ public partial class MainWindow
         if (selected.Count == 0)
         {
             SheetLayoutGroup.Visibility = Visibility.Collapsed;
+            SimplexPagesRow.Visibility = Visibility.Collapsed;
+            _syncingRowUi = true;
+            try
+            {
+                // 未选中任务：下拉回到可见的默认展示（整组已禁用，呈灰色默认值而不是空白）。
+                SelectComboByTag(RowDuplexCombo, "on");
+                SelectComboByTag(RowDuplexModeCombo, "");
+                SelectComboByTag(RowEngineCombo, "");
+                SelectComboByTag(RowDpiCombo, "0");
+                SelectComboByTag(RowImageOrientationCombo, "auto");
+                SimplexEnabledCheck.IsChecked = false;
+            }
+            finally
+            {
+                _syncingRowUi = false;
+            }
+
+            UpdateScaleRowUsable(selected, editable);
+            UpdateDuplexHintForSelection();
             return;
         }
 
@@ -755,6 +780,9 @@ public partial class MainWindow
             SelectComboByTag(RowDuplexModeCombo, first.AgentDuplexMode);
             SelectComboByTag(RowEngineCombo, first.AgentEngine);
             SelectComboByTag(RowImageOrientationCombo, string.IsNullOrEmpty(first.AgentImageOrientation) ? "auto" : first.AgentImageOrientation);
+            SelectComboByTag(RowDpiCombo, Math.Max(0, first.AgentDpi).ToString(CultureInfo.InvariantCulture));
+            SimplexEnabledCheck.IsChecked = first.SimplexPages.Length > 0;
+            SimplexPagesRow.Visibility = SimplexEnabledCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
         finally
         {
@@ -783,6 +811,140 @@ public partial class MainWindow
             {
             }
         }
+
+        UpdateScaleRowUsable(selected, editable);
+        UpdateDuplexHintForSelection();
+    }
+
+    private static bool IsScaleCapableRow(FileRow row)
+    {
+        var ext = System.IO.Path.GetExtension(row.Path).ToLowerInvariant();
+        return ext is ".pdf" or ".doc" or ".docx" or ".docm" or ".rtf" or ".odt";
+    }
+
+    private static bool IsImageRow(FileRow row) => System.IO.Path.GetExtension(row.Path).ToLowerInvariant()
+        is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".webp";
+
+    private void UpdateScaleRowUsable(IReadOnlyList<FileRow> selected, bool editable)
+    {
+        _scaleRowUsable = editable && selected.Count > 0 && selected.All(IsScaleCapableRow);
+        PanelScaleLabel.IsEnabled = _scaleRowUsable;
+        PanelScaleModeBox.IsEnabled = _scaleRowUsable;
+        var mode = ComboTag(PanelScaleModeBox);
+        PanelScalePercentBox.IsEnabled = _scaleRowUsable && mode == PrintConfigSettings.ScalePercentMode;
+        UpdateScaleHint();
+    }
+
+    private void UpdateScaleHint()
+    {
+        if (PanelScaleHintText is null) return;
+        var mode = ComboTag(PanelScaleModeBox);
+        var tip = mode switch
+        {
+            PrintConfigSettings.ScaleActual => "按 100% 物理尺寸，超出部分居中裁掉",
+            PrintConfigSettings.ScalePercentMode => $"按 {PanelScalePercentBox.Text.Trim().TrimEnd('%')}% 出纸（10–400）",
+            _ => "超出才缩，小页面不放大（默认）",
+        };
+        var suffix = _scaleRowUsable ? "；全局设置，下一批生效，表格不受影响" : "（选中 PDF / Word 文件后可调）";
+        PanelScaleHintText.Text = tip + suffix;
+    }
+
+    /// <summary>读取 print_config.json → 右侧「缩放」行（全局设置，与设置窗同源）；缺失/损坏按 fit/100。</summary>
+    private void SyncScalePanelFromConfig()
+    {
+        if (PanelScaleModeBox is null) return;
+        var (mode, percent) = ReadGlobalPrintScale();
+        _syncingScalePanel = true;
+        try
+        {
+            SelectComboByTag(PanelScaleModeBox, mode);
+            PanelScalePercentBox.Text = percent.ToString(CultureInfo.InvariantCulture) + "%";
+        }
+        finally
+        {
+            _syncingScalePanel = false;
+        }
+
+        UpdateScaleRowUsable(SelectedRows(), _activeTab is not null && !_activeTab.IsFrozen);
+    }
+
+    private void OnPanelScaleModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingScalePanel || _activeTab is null) return;
+        var mode = ComboTag(PanelScaleModeBox);
+        if (mode.Length == 0) return;
+        UpdateScaleRowUsable(SelectedRows(), !_activeTab.IsFrozen);
+        CommitPanelScale(mode, percentOverride: null);
+    }
+
+    private void OnPanelScalePercentKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Enter) return;
+        e.Handled = true;
+        CommitPanelScale(ComboTag(PanelScaleModeBox), PanelScalePercentBox.Text);
+    }
+
+    private void OnPanelScalePercentLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_syncingScalePanel) return;
+        CommitPanelScale(ComboTag(PanelScaleModeBox), PanelScalePercentBox.Text);
+    }
+
+    private void CommitPanelScale(string mode, string? percentOverride)
+    {
+        if (_syncingScalePanel || _activeTab is null || !_scaleRowUsable) return;
+        var path = Path.Combine(SprintDataDirectory, "print_config.json");
+        try
+        {
+            var document = PrintConfigStore.Read(path);
+            var loaded = PrintConfigSettings.Read(document);
+            var normalizedMode = mode is PrintConfigSettings.ScaleFit or PrintConfigSettings.ScaleActual or PrintConfigSettings.ScalePercentMode
+                ? mode
+                : loaded.ScaleMode;
+            var percent = loaded.ScalePercent;
+            var keys = new List<string>();
+            if (normalizedMode != loaded.ScaleMode) keys.Add(SettingKeys.ScaleMode);
+            if (normalizedMode == PrintConfigSettings.ScalePercentMode && percentOverride is not null)
+            {
+                var cleaned = percentOverride.Trim().TrimEnd('%').Trim();
+                if (!int.TryParse(cleaned, NumberStyles.Integer, CultureInfo.InvariantCulture, out percent)
+                    || percent < PrintConfigSettings.ScalePercentMin || percent > PrintConfigSettings.ScalePercentMax)
+                {
+                    StatusBlock.Text = $"缩放百分比必须是 {PrintConfigSettings.ScalePercentMin}–{PrintConfigSettings.ScalePercentMax} 的整数。";
+                    PushLog("打印缩放：百分比非法（应为 10–400 的整数），已恢复原值。");
+                    PanelScalePercentBox.Text = loaded.ScalePercent.ToString(CultureInfo.InvariantCulture) + "%";
+                    UpdateScaleHint();
+                    return;
+                }
+
+                if (percent != loaded.ScalePercent) keys.Add(SettingKeys.ScalePercent);
+            }
+
+            if (keys.Count == 0)
+            {
+                UpdateScaleHint();
+                return;
+            }
+
+            var edited = loaded with { ScaleMode = normalizedMode, ScalePercent = percent };
+            var written = PrintConfigSettingsWriter.ApplyTo(document, edited, keys).ToList();
+            if (written.Count > 0) PrintConfigStore.Save(path, document);
+            PanelScalePercentBox.Text = percent.ToString(CultureInfo.InvariantCulture) + "%";
+            UpdateScaleHint();
+            var modeLabel = normalizedMode switch
+            {
+                PrintConfigSettings.ScaleActual => "实际大小（100%）",
+                PrintConfigSettings.ScalePercentMode => $"自定义 {percent}%",
+                _ => "适合可打印区",
+            };
+            StatusBlock.Text = $"打印缩放：{modeLabel}（全局，下一批生效，表格不受影响）。";
+            PushLog($"打印缩放：{modeLabel}（保存 {string.Join("/", written)}）");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            StatusBlock.Text = "打印缩放保存失败：" + exception.Message;
+            PushLog("打印缩放保存失败：" + exception.Message);
+        }
     }
 
     private void ApplyToSelectedRows(Action<FileRow> apply)
@@ -799,6 +961,7 @@ public partial class MainWindow
         var tag = ComboTag(RowDuplexCombo);
         if (tag.Length == 0) return;
         ApplyToSelectedRows(row => row.AgentDuplex = tag);
+        UpdateDuplexHintForSelection();
     }
 
     private void OnRowDuplexModeChanged(object sender, SelectionChangedEventArgs e)
@@ -825,6 +988,41 @@ public partial class MainWindow
         var tag = ComboTag(RowImageOrientationCombo);
         if (tag.Length == 0) return;
         ApplyToSelectedRows(row => row.AgentImageOrientation = tag);
+    }
+
+    private void OnRowDpiChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        if (!int.TryParse(ComboTag(RowDpiCombo), NumberStyles.Integer, CultureInfo.InvariantCulture, out var dpi)) return;
+        dpi = dpi > 0 ? Math.Clamp(dpi, 72, 1200) : 0;
+        ApplyToSelectedRows(row => row.AgentDpi = dpi);
+        StatusBlock.Text = dpi > 0 ? $"该文件 DPI：{dpi}" : "该文件 DPI：跟随全局（默认）";
+    }
+
+    /// <summary>「封面单独打印」开关：勾上默认预填 1，仅此时显示单面页输入行；取消清空单面页（= 关闭）。</summary>
+    private void OnSimplexEnabledChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var selected = SelectedRows();
+        if (selected.Count == 0) return;
+        var on = SimplexEnabledCheck.IsChecked == true;
+        foreach (var row in selected)
+        {
+            if (on)
+            {
+                if (string.IsNullOrWhiteSpace(row.SimplexPages)) row.SimplexPages = "1";
+            }
+            else
+            {
+                row.SimplexPages = "";
+            }
+        }
+
+        SimplexPagesRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        RefreshTotals();
+        StatusBlock.Text = on
+            ? "封面单独打印：已开启（默认预填第 1 页，可改多段如 1,16-23）。"
+            : "封面单独打印：已关闭（整份按单/双面设置打印）。";
     }
 
     private void OnApplySheetLayoutClick(object sender, RoutedEventArgs e)
@@ -978,8 +1176,15 @@ public partial class MainWindow
     /// <summary>换选打印机后重判显隐：攒批模式按钮仅手动双面队列可见（能力来自本地档案，缺省按自动双面/不显示）。</summary>
     private void UpdatePrinterDependentUi()
     {
+        var manual = IsManualDuplexPrinter();
+        StackModeButton.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+        UpdateDuplexHintForSelection();
+    }
+
+    /// <summary>当前顶栏所选打印队列是否已人工确认「手动翻纸」（printer_profiles.json auto_duplex=manual）。</summary>
+    private bool IsManualDuplexPrinter()
+    {
         var name = PrinterBox.SelectedIndex > 0 ? PrinterBox.SelectedItem as string ?? "" : "";
-        var manual = false;
         try
         {
             var profilesPath = System.IO.Path.Combine(SprintDataDirectory, "printer_profiles.json");
@@ -987,14 +1192,36 @@ public partial class MainWindow
                 && root["queues"] is JsonObject queues && queues[name] is JsonObject profile
                 && profile["auto_duplex"] is JsonValue value && value.TryGetValue<string>(out var capability))
             {
-                manual = capability == "manual";
+                return capability == "manual";
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
         {
         }
 
-        StackModeButton.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+        return false;
+    }
+
+    private void UpdateDuplexComboLabel(bool manual)
+    {
+        if (RowDuplexCombo?.Items.Count > 0 && RowDuplexCombo.Items[0] is ComboBoxItem item)
+        {
+            var want = manual ? "双面（手动翻纸）" : "双面打印";
+            if (!Equals(item.Content as string, want)) item.Content = want;
+        }
+    }
+
+    /// <summary>对齐 Python：仅人工确认手动翻纸的机型、选中可真双面的文件、且当前选的是双面时，才显示分两趟提示。</summary>
+    private void UpdateDuplexHintForSelection()
+    {
+        if (RowDuplexCombo is null || DuplexHintText is null) return;
+        var manual = IsManualDuplexPrinter();
+        UpdateDuplexComboLabel(manual);
+        var selected = SelectedRows();
+        var usable = _activeTab is { IsFrozen: false } && selected.Count > 0
+            && selected.All(row => row.PageCount != 1 && !IsImageRow(row));
+        var duplexOn = selected.Count > 0 && selected[0].AgentDuplex == "on";
+        DuplexHintText.Visibility = manual && usable && duplexOn ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateGlobalDpiFromCombo()
