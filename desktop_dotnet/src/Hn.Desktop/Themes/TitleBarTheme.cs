@@ -42,6 +42,8 @@ internal static class TitleBarTheme
     {
         var app = Application.Current;
         if (app is null) return;
+        // 主题切换可能在非 UI 线程（测试/后台）调用：只改本线程拥有的窗口，不跨线程访问 Application.Windows。
+        if (!app.Dispatcher.CheckAccess()) return;
         foreach (Window window in app.Windows) Apply(window);
         // Application.Windows 不含尚未入列但已持有 HWND 的极少数窗口：遍历 PresentationSource 兜底。
         foreach (PresentationSource source in PresentationSource.CurrentSources)
@@ -52,7 +54,7 @@ internal static class TitleBarTheme
 
     public static void Apply(Window? window)
     {
-        if (window is null || !OperatingSystem.IsWindows()) return;
+        if (window is null || !OperatingSystem.IsWindows() || !window.Dispatcher.CheckAccess()) return;
         var handle = new WindowInteropHelper(window).Handle;
         if (handle == IntPtr.Zero) return;
         var useDark = ThemeManager.IsDark ? 1 : 0;
