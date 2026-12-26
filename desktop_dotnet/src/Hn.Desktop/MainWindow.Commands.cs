@@ -390,22 +390,8 @@ public partial class MainWindow
 
     private void OnShortcutsClick(object sender, RoutedEventArgs e)
     {
-        MessageBox.Show(
-            this,
-            "全局快捷键\n\n"
-            + "Ctrl+O　打开/添加文件\n"
-            + "Ctrl+C　复制合计金额　　Ctrl+Shift+C　复制计费明细\n"
-            + "Ctrl+V　粘贴剪贴板文件\n"
-            + "Delete / Ctrl+D　删除选中文件\n"
-            + "Ctrl+Z / Ctrl+Y　撤销 / 重做增删文件（5 分钟内）\n"
-            + "Ctrl+T / Ctrl+N　新建标签页　　Ctrl+W　关闭当前标签页\n"
-            + "← / →　切换标签页（输入框获焦时不拦截）\n"
-            + "Ctrl+↑ / Ctrl+↓　整块上移 / 下移文件\n"
-            + "Ctrl+Enter　开始打印（顶栏已选打印机，真实出纸）\n\n"
-            + "表格右键：上移/下移/移到顶/移到底、捆绑/解绑集合、移除、添加到新标签页（冻结页）、排除/恢复末尾空白页、重新转换。",
-            "快捷键",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+        var dialog = new ShortcutsDialog { Owner = this };
+        dialog.ShowDialog();
     }
 
     // ============================================================
@@ -588,5 +574,115 @@ public partial class MainWindow
             openCloudFonts: () => Dispatcher.BeginInvoke(new Action(() => OnCloudFontsClick(this, new RoutedEventArgs()))))
         { Owner = this };
         dialog.ShowDialog();
+    }
+
+    // ============================================================
+    // 表格内部拖拽排序 / 双击打开原文件（I-2 收尾）
+    // ============================================================
+
+    private const string InternalDragFormat = "Hn.Desktop.FileRowDrag";
+    private Point _dragStartPoint;
+    private FileRow? _dragCandidate;
+
+    private static DataGridRow? FindGridRow(DependencyObject? source)
+    {
+        for (var node = source; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is DataGridRow row) return row;
+        }
+
+        return null;
+    }
+
+    private void OnFileListPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (FindGridRow(e.OriginalSource as DependencyObject) is { Item: FileRow row })
+        {
+            _dragCandidate = row;
+            _dragStartPoint = e.GetPosition(FileList);
+        }
+        else
+        {
+            _dragCandidate = null;
+        }
+    }
+
+    private void OnFileListMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_dragCandidate is null || e.LeftButton != MouseButtonState.Pressed) return;
+        var position = e.GetPosition(FileList);
+        if (Math.Abs(position.X - _dragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(position.Y - _dragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
+        {
+            return;
+        }
+
+        var dragged = SelectedRows();
+        if (!dragged.Contains(_dragCandidate)) dragged = new List<FileRow> { _dragCandidate };
+        dragged = dragged.OrderBy(FileList.Items.IndexOf).ToList();
+        _dragCandidate = null;
+        var data = new DataObject(InternalDragFormat, dragged);
+        DragDrop.DoDragDrop(FileList, data, DragDropEffects.Move);
+    }
+
+    private void ApplyInternalRowDrop(IReadOnlyList<FileRow> dragged, DragEventArgs e)
+    {
+        var row = FindGridRow(e.OriginalSource as DependencyObject);
+        var targetRow = row?.Item as FileRow;
+        if (targetRow is not null && dragged.Contains(targetRow))
+        {
+            return;
+        }
+
+        var originalIndices = dragged.Select(r => Files.IndexOf(r)).Where(i => i >= 0).ToList();
+        if (originalIndices.Count == 0) return;
+        var insertAt = targetRow is null ? Files.Count : Files.IndexOf(targetRow);
+        if (targetRow is not null && row is not null && e.GetPosition(row).Y > row.ActualHeight / 2)
+        {
+            insertAt++;
+        }
+
+        var adjusted = insertAt - originalIndices.Count(i => i < insertAt);
+        adjusted = Math.Clamp(adjusted, 0, Files.Count - originalIndices.Count);
+        var ordered = dragged.Where(r => Files.Contains(r)).OrderBy(FileList.Items.IndexOf).ToList();
+        foreach (var item in ordered) Files.Remove(item);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            Files.Insert(Math.Min(adjusted + i, Files.Count), ordered[i]);
+        }
+
+        SelectFileRange(adjusted, adjusted + ordered.Count - 1);
+        ClearPreview("排序已变化：请重新预演。");
+        StatusBlock.Text = $"已拖拽排序：移动 {ordered.Count} 个文件到第 {adjusted + 1} 位。";
+        PushLog($"↕ 拖拽排序：{ordered.Count} 个文件 → 第 {adjusted + 1} 位。");
+    }
+
+    private void OnFileListMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        // 只有落在数据行上才视为打开文件（避免双击表头/空白区域误触）。
+        var row = FindGridRow(e.OriginalSource as DependencyObject);
+        if (row?.Item is not FileRow file) return;
+        OpenFileExternally(file);
+        e.Handled = true;
+    }
+
+    private void OpenFileExternally(FileRow row)
+    {
+        var path = File.Exists(row.Path) ? row.Path : row.StagedPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            StatusBlock.Text = $"原文件不存在：{row.Label}";
+            return;
+        }
+
+        if (Hn.Desktop.Preferences.ControlledProcessLauncher.TryOpenDocument(path))
+        {
+            StatusBlock.Text = $"已用系统默认程序打开：{row.Label}";
+            PushLog($"👁 打开/预览原文件：{row.Label}");
+        }
+        else
+        {
+            StatusBlock.Text = $"无法用系统默认程序打开：{row.Label}（仅支持文档/图片类文件，可执行文件/脚本已拒绝）";
+        }
     }
 }

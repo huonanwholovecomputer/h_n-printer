@@ -241,6 +241,9 @@
                                   SelectionChanged="OnFileSelectionChanged"
                                   PreviewMouseRightButtonDown="OnFileListPreviewMouseRightButtonDown"
                                   ContextMenuOpening="OnFileListContextMenuOpening"
+                                  PreviewMouseLeftButtonDown="OnFileListPreviewMouseLeftButtonDown"
+                                  MouseMove="OnFileListMouseMove"
+                                  MouseDoubleClick="OnFileListMouseDoubleClick"
                                   RowHeight="30"
                                   HeadersVisibility="Column">
                             <DataGrid.ContextMenu>

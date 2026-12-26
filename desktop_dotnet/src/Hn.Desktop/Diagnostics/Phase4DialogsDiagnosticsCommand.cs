@@ -86,6 +86,10 @@ internal static class Phase4DialogsDiagnosticsCommand
                     row.SetMissingFonts(new[] { "TEST-思源宋体 CN", "TEST-方正小标宋简体", "TEST-NotoSerifCJK-Regular" });
                     dialog = new FontHelpDialog(row);
                 }
+                else if (string.Equals(kind, "shortcuts", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new ShortcutsDialog();
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");

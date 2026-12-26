@@ -56,6 +56,36 @@ public static class ControlledProcessLauncher
     }
 
     /// <summary>
+    /// 表格双击「打开/预览原文件」：只允许已添加的文档/图片类扩展名交给系统默认程序（ShellExecute open）；
+    /// 可执行文件、脚本、快捷方式一律拒绝（白名单外返回 false）。
+    /// </summary>
+    public static bool TryOpenDocument(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            if (!File.Exists(full)) return false;
+            var ext = Path.GetExtension(full).ToLowerInvariant();
+            var allowed = ext is ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx"
+                or ".txt" or ".md" or ".markdown" or ".csv" or ".rtf" or ".odt"
+                or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tif" or ".tiff";
+            if (!allowed) return false;
+            var info = new ProcessStartInfo
+            {
+                FileName = full,
+                UseShellExecute = true,
+            };
+            using var process = Process.Start(info);
+            return process is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// W5：只有操作员在更新窗显式点击「立即安装更新」才调用。白名单严格限定为 updatesRoot 根下 update.cmd，
     /// 且内容必须是 UpdateStager 生成形态（@echo off + 静默安装参数）；不接受任意命令/参数。
     /// </summary>

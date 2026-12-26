@@ -54,6 +54,7 @@ public partial class MainWindow : Window
     private bool _windowStateCorrupt;
     private TrayIconService? _tray;
     private bool _allowClose;
+    private bool _exitConfirmed;
     private bool _preferencesLoaded;
     private AgentApiServer? _agentApiServer;
     private AgentOpsService? _agentOpsService;
@@ -1042,12 +1043,26 @@ public partial class MainWindow : Window
 
     private void OnFilesDragOver(object sender, DragEventArgs e)
     {
+        if (e.Data.GetDataPresent(InternalDragFormat))
+        {
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+            return;
+        }
+
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void OnFilesDrop(object sender, DragEventArgs e)
     {
+        if (e.Data.GetData(InternalDragFormat) is List<FileRow> dragged && dragged.Count > 0)
+        {
+            ApplyInternalRowDrop(dragged, e);
+            e.Handled = true;
+            return;
+        }
+
         if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
         {
             await AddPathsAsync(paths);
@@ -1787,7 +1802,11 @@ public partial class MainWindow : Window
         PushLog($"清空列表：移除 {count} 个文件。");
     }
 
-    private void OnExitClick(object sender, RoutedEventArgs e) => Close();
+    private void OnExitClick(object sender, RoutedEventArgs e)
+    {
+        _allowClose = true;
+        Close();
+    }
 
     private void OnAboutClick(object sender, RoutedEventArgs e)
     {
@@ -2393,6 +2412,33 @@ public partial class MainWindow : Window
             Hide();
             ShowTrayHint();
             return;
+        }
+
+        // D-12：真正退出前提醒尚未完成的标签页（已完成冻结的不算）；取消则留在主窗口。
+        if (_allowClose && !_exitConfirmed && _preferencesLoaded && IsVisible && !IsHeadlessInvocation())
+        {
+            var unfinished = _tabs.Where(t => t.Files.Count > 0 && !t.IsFrozen).ToList();
+            if (unfinished.Count > 0)
+            {
+                var totalFiles = unfinished.Sum(t => t.Files.Count);
+                var names = string.Join("、", unfinished.Take(4).Select(t => t.DisplayTitle + $"（{t.Files.Count} 个文件）"))
+                            + (unfinished.Count > 4 ? $" 等 {unfinished.Count} 个标签页" : "");
+                var answer = MessageBox.Show(
+                    this,
+                    $"还有 {unfinished.Count} 个未完成标签页（共 {totalFiles} 个文件，尚未开始打印/未完成）：\n{names}\n\n退出后这些待打印列表不会自动恢复。确定退出吗？",
+                    "退出确认 · 未完成标签页",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    e.Cancel = true;
+                    _allowClose = false;
+                    StatusBlock.Text = "已取消退出：未完成标签页仍保留。";
+                    return;
+                }
+
+                _exitConfirmed = true;
+            }
         }
 
         StopExternalWatch();
