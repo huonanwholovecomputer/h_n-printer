@@ -132,22 +132,24 @@
                 </ScrollViewer>
 
                 <!-- 2 默认任务参数 -->
-                <ScrollViewer x:Name="PageDefaultTask" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel>
-                        <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
-                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                CornerRadius="{DynamicResource ControlCornerRadius}">
-                            <StackPanel>
-                                <TextBlock Text="默认任务参数" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
-                                           Text="默认份数、单/双面、页码范围、装订方向、Markdown 引擎等保存在 print_config.json 的 default_task_options；新建订单/未单独设置的文件沿用这些默认值。" />
-                                <TextBlock x:Name="DefaultTaskSummaryText" Margin="0,8,0,0" TextWrapping="Wrap" />
-                                <Button x:Name="DefaultTaskButton" Content="📋 打开默认任务参数窗口…" Click="OnOpenDefaultTaskClick"
-                                        MinWidth="0" Padding="12,6" Margin="0,10,0,0" HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
+                <Grid x:Name="PageDefaultTask" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Padding="10" Margin="0,0,0,8" Background="{DynamicResource PanelBackgroundBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            CornerRadius="{DynamicResource ControlCornerRadius}">
+                        <StackPanel>
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                       Text="默认份数、单/双面、页码范围、装订方向、Markdown 引擎等保存在 print_config.json 的 default_task_options；下方表单直接内嵌原独立窗口，灰掉的控件不写回。" />
+                            <TextBlock x:Name="DefaultTaskSummaryText" Margin="0,6,0,0" TextWrapping="Wrap" />
+                            <Button x:Name="DefaultTaskButton" Content="↗ 在独立窗口打开…" Click="OnOpenDefaultTaskClick"
+                                    MinWidth="0" Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
+                        </StackPanel>
+                    </Border>
+                    <ContentControl x:Name="DefaultTaskHost" Grid.Row="1" />
+                </Grid>
 
                 <!-- 3 打印缩放 -->
                 <ScrollViewer x:Name="PageScale" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

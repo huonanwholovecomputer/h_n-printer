@@ -18,7 +18,7 @@ namespace Hn.Desktop.Settings;
 public partial class DefaultTaskOptionsWindow : Window
 {
     private readonly string _configPath;
-    private readonly PrintConfigDocument _document;
+    private PrintConfigDocument _document;
     private readonly DefaultTaskOptions _loaded;
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private bool _initializing = true;
@@ -278,6 +278,8 @@ public partial class DefaultTaskOptionsWindow : Window
             return WrittenKeys;
         }
 
+        // 嵌入设置窗时其它分类页可能已先写入/保存过配置：保存前重读最新文档，避免用旧快照覆盖其他键。
+        _document = PrintConfigStore.Read(_configPath);
         var written = DefaultTaskOptionsWriter.ApplyTo(_document, edited, keys);
         if (written.Count > 0)
         {
@@ -286,6 +288,14 @@ public partial class DefaultTaskOptionsWindow : Window
 
         WrittenKeys = written;
         return WrittenKeys;
+    }
+
+    /// <summary>嵌入设置窗用：把所有默认任务参数控件恢复到内置默认值并标脏（不写盘）。</summary>
+    internal void ResetDefaultsToDirty()
+    {
+        PopulateFrom(DefaultTaskOptions.Default);
+        foreach (var key in DefaultTaskOptionsWriter.KnownKeys) _dirty.Add(key);
+        UpdateDirtyHint();
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e)

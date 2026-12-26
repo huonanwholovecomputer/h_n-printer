@@ -19,12 +19,13 @@ namespace Hn.Desktop.Settings;
 public partial class SettingsWindow : Window
 {
     private readonly string _configPath;
-    private readonly PrintConfigDocument _document;
+    private PrintConfigDocument _document;
     private readonly PrintConfigSettings _loaded;
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private bool _initializing = true;
     private bool _startupDirty;
     private int _currentPage;
+    private DefaultTaskOptionsWindow? _embeddedDefaultTask;
 
     /// <summary>由主窗口注入：打开暂停接单时段窗（设置窗内按钮）。</summary>
     public Action? OpenPauseSchedule { get; set; }
@@ -55,9 +56,38 @@ public partial class SettingsWindow : Window
         _document = PrintConfigStore.Read(_configPath);
         _loaded = PrintConfigSettings.Read(_document);
         PopulateFrom(_loaded);
+        EmbedDefaultTaskPanel();
         SelectPage(0);
         UpdateSummaryTexts();
         RefreshProfileSummaries();
+    }
+
+    /// <summary>把原「默认任务参数」独立窗的内容内嵌到第 2 页（隐藏其标题与底部按钮，保存交给设置窗统一处理）。</summary>
+    private void EmbedDefaultTaskPanel()
+    {
+        try
+        {
+            var embedded = new DefaultTaskOptionsWindow(_configPath);
+            if (embedded.Content is not Grid root) return;
+            if (root.Children.Count >= 3)
+            {
+                if (root.Children[0] is UIElement header) header.Visibility = Visibility.Collapsed;
+                if (root.Children[2] is UIElement footer) footer.Visibility = Visibility.Collapsed;
+            }
+
+            embedded.Content = null;
+            root.Margin = new Thickness(0);
+            DefaultTaskHost.Content = root;
+            _embeddedDefaultTask = embedded;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            DefaultTaskHost.Content = new TextBlock
+            {
+                Text = "内嵌默认任务参数表单失败（" + exception.Message + "）；可点上方「在独立窗口打开…」编辑。",
+                TextWrapping = TextWrapping.Wrap,
+            };
+        }
     }
 
     private void PopulateFrom(PrintConfigSettings settings)
@@ -123,7 +153,7 @@ public partial class SettingsWindow : Window
     {
         _currentPage = Math.Clamp(page, 0, 7);
         if (_currentPage is 6 or 7) RefreshProfileSummaries();
-        var pages = new[] { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageSpeed, PageCapability };
+        FrameworkElement[] pages = { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageSpeed, PageCapability };
         for (var i = 0; i < pages.Length; i++)
         {
             pages[i].Visibility = i == _currentPage ? Visibility.Visible : Visibility.Collapsed;
@@ -374,6 +404,15 @@ public partial class SettingsWindow : Window
         try
         {
             SaveDirtySettings();
+            if (_embeddedDefaultTask is not null)
+            {
+                var embeddedWritten = _embeddedDefaultTask.SaveDirtyOptions();
+                if (embeddedWritten.Count > 0)
+                {
+                    WrittenKeys = WrittenKeys.Concat(embeddedWritten).ToList();
+                }
+            }
+
             ApplyStartupSetting();
             DialogResult = true;
         }
@@ -405,6 +444,9 @@ public partial class SettingsWindow : Window
             WrittenKeys = Array.Empty<string>();
             return WrittenKeys;
         }
+
+        // 内嵌页或独立窗口可能已先写过配置：写盘前重读最新文档，只把本次脏键叠加到最新内容上。
+        _document = PrintConfigStore.Read(_configPath);
 
         // 云端连接页：写入顶层 cloud_* 键（启用时做地址/令牌的最低校验；不触碰 cloud_device_token）。
         var cloudKeys = keys.Where(k => k.StartsWith("cloud_", StringComparison.Ordinal)).ToList();
@@ -514,6 +556,15 @@ public partial class SettingsWindow : Window
                 HealthGateBox.IsChecked = false;
                 break;
             case 2:
+                if (_embeddedDefaultTask is not null)
+                {
+                    _embeddedDefaultTask.ResetDefaultsToDirty();
+                    MessageBox.Show(this, "已把默认任务参数恢复为内置默认值（尚未写盘）；点「保存本页」或「保存」才会生效。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中恢复默认并保存。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
             case 6:
             case 7:
                 MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中恢复默认并保存。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -543,6 +594,17 @@ public partial class SettingsWindow : Window
             }
 
             var pageKeys = KeysForPage(_currentPage);
+            if (_currentPage == 2 && _embeddedDefaultTask is not null)
+            {
+                var taskWritten = _embeddedDefaultTask.SaveDirtyOptions();
+                UpdateSummaryTexts();
+                MessageBox.Show(this, taskWritten.Count == 0
+                    ? "本页没有修改项，未写盘。"
+                    : $"已保存本页默认任务参数 {taskWritten.Count} 项（{string.Join("、", taskWritten)}）；旧配置已备份为 .bak。",
+                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
             if (pageKeys.Count == 0)
             {
                 MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中保存。", "保存本页",
