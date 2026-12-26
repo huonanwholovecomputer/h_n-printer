@@ -134,6 +134,7 @@ public partial class MainWindow : Window
     internal string? TrayLedgerPath { get; set; }
     public BlankSplitBatchResult? LastBlankSplitResult { get; private set; }
     private DuplexStackCoordinator? _stackCoordinator;
+    private Interaction.StackWindow? _stackWindow;
     internal DuplexStackCoordinator? LastStackCoordinator => _stackCoordinator;
     public DuplexStackSnapshot? LastStackSnapshot { get; private set; }
     internal PrintSprintCoordinator? LastPrintCoordinator => _printCoordinator;
@@ -1868,6 +1869,14 @@ public partial class MainWindow : Window
 
     private async void OnStackWindowClick(object sender, RoutedEventArgs e)
     {
+        // 非模态常驻：同一时刻只保留一个攒批窗；关闭后协调器与纸叠清单仍保留，可再次打开。
+        if (_stackWindow is not null)
+        {
+            if (_stackWindow.WindowState == WindowState.Minimized) _stackWindow.WindowState = WindowState.Normal;
+            _stackWindow.Activate();
+            return;
+        }
+
         if (_stackCoordinator is null || _stackCoordinator.Phase is StackRunPhase.Completed or StackRunPhase.Empty or StackRunPhase.Failed)
         {
             if (Files.Count == 0)
@@ -1876,9 +1885,17 @@ public partial class MainWindow : Window
                 return;
             }
 
+            var printer = SelectedPrinterName();
+            if (string.IsNullOrWhiteSpace(printer))
+            {
+                PushLog("攒批：未找到可用的打印机队列，无法启动真实攒批（请先在系统设置中添加打印机并在顶栏选择）。");
+                StatusBlock.Text = "攒批：未选择打印队列。";
+                return;
+            }
+
             try
             {
-                var started = await RunStackBatchAsync(new PrintSafetyGate()).ConfigureAwait(true);
+                var started = await RunStackBatchAsync(CreateSelectedPrinterGate()).ConfigureAwait(true);
                 PushLog($"攒批启动：phase={started.Phase} 单数={started.EntryCount} 张数={started.TotalSheets}/{started.Capacity} 第1趟面数={started.LastPass1Sides}" + (started.Error is null ? "" : " error=" + started.Error));
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1894,9 +1911,24 @@ public partial class MainWindow : Window
             return;
         }
 
-        var stackWindow = new Interaction.StackWindow(_stackCoordinator, () => new PrintSafetyGate(), PushLog) { Owner = this };
-        stackWindow.ShowDialog();
-        PushLog("攒批窗已关闭（纸叠清单保留：第 2 趟仍只由操作员显式点击；崩溃/重启后可点「读取续打」）。");
+        var stackWindow = new Interaction.StackWindow(_stackCoordinator, CreateSelectedPrinterGate, PushLog) { Owner = this };
+        _stackWindow = stackWindow;
+        stackWindow.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_stackWindow, stackWindow)) _stackWindow = null;
+            PushLog("攒批窗已关闭（纸叠清单保留：第 2 趟仍只由操作员显式点击；崩溃/重启后可点「读取续打」）。");
+        };
+        stackWindow.Show();
+        PushLog("攒批窗已打开（非模态常驻；可同时操作主窗口与打印列表）。");
+    }
+
+    /// <summary>攒批入口/第 2 趟统一使用顶栏已选打印队列的真实 WinGdi 闸门（无队列时回退 RecordOnly 仅供无头流程）。</summary>
+    private PrintSafetyGate CreateSelectedPrinterGate()
+    {
+        var printer = SelectedPrinterName();
+        return string.IsNullOrWhiteSpace(printer)
+            ? new PrintSafetyGate(PrintExecutionBackend.RecordOnly, false, "")
+            : new PrintSafetyGate(PrintExecutionBackend.WinGdi, PhysicalPrintConfirmed: true, PrinterName: printer);
     }
 
     /// <summary>主窗口整叠攒批入口（菜单与无头 E2E 共用）：Jobs 来自当前列表，使用同一套 RecordOnly/WinGdi 闸门与云端 sink。</summary>
@@ -2517,6 +2549,11 @@ public partial class MainWindow : Window
         }
 
         _gatewayDisposed = true;
+        if (_stackWindow is { } stackWindow)
+        {
+            _stackWindow = null;
+            try { stackWindow.Close(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+        }
         _printCoordinator?.Dispose();
         _printCoordinator = null;
         _stackCoordinator?.Dispose();

@@ -86,7 +86,20 @@ public partial class StackWindow : Window
         if (_coordinator is null) return;
         try
         {
-            var snapshot = await _coordinator.ContinuePass2Async(_gateProvider?.Invoke() ?? new PrintSafetyGate()).ConfigureAwait(true);
+            var gate = _gateProvider?.Invoke() ?? new PrintSafetyGate();
+            if (gate.IsPhysical && gate.PhysicalAllowed)
+            {
+                var confirm = MessageBox.Show(
+                    this,
+                    $"将向打印机「{gate.PrinterName}」发送整叠第 2 趟（真实出纸）。\n\n请确认第 1 趟纸张已按翻纸要求放回纸盒并确认出纸槽可用。确定继续吗？",
+                    "确认攒批第 2 趟",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes) return;
+            }
+
+            var snapshot = await _coordinator.ContinuePass2Async(gate).ConfigureAwait(true);
             ApplyCoordinatorSnapshot(snapshot);
             _log?.Invoke(snapshot.Phase == StackRunPhase.AwaitingPickup
                 ? $"攒批窗：操作员显式点击继续第 2 趟完成（{snapshot.LastPass2Sides} 面）→ 等待确认取走整叠。"
