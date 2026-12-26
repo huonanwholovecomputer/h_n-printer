@@ -72,12 +72,20 @@ public sealed class OfficeConversionOrchestrator
         OfficeConversionOptions? options = null)
     {
         var engines = new List<IOfficeConversionEngine>();
-        if (string.Equals(Environment.GetEnvironmentVariable("HN_OFFICE_COM"), "1", StringComparison.Ordinal))
+        var comEnabled = string.Equals(Environment.GetEnvironmentVariable("HN_OFFICE_COM"), "1", StringComparison.Ordinal);
+        if (comEnabled)
         {
             engines.Add(new ComOfficeEngine("word", "Word.Application"));
             engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
             engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
             engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+        }
+        else if (options?.XlsxLayout is not null)
+        {
+            // 用户显式应用了「表格版式」：优先交给已安装的 Excel/WPS 表格 COM，在导出前写入 PageSetup；
+            // 只新增表格引擎（不改变 Word 的 COM 显式开关策略）；都没有安装时仍由 LibreOffice 兜底转换。
+            engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options.XlsxLayout));
+            engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options.XlsxLayout));
         }
 
         engines.Add(new LibreOfficeEngine(libreOfficePath, runner));

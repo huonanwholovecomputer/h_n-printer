@@ -155,5 +155,15 @@ public class OfficeConversionOrchestratorTests
         Assert.Equal("NO_ENGINE_AVAILABLE", noEngine.Code);
         Assert.Single(OfficeConversionOrchestrator.CreateDefault().Engines);
         Assert.Equal("libreoffice", OfficeConversionOrchestrator.CreateDefault().Engines[0].Name);
+        // 表格版式：即使未显式开启 HN_OFFICE_COM，也会为本次转换加入 Excel/WPS 表格 COM 引擎（排在 LibreOffice 之前），
+        // 仅新增表格引擎，不连带启用 Word COM。
+        var withLayout = OfficeConversionOrchestrator.CreateDefault(null, null,
+            new OfficeConversionOptions { XlsxLayout = new Hn.Documents.Conversion.XlsxLayoutOptions() });
+        Assert.Contains(withLayout.Engines, engine => engine.Name == "excel" && engine.IsSpreadsheetComEngine);
+        if (!string.Equals(Environment.GetEnvironmentVariable("HN_OFFICE_COM"), "1", StringComparison.Ordinal))
+        {
+            Assert.Equal("excel", withLayout.Engines[0].Name);
+            Assert.DoesNotContain(withLayout.Engines, engine => engine.Name == "word");
+        }
     }
 }
