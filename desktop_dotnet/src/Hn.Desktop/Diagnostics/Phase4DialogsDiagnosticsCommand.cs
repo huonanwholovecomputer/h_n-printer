@@ -143,6 +143,10 @@ internal static class Phase4DialogsDiagnosticsCommand
                 {
                     dialog = new PrinterCalibrationWizardDialog(Path.Combine(tempDir, "print_config.json"));
                 }
+                else if (string.Equals(kind, "pagepicker", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new PagePickerDialog(12, "1,3-5,8", "选择页码范围");
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");

@@ -1,0 +1,73 @@
+<Window x:Class="Hn.Desktop.Interaction.PagePickerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择页数" Width="580" Height="640" MinWidth="500" MinHeight="540"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="TitleText" Grid.Column="0" Text="选择页数" FontSize="19" FontWeight="SemiBold" />
+            <TextBlock x:Name="TotalText" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentBrush}" Text="共 0 页" />
+        </Grid>
+
+        <Border Grid.Row="1" Padding="10" Margin="0,0,0,10"
+                Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="点页面格子多选（再点一次取消）；不选任何格子 = 全部页。" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="AllButton" Content="全部" Click="OnAllClick" MinWidth="72" Padding="12,5" Margin="0,0,8,0"
+                            ToolTip="选择全部页（1 到最后一页）" />
+                    <Button x:Name="OddButton" Content="单页" Click="OnOddClick" MinWidth="72" Padding="12,5" Margin="0,0,8,0"
+                            ToolTip="只选奇数页：1、3、5…" />
+                    <Button x:Name="EvenButton" Content="双页" Click="OnEvenClick" MinWidth="72" Padding="12,5" Margin="0,0,8,0"
+                            ToolTip="只选偶数页：2、4、6…" />
+                    <Button x:Name="ClearButton" Content="清空" Click="OnClearClick" MinWidth="72" Padding="12,5"
+                            Style="{StaticResource CompactButtonStyle}" ToolTip="清空选择 = 恢复全部页" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Background="{DynamicResource TableBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}" Padding="4">
+            <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <UniformGrid x:Name="PageGrid" Columns="6" VerticalAlignment="Top" />
+            </ScrollViewer>
+        </Border>
+
+        <TextBlock x:Name="SelectionSummaryText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource SubtleForegroundBrush}"
+                   Text="未选择任何页：按全部页打印。" />
+
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="应用后会写入右侧「页码范围」或「封面 / 单面页」输入框，可继续手工微调。" />
+            <Button Grid.Column="1" Content="取消" Click="OnCancelClick" IsCancel="True" MinWidth="88" Margin="8,0,8,0" />
+            <Button x:Name="ConfirmButton" Grid.Column="2" Content="确定" Click="OnConfirmClick" IsDefault="True"
+                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="96" Padding="16,5" />
+        </Grid>
+    </Grid>
+</Window>

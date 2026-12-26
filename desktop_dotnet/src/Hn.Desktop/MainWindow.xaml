@@ -420,15 +420,34 @@
 
                                     <TextBlock Text="封面单独打印 / 单面页（多段可选，如 1 或 1,16-23）："
                                                Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,4" />
-                                    <TextBox x:Name="SimplexPagesBox"
-                                             Text="{Binding ElementName=FileList, Path=SelectedItem.SimplexPages, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="留空 = 不单独单面；可填多段页码（如 1,16-23）。这些页按单面单独打印，其余页按单/双面设置打印；多份文件的每份都会包含" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="SimplexPagesBox" Grid.Column="0"
+                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.SimplexPages, UpdateSourceTrigger=PropertyChanged}"
+                                                 ToolTip="留空 = 不单独单面；可填多段页码（如 1,16-23）。这些页按单面单独打印，其余页按单/双面设置打印；多份文件的每份都会包含" />
+                                        <Button x:Name="PickSimplexPagesButton" Grid.Column="1" Content="选择…" Click="OnPickSimplexPagesClick"
+                                                Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,3" Margin="6,0,0,0"
+                                                ToolTip="像移动端一样按页点选封面 / 单面页" />
+                                    </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplexHint}"
                                                Style="{StaticResource CaptionTextStyle}" Margin="0,3,0,0" />
 
                                     <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
-                                    <TextBox Text="{Binding ElementName=FileList, Path=SelectedItem.PageRange, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="示例：1-3,5；留空 = 全部页；非法输入只在行内标红，不弹窗阻塞" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="PageRangeBox" Grid.Column="0"
+                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.PageRange, UpdateSourceTrigger=PropertyChanged}"
+                                                 ToolTip="示例：1-3,5；留空 = 全部页；非法输入只在行内标红，不弹窗阻塞" />
+                                        <Button x:Name="PickPageRangeButton" Grid.Column="1" Content="选择…" Click="OnPickPageRangeClick"
+                                                Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,3" Margin="6,0,0,0"
+                                                ToolTip="像移动端一样按页点选页码范围" />
+                                    </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeError}"
                                                Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeWarning}"

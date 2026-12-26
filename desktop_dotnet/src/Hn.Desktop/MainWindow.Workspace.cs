@@ -849,6 +849,60 @@ public partial class MainWindow
     }
 
     // ============================================================
+    // 移动端风格页数选择器（页码范围 / 封面单面页）
+    // ============================================================
+
+    private void OnPickPageRangeClick(object sender, RoutedEventArgs e) => PickPagesForSelectedRow(simplexPages: false);
+
+    private void OnPickSimplexPagesClick(object sender, RoutedEventArgs e) => PickPagesForSelectedRow(simplexPages: true);
+
+    private void PickPagesForSelectedRow(bool simplexPages)
+    {
+        var row = SelectedRows().FirstOrDefault();
+        if (row is null)
+        {
+            StatusBlock.Text = "请先选中一个文件，再打开页数选择器。";
+            return;
+        }
+
+        if (row.PageCount is not int pages || pages <= 0)
+        {
+            StatusBlock.Text = "该文件页数尚未确认：请先等待引擎读取页数或手工填写页数，再用页数选择器。";
+            PushLog($"页数选择器：{row.Label} 页数未知，未打开。");
+            return;
+        }
+
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能修改页码范围。";
+            return;
+        }
+
+        var title = simplexPages ? "选择封面 / 单面页" : "选择页码范围";
+        var picker = new Hn.Desktop.Interaction.PagePickerDialog(pages, simplexPages ? row.SimplexPages : row.PageRange, title) { Owner = this };
+        if (picker.ShowDialog() != true) return;
+        if (simplexPages)
+        {
+            row.SimplexPages = picker.Result;
+            StatusBlock.Text = picker.Result.Length == 0
+                ? $"封面 / 单面页：已清空（整份按单/双面设置打印）。"
+                : $"封面 / 单面页：已选择 {picker.Result}（共 {pages} 页中选中的单面页）。";
+            PushLog($"页数选择器：{row.Label} 封面/单面页 → {(picker.Result.Length == 0 ? "（空）" : picker.Result)}");
+        }
+        else
+        {
+            row.PageRange = picker.Result;
+            StatusBlock.Text = picker.Result.Length == 0
+                ? $"页码范围：全部页（共 {pages} 页）。"
+                : $"页码范围：已选择 {picker.Result}（共 {pages} 页）。";
+            PushLog($"页数选择器：{row.Label} 页码范围 → {(picker.Result.Length == 0 ? "全部页" : picker.Result)}");
+        }
+
+        RefreshTotals();
+        UpdateRowSelectionUi();
+    }
+
+    // ============================================================
     // 顶栏：打印机 / 全局 DPI
     // ============================================================
 
