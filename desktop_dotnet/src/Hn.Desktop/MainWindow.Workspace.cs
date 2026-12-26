@@ -65,6 +65,7 @@ public partial class MainWindow
 
         PrintProgressBar.Value = 0;
         UpdateGlobalDpiFromCombo();
+        UpdateCloudBadge();
     }
 
     // ============================================================
@@ -153,6 +154,19 @@ public partial class MainWindow
         var dialog = new Hn.Desktop.Interaction.PauseScheduleDialog(this) { Owner = this };
         dialog.ShowDialog();
         StatusBlock.Text = "接单状态：" + CloudOrderScheduleDescription();
+    }
+
+    private void OnOfflineOrdersClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.OfflineOrdersDialog(this) { Owner = this };
+        dialog.ShowDialog();
+        UpdateCloudBadge();
+    }
+
+    private void OnExternalLedgerClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.ExternalPrintDialog(this) { Owner = this };
+        dialog.ShowDialog();
     }
 
     /// <summary>新建并切换到新标签页（Ctrl+T / Ctrl+N 也走这里）。</summary>
@@ -912,7 +926,7 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateCloudBadge()
+    internal void UpdateCloudBadge()
     {
         var runtime = _ownedCloudRuntime;
         CloudStatusText.Text = runtime is null
@@ -925,5 +939,19 @@ public partial class MainWindow
                 RealtimeChannelState.Faulted => "☁ 连接异常",
                 _ => "☁ 未连接",
             };
+        try
+        {
+            var pending = new CloudStatusOutbox(CloudStatusOutbox.PathForDataDirectory(SprintDataDirectory)).ReadAll().Count;
+            OfflineOrdersButton.Visibility = pending > 0 ? Visibility.Visible : Visibility.Collapsed;
+            OfflineOrdersButton.Content = $"📴 离线未同步 {pending}";
+            if (OfflineOrdersMenuItem is not null)
+            {
+                OfflineOrdersMenuItem.Header = pending > 0 ? $"📴 离线未同步订单（{pending}）…" : "📴 离线未同步订单…";
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            OfflineOrdersButton.Visibility = Visibility.Collapsed;
+        }
     }
 }

@@ -42,6 +42,7 @@
                 <MenuItem Header="☁ 云端…" Click="OnCloudTasksClick" />
                 <MenuItem Header="提交到云端设备…" Click="OnPublisherSubmitClick" />
                 <MenuItem Header="我提交的云端订单…" Click="OnPublisherTrackerClick" />
+                <MenuItem x:Name="OfflineOrdersMenuItem" Header="📴 离线未同步订单…" Click="OnOfflineOrdersClick" />
                 <Separator />
                 <MenuItem Header="收支清算…" Click="OnSettlementPageClick" />
                 <Separator />
@@ -50,6 +51,7 @@
             <MenuItem Header="选项(_O)">
                 <MenuItem Header="⚙ 设置…" Click="OnSettingsClick" />
                 <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视" IsCheckable="True" Click="OnExternalWatchToggle" />
+                <MenuItem x:Name="ExternalLedgerMenuItem" Header="🖨 外部打印账本…" Click="OnExternalLedgerClick" />
                 <MenuItem Header="⏸ 暂停接单时段…" Click="OnPauseScheduleClick" />
                 <Separator />
                 <MenuItem Header="🤖 智能助手接口…" Click="OnAgentWindowClick" />
@@ -588,7 +590,7 @@
                 <TextBlock x:Name="StatusBlock" Grid.Column="0" Text="就绪" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" />
                 <TextBlock x:Name="CloudStatusText" Grid.Column="1" Text="☁ 未连接" FontSize="12" VerticalAlignment="Center"
                            Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                <Button x:Name="OfflineOrdersButton" Grid.Column="2" Content="离线未同步 0" Click="OnConnectCloudClick"
+                <Button x:Name="OfflineOrdersButton" Grid.Column="2" Content="离线未同步 0" Click="OnOfflineOrdersClick"
                         Visibility="Collapsed" Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,2"
                         Margin="8,0,0,0" Foreground="{DynamicResource WarningBrush}"
                         ToolTip="本机有尚未上报云端的订单；点击查看/重试（云端任务窗口 / 离线补报）" />

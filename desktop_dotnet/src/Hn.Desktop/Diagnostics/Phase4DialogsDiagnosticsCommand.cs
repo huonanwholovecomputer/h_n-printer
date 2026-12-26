@@ -3,8 +3,10 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Text.Json.Nodes;
+using Hn.Cloud;
 using Hn.Desktop.Interaction;
 using Hn.Desktop.Themes;
+using Hn.PrintWatch;
 
 namespace Hn.Desktop.Diagnostics;
 
@@ -51,6 +53,31 @@ internal static class Phase4DialogsDiagnosticsCommand
                         },
                     });
                     dialog = new PauseScheduleDialog(window);
+                }
+                else if (string.Equals(kind, "offline", StringComparison.OrdinalIgnoreCase))
+                {
+                    var outbox = new CloudStatusOutbox(CloudStatusOutbox.PathForDataDirectory(tempDir));
+                    outbox.Enqueue(1001, "accepted", 101, new JsonObject { ["page_count"] = 3, ["copies"] = 2 });
+                    outbox.Enqueue(1002, "failed", 102, new JsonObject { ["page_count"] = 7, ["copies"] = 1, ["duplex"] = "on", ["error"] = "TEST-卡纸" });
+                    outbox.Enqueue(1002, "accepted", 102, new JsonObject { ["owner_name"] = "TEST-成员" });
+                    dialog = new OfflineOrdersDialog(window);
+                }
+                else if (string.Equals(kind, "external", StringComparison.OrdinalIgnoreCase))
+                {
+                    var store = new ExternalPrintStore(Path.Combine(tempDir, "external_prints.json"));
+                    store.Add(new ExternalPrintRecord
+                    {
+                        JobId = 101, Printer = "TEST-LaserJet 1020", Document = "TEST-外部打印.docx",
+                        Pages = 0, Duplex = ExternalPrintConstants.DuplexOff, Copies = 1,
+                        Submitted = DateTimeOffset.Now.ToUnixTimeSeconds(),
+                    });
+                    store.Add(new ExternalPrintRecord
+                    {
+                        JobId = 102, Printer = "TEST-M232", Document = "TEST-实验报告.pdf",
+                        Pages = 7, PagesSource = ExternalPrintConstants.SourceConfirmed, Duplex = ExternalPrintConstants.DuplexOn, Copies = 2,
+                        Status = "confirmed", Submitted = DateTimeOffset.Now.ToUnixTimeSeconds() - 1800,
+                    });
+                    dialog = new ExternalPrintDialog(window);
                 }
                 else
                 {

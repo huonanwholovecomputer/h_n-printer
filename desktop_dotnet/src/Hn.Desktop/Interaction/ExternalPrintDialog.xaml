@@ -1,0 +1,65 @@
+<Window x:Class="Hn.Desktop.Interaction.ExternalPrintDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="外部打印账本" Width="960" Height="580" MinWidth="780" MinHeight="460"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="🖨 外部打印账本" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="绕过本工具直接送到打印机的作业由只读轮询记账；0 页机型（如 LaserJet 1020）可对选中记录补录页数后导出 CSV。"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,4" />
+            <TextBlock x:Name="SummaryText" FontWeight="Bold" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Background="{DynamicResource TableBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <DataGrid x:Name="LedgerGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectionMode="Single" SelectionUnit="FullRow" RowHeight="30"
+                      SelectionChanged="OnSelectionChanged">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="140"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="打印机" Binding="{Binding PrinterText}" Width="138"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="文档" Binding="{Binding DocumentText}" Width="*"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="页数" Binding="{Binding PagesText}" Width="104"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="双面" Binding="{Binding DuplexText}" Width="62"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="54"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="104"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
+            <TextBlock Text="补录选中记录页数：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <TextBox x:Name="PagesBox" Width="64" Text="1" TextAlignment="Center" Margin="6,0,6,0"
+                     ToolTip="补录真实页数（1–100000）；保存后来源标为已确认" />
+            <Button x:Name="SavePagesButton" Content="保存页数" Click="OnSavePagesClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
+            <Button x:Name="RefreshButton" Content="🔄 刷新" Click="OnRefreshClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
+            <Button x:Name="ExportButton" Content="⬇ 导出 CSV…" Click="OnExportClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" />
+            <Button x:Name="CloseButton" Content="关闭" Click="OnCloseClick" MinWidth="92" HorizontalAlignment="Right" />
+        </StackPanel>
+
+        <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource SubtleForegroundBrush}" Text="就绪。" />
+    </Grid>
+</Window>
