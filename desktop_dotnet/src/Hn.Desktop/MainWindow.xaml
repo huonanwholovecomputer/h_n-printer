@@ -242,9 +242,10 @@
                                   Drop="OnFilesDrop"
                                   SelectionChanged="OnFileSelectionChanged"
                                   PreviewMouseRightButtonDown="OnFileListPreviewMouseRightButtonDown"
+                                  PreviewMouseLeftButtonUp="OnFileListMouseLeftButtonUp"
                                   ContextMenuOpening="OnFileListContextMenuOpening"
                                   PreviewMouseLeftButtonDown="OnFileListPreviewMouseLeftButtonDown"
-                                  MouseMove="OnFileListMouseMove"
+                                  PreviewMouseMove="OnFileListMouseMove"
                                   MouseDoubleClick="OnFileListMouseDoubleClick"
                                   RowHeight="30"
                                   HeadersVisibility="Column">

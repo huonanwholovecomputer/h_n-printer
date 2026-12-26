@@ -2,6 +2,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Hn.Desktop.Batch;
@@ -584,46 +586,274 @@ public partial class MainWindow
     private const string InternalDragFormat = "Hn.Desktop.FileRowDrag";
     private Point _dragStartPoint;
     private FileRow? _dragCandidate;
+    private List<FileRow> _dragRowsSnapshot = new();
+    // 鼠标拖动选择（对齐 Python QTableWidget.ExtendedSelection + 自认拖动排序手势）：
+    //   · 未选中行 / 空白区按住拖动 = 拖选（连续行或空白区框选），不触发排序；
+    //   · 只有按在「已选中行」上再移动才进入内部拖拽排序（多选整块一起搬）。
+    private int _selectionAnchorIndex = -1;
+    private Point _selectionDragStart;
+    private bool _selectionDragActive;
+    private bool _selectionDragCaptured;
+
+    private Point _marqueeStart;
+    private bool _marqueeCandidate;
+    private bool _marqueeActive;
+    private List<FileRow> _marqueeBaseSelection = new();
+    private AdornerLayer? _marqueeLayer;
+    private SelectionMarqueeAdorner? _marqueeAdorner;
 
     private static DataGridRow? FindGridRow(DependencyObject? source)
     {
+        return FindVisualAncestor<DataGridRow>(source);
+    }
+
+    private static T? FindVisualAncestor<T>(DependencyObject? source) where T : DependencyObject
+    {
         for (var node = source; node is not null; node = VisualTreeHelper.GetParent(node))
         {
-            if (node is DataGridRow row) return row;
+            if (node is T match) return match;
         }
 
         return null;
     }
 
+    private sealed class SelectionMarqueeAdorner : Adorner
+    {
+        public SelectionMarqueeAdorner(UIElement adorned) : base(adorned)
+        {
+            IsHitTestVisible = false;
+        }
+
+        public Rect Marquee { get; set; }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            if (Marquee.Width <= 0 || Marquee.Height <= 0) return;
+            var fill = new SolidColorBrush(Color.FromArgb(42, 0, 120, 212));
+            fill.Freeze();
+            var pen = new Pen(new SolidColorBrush(Color.FromRgb(0, 120, 212)), 1);
+            pen.Freeze();
+            drawingContext.DrawRectangle(fill, pen, Marquee);
+        }
+    }
+
     private void OnFileListPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (FindGridRow(e.OriginalSource as DependencyObject) is { Item: FileRow row })
+        ResetSelectionGesture(removeMarquee: true);
+        var source = e.OriginalSource as DependencyObject;
+        var position = e.GetPosition(FileList);
+        if (FindGridRow(source) is { Item: FileRow row } gridRow)
         {
-            _dragCandidate = row;
-            _dragStartPoint = e.GetPosition(FileList);
+            var index = Files.IndexOf(row);
+            var alreadySelected = FileList.SelectedItems.Contains(row);
+            var modifiers = Keyboard.Modifiers;
+            if (alreadySelected && (modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
+            {
+                // 对齐 Python：按在已选中行上才能拖整块排序；移动超过阈值前不动选区。
+                _dragCandidate = row;
+                _dragStartPoint = position;
+                // 像 Python 的 _selected_rows() 一样在按下时定格整片选区，后续原生选区的变化不能缩水拖拽牌。
+                _dragRowsSnapshot = SelectedRows()
+                    .Where(Files.Contains)
+                    .OrderBy(FileList.Items.IndexOf)
+                    .ToList();
+                _selectionAnchorIndex = -1;
+            }
+            else if (index >= 0 && (modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
+            {
+                // 未选中行起拖 = 连续多选（按 DataGrid 常规点选先落第一行，MouseMove 再扩到光标行）。
+                _selectionAnchorIndex = index;
+                _selectionDragStart = position;
+            }
         }
-        else
+        else if (!IsBlockedEmptyAreaSource(source))
         {
-            _dragCandidate = null;
+            // 空白区域起拖 = 框选矩形穿过的行（Ctrl 拖动在原有选区上追加）。
+            _marqueeCandidate = true;
+            _marqueeStart = position;
+            _marqueeBaseSelection = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? SelectedRows() : new List<FileRow>();
         }
+    }
+
+    /// <summary>列头/滚动条/滑块/行本身不是空白框选起点。</summary>
+    private static bool IsBlockedEmptyAreaSource(DependencyObject? source)
+    {
+        if (source is null) return true;
+        return FindVisualAncestor<DataGridColumnHeader>(source) is not null
+            || FindVisualAncestor<ScrollBar>(source) is not null
+            || FindVisualAncestor<Thumb>(source) is not null
+            || FindVisualAncestor<DataGridRow>(source) is not null;
     }
 
     private void OnFileListMouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragCandidate is null || e.LeftButton != MouseButtonState.Pressed) return;
         var position = e.GetPosition(FileList);
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            if (_selectionDragActive || _marqueeActive) ResetSelectionGesture(removeMarquee: true);
+            return;
+        }
+
+        if (_selectionAnchorIndex >= 0)
+        {
+            if (!_selectionDragActive && !ExceededDragThreshold(position, _selectionDragStart)) return;
+            if (!_selectionDragActive)
+            {
+                _selectionDragActive = true;
+                if (FileList.CaptureMouse()) _selectionDragCaptured = true;
+            }
+
+            var targetIndex = RowIndexAtPoint(position);
+            if (targetIndex >= 0)
+            {
+                var from = Math.Min(_selectionAnchorIndex, targetIndex);
+                var to = Math.Max(_selectionAnchorIndex, targetIndex);
+                SelectFileRange(from, to);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (_marqueeCandidate)
+        {
+            if (!_marqueeActive && !ExceededDragThreshold(position, _marqueeStart)) return;
+            if (!_marqueeActive)
+            {
+                _marqueeActive = true;
+                if (FileList.CaptureMouse()) _selectionDragCaptured = true;
+                _marqueeLayer = AdornerLayer.GetAdornerLayer(FileList);
+                if (_marqueeLayer is not null)
+                {
+                    _marqueeAdorner = new SelectionMarqueeAdorner(FileList);
+                    _marqueeLayer.Add(_marqueeAdorner);
+                }
+            }
+
+            var left = Math.Min(_marqueeStart.X, position.X);
+            var top = Math.Min(_marqueeStart.Y, position.Y);
+            var rect = new Rect(left, top, Math.Abs(position.X - _marqueeStart.X), Math.Abs(position.Y - _marqueeStart.Y));
+            if (_marqueeAdorner is not null)
+            {
+                _marqueeAdorner.Marquee = rect;
+                _marqueeAdorner.InvalidateVisual();
+            }
+
+            var marqueeSelection = RowsIntersecting(rect);
+            var next = new List<FileRow>();
+            foreach (var row in _marqueeBaseSelection) if (!next.Contains(row)) next.Add(row);
+            foreach (var row in marqueeSelection) if (!next.Contains(row)) next.Add(row);
+            ApplyRowSelection(next);
+            e.Handled = true;
+            return;
+        }
+
+        if (_dragCandidate is null) return;
         if (Math.Abs(position.X - _dragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(position.Y - _dragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
         {
             return;
         }
 
-        var dragged = SelectedRows();
-        if (!dragged.Contains(_dragCandidate)) dragged = new List<FileRow> { _dragCandidate };
-        dragged = dragged.OrderBy(FileList.Items.IndexOf).ToList();
+        var dragged = _dragRowsSnapshot.Where(Files.Contains).OrderBy(FileList.Items.IndexOf).ToList();
+        if (dragged.Count == 0 || !dragged.Contains(_dragCandidate))
+        {
+            dragged = new List<FileRow> { _dragCandidate };
+        }
+
+        _dragRowsSnapshot = new List<FileRow>();
         _dragCandidate = null;
         var data = new DataObject(InternalDragFormat, dragged);
         DragDrop.DoDragDrop(FileList, data, DragDropEffects.Move);
+    }
+
+    private static bool ExceededDragThreshold(Point position, Point start) =>
+        Math.Abs(position.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance
+        || Math.Abs(position.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance;
+
+    /// <summary>光标所在行号（表头以上夹到 0、列表下方夹到最后一行；空列表返回 -1）。</summary>
+    private int RowIndexAtPoint(Point position)
+    {
+        if (Files.Count == 0) return -1;
+        var hit = FileList.InputHitTest(position) as DependencyObject;
+        if (FindGridRow(hit) is { Item: FileRow row })
+        {
+            var index = Files.IndexOf(row);
+            if (index >= 0) return index;
+        }
+
+        // 没落在数据行上：根据可见行位置判断上方还是下方空白，夹到首/末行。
+        if (FileList.ItemContainerGenerator.ContainerFromIndex(0) is DataGridRow first)
+        {
+            var firstTop = first.TranslatePoint(new Point(0, 0), FileList).Y;
+            if (position.Y < firstTop) return 0;
+        }
+
+        if (FileList.ItemContainerGenerator.ContainerFromIndex(Files.Count - 1) is DataGridRow last)
+        {
+            var lastBottom = last.TranslatePoint(new Point(0, last.ActualHeight), FileList).Y;
+            if (position.Y > lastBottom) return Files.Count - 1;
+        }
+
+        return Files.Count - 1;
+    }
+
+    private List<FileRow> RowsIntersecting(Rect marquee)
+    {
+        var result = new List<FileRow>();
+        for (var i = 0; i < Files.Count; i++)
+        {
+            if (FileList.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow container) continue;
+            var origin = container.TranslatePoint(new Point(0, 0), FileList);
+            var bounds = new Rect(origin.X, origin.Y, Math.Max(1, container.ActualWidth), Math.Max(1, container.ActualHeight));
+            if (bounds.IntersectsWith(marquee)) result.Add(Files[i]);
+        }
+
+        return result;
+    }
+
+    private void ApplyRowSelection(IReadOnlyList<FileRow> rows)
+    {
+        FileList.UnselectAll();
+        foreach (var row in rows)
+        {
+            if (Files.Contains(row)) FileList.SelectedItems.Add(row);
+        }
+    }
+
+    private void ResetSelectionGesture(bool removeMarquee)
+    {
+        _dragCandidate = null;
+        _dragRowsSnapshot = new List<FileRow>();
+        _selectionAnchorIndex = -1;
+        _selectionDragActive = false;
+        _marqueeCandidate = false;
+        _marqueeActive = false;
+        _marqueeBaseSelection = new List<FileRow>();
+        if (removeMarquee && _marqueeAdorner is not null && _marqueeLayer is not null)
+        {
+            _marqueeLayer.Remove(_marqueeAdorner);
+        }
+
+        _marqueeAdorner = null;
+        _marqueeLayer = null;
+        if (_selectionDragCaptured)
+        {
+            _selectionDragCaptured = false;
+            if (FileList.IsMouseCaptured) FileList.ReleaseMouseCapture();
+        }
+    }
+
+    private void OnFileListMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_selectionDragActive || _marqueeActive)
+        {
+            ResetSelectionGesture(removeMarquee: true);
+            e.Handled = true;
+            return;
+        }
+
+        ResetSelectionGesture(removeMarquee: true);
     }
 
     private void ApplyInternalRowDrop(IReadOnlyList<FileRow> dragged, DragEventArgs e)
