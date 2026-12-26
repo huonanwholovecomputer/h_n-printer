@@ -26,6 +26,7 @@ public partial class SettingsWindow : Window
     private bool _startupDirty;
     private int _currentPage;
     private DefaultTaskOptionsWindow? _embeddedDefaultTask;
+    private PrinterProfilesWindow? _embeddedProfiles;
 
     /// <summary>由主窗口注入：打开暂停接单时段窗（设置窗内按钮）。</summary>
     public Action? OpenPauseSchedule { get; set; }
@@ -57,6 +58,7 @@ public partial class SettingsWindow : Window
         _loaded = PrintConfigSettings.Read(_document);
         PopulateFrom(_loaded);
         EmbedDefaultTaskPanel();
+        EmbedProfilesPanel();
         SelectPage(0);
         UpdateSummaryTexts();
         RefreshProfileSummaries();
@@ -87,6 +89,32 @@ public partial class SettingsWindow : Window
                 Text = "内嵌默认任务参数表单失败（" + exception.Message + "）；可点上方「在独立窗口打开…」编辑。",
                 TextWrapping = TextWrapping.Wrap,
             };
+        }
+    }
+
+    /// <summary>把「双面能力与速度标定」独立窗的档案表单内嵌到第 6/7 页（打印速度与双面能力共用同一表单）。</summary>
+    private void EmbedProfilesPanel()
+    {
+        try
+        {
+            var embedded = new PrinterProfilesWindow(_configPath);
+            if (embedded.Content is not Grid root) return;
+            if (root.Children.Count >= 3)
+            {
+                if (root.Children[0] is UIElement header) header.Visibility = Visibility.Collapsed;
+                if (root.Children[2] is UIElement footer) footer.Visibility = Visibility.Collapsed;
+            }
+
+            embedded.Content = null;
+            root.Margin = new Thickness(0);
+            ProfilesHost.Content = root;
+            _embeddedProfiles = embedded;
+            ProfilesEmbedErrorText.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            ProfilesEmbedErrorText.Text = "内嵌双面能力与速度标定表单失败（" + exception.Message + "）；可点上方「在独立窗口打开…」编辑。";
+            ProfilesEmbedErrorText.Visibility = Visibility.Visible;
         }
     }
 
@@ -153,7 +181,8 @@ public partial class SettingsWindow : Window
     {
         _currentPage = Math.Clamp(page, 0, 7);
         if (_currentPage is 6 or 7) RefreshProfileSummaries();
-        FrameworkElement[] pages = { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageSpeed, PageCapability };
+        // 6 打印速度与 7 打印机双面能力共用内嵌的「双面能力与速度标定」整页档案表单。
+        FrameworkElement[] pages = { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageProfiles, PageProfiles };
         for (var i = 0; i < pages.Length; i++)
         {
             pages[i].Visibility = i == _currentPage ? Visibility.Visible : Visibility.Collapsed;
@@ -413,6 +442,15 @@ public partial class SettingsWindow : Window
                 }
             }
 
+            if (_embeddedProfiles is not null)
+            {
+                var profileWritten = _embeddedProfiles.SaveDirtyProfiles();
+                if (profileWritten.Count > 0)
+                {
+                    WrittenKeys = WrittenKeys.Concat(profileWritten.Select(k => "profiles:" + k)).ToList();
+                }
+            }
+
             ApplyStartupSetting();
             DialogResult = true;
         }
@@ -567,7 +605,7 @@ public partial class SettingsWindow : Window
                 return;
             case 6:
             case 7:
-                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中恢复默认并保存。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "打印队列档案按机型/队列各不相同，没有统一默认值；请直接在下方内嵌表单中修改或保持原值（不会自动覆盖已有档案）。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
         }
 
@@ -601,6 +639,16 @@ public partial class SettingsWindow : Window
                 MessageBox.Show(this, taskWritten.Count == 0
                     ? "本页没有修改项，未写盘。"
                     : $"已保存本页默认任务参数 {taskWritten.Count} 项（{string.Join("、", taskWritten)}）；旧配置已备份为 .bak。",
+                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            if (_currentPage is 6 or 7 && _embeddedProfiles is not null)
+            {
+                var profileWritten = _embeddedProfiles.SaveDirtyProfiles();
+                MessageBox.Show(this, profileWritten.Count == 0
+                    ? "本页没有修改项，未写盘。"
+                    : $"已保存打印队列档案 {profileWritten.Count} 项（{string.Join("、", profileWritten)}）；旧档案已备份为 .bak。",
                     "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
