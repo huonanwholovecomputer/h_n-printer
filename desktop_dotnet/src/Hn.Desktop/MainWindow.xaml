@@ -323,9 +323,10 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="📋 订单号" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                            <TextBox x:Name="OrderNumberBox" Grid.Column="1" Width="118" Margin="4,0,8,0"
-                                     TextChanged="OnTabTextChanged" ToolTip="订单号（可选）；留空时打印自动生成 HN 本地单号" />
+                            <!-- 对齐 Python orderNumberLabel：订单号由系统生成（云端单沿用云端号），这里只读展示，不能手动填写。 -->
+                            <TextBlock x:Name="OrderNumberText" Grid.Column="0" Grid.ColumnSpan="2" Text="📋 未分配订单号"
+                                       VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="NoWrap"
+                                       ToolTip="订单号由系统在打印/提交时自动生成（云端订单沿用云端单号），不可手动填写" />
                             <TextBlock Grid.Column="2" Text="归属" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
                             <ComboBox x:Name="OwnerCombo" Grid.Column="3" Width="110" Margin="4,0,6,0"
                                       SelectionChanged="OnTabComboChanged" ToolTip="该订单归属成员">

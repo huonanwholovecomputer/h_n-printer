@@ -331,7 +331,7 @@ public partial class MainWindow
         _syncingTabUi = true;
         try
         {
-            OrderNumberBox.Text = tab.OrderNumber;
+            OrderNumberText.Text = FormatOrderNumber(tab.OrderNumber);
             DeliveryBox.SelectedIndex = tab.DeliveryEnabled ? 1 : 0;
             SelectComboByTag(DeliveryLocationBox, tab.DeliveryLocation);
             DeliveryPercentBox.Text = tab.DeliveryPercentText;
@@ -355,7 +355,6 @@ public partial class MainWindow
     private void ApplyTabEditability()
     {
         var editable = !_activeTab.IsFrozen;
-        OrderNumberBox.IsEnabled = editable;
         DeliveryBox.IsEnabled = editable;
         DeliveryLocationBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
         DeliveryPercentBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
@@ -383,6 +382,11 @@ public partial class MainWindow
     {
         if (ReferenceEquals(sender, _activeTab))
         {
+            if (e.PropertyName == nameof(MainTab.OrderNumber) && OrderNumberText is not null)
+            {
+                OrderNumberText.Text = FormatOrderNumber(_activeTab.OrderNumber);
+            }
+
             UpdateTabChrome();
             if (e.PropertyName is nameof(MainTab.IsFrozen) or nameof(MainTab.DeliveryEnabled))
             {
@@ -391,6 +395,10 @@ public partial class MainWindow
             }
         }
     }
+
+    /// <summary>订单号只读展示（对齐 Python）：未分配显示「📋 未分配订单号」，已有号显示「📋 单号」。</summary>
+    private static string FormatOrderNumber(string? orderNumber) =>
+        string.IsNullOrWhiteSpace(orderNumber) ? "📋 未分配订单号" : $"📋 {orderNumber.Trim()}";
 
     private void OnAddTabClick(object sender, RoutedEventArgs e) => CreateAndActivateTab();
 
@@ -734,11 +742,7 @@ public partial class MainWindow
     private void OnTabTextChanged(object sender, TextChangedEventArgs e)
     {
         if (_syncingTabUi || _activeTab is null) return;
-        if (ReferenceEquals(sender, OrderNumberBox))
-        {
-            _activeTab.OrderNumber = OrderNumberBox.Text ?? "";
-        }
-        else if (ReferenceEquals(sender, DeliveryPercentBox))
+        if (ReferenceEquals(sender, DeliveryPercentBox))
         {
             _activeTab.DeliveryPercentText = DeliveryPercentBox.Text ?? "0";
         }
