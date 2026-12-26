@@ -80,7 +80,11 @@
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="选中单的文件计划" FontWeight="SemiBold"
                                Margin="0,0,0,6" />
+                    <Button x:Name="ToggleTakenButton" DockPanel.Dock="Bottom" Content="标记选中份已取走"
+                            Click="OnTogglePlanTakenClick" Visibility="Collapsed" IsEnabled="False"
+                            Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
                     <ListView x:Name="PlanList" SelectionMode="Single"
+                              SelectionChanged="OnPlanSelectionChanged"
                               Background="{DynamicResource PanelBackgroundBrush}"
                               BorderThickness="0">
                         <ListView.View>

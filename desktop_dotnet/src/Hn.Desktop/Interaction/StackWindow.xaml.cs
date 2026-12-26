@@ -292,6 +292,108 @@ public partial class StackWindow : Window
             + lines;
         Entries.Clear();
         Plans.Clear();
+        ToggleTakenButton.Visibility = Visibility.Visible;
+        if (stack is not null)
+        {
+            foreach (var entry in stack.Entries)
+            {
+                Entries.Add(new StackEntryRow(CoordinatorEntryInfo(entry)));
+            }
+
+            if (Entries.Count > 0)
+            {
+                EntryList.SelectedIndex = 0;
+                ShowPlans(Entries[0]);
+            }
+        }
+    }
+
+    private static StackEntryInfo CoordinatorEntryInfo(DuplexStackEntry entry)
+    {
+        var plans = new List<StackFilePlanInfo>();
+        for (var i = 0; i < entry.FilePlans.Count; i++)
+        {
+            var plan = entry.FilePlans[i];
+            plans.Add(new StackFilePlanInfo
+            {
+                Label = plan.Label,
+                Pages = plan.Pages.ToList(),
+                Duplex = plan.Duplex,
+                SecondRotate = plan.SecondRotate,
+                Taken = entry.IsPlanTaken(i),
+                SecondBlank = entry.PlanBlankSecond(i),
+                SecondPages = entry.PlanSecondPages(i),
+            });
+        }
+
+        return new StackEntryInfo
+        {
+            Seq = entry.Seq,
+            Title = entry.Title,
+            OrderNumber = entry.OrderNumber,
+            State = entry.State,
+            PageCount = entry.PageCount,
+            SheetCount = entry.SheetCount,
+            OriginalSheets = entry.OriginalSheetValue(),
+            PresentSheets = entry.PresentSheetValue(),
+            FilePlans = plans,
+        };
+    }
+
+    private void OnPlanSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PlanList.SelectedItem is StackPlanRow row)
+        {
+            ToggleTakenButton.IsEnabled = _coordinator?.Stack is not null;
+            ToggleTakenButton.Content = row.Plan.Taken ? "↩ 恢复该份未取走" : "✓ 标记该份已取走（第 2 趟不再送）";
+        }
+        else
+        {
+            ToggleTakenButton.IsEnabled = false;
+            ToggleTakenButton.Content = "标记选中份已取走";
+        }
+    }
+
+    private void OnTogglePlanTakenClick(object sender, RoutedEventArgs e)
+    {
+        if (_coordinator?.Stack is not { } stack || EntryList.SelectedItem is not StackEntryRow entryRow || PlanList.SelectedItem is not StackPlanRow planRow)
+        {
+            return;
+        }
+
+        var index = -1;
+        for (var i = 0; i < entryRow.Entry.FilePlans.Count; i++)
+        {
+            if (ReferenceEquals(entryRow.Entry.FilePlans[i], planRow.Plan)) { index = i; break; }
+        }
+
+        if (index < 0) return;
+        var wantTaken = !planRow.Plan.Taken;
+        var seq = entryRow.Entry.Seq;
+        var result = stack.ToggleTaken(seq, index, wantTaken);
+        if (!result.Ok)
+        {
+            SummaryBlock.Text = "标记取走失败：" + result.Reason;
+            return;
+        }
+
+        try
+        {
+            DuplexStackStore.SaveManifestFile(_coordinator.ManifestPath, stack);
+            _log?.Invoke($"攒批窗：第 {seq} 单第 {index + 1} 份已{(wantTaken ? "标记取走（第 2 趟不再送）" : "恢复未取走")}。");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            SummaryBlock.Text = "保存纸叠清单失败：" + exception.Message;
+        }
+
+        ApplyCoordinatorSnapshot(_coordinator.CurrentSnapshot);
+        if (EntryList.Items.Count > 0)
+        {
+            EntryList.SelectedIndex = Math.Clamp(seq - 1, 0, EntryList.Items.Count - 1);
+            if (EntryList.SelectedItem is StackEntryRow row) ShowPlans(row);
+            if (index < PlanList.Items.Count) PlanList.SelectedIndex = index;
+        }
     }
 
     private async void OnContinuePass2Click(object sender, RoutedEventArgs e)
