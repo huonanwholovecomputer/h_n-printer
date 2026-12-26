@@ -94,6 +94,8 @@ public partial class MainWindow : Window
     }
     private bool _trayHintShown;
     private readonly Dictionary<FileRow, CloudPrintTask> _rowCloudTasks = new();
+    /// <summary>拖入/添加非 PDF 时自动转出的 PDF（页数回填用；打印优先复用同一份，避免重复转换）。</summary>
+    private readonly Dictionary<FileRow, string> _convertedPreview = new();
     private readonly DesktopPrintSink _defaultPrintSink;
     private FileStaging? _staging;
     private CloudDesktopRuntime? _ownedCloudRuntime;
@@ -101,8 +103,23 @@ public partial class MainWindow : Window
     private PrintSprintCoordinator? _printCoordinator;
     private readonly SemaphoreSlim _printOperationGate = new(1, 1);
 
-    /// <summary>冲刺 A 测试钩子：数据目录（含 file_cache/print_config.json/补救台账）；默认 AppPaths.DataDirectory。</summary>
-    internal string SprintDataDirectory { get; set; } = AppPaths.DataDirectory;
+    private string _sprintDataDirectory = AppPaths.DataDirectory;
+
+    /// <summary>冲刺 A 测试钩子：数据目录（含 file_cache/print_config.json/补救台账）；默认 AppPaths.DataDirectory。
+    /// 目录变更时重新读取该目录的单价（测试/多店铺隔离不串用真实配置）。</summary>
+    internal string SprintDataDirectory
+    {
+        get => _sprintDataDirectory;
+        set
+        {
+            _sprintDataDirectory = string.IsNullOrWhiteSpace(value) ? AppPaths.DataDirectory : value;
+            if (_activeTab is not null)
+            {
+                LoadPricesFromConfig();
+                RefreshTotals();
+            }
+        }
+    }
 
     /// <summary>测试可注入假打印结果接收者（云端回执/缩略图）；默认 DesktopPrintSink。</summary>
     internal Func<IPrintSprintSink>? PrintSinkFactory { get; set; }
@@ -425,6 +442,8 @@ public partial class MainWindow : Window
         var added = 0;
         var skipped = 0;
         var stagedCount = 0;
+        var startIndex = Files.Count;
+        var addedRows = new List<FileRow>();
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path) || Directory.Exists(path))
@@ -441,13 +460,16 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            Files.Add(new FileRow(path, staged));
+            var row = new FileRow(path, staged);
+            Files.Add(row);
+            addedRows.Add(row);
             added++;
             if (!string.Equals(staged, path, StringComparison.OrdinalIgnoreCase)) stagedCount++;
         }
 
         if (added > 0)
         {
+            RecordFileAddUndo(_activeTab, startIndex, addedRows);
             FileList.SelectedIndex = Files.Count - 1;
             PushLog($"已添加 {added} 个文件" + (stagedCount > 0 ? $"（其中 {stagedCount} 个已暂存到 file_cache）" : string.Empty)
                     + (skipped > 0 ? $"（跳过 {skipped} 个目录/重复项）" : string.Empty));
@@ -512,7 +534,45 @@ public partial class MainWindow : Window
             }
         }
 
+        // 非 PDF（Word/WPS/Excel/Markdown/图片/文本）拖入即转换一次 PDF，回填真实页数/方向/横向提示。
+        var convertible = added.Where(row => !row.IsPdf && DocumentConversionService.IsPrintableSource(row.StagedPath)).ToList();
+        var conversionIndex = 0;
+        foreach (var row in convertible)
+        {
+            conversionIndex++;
+            if (StatusBlock is not null) StatusBlock.Text = $"正在转换：{row.Label}…";
+            var converted = await ConvertToPdfAsync(row, null, conversionIndex, CancellationToken.None).ConfigureAwait(true);
+            if (converted is null) continue;
+            _convertedPreview[row] = converted;
+            try
+            {
+                var inspect = await _agentPdfInspect.InspectAsync(new[] { converted }).ConfigureAwait(true);
+                var item = inspect.Items.FirstOrDefault();
+                if (item?.Error is { } error)
+                {
+                    row.ApplyInspectError(error.Code, error.Message);
+                }
+                else if (item?.Pages is int pages)
+                {
+                    row.ApplyInspect(pages, item.LandscapePages);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+            {
+                row.ApplyInspectFailureText("转换后页数读取失败：" + exception.Message);
+            }
+
+            if (row.PageCount is > 1)
+            {
+                row.AgentDuplex = "on";
+                row.AgentDuplexMode = "long-edge";
+            }
+
+            PushLog($"转换：{row.Label} 已转 PDF 并回填页数（{row.PageCount ?? 0} 页）。");
+        }
+
         RefreshTotals();
+        UpdateRowSelectionUi();
     }
 
     /// <summary>主窗口加 PDF 统一走进程内 PdfInspectService（与 Agent 页数解析同一实例/同一错误码）。</summary>
@@ -725,9 +785,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        var label = Files[index].Label;
-        _rowCloudTasks.Remove(Files[index]);
+        var row = Files[index];
+        var label = row.Label;
+        _rowCloudTasks.Remove(row);
+        _convertedPreview.Remove(row);
         Files.RemoveAt(index);
+        RecordFileRemoveUndo(_activeTab, index, new[] { row });
         if (Files.Count > 0)
         {
             FileList.SelectedIndex = Math.Min(index, Files.Count - 1);
@@ -1319,10 +1382,19 @@ public partial class MainWindow : Window
                 return null;
             }
 
-            var converted = await ConvertToPdfAsync(row, cloudTask, localIndex, cancellationToken).ConfigureAwait(true);
-            if (converted is null) return null;
-            printablePath = converted;
-            pageCount = 0;
+            // 添加时已自动转换过的文件直接复用（云端任务自持副本 / 本地文件均不重复起 Office）。
+            if (cloudTask is null && _convertedPreview.TryGetValue(row, out var previewPdf) && File.Exists(previewPdf))
+            {
+                printablePath = previewPdf;
+                pageCount = row.PageCount ?? 0;
+            }
+            else
+            {
+                var converted = await ConvertToPdfAsync(row, cloudTask, localIndex, cancellationToken).ConfigureAwait(true);
+                if (converted is null) return null;
+                printablePath = converted;
+                pageCount = 0;
+            }
         }
         else
         {
@@ -1390,16 +1462,16 @@ public partial class MainWindow : Window
             var result = await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, BuildConversionOptions(row, cloudTask), cancellationToken: cancellationToken).ConfigureAwait(true);
             if (!result.Ok)
             {
-                PushLog($"打印：{row.Label} 转换 PDF 失败（{result.Code ?? "UNKNOWN"}）：{result.Error}");
+                PushLog($"转换：{row.Label} 转 PDF 失败（{result.Code ?? "UNKNOWN"}）：{result.Error}");
                 return null;
             }
 
-            PushLog($"打印：{row.Label} 已转换 PDF（engine={result.Engine}, pages={result.PageCount}）");
+            PushLog($"转换：{row.Label} 已转换 PDF（engine={result.Engine}, pages={result.PageCount}）");
             return result.OutputPath;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
         {
-            PushLog($"打印：{row.Label} 转换 PDF 异常：{exception.Message}");
+            PushLog($"转换：{row.Label} 转换 PDF 异常：{exception.Message}");
             return null;
         }
     }
@@ -1407,7 +1479,7 @@ public partial class MainWindow : Window
     /// <summary>任务级 Markdown 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options.md_engine（缺省 auto）。</summary>
     internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask) => new()
     {
-        ImageOrientation = "auto",
+        ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto" : row.AgentImageOrientation,
         FromCloud = cloudTask is not null,
         AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
         MarkdownEngine = EffectiveMdEngine(row, cloudTask),
@@ -2218,7 +2290,21 @@ public partial class MainWindow : Window
         if (_tray is not null) return;
         try
         {
-            _tray = new TrayIconService(ShowFromTray, ExitFromTray);
+            _tray = new TrayIconService(
+                ShowFromTray,
+                ExitFromTray,
+                tooltip: $"HN 打印工具 v{BuildVersion.Current}",
+                onCloud: () => Dispatcher.BeginInvoke(new Action(() => OnCloudTasksClick(this, new RoutedEventArgs()))),
+                onSettlement: () => Dispatcher.BeginInvoke(new Action(() => OnSettlementPageClick(this, new RoutedEventArgs()))),
+                onWatchToggle: enabled => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    ExternalWatchMenuItem.IsChecked = enabled;
+                    if (!ApplyExternalWatchSetting(enabled, saveConfig: true))
+                    {
+                        ExternalWatchMenuItem.IsChecked = false;
+                    }
+                })),
+                isWatchEnabled: () => ExternalWatchMenuItem.IsChecked);
             _tray.Show();
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or IOException)

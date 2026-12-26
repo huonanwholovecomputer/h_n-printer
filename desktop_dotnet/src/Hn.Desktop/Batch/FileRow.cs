@@ -46,6 +46,7 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _agentMdEngine = "";
     private string _agentXlsxOptionsJson = "{}";
     private bool _blankTailExclude;
+    private string _bundleId = "";
 
     public FileRow(string path, string? stagedPath = null)
     {
@@ -169,6 +170,21 @@ public sealed class FileRow : INotifyPropertyChanged
             OnPropertyChanged(nameof(CostText));
         }
     }
+
+    /// <summary>捆绑集合分组标识（右键「捆绑成集合」写入；空 = 未捆绑）。</summary>
+    public string BundleId
+    {
+        get => _bundleId;
+        set
+        {
+            if (_bundleId == value) return;
+            _bundleId = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(BundleDisplay));
+        }
+    }
+
+    public string BundleDisplay => BundleId.Length > 0 ? "🧷" : "";
 
     /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>
     public string StagedPath { get; }

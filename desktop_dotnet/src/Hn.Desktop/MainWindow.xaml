@@ -35,41 +35,44 @@
         </Grid.RowDefinitions>
 
         <!-- 菜单栏 -->
+        <!-- 4 顶层菜单（I-3）：文件 / 选项 / 主题 / 帮助 -->
         <Menu Grid.Row="0">
             <MenuItem Header="文件(_F)">
-                <MenuItem Header="添加文件…(_O)" Click="OnAddFilesClick" />
-                <MenuItem Header="清空列表(_C)" Click="OnClearListClick" />
+                <MenuItem Header="📂 打开…(_O)" Click="OnAddFilesClick" />
+                <MenuItem Header="☁ 云端…" Click="OnCloudTasksClick" />
+                <MenuItem Header="提交到云端设备…" Click="OnPublisherSubmitClick" />
+                <MenuItem Header="我提交的云端订单…" Click="OnPublisherTrackerClick" />
+                <Separator />
+                <MenuItem Header="收支清算…" Click="OnSettlementPageClick" />
                 <Separator />
                 <MenuItem Header="退出(_X)" Click="OnExitClick" />
             </MenuItem>
-            <MenuItem Header="工具(_T)">
-                <MenuItem Header="操作端（连接主程序）…" Click="OnAgentWindowClick" />
-                <MenuItem Header="云端任务…" Click="OnCloudTasksClick" />
-                <MenuItem Header="提交到云端设备…" Click="OnPublisherSubmitClick" />
-                <MenuItem Header="我提交的云端订单…" Click="OnPublisherTrackerClick" />
-                <MenuItem Header="云端字体库…" Click="OnCloudFontsClick" />
-                <MenuItem Header="日志管理…" Click="OnLogsClick" />
-                <MenuItem Header="检查更新…" Click="OnUpdateClick" />
-                <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
-                <MenuItem Header="攒批窗（整叠操作）…" Click="OnStackWindowClick" />
-                <MenuItem Header="继续打印队列…（显式放行）" Click="OnResumeQueueClick" />
-                <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视（绕过工具的作业记账）" IsCheckable="True" Click="OnExternalWatchToggle" />
-                <MenuItem Header="收支结算页…" Click="OnSettlementPageClick" />
+            <MenuItem Header="选项(_O)">
+                <MenuItem Header="⚙ 设置…" Click="OnSettingsClick" />
+                <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视" IsCheckable="True" Click="OnExternalWatchToggle" />
                 <Separator />
-                <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
+                <MenuItem Header="🤖 智能助手接口…" Click="OnAgentWindowClick" />
             </MenuItem>
-            <MenuItem Header="选项(_S)">
-                <MenuItem Header="设置…" Click="OnSettingsClick" />
-                <MenuItem Header="默认任务参数…" Click="OnDefaultTaskOptionsClick" />
-                <MenuItem Header="双面能力与速度标定…" Click="OnPrinterProfilesClick" />
-            </MenuItem>
-            <MenuItem Header="主题(_M)">
+            <MenuItem Header="主题(_T)">
                 <MenuItem x:Name="ThemeSystemMenuItem" Header="跟随系统" IsCheckable="True" Click="OnThemeSystemClick" />
                 <MenuItem x:Name="ThemeLightMenuItem" Header="浅色模式" IsCheckable="True" IsChecked="True" Click="OnThemeLightClick" />
                 <MenuItem x:Name="ThemeDarkMenuItem" Header="深色模式" IsCheckable="True" Click="OnThemeDarkClick" />
             </MenuItem>
             <MenuItem Header="帮助(_H)">
+                <MenuItem Header="⌨ 快捷键…" Click="OnShortcutsClick" />
+                <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
+                <MenuItem Header="日志…" Click="OnLogsClick" />
+                <MenuItem Header="检查更新…" Click="OnUpdateClick" />
+                <MenuItem Header="☁ 云端字体库…" Click="OnCloudFontsClick" />
                 <MenuItem Header="关于…" Click="OnAboutClick" />
+                <Separator />
+                <MenuItem Header="开发与预演">
+                    <MenuItem Header="默认任务参数…" Click="OnDefaultTaskOptionsClick" />
+                    <MenuItem Header="双面能力与速度标定…" Click="OnPrinterProfilesClick" />
+                    <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
+                    <MenuItem Header="攒批窗…" Click="OnStackWindowClick" />
+                    <MenuItem Header="继续打印队列…" Click="OnResumeQueueClick" />
+                </MenuItem>
             </MenuItem>
         </Menu>
 
@@ -233,8 +236,27 @@
                                   DragOver="OnFilesDragOver"
                                   Drop="OnFilesDrop"
                                   SelectionChanged="OnFileSelectionChanged"
+                                  PreviewMouseRightButtonDown="OnFileListPreviewMouseRightButtonDown"
+                                  ContextMenuOpening="OnFileListContextMenuOpening"
                                   RowHeight="30"
                                   HeadersVisibility="Column">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu x:Name="FileContextMenu">
+                                    <MenuItem x:Name="CtxMoveUp" Header="⬆ 上移" Click="OnCtxMoveUpClick" />
+                                    <MenuItem x:Name="CtxMoveDown" Header="⬇ 下移" Click="OnCtxMoveDownClick" />
+                                    <MenuItem x:Name="CtxMoveTop" Header="⏫ 移到顶部" Click="OnCtxMoveTopClick" />
+                                    <MenuItem x:Name="CtxMoveBottom" Header="⏬ 移到底部" Click="OnCtxMoveBottomClick" />
+                                    <Separator />
+                                    <MenuItem x:Name="CtxBundle" Header="🧷 捆绑成集合" Click="OnCtxBundleClick" />
+                                    <MenuItem x:Name="CtxUnbundle" Header="🔗 解绑集合" Click="OnCtxUnbundleClick" />
+                                    <Separator />
+                                    <MenuItem x:Name="CtxRemove" Header="🗑 移除选中" Click="OnCtxRemoveClick" />
+                                    <MenuItem x:Name="CtxAddToNewTab" Header="➕ 添加到新标签页（仅冻结页）" Click="OnCtxAddToNewTabClick" />
+                                    <Separator />
+                                    <MenuItem x:Name="CtxToggleBlankTail" Header="排除末尾空白页" Click="OnCtxToggleBlankTailClick" />
+                                    <MenuItem x:Name="CtxReconvert" Header="🔄 重新转换（重新检测字体）" Click="OnCtxReconvertClick" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="文件名" Width="1.5*" MinWidth="160">
                                     <DataGridTemplateColumn.CellTemplate>

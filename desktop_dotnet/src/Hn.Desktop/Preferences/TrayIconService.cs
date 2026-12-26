@@ -13,19 +13,60 @@ public sealed class TrayIconService : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ContextMenuStrip _menu;
+    private readonly Forms.ToolStripMenuItem _watchItem;
     private bool _disposed;
 
-    public TrayIconService(Action onShow, Action onExit, string tooltip = "HN 打印工具")
+    public TrayIconService(
+        Action onShow,
+        Action onExit,
+        string tooltip = "HN 打印工具",
+        Action? onCloud = null,
+        Action? onSettlement = null,
+        Action<bool>? onWatchToggle = null,
+        Func<bool>? isWatchEnabled = null)
     {
         ArgumentNullException.ThrowIfNull(onShow);
         ArgumentNullException.ThrowIfNull(onExit);
         _menu = new Forms.ContextMenuStrip();
-        var showItem = new Forms.ToolStripMenuItem("显示主窗口");
+        var showItem = new Forms.ToolStripMenuItem("显示应用");
         showItem.Click += (_, _) => onShow();
+        _menu.Items.Add(showItem);
+
+        var cloudItem = new Forms.ToolStripMenuItem("云端…");
+        if (onCloud is not null) cloudItem.Click += (_, _) => onCloud();
+        else cloudItem.Enabled = false;
+        _menu.Items.Add(cloudItem);
+
+        _watchItem = new Forms.ToolStripMenuItem("✓ 本地监视");
+        _watchItem.Click += (_, _) =>
+        {
+            if (onWatchToggle is null) return;
+            var next = !_watchItem.Checked;
+            onWatchToggle(next);
+            _watchItem.Checked = next;
+            ShowBalloon("本地监视", next ? "已开启外部打印本地监视" : "已关闭外部打印本地监视");
+        };
+        _menu.Items.Add(_watchItem);
+
+        var settlementItem = new Forms.ToolStripMenuItem("收支清算");
+        if (onSettlement is not null) settlementItem.Click += (_, _) => onSettlement();
+        else settlementItem.Enabled = false;
+        _menu.Items.Add(settlementItem);
+
+        _menu.Opening += (_, _) =>
+        {
+            try
+            {
+                if (isWatchEnabled is not null) _watchItem.Checked = isWatchEnabled();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+            {
+            }
+        };
+
+        _menu.Items.Add(new Forms.ToolStripSeparator());
         var exitItem = new Forms.ToolStripMenuItem("退出");
         exitItem.Click += (_, _) => onExit();
-        _menu.Items.Add(showItem);
-        _menu.Items.Add(new Forms.ToolStripSeparator());
         _menu.Items.Add(exitItem);
 
         _icon = new Forms.NotifyIcon
