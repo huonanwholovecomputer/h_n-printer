@@ -310,7 +310,7 @@ public partial class MainWindow
         if (ctrl && key == Key.T)
         {
             e.Handled = true;
-            if (shift) ShowTabManagerPlaceholder();
+            if (shift) OnTabManagerClick(this, new RoutedEventArgs());
             else CreateAndActivateTab();
             return;
         }
@@ -385,11 +385,6 @@ public partial class MainWindow
                 MoveSelectedBlock(1);
                 break;
         }
-    }
-
-    private void ShowTabManagerPlaceholder()
-    {
-        StatusBlock.Text = "标签页管理窗（D-9）将在后续批次接入；当前可用 ← / → 切换标签页。";
     }
 
     private void OnShortcutsClick(object sender, RoutedEventArgs e)

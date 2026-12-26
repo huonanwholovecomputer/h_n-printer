@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Threading;
 using Hn.Desktop.ViewModels;
@@ -14,6 +15,7 @@ public partial class ManualDuplexWindow : Window
     private readonly PrintSprintCoordinator _coordinator;
     private readonly DispatcherTimer _timer;
     private bool _allowClose;
+    private readonly Stopwatch _elapsed = new();
 
     public ManualDuplexWindow(PrintSprintCoordinator coordinator)
     {
@@ -21,7 +23,13 @@ public partial class ManualDuplexWindow : Window
         InitializeComponent();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _timer.Tick += (_, _) => Refresh();
-        Loaded += (_, _) => { Refresh(); _timer.Start(); };
+        Loaded += (_, _) =>
+        {
+            Refresh();
+            _timer.Start();
+            // 焦点落状态文本而不是按钮：回车/空格不替操作员做第 2 趟决定。
+            StatusBlock.Focus();
+        };
         Closing += OnWindowClosing;
         Closed += (_, _) => _timer.Stop();
     }
@@ -31,6 +39,15 @@ public partial class ManualDuplexWindow : Window
     private void Refresh()
     {
         var snapshot = _coordinator.CurrentSnapshot;
+        var orderNumber = (_coordinator.CurrentJob?.OrderNumber ?? "").Trim();
+        OrderNumberBlock.Text = orderNumber.Length > 0 ? "订单：" + orderNumber : "";
+        OrderNumberBlock.Visibility = orderNumber.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (snapshot.Phase == PrintJobPhase.AwaitingOperator && !_elapsed.IsRunning) _elapsed.Start();
+        if (snapshot.Phase is PrintJobPhase.Completed or PrintJobPhase.Failed or PrintJobPhase.Skipped) _elapsed.Stop();
+        var estimate = _coordinator.LastManualTiming?.EstimateSeconds ?? 0;
+        TimerBlock.Text = estimate > 0
+            ? $"已用 {_elapsed.Elapsed:hh\\:mm\\:ss} / 预计 {TimeSpan.FromSeconds(estimate):hh\\:mm\\:ss}"
+            : $"已用 {_elapsed.Elapsed:hh\\:mm\\:ss}";
         StatusBlock.Text = snapshot.Phase switch
         {
             PrintJobPhase.AwaitingOperator => "第 1 趟已发出 · 等待操作员翻纸确认",

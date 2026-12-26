@@ -11,6 +11,7 @@ namespace Hn.Desktop.Batch;
 public sealed class MainTab : INotifyPropertyChanged
 {
     private string _orderNumber = "";
+    private string _title = "";
     private string _ownerName = "";
     private bool _isAdminPrint;
     private string _remark = "";
@@ -27,7 +28,22 @@ public sealed class MainTab : INotifyPropertyChanged
 
     public ObservableCollection<FileRow> Files { get; } = new();
 
-    public string DisplayTitle => $"标签页 {TabId}";
+    /// <summary>自定义标签页名称（留空显示「标签页 N」）。</summary>
+    public string Title
+    {
+        get => _title;
+        set
+        {
+            var next = (value ?? "").Trim();
+            if (next.Length > 30) next = next[..30];
+            if (_title == next) return;
+            _title = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayTitle));
+        }
+    }
+
+    public string DisplayTitle => _title.Length > 0 ? _title : $"标签页 {TabId}";
 
     public string OrderNumber
     {

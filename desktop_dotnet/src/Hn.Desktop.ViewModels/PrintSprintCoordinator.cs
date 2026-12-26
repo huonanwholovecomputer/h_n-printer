@@ -77,6 +77,9 @@ public sealed class PrintSprintCoordinator : IDisposable
     public string FileCacheRoot => _fileCacheRoot;
     public ManualDuplexTimingPolicy.Timing? LastManualTiming { get; private set; }
 
+    /// <summary>当前正在执行的任务（翻纸确认窗读取订单号/显示名；null = 无进行中任务）。</summary>
+    public PrintSprintJob? CurrentJob => _currentJob;
+
     public PrintSprintSnapshot CurrentSnapshot
     {
         get

@@ -371,6 +371,24 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--render-dialog"))
+        {
+            TryUseUtf8Console();
+            var kind = ArgumentValue(args, "--render-dialog") ?? "tabs";
+            var dialogOutput = ArgumentValue(args, "--out") ?? Path.Combine("artifacts", "phase4", kind + ".png");
+            try
+            {
+                Environment.Exit(Phase4DialogsDiagnosticsCommand.RunRender(kind, dialogOutput, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("DIALOG RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render-flip"))
         {
             RunRenderFlip(args);

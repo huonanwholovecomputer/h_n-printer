@@ -78,6 +78,83 @@ public partial class MainWindow
         return tab;
     }
 
+    internal MainTab ActiveTab => _activeTab;
+
+    internal decimal TotalForTab(MainTab tab)
+    {
+        foreach (var row in tab.Files) row.SetPrices(_simplexPrice, _duplexPrice);
+        return tab.Files.Sum(row => row.CostValue)
+               + (_urgencyPrices.TryGetValue(tab.Urgency, out var urgency) ? urgency : 0m)
+               + (tab.CoverPageEnabled ? _coverPagePrice : 0m);
+    }
+
+    /// <summary>标签页管理窗调用：无确认移除一个标签页（至少保留一个）；若是活动页则切到相邻页。</summary>
+    internal bool CloseTabForManager(MainTab tab)
+    {
+        if (_tabs.Count <= 1 || !_tabs.Contains(tab)) return false;
+        var index = _tabs.IndexOf(tab);
+        var wasActive = ReferenceEquals(_activeTab, tab);
+        try
+        {
+            tab.Files.CollectionChanged -= OnActiveFilesChanged;
+            tab.PropertyChanged -= OnActiveTabPropertyChanged;
+        }
+        catch (Exception)
+        {
+        }
+
+        foreach (var row in tab.Files)
+        {
+            _rowCloudTasks.Remove(row);
+            _convertedPreview.Remove(row);
+        }
+
+        _tabs.RemoveAt(index);
+        if (wasActive)
+        {
+            AttachTab(_tabs[Math.Min(index, _tabs.Count - 1)]);
+        }
+        else
+        {
+            UpdateTabChrome();
+        }
+
+        return true;
+    }
+
+    internal int CleanEmptyTabsForManager()
+    {
+        var removed = 0;
+        foreach (var tab in _tabs.Where(t => t.Files.Count == 0).ToList())
+        {
+            if (_tabs.Count <= 1) break;
+            if (CloseTabForManager(tab)) removed++;
+        }
+
+        return removed;
+    }
+
+    internal void RenameTabForManager(MainTab tab, string title)
+    {
+        tab.Title = title;
+        UpdateTabChrome();
+    }
+
+    private void OnTabManagerClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.TabManagerDialog(this) { Owner = this };
+        dialog.ShowDialog();
+        UpdateTabChrome();
+        RefreshTotals();
+    }
+
+    private void OnPauseScheduleClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.PauseScheduleDialog(this) { Owner = this };
+        dialog.ShowDialog();
+        StatusBlock.Text = "接单状态：" + CloudOrderScheduleDescription();
+    }
+
     /// <summary>新建并切换到新标签页（Ctrl+T / Ctrl+N 也走这里）。</summary>
     public MainTab CreateAndActivateTab()
     {

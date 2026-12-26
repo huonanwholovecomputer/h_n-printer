@@ -1,0 +1,127 @@
+<Window x:Class="Hn.Desktop.Interaction.PauseScheduleDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="暂停接单时段" Width="800" Height="640" MinWidth="680" MinHeight="520"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="⏸ 暂停接单时段" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="只暂停接收新订单（仅作转换）：云端队列照常收单，暂停期间不下发打印；转换 worker 独立运行。"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,4" />
+            <TextBlock x:Name="StateText" FontWeight="Bold" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- 手动覆盖 -->
+        <Border Grid.Row="1" Padding="10" Margin="0,0,0,8"
+                Background="{DynamicResource PanelBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="手动覆盖（立即生效，优先于下方定时规则）" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <WrapPanel>
+                    <TextBlock Text="暂停" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox x:Name="MinutesBox" Width="50" Text="0" TextAlignment="Center" VerticalContentAlignment="Center"
+                             ToolTip="暂停多少分钟（0 = 直到手动恢复）" />
+                    <TextBlock Text="分钟（0 = 直到手动恢复）" VerticalAlignment="Center" Margin="4,0,10,0"
+                               Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <TextBlock Text="原因：" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox x:Name="ReasonBox" Width="160" MaxLength="120" VerticalContentAlignment="Center"
+                             ToolTip="手动暂停/恢复原因（选填，最多 120 字）" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="ManualPauseButton" Content="⏸ 立即暂停接单" Click="OnManualPauseClick"
+                            Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+                    <Button x:Name="ManualResumeButton" Content="▶ 立即恢复接单" Click="OnManualResumeClick"
+                            MinWidth="0" Padding="14,6" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 每周定时规则 -->
+        <Border Grid.Row="2" Padding="10" Margin="0,0,0,8"
+                Background="{DynamicResource PanelBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="每周定时规则（每行一个暂停时段；跨午夜自动延续到次日）"
+                           FontWeight="SemiBold" Margin="0,0,0,6" />
+                <DataGrid x:Name="RulesGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                          SelectionMode="Single" SelectionUnit="FullRow" RowHeight="30">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="状态" Binding="{Binding EnabledText}" Width="76"
+                                            ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                        <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="1.2*"
+                                            ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                        <DataGridTextColumn Header="时段" Binding="{Binding TimeText}" Width="118"
+                                            ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                        <DataGridTextColumn Header="星期" Binding="{Binding DaysText}" Width="1.6*"
+                                            ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Border>
+
+        <!-- 添加规则 -->
+        <Border Grid.Row="3" Padding="10" Margin="0,0,0,8"
+                Background="{DynamicResource PanelBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <WrapPanel>
+                    <TextBlock Text="名称" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox x:Name="RuleNameBox" Width="130" MaxLength="60" VerticalContentAlignment="Center"
+                             Margin="0,0,10,0" ToolTip="规则名称（例如：夜间不接单）" />
+                    <TextBlock Text="开始" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox x:Name="StartBox" Width="70" Text="22:00" TextAlignment="Center" VerticalContentAlignment="Center" Margin="0,0,10,0" />
+                    <TextBlock Text="结束" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox x:Name="EndBox" Width="70" Text="08:00" TextAlignment="Center" VerticalContentAlignment="Center"
+                             ToolTip="HH:mm（24 小时制）；结束等于开始表示持续一天" />
+                </WrapPanel>
+                <WrapPanel Margin="0,6,0,0">
+                    <CheckBox x:Name="Day1" Content="周一" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day2" Content="周二" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day3" Content="周三" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day4" Content="周四" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day5" Content="周五" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day6" Content="周六" Margin="0,0,8,0" />
+                    <CheckBox x:Name="Day7" Content="周日" Margin="0,0,10,0" />
+                    <Button x:Name="AddRuleButton" Content="➕ 添加规则" Click="OnAddRuleClick"
+                            Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,4" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 底部操作 -->
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="EnabledCheck" Grid.Column="0" Content="启用定时暂停规则" IsChecked="True"
+                      VerticalAlignment="Center" Margin="0,0,12,0" />
+            <Button x:Name="ToggleRuleButton" Grid.Column="1" Content="启用/停用选中" Click="OnToggleRuleClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="DeleteRuleButton" Grid.Column="2" Content="删除选中规则" Click="OnDeleteRuleClick"
+                    MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="SaveButton" Grid.Column="4" Content="保存并关闭" Click="OnSaveClick"
+                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="120" Margin="0,0,8,0" />
+            <Button x:Name="CloseButton" Grid.Column="5" Content="关闭" Click="OnCloseClick" MinWidth="88" />
+        </Grid>
+
+        <TextBlock x:Name="StatusText" Grid.Row="5" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource SubtleForegroundBrush}" Text="修改后点「保存并关闭」才会写入 print_config.json。" />
+    </Grid>
+</Window>

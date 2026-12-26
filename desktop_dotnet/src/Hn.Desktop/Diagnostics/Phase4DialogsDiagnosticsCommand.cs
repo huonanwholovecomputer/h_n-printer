@@ -1,0 +1,111 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Text.Json.Nodes;
+using Hn.Desktop.Interaction;
+using Hn.Desktop.Themes;
+
+namespace Hn.Desktop.Diagnostics;
+
+/// <summary>
+/// 阶段 4 对话框无头渲染：<c>--render-dialog &lt;tabs|pause&gt; [--out &lt;png&gt;] [--dark]</c>。
+/// 用临时数据目录构造主窗口与对话框，移屏 Show 跑过真实布局后渲染整窗；不触碰真实配置/云端/打印机。
+/// </summary>
+internal static class Phase4DialogsDiagnosticsCommand
+{
+    public static int RunRender(string kind, string outputPath, bool dark)
+    {
+        var fullPath = Path.GetFullPath(outputPath);
+        var directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+        var tempDir = Path.Combine(Path.GetTempPath(), "hn-dialog-render-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            if (dark) ThemeManager.ApplyDark(Application.Current, true);
+            var window = new MainWindow(loadPreferences: false) { SprintDataDirectory = tempDir };
+            try
+            {
+                window.SuppressLoadedSideEffects = true;
+                Window dialog;
+                if (string.Equals(kind, "pause", StringComparison.OrdinalIgnoreCase))
+                {
+                    window.SaveCloudOrderSchedule(new JsonObject
+                    {
+                        ["enabled"] = true,
+                        ["pause_policy"] = "queue_on_server",
+                        ["manual_override"] = new JsonObject { ["mode"] = "none", ["until"] = "", ["reason"] = "" },
+                        ["rules"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["id"] = "rule-test-night", ["name"] = "TEST-夜间不接单", ["enabled"] = true,
+                                ["days"] = new JsonArray(1, 2, 3, 4, 5), ["start"] = "22:00", ["end"] = "08:00",
+                            },
+                            new JsonObject
+                            {
+                                ["id"] = "rule-test-lunch", ["name"] = "TEST-午休暂停", ["enabled"] = false,
+                                ["days"] = new JsonArray(6, 7), ["start"] = "12:00", ["end"] = "13:30",
+                            },
+                        },
+                    });
+                    dialog = new PauseScheduleDialog(window);
+                }
+                else
+                {
+                    var a = Path.Combine(tempDir, "TEST-演示文档.pdf");
+                    var b = Path.Combine(tempDir, "TEST-课堂讲义.pdf");
+                    File.WriteAllText(a, "TEST");
+                    File.WriteAllText(b, "TEST");
+                    window.AddPaths(new[] { a, b });
+                    window.CreateAndActivateTab();
+                    window.ActiveTab.Title = "TEST-演示标签页";
+                    window.AddPaths(new[] { Path.Combine(tempDir, "TEST-另一单.pdf") });
+                    window.CreateAndActivateTab();
+                    dialog = new TabManagerDialog(window);
+                }
+
+                dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                dialog.Left = -20000;
+                dialog.Top = -20000;
+                dialog.ShowInTaskbar = false;
+                dialog.Show();
+                dialog.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                System.Threading.Thread.Sleep(120);
+                dialog.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                dialog.UpdateLayout();
+                var width = (int)Math.Round(dialog.ActualWidth);
+                var height = (int)Math.Round(dialog.ActualHeight);
+                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                var background = new DrawingVisual();
+                using (var dc = background.RenderOpen())
+                {
+                    dc.DrawRectangle(dialog.Background, null, new Rect(0, 0, width, height));
+                }
+
+                bitmap.Render(background);
+                bitmap.Render(dialog);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using (var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    encoder.Save(stream);
+                }
+
+                dialog.Close();
+                Console.WriteLine($"DIALOG RENDER OK {fullPath} {width}x{height} dark={dark}");
+                return 0;
+            }
+            finally
+            {
+                window.DisposeForSelfTest();
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+}

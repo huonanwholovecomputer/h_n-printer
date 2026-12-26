@@ -50,6 +50,7 @@
             <MenuItem Header="选项(_O)">
                 <MenuItem Header="⚙ 设置…" Click="OnSettingsClick" />
                 <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视" IsCheckable="True" Click="OnExternalWatchToggle" />
+                <MenuItem Header="⏸ 暂停接单时段…" Click="OnPauseScheduleClick" />
                 <Separator />
                 <MenuItem Header="🤖 智能助手接口…" Click="OnAgentWindowClick" />
             </MenuItem>
@@ -190,10 +191,10 @@
                 <Button x:Name="RemoveTabButton" Grid.Column="0" Content="−" Click="OnRemoveTabClick"
                         Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
                         ToolTip="关闭当前标签页（空页直接关；有文件会先确认）" />
-                <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnCycleTabClick"
+                <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnTabManagerClick"
                         Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4" Margin="4,0"
                         FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
-                        ToolTip="点击切换到下一个标签页（多订单并行）" />
+                        ToolTip="打开标签页管理窗（切换 / 重命名 / 清理空页 / 删除；Ctrl+Shift+T）" />
                 <Button x:Name="AddTabButton" Grid.Column="2" Content="+" Click="OnAddTabClick"
                         Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
                         ToolTip="新建标签页（Ctrl+T / Ctrl+N）" />
