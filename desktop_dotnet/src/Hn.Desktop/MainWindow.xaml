@@ -417,27 +417,7 @@
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesError}"
                                                Style="{StaticResource OptionalErrorHintStyle}" Margin="0,2,0,0" />
 
-                                    <TextBlock Text="页数：" Style="{StaticResource FieldLabelStyle}" Margin="0,7,0,3" />
-                                    <Grid>
-                                        <TextBox x:Name="PageCountBox"
-                                                 Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountText, UpdateSourceTrigger=PropertyChanged}"
-                                                 ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先）" />
-                                        <TextBlock Text="自动读取，也可手填覆盖" IsHitTestVisible="False" Margin="8,0,6,0"
-                                                   VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="12">
-                                            <TextBlock.Style>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding Text, ElementName=PageCountBox}" Value="">
-                                                            <Setter Property="Visibility" Value="Visible" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </TextBlock.Style>
-                                        </TextBlock>
-                                    </Grid>
-                                    <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountSourceText}"
-                                               Style="{StaticResource OptionalCaptionTextStyle}" Margin="2,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                    <!-- 页数由引擎 pdf.inspect 自动回填（对齐 Python 面板：不提供手填覆盖入口）；只保留异常/方向提示。 -->
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.LandscapeHint}"
                                                Style="{StaticResource OptionalWarningHintStyle}" Margin="2,2,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.InspectErrorText}"
