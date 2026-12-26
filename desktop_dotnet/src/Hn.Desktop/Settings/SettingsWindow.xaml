@@ -304,6 +304,10 @@
                        Foreground="{DynamicResource SubtleForegroundBrush}"
                        Text="保存前会备份为 print_config.json.bak，再原子写入；未改动的项不写回。" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="ResetPageButton" Content="↺ 恢复本页默认" Click="OnResetPageClick" Padding="12,5" Margin="0,0,8,0"
+                        ToolTip="只把当前分类页的控件恢复为默认值（不立即写盘，点「保存本页」或「保存」才生效）" />
+                <Button x:Name="SavePageButton" Content="💾 保存本页" Click="OnSavePageClick" Padding="12,5" Margin="0,0,8,0"
+                        ToolTip="只写当前分类页中你改动过的设置项，不影响其他页的未保存修改" />
                 <Button Content="取消" Click="OnCancelClick" IsCancel="True" Padding="16,5" Margin="0,0,8,0" />
                 <Button Content="保存" Click="OnSaveClick" IsDefault="True" Padding="16,5" />
             </StackPanel>

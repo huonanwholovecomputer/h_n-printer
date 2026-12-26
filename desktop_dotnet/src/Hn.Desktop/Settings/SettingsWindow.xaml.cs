@@ -378,7 +378,7 @@ public partial class SettingsWindow : Window
     /// 核心保存逻辑（不碰 DialogResult/不弹框，供按钮与自动化探针共用）：
     /// 校验并归一 → 仅按 dirty 键写回 → 备份 + 原子保存；校验失败抛 InvalidOperationException(中文提示)。
     /// </summary>
-    internal IReadOnlyList<string> SaveDirtySettings()
+    internal IReadOnlyList<string> SaveDirtySettings(ISet<string>? onlyKeys = null)
     {
         if (!TryBuildEditedSettings(out var edited, out var error))
         {
@@ -386,6 +386,7 @@ public partial class SettingsWindow : Window
         }
 
         var keys = EffectiveDirtyKeys();
+        if (onlyKeys is not null) keys = keys.Where(onlyKeys.Contains).ToList();
         if (keys.Count == 0)
         {
             WrittenKeys = Array.Empty<string>();
@@ -431,7 +432,120 @@ public partial class SettingsWindow : Window
         }
 
         WrittenKeys = written;
+        _dirty.ExceptWith(written.Where(k => !k.StartsWith("cloud_", StringComparison.Ordinal)));
+        _dirty.ExceptWith(cloudKeys);
+        UpdateDirtyHint();
         return WrittenKeys;
+    }
+
+    /// <summary>当前分类页对应的配置键（用于「保存本页」只写本页脏键）。</summary>
+    private static HashSet<string> KeysForPage(int page) => page switch
+    {
+        1 => new HashSet<string>(StringComparer.Ordinal)
+        {
+            "cloud_enabled", "cloud_api_url", "cloud_token", "cloud_take_orders", "cloud_owner_name",
+        },
+        3 => new HashSet<string>(StringComparer.Ordinal)
+        {
+            SettingKeys.PaperSize, SettingKeys.ScaleMode, SettingKeys.ScalePercent,
+        },
+        4 => new HashSet<string>(StringComparer.Ordinal)
+        {
+            SettingKeys.BlankSplitAsk, SettingKeys.BlankSplitThresholdManual, SettingKeys.BlankSplitThresholdAuto,
+        },
+        5 => new HashSet<string>(StringComparer.Ordinal)
+        {
+            SettingKeys.BigJobChunkSides, SettingKeys.BigJobChunkThreshold, SettingKeys.BigJobChunkPauseMs, SettingKeys.PrinterHealthGate,
+        },
+        _ => new HashSet<string>(StringComparer.Ordinal),
+    };
+
+    /// <summary>「恢复本页默认」：只把当前内嵌页控件恢复默认值并标脏，不立即写盘。</summary>
+    private void OnResetPageClick(object sender, RoutedEventArgs e)
+    {
+        switch (_currentPage)
+        {
+            case 0:
+                StartupCheckBox.IsChecked = false;
+                break;
+            case 1:
+                CloudEnabledCheck.IsChecked = false;
+                CloudApiUrlBox.Text = "";
+                CloudTokenBox.Text = "";
+                CloudOwnerNameBox.Text = "";
+                CloudTakeOrdersCheck.IsChecked = false;
+                break;
+            case 3:
+                ScaleModeBox.SelectedValue = PrintConfigSettings.ScaleFit;
+                PaperSizeBox.SelectedItem = PrintConfigSettings.DefaultPaperSize;
+                ScalePercentBox.Text = PrintConfigSettings.ScalePercentDefault.ToString(CultureInfo.InvariantCulture);
+                break;
+            case 4:
+                BlankSplitAskBox.IsChecked = true;
+                BlankManualBox.Text = PrintConfigSettings.BlankThresholdManualDefault.ToString("0.##", CultureInfo.InvariantCulture);
+                BlankAutoBox.Text = PrintConfigSettings.BlankThresholdAutoDefault.ToString("0.##", CultureInfo.InvariantCulture);
+                break;
+            case 5:
+                ChunkSidesBox.Text = PrintConfigSettings.ChunkSidesDefault.ToString(CultureInfo.InvariantCulture);
+                ChunkThresholdBox.Text = PrintConfigSettings.ChunkThresholdDefault.ToString(CultureInfo.InvariantCulture);
+                ChunkPauseBox.Text = PrintConfigSettings.ChunkPauseDefault.ToString(CultureInfo.InvariantCulture);
+                HealthGateBox.IsChecked = false;
+                break;
+            case 2:
+            case 6:
+            case 7:
+                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中恢复默认并保存。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+        }
+
+        UpdateDirtyHint();
+    }
+
+    /// <summary>「保存本页」：只保存当前内嵌页中改动过的键（不关闭设置窗）。</summary>
+    private void OnSavePageClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_currentPage == 0)
+            {
+                if (_startupDirty)
+                {
+                    ApplyStartupSetting();
+                    UpdateDirtyHint();
+                }
+
+                MessageBox.Show(this, _startupDirty || StartupChanged ? "已保存本页（开机启动设置不写 print_config.json）。" : "本页没有修改项。",
+                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var pageKeys = KeysForPage(_currentPage);
+            if (pageKeys.Count == 0)
+            {
+                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中保存。", "保存本页",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var written = SaveDirtySettings(pageKeys);
+            if (written.Count == 0)
+            {
+                MessageBox.Show(this, "本页没有修改项，未写盘。", "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            UpdateSummaryTexts();
+            MessageBox.Show(this, $"已保存本页 {written.Count} 项（{string.Join("、", written)}）；旧配置已备份为 .bak。其余页的未保存修改仍保留在界面中。",
+                "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (InvalidOperationException exception)
+        {
+            MessageBox.Show(this, exception.Message, "保存本页", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
+        {
+            MessageBox.Show(this, "保存本页失败（原文件已保留）：" + exception.Message, "保存本页", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
