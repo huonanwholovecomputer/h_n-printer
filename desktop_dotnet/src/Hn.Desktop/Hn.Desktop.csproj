@@ -45,6 +45,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- S-5：与 Python 版共用同一枚打印机图标（exe 资源 + 各窗口/托盘）。 -->
+    <ApplicationIcon>Assets\HN_printer.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\HN_printer.ico" />
+  </ItemGroup>
 
 </Project>

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Hn.Desktop.Diagnostics;
 using Hn.Desktop.Engine;
@@ -22,10 +23,12 @@ public partial class App : Application
     private SingleInstanceSignal? _instanceSignal;
     private const string InstanceMutexName = @"Local\HN-PrinterTool-Desktop";
     private const string InstanceActivateEventName = @"Local\HN-PrinterTool-Desktop-Activate";
+    private static BitmapFrame? _appIcon;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        HookWindowIcons();
         var args = e.Args ?? Array.Empty<string>();
 
         if (HasArgument(args, "--engine-probe"))
@@ -448,6 +451,33 @@ public partial class App : Application
 
     private static bool HasArgument(IEnumerable<string> args, string expected) =>
         args.Any(arg => string.Equals(arg, expected, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// S-5：所有 WPF 窗口统一用 HN_printer.ico（与 Python 版同图）；窗口若已显式设置 Icon 则不覆盖。
+    /// 用 Loaded 类处理器而不是逐个 XAML：新增窗口自动继承同一枚图标。
+    /// </summary>
+    private static void HookWindowIcons()
+    {
+        EventManager.RegisterClassHandler(
+            typeof(Window),
+            FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is not Window window || window.Icon is not null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _appIcon ??= BitmapFrame.Create(new Uri("pack://application:,,,/Assets/HN_printer.ico", UriKind.Absolute));
+                    window.Icon = _appIcon;
+                }
+                catch (Exception exception) when (exception is IOException or ArgumentException or UriFormatException or NotSupportedException)
+                {
+                }
+            }));
+    }
 
     private static string? ArgumentValue(IReadOnlyList<string> args, string name)
     {

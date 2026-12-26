@@ -148,10 +148,10 @@ public partial class MainWindow : Window
             _preferencesLoaded = true;
             LoadUiPreferences();
         }
-        StatusBlock.Text = "就绪：文件列表为空。引擎按需启动；「预演页序」只调引擎，不打印。";
+        StatusBlock.Text = "就绪";
         _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog);
-        PushLog("启动：主窗口受控打印（默认录单 RecordOnly；需在打印对话框显式确认才走 WinGdi 真机，绝不自动出纸）");
-        PushLog("页数：添加/拖放 .pdf 时由引擎 pdf.inspect 读取；手填可覆盖。");
+        PushLog("HN 桌面端已启动。");
+        PushLog("提示：添加或拖入文件后自动读取页数；点「开始打印」发起打印。");
         ExternalWatchMenuItem.IsChecked = ReadExternalWatchEnabled();
         if (loadPreferences && !IsHeadlessInvocation() && ExternalWatchMenuItem.IsChecked)
         {
@@ -1021,17 +1021,29 @@ public partial class MainWindow : Window
                 await EnsureCloudRuntimeAsync().ConfigureAwait(true);
             }
 
-            var dialog = new CloudTasksWindow(options, AppPaths.DataDirectory, _ownedCloudRuntime, autoStart: true, disposeRuntimeOnClose: false) { Owner = this };
+            var dialog = new CloudTasksWindow(
+                options,
+                AppPaths.DataDirectory,
+                _ownedCloudRuntime,
+                autoStart: true,
+                disposeRuntimeOnClose: false,
+                addToTabHandler: async downloaded =>
+                {
+                    // 单单「添加到新标签页」立即入列；关窗后只补加入没交付过的任务。
+                    await AddCloudTaskAsync(downloaded.Task, downloaded.LocalPath).ConfigureAwait(true);
+                })
+            { Owner = this };
             dialog.ShowDialog();
             PushLog("云端任务：窗口已关闭。");
-            if (dialog.DownloadedTasks.Count > 0)
+            var notDelivered = dialog.DownloadedTasks.Where(d => !dialog.WasDelivered(d.Task.TaskId)).ToList();
+            if (notDelivered.Count > 0)
             {
-                foreach (var downloaded in dialog.DownloadedTasks)
+                foreach (var downloaded in notDelivered)
                 {
                     await AddCloudTaskAsync(downloaded.Task, downloaded.LocalPath);
                 }
             }
-            else if (dialog.DownloadedPaths.Count > 0)
+            else if (dialog.DownloadedTasks.Count == 0 && dialog.DownloadedPaths.Count > 0)
             {
                 var downloaded = dialog.DownloadedPaths.ToList();
                 PushLog($"云端任务：将已下载的 {downloaded.Count} 个文件加入主窗口列表（不自动打印）。");
@@ -1630,9 +1642,9 @@ public partial class MainWindow : Window
     {
         MessageBox.Show(
             this,
-            "HN 打印工具 · C# 桌面壳（预演模式）\n\n"
-            + "目前只接入引擎的页序规划（plan.duplex）、页数读取（pdf.inspect）等只读能力：\n"
-            + "界面预演不打印、不渲染；主题选择与窗口位置会保存到本地用户数据目录。\n"
+            "HN 打印工具（C# 桌面端）\n\n"
+            + "支持文件添加/页数读取、页序规划（plan.duplex）、受控打印与云端任务。\n"
+            + "主题选择与窗口位置会保存到本地用户数据目录。\n"
             + "界面布局对齐 Python 版本地打印工具。",
             "关于",
             MessageBoxButton.OK,

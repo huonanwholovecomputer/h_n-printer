@@ -64,7 +64,7 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public bool IsPdf => Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
-    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）" : "非 PDF（本轮只列示）";
+    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）" : "非 PDF（暂未读取页数）";
 
     /// <summary>可编辑页数（引擎 pdf.inspect 回填；用户手填优先）。</summary>
     public string PageCountText
@@ -168,7 +168,7 @@ public sealed class FileRow : INotifyPropertyChanged
                 return "引擎 pdf.inspect";
             }
 
-            return HasInspectError ? "读取失败（见备注）" : "未接入（D2）";
+            return HasInspectError ? "读取失败（见备注）" : "未读取";
         }
     }
 

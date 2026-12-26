@@ -18,6 +18,7 @@
     <SolidColorBrush x:Key="InputBackgroundBrush" Color="#E6E9EF" />
     <SolidColorBrush x:Key="LogBackgroundBrush" Color="#DCE0E8" />
     <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#EFF1F5" />
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#DCE0E8" />
     <SolidColorBrush x:Key="BorderBrush" Color="#CCD0DA" />
     <SolidColorBrush x:Key="BorderStrongBrush" Color="#BCC0CC" />
     <SolidColorBrush x:Key="ControlHoverBorderBrush" Color="#BCC0CC" />
@@ -50,6 +51,9 @@
     <SolidColorBrush x:Key="ButtonPressedBackgroundBrush" Color="#ACB0BE" />
     <SolidColorBrush x:Key="ButtonDisabledBackgroundBrush" Color="#E6E9EF" />
     <SolidColorBrush x:Key="ButtonDisabledBorderBrush" Color="#CCD0DA" />
+    <SolidColorBrush x:Key="DangerButtonHoverBrush" Color="#E02B52" />
+    <SolidColorBrush x:Key="DangerButtonPressedBrush" Color="#B80C31" />
+    <SolidColorBrush x:Key="DangerButtonForegroundBrush" Color="#FFFFFF" />
 
     <!-- 状态色 -->
     <SolidColorBrush x:Key="DangerBrush" Color="#D20F39" />

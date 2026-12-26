@@ -1,16 +1,126 @@
+using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using Hn.Cloud;
 using Hn.Desktop.Preferences;
 
 namespace Hn.Desktop.Fonts;
 
-public sealed record CloudFontRow(string Id, string Family, string Status, string Detail, string Sha256, string Ext);
+/// <summary>
+/// 云端字体库的一行（对齐 Python cloud_font_dialog 的表格行）：
+///   · 可一键装 = 云端完整字体且本机未安装；子集/名称不符/缺失一律不可装；
+///   · 勾选框默认只勾「可一键装」的行；IsChecked 变更会通知界面与统计；
+///   · 大小/来源/状态文案全部人话，绝不把 available/subset/mismatch 原样暴露给用户。
+/// </summary>
+public sealed class CloudFontRow : INotifyPropertyChanged
+{
+    private bool _isChecked;
+
+    public CloudFontRow(
+        string Id,
+        string Family,
+        string Status,
+        string Detail,
+        string Sha256,
+        string Ext,
+        long SizeBytes = 0,
+        string SourceKind = "",
+        int Glyphs = 0,
+        bool Installed = false,
+        bool? Installable = null)
+    {
+        this.Id = Id;
+        this.Family = Family;
+        this.Status = Status;
+        this.Detail = Detail;
+        this.Sha256 = Sha256;
+        this.Ext = Ext;
+        this.SizeBytes = SizeBytes;
+        this.SourceKind = SourceKind;
+        this.Glyphs = Glyphs;
+        this.Installed = Installed;
+        this.Installable = Installable ?? (Status is "available" or "ok" && !Installed);
+        _isChecked = this.Installable && !Installed;
+    }
+
+    public string Id { get; }
+    public string Family { get; }
+    public string Status { get; }
+    public string Detail { get; }
+    public string Sha256 { get; }
+    public string Ext { get; }
+    public long SizeBytes { get; }
+    public string SourceKind { get; }
+    public int Glyphs { get; }
+    public bool Installed { get; }
+    public bool Installable { get; }
+
+    /// <summary>可立即下载安装：云端完整字体、本机未装、带 SHA-256。</summary>
+    public bool CanInstall => Installable && !Installed;
+
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set
+        {
+            if (_isChecked == value) return;
+            _isChecked = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string StatusBadge => Status switch
+    {
+        "available" or "ok" => Installed ? "✅ 本机已装" : "⬇ 可一键装",
+        "installed" => "✅ 本机已装",
+        "subset" => "◐ 只有子集字体",
+        "mismatch" => "⚠ 名称与内容不符",
+        "missing" => "⌛ 云端还没有",
+        "exempt" => "☁ Word 云字体",
+        "unfixable" => "✗ 无法修复",
+        _ => Installed ? "✅ 本机已装" : Status,
+    };
+
+    public string SizeText
+    {
+        get
+        {
+            if (SizeBytes <= 0) return "—";
+            if (SizeBytes >= 1024 * 1024) return (SizeBytes / 1024.0 / 1024.0).ToString("0.0") + " MB";
+            if (SizeBytes >= 1024) return (SizeBytes / 1024.0).ToString("0") + " KB";
+            return SizeBytes + " B";
+        }
+    }
+
+    public string SourceText => SourceKind switch
+    {
+        "seed" => "种子",
+        "user" or "upload" or "admin_upload" => "用户上传",
+        _ => "—",
+    };
+
+    public string CheckTooltip => CanInstall
+        ? "勾选后安装到当前用户"
+        : Installed
+            ? "本机已安装该字体，无需再下载"
+            : "该字体不可安装：" + (string.IsNullOrWhiteSpace(Detail) ? StatusBadge : Detail);
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
 
 /// <summary>
-/// W4a 云端字体库窗口：查看云端清单（缓存/网络）、按输入的缺失字体名查询并上报需求、下载校验 SHA-256 并安装到当前用户。
+/// 云端字体库窗口（对齐 Python cloud_font_dialog）：
+///   · 筛选下拉（全部 / 本机缺的 / 可一键装 / 已装）+ Ctrl+F 实时搜索 + 只看可一键装；
+///   · 多选复选框 + 「全选可装」+「安装选中字体」（串行下载、校验 SHA-256、安装到当前用户）；
+///   · 缺失字体名查询并上报；刷新云端清单（缓存/网络）。
 /// 未配置时禁用联网按钮、不建任何网络客户端；探针可通过 LoadDiagnosticRows 注入行以无头验证渲染。
 /// </summary>
 public partial class CloudFontsWindow : Window
@@ -21,6 +131,7 @@ public partial class CloudFontsWindow : Window
     private readonly UserFontInstaller _installer;
     private bool _busy;
     private bool _diagnostic;
+    private bool _filtersReady;
 
     public CloudFontsWindow(CloudClientOptions options, string dataDirectory, CloudFontClient? client = null, CloudFontService? service = null, UserFontInstaller? installer = null)
     {
@@ -55,11 +166,12 @@ public partial class CloudFontsWindow : Window
             }
         }
 
-        if (_client is null && string.IsNullOrEmpty(ConnectionText.Text) || _client is null && ConnectionText.Text.StartsWith("从云端清单"))
+        if (_client is null && !ConnectionText.Text.StartsWith("云端配置无效", StringComparison.Ordinal))
         {
             ConnectionText.Text = "云端未配置或已禁用：请在设置的云端配置中填写地址与令牌后重新打开；未发起任何网络请求。";
         }
 
+        _filtersReady = true;
         if (_client is null)
         {
             RefreshButton.IsEnabled = false;
@@ -68,6 +180,7 @@ public partial class CloudFontsWindow : Window
         }
 
         Loaded += OnLoaded;
+        PreviewKeyDown += OnWindowPreviewKeyDown;
     }
 
     public IReadOnlyList<CloudFontRow> Rows { get; private set; } = Array.Empty<CloudFontRow>();
@@ -76,6 +189,16 @@ public partial class CloudFontsWindow : Window
     {
         if (_diagnostic || _client is null) return;
         await RefreshAsync(force: false);
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
     }
 
     private async Task RefreshAsync(bool force)
@@ -89,39 +212,65 @@ public partial class CloudFontsWindow : Window
             if (!catalog.Success)
             {
                 Rows = Array.Empty<CloudFontRow>();
-                FontsGrid.ItemsSource = Rows;
+                ApplyFilter();
                 StatusText.Text = "读取清单失败：" + (catalog.Message ?? "未知错误");
                 return;
             }
 
+            var installedTable = WindowsInstalledFonts.Collect();
             var rows = new List<CloudFontRow>();
             foreach (var node in catalog.Fonts)
             {
                 if (node is not JsonObject font) continue;
                 var id = TextOf(font["id"]);
                 if (id.Length == 0) continue;
+                var fullName = TextOf(font["full_name"]);
                 var family = TextOf(font["family"]);
-                if (family.Length == 0) family = TextOf(font["full_name"]);
+                if (family.Length == 0) family = fullName;
                 if (family.Length == 0) family = id;
+                var installed = installedTable.TryGetPath(family, out _)
+                    || (fullName.Length > 0 && installedTable.TryGetPath(fullName, out _));
                 var status = TextOf(font["status"]);
                 if (status.Length == 0) status = "ok";
+                var glyphs = IntOf(font["glyphs"]);
                 var detail = status switch
                 {
-                    "subset" => "子集字体，仅含 " + (font["glyphs"] is JsonValue g && g.TryGetValue<int>(out var glyphs) ? glyphs.ToString() : "少量") + " 个字形（不可安装）",
+                    "subset" => "只有子集字体，仅含 " + (glyphs > 0 ? glyphs.ToString() : "少量") + " 个字形（不可安装）",
                     "mismatch" => "名称与内容不符（不可安装）",
-                    "available" or "ok" => "可安装到当前用户",
+                    "available" or "ok" => installed ? "本机已经装了这个字体，不用再下" : "名字对得上，可一键安装",
+                    "exempt" => "Word 云字体，不需要安装",
                     _ => status,
                 };
-                rows.Add(new CloudFontRow(id, family, status, detail,
-                    TextOf(font["sha256"]), TextOf(font["ext"])));
+                rows.Add(new CloudFontRow(
+                    id,
+                    family,
+                    status == "available" && installed ? "installed" : status,
+                    detail,
+                    TextOf(font["sha256"]),
+                    TextOf(font["ext"]),
+                    LongOf(font["size"]),
+                    TextOf(font["source_kind"]),
+                    glyphs,
+                    installed));
             }
 
-            Rows = rows;
-            FontsGrid.ItemsSource = Rows;
-            if (Rows.Count > 0) FontsGrid.SelectedIndex = 0;
-            var installed = WindowsInstalledFonts.Collect().Count;
+            // 排序组：可一键装 → 只有子集 → 名称不符 → 云端没有 → 已装（与 Python _GROUP 一致）
+            Rows = rows
+                .OrderBy(r => r.Status switch
+                {
+                    "available" or "ok" or "installed" when !r.Installed => 0,
+                    "subset" => 1,
+                    "mismatch" => 2,
+                    "installed" or "available" or "ok" => 4,
+                    _ => 3,
+                })
+                .ThenBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            ApplyFilter();
+            var installedCount = installedTable.Count;
             var sourceLabel = catalog.Source switch { "network" => "网络", "cache" => "缓存", "stale" => "离线缓存", _ => catalog.Source };
-            ConnectionText.Text = $"清单来源：{sourceLabel}，共 {Rows.Count} 个字体；本机已装 {installed} 个字体族。";
+            var installable = Rows.Count(r => r.CanInstall);
+            ConnectionText.Text = $"清单来源：{sourceLabel}，共 {Rows.Count} 个字体（{installable} 个可一键装）；本机已装 {installedCount} 个字体。";
             StatusText.Text = string.IsNullOrEmpty(catalog.Message) ? "就绪。" : catalog.Message;
         }
         catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException or ArgumentException)
@@ -131,67 +280,199 @@ public partial class CloudFontsWindow : Window
         finally
         {
             _busy = false;
+            UpdateActionAvailability();
         }
     }
 
     private static string TextOf(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
-    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync(force: true);
+    private static long LongOf(JsonNode? node)
+    {
+        if (node is not JsonValue value) return 0;
+        if (value.TryGetValue<long>(out var l)) return l;
+        if (value.TryGetValue<int>(out var i)) return i;
+        if (value.TryGetValue<string>(out var s) && long.TryParse(s, out var parsed)) return parsed;
+        return 0;
+    }
+
+    private static int IntOf(JsonNode? node)
+    {
+        var value = LongOf(node);
+        return value is > int.MaxValue ? int.MaxValue : value is < int.MinValue ? int.MinValue : (int)value;
+    }
+
+    // ── 筛选 / 搜索 ─────────────────────────────────────────────
+
+    private string FilterMode => (FilterBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+
+    private void OnFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filtersReady) ApplyFilter();
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (SearchHint is not null)
+        {
+            SearchHint.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (_filtersReady) ApplyFilter();
+    }
+
+    private void OnOnlyInstallableChanged(object sender, RoutedEventArgs e)
+    {
+        if (_filtersReady) ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        var mode = FilterMode;
+        var query = (SearchBox?.Text ?? "").Trim();
+        var onlyInstallable = OnlyInstallableCheck?.IsChecked == true;
+        IEnumerable<CloudFontRow> visible = Rows;
+        visible = mode switch
+        {
+            "missing" => visible.Where(r => !r.Installed),
+            "installable" => visible.Where(r => r.CanInstall),
+            "installed" => visible.Where(r => r.Installed),
+            _ => visible,
+        };
+        if (onlyInstallable) visible = visible.Where(r => r.CanInstall);
+        if (query.Length > 0)
+        {
+            visible = visible.Where(r =>
+                r.Family.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || r.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || r.StatusBadge.Contains(query, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var list = visible.ToList();
+        FontsGrid.ItemsSource = list;
+        if (list.Count > 0) FontsGrid.SelectedIndex = 0;
+        CountText.Text = $"共 {Rows.Count} 个字体（显示 {list.Count} 个）";
+    }
+
+    private void UpdateActionAvailability()
+    {
+        var hasBackend = _client is not null || _diagnostic;
+        RefreshButton.IsEnabled = !_busy && hasBackend;
+        InstallButton.IsEnabled = !_busy && hasBackend;
+        ReportButton.IsEnabled = !_busy && (_service is not null || _diagnostic);
+    }
+
+    // ── 操作 ───────────────────────────────────────────────────
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e)
+    {
+        if (_diagnostic || _client is null || _busy) return;
+        await RefreshAsync(force: true);
+    }
+
+    private void OnSelectAllClick(object sender, RoutedEventArgs e)
+    {
+        var targets = Rows.Where(r => r.CanInstall).ToList();
+        foreach (var row in targets) row.IsChecked = true;
+        StatusText.Text = targets.Count == 0
+            ? "当前清单里没有可一键装的字体（子集/名称不符/已装不可选）。"
+            : $"已勾选 {targets.Count} 个可一键装的字体；点「安装选中字体」开始下载校验并安装。";
+    }
 
     private async void OnInstallClick(object sender, RoutedEventArgs e)
     {
-        if (_client is null || _busy) return;
-        if (FontsGrid.SelectedItem is not CloudFontRow row)
+        if (_busy) return;
+        if (_client is null)
         {
-            StatusText.Text = "请先选择要安装的字体。";
+            StatusText.Text = _diagnostic
+                ? "诊断模式：未连接云端，不执行下载安装。"
+                : "云端未配置，无法安装字体。";
             return;
         }
 
-        if (row.Status is not ("available" or "ok"))
+        var checkedRows = Rows.Where(r => r.IsChecked).ToList();
+        var targets = checkedRows.Where(r => r.CanInstall).ToList();
+        if (targets.Count == 0)
         {
-            StatusText.Text = "该字体不可安装（仅完整字体可安装）。";
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(row.Sha256))
-        {
-            StatusText.Text = "字体条目缺少 sha256，无法校验，已拒绝安装。";
+            StatusText.Text = checkedRows.Count == 0
+                ? "请先勾选要安装的字体（可点「全选可装」）。"
+                : "勾选的字体不可安装（仅云端完整字体可安装：子集/名称不符/已装会被拒绝）。";
             return;
         }
 
         _busy = true;
-        InstallButton.IsEnabled = false;
-        StatusText.Text = $"正在下载并安装「{row.Family}」…";
+        UpdateActionAvailability();
+        var installed = new List<string>();
+        var failed = new List<string>();
         try
         {
-            var downloadDir = Path.Combine(_dataDirectory, "font_downloads");
-            var path = await _client.DownloadFontAsync(row.Id, row.Sha256, row.Ext, downloadDir);
-            var report = _installer.Install(new[] { path });
+            for (var index = 0; index < targets.Count; index++)
+            {
+                var row = targets[index];
+                StatusText.Text = $"正在下载并安装（{index + 1}/{targets.Count}）「{row.Family}」…";
+                if (string.IsNullOrWhiteSpace(row.Sha256))
+                {
+                    failed.Add($"{row.Family}（缺少 sha256，已拒绝）");
+                    continue;
+                }
+
+                try
+                {
+                    var downloadDir = Path.Combine(_dataDirectory, "font_downloads");
+                    var path = await _client.DownloadFontAsync(row.Id, row.Sha256, row.Ext, downloadDir);
+                    var report = _installer.Install(new[] { path });
+                    if (report.Installed.Count > 0) installed.Add(row.Family);
+                    else if (report.Errors.Count > 0) failed.Add($"{row.Family}（{report.Errors[0].Reason}）");
+                    else if (report.Skipped.Count > 0) failed.Add($"{row.Family}（{report.Skipped[0].Reason}）");
+                    else failed.Add($"{row.Family}（安装未产生结果）");
+                }
+                catch (CloudFontException exception)
+                {
+                    failed.Add($"{row.Family}（{exception.Message}）");
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    failed.Add($"{row.Family}（{exception.Message}）");
+                }
+            }
+
             var parts = new List<string>();
-            if (report.Installed.Count > 0) parts.Add("已安装：" + string.Join("、", report.Installed));
-            if (report.Skipped.Count > 0) parts.Add("跳过：" + string.Join("；", report.Skipped.Select(s => s.Reason)));
-            if (report.Errors.Count > 0) parts.Add("失败：" + string.Join("；", report.Errors.Select(x => x.Reason)));
+            if (installed.Count > 0)
+            {
+                parts.Add($"已安装 {installed.Count} 个：" + string.Join("、", installed));
+            }
+
+            if (failed.Count > 0)
+            {
+                parts.Add($"失败 {failed.Count} 个：" + string.Join("；", failed));
+            }
+
             StatusText.Text = parts.Count == 0 ? "安装未产生结果。" : string.Join(" | ", parts);
-        }
-        catch (CloudFontException exception)
-        {
-            StatusText.Text = "安装失败：" + exception.Message;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            StatusText.Text = "安装异常：" + exception.Message;
+            foreach (var name in installed)
+            {
+                var row = Rows.FirstOrDefault(r => r.Family == name);
+                if (row is not null) row.IsChecked = false;
+            }
         }
         finally
         {
             _busy = false;
-            InstallButton.IsEnabled = _client is not null;
+            UpdateActionAvailability();
+            ApplyFilter();
         }
     }
 
     private async void OnReportClick(object sender, RoutedEventArgs e)
     {
-        if (_service is null || _busy) return;
+        if (_busy) return;
+        if (_service is null)
+        {
+            StatusText.Text = _diagnostic
+                ? "诊断模式：未连接云端，不上报缺失字体。"
+                : "云端未配置，无法上报缺失字体。";
+            return;
+        }
+
         var names = MissingNamesBox.Text.Split(new[] { ',', '，', ';', '；', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(n => n.Length > 0).ToList();
         if (names.Count == 0)
@@ -201,7 +482,7 @@ public partial class CloudFontsWindow : Window
         }
 
         _busy = true;
-        ReportButton.IsEnabled = false;
+        UpdateActionAvailability();
         try
         {
             var result = await _service.LookupAsync(names, force: false, reportMissing: true, flush: true);
@@ -224,7 +505,7 @@ public partial class CloudFontsWindow : Window
         finally
         {
             _busy = false;
-            ReportButton.IsEnabled = _service is not null;
+            UpdateActionAvailability();
         }
     }
 
@@ -234,7 +515,7 @@ public partial class CloudFontsWindow : Window
     {
         _diagnostic = true;
         Rows = rows;
-        FontsGrid.ItemsSource = Rows;
+        ApplyFilter();
         if (Rows.Count > 0) FontsGrid.SelectedIndex = 0;
         ConnectionText.Text = summary;
         StatusText.Text = "诊断模式：演示数据，未联网、未改本机字体。";

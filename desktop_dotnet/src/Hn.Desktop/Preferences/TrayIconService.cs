@@ -1,3 +1,4 @@
+using System.IO;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
@@ -29,7 +30,7 @@ public sealed class TrayIconService : IDisposable
 
         _icon = new Forms.NotifyIcon
         {
-            Icon = Drawing.SystemIcons.Application,
+            Icon = LoadTrayIcon(),
             Text = tooltip.Length > 63 ? tooltip[..63] : tooltip,
             ContextMenuStrip = _menu,
             Visible = false,
@@ -71,5 +72,24 @@ public sealed class TrayIconService : IDisposable
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
         }
+    }
+
+    /// <summary>与主程序/窗口同一枚 HN_printer.ico（打包资源）；资源缺失时退回系统默认图标。</summary>
+    private static Drawing.Icon LoadTrayIcon()
+    {
+        try
+        {
+            var resource = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/HN_printer.ico"));
+            if (resource?.Stream is not null)
+            {
+                using var stream = resource.Stream;
+                return new Drawing.Icon(stream, Forms.SystemInformation.SmallIconSize);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or UriFormatException or NotSupportedException)
+        {
+        }
+
+        return Drawing.SystemIcons.Application;
     }
 }

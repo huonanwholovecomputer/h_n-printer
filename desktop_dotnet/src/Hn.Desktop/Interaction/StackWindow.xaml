@@ -63,9 +63,9 @@
                         <ListView.View>
                             <GridView>
                                 <GridViewColumn Header="序号" Width="46" DisplayMemberBinding="{Binding SeqText}" />
-                                <GridViewColumn Header="订单号" Width="130" DisplayMemberBinding="{Binding OrderText}" />
-                                <GridViewColumn Header="标题" Width="150" DisplayMemberBinding="{Binding Title}" />
-                                <GridViewColumn Header="状态" Width="110" DisplayMemberBinding="{Binding StateText}" />
+                                <GridViewColumn Header="订单号" Width="140" DisplayMemberBinding="{Binding OrderText}" />
+                                <GridViewColumn Header="标题" Width="170" DisplayMemberBinding="{Binding Title}" />
+                                <GridViewColumn Header="状态" Width="128" DisplayMemberBinding="{Binding StateText}" />
                                 <GridViewColumn Header="在叠/原始" Width="86" DisplayMemberBinding="{Binding SheetsText}" />
                             </GridView>
                         </ListView.View>
@@ -110,11 +110,11 @@
                           Background="{DynamicResource PanelBackgroundBrush}" BorderThickness="0">
                     <ListView.View>
                         <GridView>
-                            <GridViewColumn Header="位次" Width="46" DisplayMemberBinding="{Binding PositionText}" />
-                            <GridViewColumn Header="来源" Width="150" DisplayMemberBinding="{Binding SourceText}" />
-                            <GridViewColumn Header="文件" Width="220" DisplayMemberBinding="{Binding JobsText}" />
-                            <GridViewColumn Header="页数" Width="70" DisplayMemberBinding="{Binding PagesText}" />
-                            <GridViewColumn Header="状态" Width="150" DisplayMemberBinding="{Binding StatusText}" />
+                                <GridViewColumn Header="位次" Width="52" DisplayMemberBinding="{Binding PositionText}" />
+                                <GridViewColumn Header="来源" Width="170" DisplayMemberBinding="{Binding SourceText}" />
+                                <GridViewColumn Header="文件" Width="300" DisplayMemberBinding="{Binding JobsText}" />
+                                <GridViewColumn Header="页数" Width="70" DisplayMemberBinding="{Binding PagesText}" />
+                                <GridViewColumn Header="状态" Width="230" DisplayMemberBinding="{Binding StatusText}" />
                         </GridView>
                     </ListView.View>
                 </ListView>

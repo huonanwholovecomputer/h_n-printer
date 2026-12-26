@@ -1,8 +1,8 @@
 <Window x:Class="Hn.Desktop.Cloud.CloudTasksWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="云端任务"
-        Width="960" Height="640" MinWidth="760" MinHeight="480"
+        Title="☁ 云端任务列表"
+        Width="1020" Height="660" MinWidth="940" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}"
@@ -13,51 +13,118 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="云端任务" FontSize="18" FontWeight="SemiBold" />
+        <!-- 标题 + 云端连接状态 -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="☁ 云端任务列表" FontSize="18" FontWeight="SemiBold" />
             <TextBlock x:Name="ConnectionText" Margin="0,4,0,0"
                        Foreground="{DynamicResource SubtleForegroundBrush}"
                        TextWrapping="Wrap"
                        Text="尚未连接云端。" />
         </StackPanel>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-            <Button x:Name="RefreshButton" Content="刷新任务" Click="OnRefreshClick"
-                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0"
-                    ToolTip="从云端拉取排队任务；已接收的任务按任务号去重，不会重复入队" />
-            <Button x:Name="DownloadButton" Content="下载选中" Click="OnDownloadClick"
-                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0"
-                    ToolTip="下载选中任务的文件并校验 MD5（含缓存去重）；只下载，不自动打印" />
-            <Button Content="关闭" Click="OnCloseClick" Style="{StaticResource CompactButtonStyle}" />
-        </StackPanel>
+        <!-- 自动关闭设置（待确认任务清空后计时；有新任务到达即取消） -->
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="自动关闭：待确认任务清空后" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,0,6,0" />
+            <TextBox x:Name="AutoCloseMinutesBox" Grid.Column="1" Text="5" Width="52"
+                     TextAlignment="Center" VerticalContentAlignment="Center"
+                     ToolTip="待确认任务清空后等待多少分钟自动关闭本窗口（0–1440）" />
+            <TextBlock Grid.Column="2" Text="分钟" VerticalAlignment="Center" Margin="4,0,8,0"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                <TextBox x:Name="AutoCloseSecondsBox" Text="0" Width="52"
+                         TextAlignment="Center" VerticalContentAlignment="Center"
+                         ToolTip="待确认任务清空后等待多少秒自动关闭本窗口（0–59）" />
+                <TextBlock Text="秒 后自动关闭" VerticalAlignment="Center" Margin="4,0,0,0"
+                           Foreground="{DynamicResource SubtleForegroundBrush}" />
+            </StackPanel>
+            <TextBlock x:Name="OrdersSummary" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="待确认：0 单" />
+        </Grid>
 
-        <Border Grid.Row="2" Padding="4"
-                Background="{DynamicResource PanelBackgroundBrush}"
+        <!-- 按订单分组（订单号 / 文件数 / 总页数 / 成员 / 来源 / 备注 / 状态 / 操作） -->
+        <Border Grid.Row="2" Padding="0"
+                Background="{DynamicResource TableBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
-            <ListView x:Name="TasksList" SelectionMode="Single"
+            <DataGrid x:Name="OrdersGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectionMode="Single" SelectionUnit="FullRow"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      RowHeight="36" CanUserAddRows="False"
                       Background="Transparent" BorderThickness="0"
-                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                <ListView.View>
-                    <GridView AllowsColumnReorder="False">
-                        <GridViewColumn Header="任务" Width="72" DisplayMemberBinding="{Binding TaskId}" />
-                        <GridViewColumn Header="订单" Width="88" DisplayMemberBinding="{Binding OrderNumber}" />
-                        <GridViewColumn Header="文件" Width="250" DisplayMemberBinding="{Binding FileName}" />
-                        <GridViewColumn Header="来源" Width="80" DisplayMemberBinding="{Binding Source}" />
-                        <GridViewColumn Header="份数" Width="56" DisplayMemberBinding="{Binding Copies}" />
-                        <GridViewColumn Header="双面" Width="56" DisplayMemberBinding="{Binding Duplex}" />
-                        <GridViewColumn Header="页范围" Width="86" DisplayMemberBinding="{Binding PageRange}" />
-                        <GridViewColumn Header="状态" Width="92" DisplayMemberBinding="{Binding Status}" />
-                    </GridView>
-                </ListView.View>
-            </ListView>
+                      ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="订单号" Binding="{Binding DisplayOrder}" Width="1.3*" MinWidth="170"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="文件数" Binding="{Binding FileCount}" Width="62"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="总页数" Binding="{Binding TotalPagesText}" Width="68"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="成员" Binding="{Binding MemberText}" Width="92"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" Width="100"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="备注" Binding="{Binding RemarkText}" Width="1.1*" MinWidth="110"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="122"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTemplateColumn Header="操作" Width="236" CanUserResize="False">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="📥 添加到新标签页" Click="OnAddOrderClick"
+                                            Style="{StaticResource CompactButtonStyle}"
+                                            MinWidth="0" Padding="8,3" FontSize="12"
+                                            IsEnabled="{Binding CanOperate}"
+                                            ToolTip="下载该订单全部文件并加入主窗口新标签页（仍由操作员点「开始打印」）" />
+                                    <Button Content="↩ 打回" Click="OnRejectOrderClick"
+                                            Style="{StaticResource DangerButtonStyle}"
+                                            MinWidth="0" Padding="8,3" FontSize="12" Margin="6,0,0,0"
+                                            IsEnabled="{Binding CanOperate}"
+                                            ToolTip="退回该订单：向云端上报打回原因并移出待确认列表" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
         </Border>
 
         <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0"
                    Foreground="{DynamicResource SubtleForegroundBrush}"
                    TextWrapping="Wrap"
-                   Text="打开本窗口只显示云端任务并下载到本地暂存；打印仍由主窗口文件列表与打印管线控制。" />
+                   Text="本窗口按订单管理云端待确认任务：添加到新标签页只下载并入列，不自动打印；打印仍由主窗口的「开始打印」发起。" />
+
+        <!-- 底部按钮栏：刷新 / 全部添加 / 全部打回 + 关闭 -->
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="RefreshButton" Grid.Column="0" Content="🔄 刷新任务" Click="OnRefreshClick"
+                    Style="{StaticResource CompactButtonStyle}" Padding="12,6" Margin="0,0,8,0"
+                    ToolTip="从云端拉取待确认任务；已接收的任务按任务号去重，不会重复入队" />
+            <Button x:Name="AddAllButton" Grid.Column="1" Content="📥 全部添加到新标签页" Click="OnAddAllClick"
+                    Style="{StaticResource CompactButtonStyle}" Padding="12,6" Margin="0,0,8,0"
+                    ToolTip="下载全部待确认订单的文件并加入主窗口新标签页；不自动打印" />
+            <Button x:Name="RejectAllButton" Grid.Column="2" Content="↩ 全部打回" Click="OnRejectAllClick"
+                    Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0"
+                    ToolTip="把全部待确认订单退回云端（需确认）" />
+            <Button Grid.Column="4" Content="关闭" Click="OnCloseClick" MinWidth="96" />
+        </Grid>
     </Grid>
 </Window>

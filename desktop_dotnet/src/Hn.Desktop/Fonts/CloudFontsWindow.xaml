@@ -1,8 +1,8 @@
 <Window x:Class="Hn.Desktop.Fonts.CloudFontsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="云端字体库"
-        Width="980" Height="620" MinWidth="760" MinHeight="480"
+        Title="☁ 云端字体库"
+        Width="1020" Height="660" MinWidth="760" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}"
@@ -13,48 +13,132 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
+        <!-- 标题 + 本机缺失概况（对齐 Python 字体库顶部） -->
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="云端字体库" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="☁ 云端字体库" FontSize="18" FontWeight="SemiBold" />
             <TextBlock x:Name="ConnectionText" Margin="0,4,0,0" TextWrapping="Wrap"
                        Foreground="{DynamicResource SubtleForegroundBrush}"
-                       Text="从云端清单查看可用字体，并安装到当前用户（无需管理员）。" />
+                       Text="从云端清单查看可用字体，并安装到当前用户（无需管理员）；勾选后可一键安装。" />
         </StackPanel>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-            <Button x:Name="RefreshButton" Content="刷新清单" Click="OnRefreshClick"
-                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
-            <Button x:Name="InstallButton" Content="安装选中字体" Click="OnInstallClick"
-                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
-            <Button Content="关闭" Click="OnCloseClick" Style="{StaticResource CompactButtonStyle}" />
-            <TextBlock Text="  缺失字体（逗号/换行分隔）：" VerticalAlignment="Center"
+        <!-- 筛选条：筛选下拉 + 搜索(Ctrl+F) + 只看可一键装 + 刷新 -->
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="筛选" VerticalAlignment="Center" Margin="0,0,6,0"
                        Foreground="{DynamicResource SubtleForegroundBrush}" />
-            <TextBox x:Name="MissingNamesBox" Width="210" VerticalContentAlignment="Center"
-                     ToolTip="输入文档里缺少的字体名，查询并上报云端字体库" />
-            <Button x:Name="ReportButton" Content="查询并上报" Click="OnReportClick"
-                    Style="{StaticResource CompactButtonStyle}" Margin="8,0,0,0" />
-        </StackPanel>
+            <ComboBox x:Name="FilterBox" Grid.Column="1" Width="132" SelectedIndex="0"
+                      SelectionChanged="OnFilterChanged" ToolTip="按安装状态筛选字体">
+                <ComboBoxItem Content="全部" Tag="all" />
+                <ComboBoxItem Content="本机缺的" Tag="missing" />
+                <ComboBoxItem Content="可一键装" Tag="installable" />
+                <ComboBoxItem Content="已装" Tag="installed" />
+            </ComboBox>
+            <Grid Grid.Column="2" Margin="10,0,10,0">
+                <TextBox x:Name="SearchBox" VerticalContentAlignment="Center"
+                         TextChanged="OnSearchChanged"
+                         ToolTip="按字体名搜索（Ctrl+F）" />
+                <TextBlock x:Name="SearchHint" Text="搜索字体名（Ctrl+F）"
+                           Foreground="{DynamicResource DisabledForegroundBrush}"
+                           Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+            </Grid>
+            <CheckBox x:Name="OnlyInstallableCheck" Grid.Column="3" Content="只看可一键装"
+                      VerticalAlignment="Center" Margin="0,0,10,0"
+                      Checked="OnOnlyInstallableChanged" Unchecked="OnOnlyInstallableChanged" />
+            <Button x:Name="RefreshButton" Grid.Column="4" Content="🔄 刷新云端清单"
+                    Click="OnRefreshClick" Style="{StaticResource CompactButtonStyle}"
+                    ToolTip="从云端拉取字体清单（强制刷新）" />
+        </Grid>
 
-        <Border Grid.Row="2" Padding="4"
-                Background="{DynamicResource PanelBackgroundBrush}"
+        <!-- 字体表格：勾选 / 字体名 / 大小 / 状态说明 / 来源（最后一列自适应宽度） -->
+        <Border Grid.Row="2" Padding="0"
+                Background="{DynamicResource TableBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
-            <DataGrid x:Name="FontsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+            <DataGrid x:Name="FontsGrid" AutoGenerateColumns="False" IsReadOnly="False"
                       SelectionMode="Single" SelectionUnit="FullRow"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
-                      Background="Transparent" BorderThickness="0" RowHeight="28"
-                      CanUserAddRows="False">
+                      RowHeight="32" CanUserAddRows="False" CanUserResizeRows="False"
+                      Background="Transparent" BorderThickness="0">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="字体" Binding="{Binding Family}" Width="330" />
-                    <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="110" />
-                    <DataGridTextColumn Header="说明" Binding="{Binding Detail}" Width="420" />
+                    <DataGridTemplateColumn Header="" Width="40" CanUserResize="False">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                          IsEnabled="{Binding CanInstall}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          ToolTip="{Binding CheckTooltip}" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn Header="字体名" Width="1.4*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Family}" Style="{StaticResource DataGridTextCellStyle}"
+                                           ToolTip="{Binding Detail}" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="82"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTemplateColumn Header="状态说明" Width="1.5*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding StatusBadge}" Style="{StaticResource DataGridTextCellStyle}"
+                                           ToolTip="{Binding Detail}" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" Width="104"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
 
-        <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"
-                   Foreground="{DynamicResource SubtleForegroundBrush}"
-                   Text="字体下载后校验 SHA-256；仅安装到当前用户，不修改系统级字体。" />
+        <!-- 缺失字体查询并上报 -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
+            <TextBlock Text="缺失字体（逗号/换行分隔）：" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <TextBox x:Name="MissingNamesBox" Width="260" VerticalContentAlignment="Center"
+                     ToolTip="输入文档里缺少的字体名，查询并上报云端字体库" />
+            <Button x:Name="ReportButton" Content="📋 上报缺失" Click="OnReportClick"
+                    Style="{StaticResource CompactButtonStyle}" Margin="8,0,0,0" />
+        </StackPanel>
+
+        <!-- 底部操作栏：全选可装 / 安装选中 + 关闭（对齐 Python 底部按钮） -->
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="SelectAllButton" Grid.Column="0" Content="全选可装" Click="OnSelectAllClick"
+                    MinWidth="96" Margin="0,0,8,0" ToolTip="勾选列表里所有可一键装的字体" />
+            <Button x:Name="InstallButton" Grid.Column="1" Content="⬇ 安装选中字体" Click="OnInstallClick"
+                    Margin="0,0,8,0" ToolTip="依次下载校验 SHA-256 并安装到当前用户（只装勾选的完整字体）" />
+            <Button Grid.Column="3" Content="关闭" Click="OnCloseClick" MinWidth="96" />
+        </Grid>
+
+        <Grid Grid.Row="5" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" TextWrapping="Wrap"
+                       Foreground="{DynamicResource SubtleForegroundBrush}"
+                       Text="字体下载后校验 SHA-256；仅安装到当前用户，不修改系统级字体。" />
+            <TextBlock x:Name="CountText" Grid.Column="1" Margin="12,0,0,0"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" />
+        </Grid>
     </Grid>
 </Window>

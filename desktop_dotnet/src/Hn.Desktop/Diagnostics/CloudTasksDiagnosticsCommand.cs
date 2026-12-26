@@ -9,17 +9,18 @@ using Hn.Desktop.Themes;
 namespace Hn.Desktop.Diagnostics;
 
 /// <summary>
-/// W2 云端任务窗的无头验证：
-///   --cloud-tasks-probe &lt;工作目录&gt;：构造窗口、验证未配置态禁用按钮/不建运行时、注入演示行校验数据绑定；
+/// 云端任务窗的无头验证（按订单分组版）：
+///   --cloud-tasks-probe &lt;工作目录&gt;：未配置态禁用按钮/不建运行时、注入演示行校验按单分组与中文映射；
 ///   --render-cloud-tasks &lt;png&gt; [--dark]：把窗口内容渲染为 PNG（演示数据，不连接真实云端）。
 /// </summary>
 internal static class CloudTasksDiagnosticsCommand
 {
     private static readonly CloudTaskRow[] SampleRows =
     {
-        new() { TaskId = 101, OrderNumber = "TEST-20261221-0001", FileName = "TEST-演示文档.pdf", Source = "wechat", Copies = 2, Duplex = "off", PageRange = "1-2", Status = "已下载" },
+        new() { TaskId = 101, OrderNumber = "TEST-20261221-0001", FileName = "TEST-演示文档.pdf", Source = "wechat", Copies = 2, Duplex = "off", PageRange = "1-2", Status = "待下载" },
+        new() { TaskId = 104, OrderNumber = "TEST-20261221-0001", FileName = "TEST-补充材料.docx", Source = "wechat", Copies = 1, Duplex = "on", PageRange = "", Status = "待下载" },
         new() { TaskId = 102, OrderNumber = "TEST-20261221-0002", FileName = "TEST-课堂讲义.docx", Source = "app", Copies = 1, Duplex = "on", PageRange = "", Status = "待下载" },
-        new() { TaskId = 103, OrderNumber = "TEST-20261221-0003", FileName = "TEST-实验报告.txt", Source = "local", Copies = 3, Duplex = "off", PageRange = "2-4", Status = "下载失败" },
+        new() { TaskId = 103, OrderNumber = "TEST-20261221-0003", FileName = "TEST-实验报告.txt", Source = "local", Copies = 3, Duplex = "off", PageRange = "2-4", Status = "待下载" },
     };
 
     private static CloudClientOptions Unconfigured(string dir) =>
@@ -56,24 +57,31 @@ internal static class CloudTasksDiagnosticsCommand
         Check("unconfigured window has no runtime", window.Runtime is null);
         Check("unconfigured text", window.ConnectionText.Text.Contains("未启用"));
         Check("refresh disabled when unconfigured", !window.RefreshButton.IsEnabled);
-        Check("download disabled when unconfigured", !window.DownloadButton.IsEnabled);
-        Check("list empty when unconfigured", window.TasksList.Items.Count == 0);
+        Check("add-all disabled when unconfigured", !window.AddAllButton.IsEnabled);
+        Check("reject-all disabled when unconfigured", !window.RejectAllButton.IsEnabled);
+        Check("order grid empty when unconfigured", window.OrdersGrid.Items.Count == 0);
 
-        window.LoadDiagnosticRows("已连接云端：https://cloud.example.test（演示数据，不联网）", SampleRows, "已加载 3 个演示任务；本窗口只下载，不自动打印。");
-        Check("diagnostic rows bound", window.TasksList.Items.Count == 3);
-        var rows = window.TasksList.Items.Cast<CloudTaskRow>().ToList();
-        Check("task id preserved", rows[0].TaskId == 101 && rows[1].TaskId == 102 && rows[2].TaskId == 103);
-        Check("source preserved", rows[0].Source == "wechat" && rows[1].Source == "app" && rows[2].Source == "local");
-        Check("copies/duplex/page range preserved", rows[0].Copies == 2 && rows[0].Duplex == "off" && rows[2].PageRange == "2-4");
-        Check("status column populated", rows[0].Status == "已下载" && rows[1].Status == "待下载" && rows[2].Status == "下载失败");
-        Check("diagnostic disables action buttons", !window.RefreshButton.IsEnabled && !window.DownloadButton.IsEnabled);
+        window.LoadDiagnosticRows("已连接云端：https://cloud.example.test（演示数据，不联网）", SampleRows, "已加载 4 个演示任务；本窗口只添加/打回，不自动打印。");
+        var orders = window.OrdersGrid.Items.Cast<CloudOrderRow>().ToList();
+        Check("orders grouped (4 tasks -> 3 orders)", orders.Count == 3);
+        Check("same order grouped together", orders[0].FileCount == 2 && orders[0].Tasks.Count == 0);
+        Check("order number preserved", orders[0].OrderNumber == "TEST-20261221-0001" && orders[1].OrderNumber == "TEST-20261221-0002");
+        Check("source mapped to Chinese", orders[0].SourceText == "微信小程序" && orders[1].SourceText == "手机端" && orders[2].SourceText == "本机");
+        Check("no raw english enum leaks", orders.All(o => o.SourceText is "微信小程序" or "手机端" or "本机" or "—"));
+        Check("diagnostic enables action buttons", window.RefreshButton.IsEnabled && window.AddAllButton.IsEnabled && window.RejectAllButton.IsEnabled);
+        Check("first order selected", window.OrdersGrid.SelectedIndex == 0);
+
+        // 诊断态「添加」只改状态，不联网、不下载。
+        orders[0].CanOperate = false;
+        orders[0].StatusText = "✅ 已添加到标签页";
+        Check("order status is notifiable", orders[0].StatusText.Contains("已添加"));
 
         try
         {
             if (window.Content is FrameworkElement content)
             {
-                content.Measure(new Size(930, 590));
-                content.Arrange(new Rect(0, 0, 930, 590));
+                content.Measure(new Size(976, 590));
+                content.Arrange(new Rect(0, 0, 976, 590));
                 content.UpdateLayout();
                 Check("content measured", content.ActualWidth > 0 && content.ActualHeight > 0);
             }
@@ -117,19 +125,25 @@ internal static class CloudTasksDiagnosticsCommand
 
             var window = new CloudTasksWindow(Unconfigured(workDir), workDir);
             window.LoadDiagnosticRows(
-                "已连接云端：https://cloud.example.test（演示数据，不联网）",
+                "☁ 已连接云端：https://cloud.example.test（演示数据，不联网）",
                 SampleRows,
-                "已加载 3 个演示任务；本窗口只下载，不自动打印。");
-            const int width = 930;
-            const int height = 590;
+                "演示：3 个待确认订单（4 个文件）；「添加到新标签页」只下载并入列，不自动打印。");
+            // ★ 星号列宽要真实窗口 Loaded + 调度器跑过布局后才分配；移屏 Show 一次再截图。
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            System.Threading.Thread.Sleep(120);
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
             if (window.Content is not FrameworkElement content)
             {
                 throw new InvalidOperationException("云端任务窗口没有可渲染的内容树");
             }
-
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
+            var width = (int)Math.Round(window.ActualWidth);
+            var height = (int)Math.Round(window.ActualHeight);
 
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             var background = new DrawingVisual();
@@ -139,7 +153,7 @@ internal static class CloudTasksDiagnosticsCommand
             }
 
             bitmap.Render(background);
-            bitmap.Render(content);
+            bitmap.Render(window);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using (var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -147,6 +161,7 @@ internal static class CloudTasksDiagnosticsCommand
                 encoder.Save(stream);
             }
 
+            window.Close();
             Console.WriteLine($"CLOUD TASKS RENDER OK {fullPath} {width}x{height} dark={dark}");
             return 0;
         }

@@ -13,9 +13,9 @@ internal static class CloudFontsDiagnosticsCommand
 {
     private static CloudFontRow[] DemoRows() => new[]
     {
-        new CloudFontRow("font-001", "思源黑体", "available", "可安装到当前用户", "TEST-SHA256-PLACEHOLDER", ".ttf"),
-        new CloudFontRow("font-002", "方正书宋_gbk", "subset", "子集字体，仅含 12 个字形（不可安装）", "TEST-SHA256-PLACEHOLDER", ".ttf"),
-        new CloudFontRow("font-003", "ArialMT", "mismatch", "名称与内容不符（不可安装）", "TEST-SHA256-PLACEHOLDER", ".ttf"),
+        new CloudFontRow("font-001", "思源黑体", "available", "名字对得上，可一键安装", "TEST-SHA256-PLACEHOLDER", ".ttf", 5_242_880, "seed", 0, false, true),
+        new CloudFontRow("font-002", "方正书宋_gbk", "subset", "只有子集字体，仅含 12 个字形（不可安装）", "TEST-SHA256-PLACEHOLDER", ".ttf", 1_310_720, "seed", 12, false, false),
+        new CloudFontRow("font-003", "ArialMT", "mismatch", "名称与内容不符（不可安装）", "TEST-SHA256-PLACEHOLDER", ".ttf", 921_600, "user", 0, false, false),
     };
 
     public static int RunProbe(string workDirectory)
@@ -86,12 +86,20 @@ internal static class CloudFontsDiagnosticsCommand
             if (dark) ThemeManager.ApplyDark(Application.Current, true);
             var window = new CloudFontsWindow(CloudClientOptions.FromConfig(null, tempRoot), tempRoot);
             window.LoadDiagnosticRows(DemoRows(), "清单来源：网络，共 3 个字体；本机已装 42 个字体族。");
-            const int width = 940;
-            const int height = 560;
+            // ★ 星号列宽（*）要等真实窗口 Loaded + 调度器跑过布局后才会分配；
+            //   无头测量/排列（不 Show）只会得到最小宽 20px。这里把窗口移到屏幕外 Show 一次再截图。
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            System.Threading.Thread.Sleep(120);
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
             if (window.Content is not FrameworkElement content) throw new InvalidOperationException("云字体窗没有可渲染内容");
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
+            var width = (int)Math.Round(window.ActualWidth);
+            var height = (int)Math.Round(window.ActualHeight);
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             var background = new DrawingVisual();
             using (var dc = background.RenderOpen())
@@ -100,11 +108,12 @@ internal static class CloudFontsDiagnosticsCommand
             }
 
             bitmap.Render(background);
-            bitmap.Render(content);
+            bitmap.Render(window);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
             encoder.Save(stream);
+            window.Close();
             Console.WriteLine($"CLOUD FONTS RENDER OK {fullPath} {width}x{height} dark={dark}");
             return 0;
         }
