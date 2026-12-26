@@ -137,18 +137,18 @@ public partial class MainWindow : Window
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         InitializeComponent();
-        FileList.ItemsSource = Files;
         LogList.ItemsSource = Logs;
+        InitializeWorkspace();
         Loaded += OnMainWindowLoaded;
         StateChanged += OnMainWindowStateChanged;
-        Files.CollectionChanged += (_, _) => UpdateFileCount();
-        UpdateFileCount();
         if (loadPreferences)
         {
             _preferencesLoaded = true;
             LoadUiPreferences();
         }
         StatusBlock.Text = "就绪";
+        LoadPricesFromConfig();
+        RefreshTotals();
         _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog);
         PushLog("HN 桌面端已启动。");
         PushLog("提示：添加或拖入文件后自动读取页数；点「开始打印」发起打印。");
@@ -351,7 +351,27 @@ public partial class MainWindow : Window
     // 状态（--selftest 直接读写这些成员）
     // ============================================================
 
-    public ObservableCollection<FileRow> Files { get; } = new();
+    // ── 多订单标签页（P0-2）：Files 恒为当前活动标签页的文件集合 ──
+    private readonly List<MainTab> _tabs = new();
+    private int _nextTabId;
+    private MainTab _activeTab = null!;
+    private bool _syncingTabUi;
+    private bool _syncingRowUi;
+    private bool _loadingPrinters;
+    private decimal _simplexPrice = 0.2m;
+    private decimal _duplexPrice = 0.3m;
+    private int _globalDpi;
+    private List<FileRow>? _undoClearFiles;
+    private MainTab? _undoClearTab;
+    private DateTime _undoClearDeadline;
+    private System.Windows.Threading.DispatcherTimer? _undoTimer;
+    private string _firstPassText = "";
+    private string _secondPassText = "";
+    private string _summaryText = "";
+
+    public ObservableCollection<FileRow> Files => _activeTab.Files;
+
+    public IReadOnlyList<MainTab> Tabs => _tabs;
 
     public ObservableCollection<string> Logs { get; } = new();
 
@@ -366,11 +386,11 @@ public partial class MainWindow : Window
     /// <summary>"none" / "files" / "fromPages+files"。</summary>
     public string LastPreviewMode { get; private set; } = "none";
 
-    public string FirstPassText => FirstPassBox.Text;
+    public string FirstPassText => _firstPassText;
 
-    public string SecondPassText => SecondPassBox.Text;
+    public string SecondPassText => _secondPassText;
 
-    public string SummaryText => SummaryBlock.Text;
+    public string SummaryText => _summaryText;
 
     public string StatusText => StatusBlock.Text;
 
@@ -482,6 +502,17 @@ public partial class MainWindow : Window
 
         await InspectAgentPdfRowsAsync(added).ConfigureAwait(true);
         await CheckMissingPdfFontsAsync(added).ConfigureAwait(true);
+        // 新加入的多页文件默认双面（长边）送打印；1 页文件由 EffectiveDuplex 硬闸门降为单面。
+        foreach (var row in added)
+        {
+            if (row.PageCount is > 1)
+            {
+                row.AgentDuplex = "on";
+                row.AgentDuplexMode = "long-edge";
+            }
+        }
+
+        RefreshTotals();
     }
 
     /// <summary>主窗口加 PDF 统一走进程内 PdfInspectService（与 Agent 页数解析同一实例/同一错误码）。</summary>
@@ -720,15 +751,13 @@ public partial class MainWindow : Window
     /// </summary>
     public async Task RunPreviewAsync()
     {
-        PreviewButton.IsEnabled = false;
         try
         {
             LastErrorText = null;
             LastPlanResult = null;
             LastFromPagesResult = null;
             LastPreviewMode = "none";
-            SummaryBlock.Text = "预演中…（等待引擎返回）";
-            ShowPreviewPanel();
+            _summaryText = "预演中…（等待引擎返回）";
 
             var rows = Files.ToList();
             PlanRequestBuilder.ValidateOptions(Options);
@@ -809,22 +838,18 @@ public partial class MainWindow : Window
         {
             LastErrorText = UiErrorText.Describe(exception);
             LastPlanResult = null;
-            FirstPassBox.Text = string.Empty;
-            SecondPassBox.Text = string.Empty;
-            SummaryBlock.Text = LastErrorText;
+            _firstPassText = string.Empty;
+            _secondPassText = string.Empty;
+            _summaryText = LastErrorText;
             StatusBlock.Text = "预演失败：已显示中文错误（保留原始 code），界面可继续操作，不会崩、不会挂死。";
             PushLog(LastErrorText);
-        }
-        finally
-        {
-            PreviewButton.IsEnabled = true;
         }
     }
 
     private void RenderPlan(PlanDuplexResult result)
     {
-        FirstPassBox.Text = RenderPass("第 1 趟", result.FirstPass);
-        SecondPassBox.Text = RenderPass("第 2 趟", result.SecondPass);
+        _firstPassText = RenderPass("第 1 趟", result.FirstPass);
+        _secondPassText = RenderPass("第 2 趟", result.SecondPass);
 
         var summary = new StringBuilder();
         summary.AppendLine(
@@ -847,7 +872,7 @@ public partial class MainWindow : Window
             }
         }
 
-        SummaryBlock.Text = summary.ToString();
+        _summaryText = summary.ToString();
     }
 
     private static string RenderPass(string title, IReadOnlyList<PassSlot> slots)
@@ -870,9 +895,9 @@ public partial class MainWindow : Window
         LastPlanResult = null;
         LastFromPagesResult = null;
         LastErrorText = null;
-        FirstPassBox.Text = string.Empty;
-        SecondPassBox.Text = string.Empty;
-        SummaryBlock.Text = summary;
+        _firstPassText = string.Empty;
+        _secondPassText = string.Empty;
+        _summaryText = summary;
     }
 
     // ============================================================
@@ -1622,6 +1647,27 @@ public partial class MainWindow : Window
 
     private void OnClearListClick(object sender, RoutedEventArgs e)
     {
+        if (_undoClearFiles is not null && DateTime.UtcNow <= _undoClearDeadline && _undoClearTab is not null)
+        {
+            var tab = _undoClearTab;
+            var restored = _undoClearFiles;
+            _undoClearFiles = null;
+            _undoClearTab = null;
+            ClearButton.Content = "✖ 清空列表";
+            if (_tabs.Contains(tab))
+            {
+                ActivateTab(tab);
+                foreach (var row in restored)
+                {
+                    if (!tab.Files.Contains(row)) tab.Files.Add(row);
+                }
+            }
+
+            StatusBlock.Text = $"已撤销清空（恢复 {restored.Count} 个文件）。";
+            PushLog($"撤销清空：恢复 {restored.Count} 个文件。");
+            return;
+        }
+
         if (Files.Count == 0)
         {
             PushLog("清空列表：列表已为空。");
@@ -1629,10 +1675,16 @@ public partial class MainWindow : Window
         }
 
         var count = Files.Count;
+        _undoClearFiles = Files.ToList();
+        _undoClearTab = _activeTab;
+        _undoClearDeadline = DateTime.UtcNow.AddSeconds(5);
+        ClearButton.Content = "↩ 撤销清空（5s）";
+        _undoTimer ??= CreateUndoTimer();
+        _undoTimer.Start();
+        foreach (var row in _undoClearFiles) _rowCloudTasks.Remove(row);
         Files.Clear();
-        _rowCloudTasks.Clear();
         ClearPreview("列表已清空：请重新添加文件并预演。");
-        StatusBlock.Text = "已清空文件列表。";
+        StatusBlock.Text = "已清空当前标签页文件（5 秒内可撤销）。";
         PushLog($"清空列表：移除 {count} 个文件。");
     }
 
@@ -1651,65 +1703,34 @@ public partial class MainWindow : Window
             MessageBoxImage.Information);
     }
 
-    private void OnPreviewToggleClick(object sender, RoutedEventArgs e)
-    {
-        if (PreviewPanel.Visibility == Visibility.Visible)
-        {
-            PreviewPanel.Visibility = Visibility.Collapsed;
-            PreviewToggleButton.Content = "▸ 页序预演结果（引擎 plan.duplex 返回值）";
-        }
-        else
-        {
-            ShowPreviewPanel();
-        }
-    }
-
-    /// <summary>展开两趟页序预演结果（预演开始/成功/失败都调用，保证结果和错误可见）。</summary>
-    private void ShowPreviewPanel()
-    {
-        PreviewPanel.Visibility = Visibility.Visible;
-        PreviewToggleButton.Content = "▾ 页序预演结果（引擎 plan.duplex 返回值）";
-    }
-
     private void OnCopiesMinusClick(object sender, RoutedEventArgs e) => AdjustSelectedCopies(-1);
 
     private void OnCopiesPlusClick(object sender, RoutedEventArgs e) => AdjustSelectedCopies(1);
 
     private void AdjustSelectedCopies(int delta)
     {
-        if (FileList.SelectedItem is not FileRow row)
+        var rows = FileList.SelectedItems.Cast<FileRow>().ToList();
+        if (rows.Count == 0 && FileList.SelectedItem is FileRow single) rows.Add(single);
+        if (rows.Count == 0)
         {
             return;
         }
 
-        var current = int.TryParse(row.CopiesText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : 1;
-        var next = Math.Clamp(current + delta, 1, 1000);
-        row.CopiesText = next.ToString(CultureInfo.InvariantCulture);
-    }
-
-    private void OnFileListSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (FileNameColumn is null)
+        foreach (var row in rows)
         {
-            return;
+            var current = int.TryParse(row.CopiesText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+                ? value
+                : 1;
+            var next = Math.Clamp(current + delta, 1, 1000);
+            row.CopiesText = next.ToString(CultureInfo.InvariantCulture);
         }
 
-        // 文件名列撑满剩余宽度（对齐 Python 版 QHeaderView.Stretch）。
-        var width = Math.Max(180, e.NewSize.Width - FixedTableColumnsWidth - 16);
-        if (Math.Abs(FileNameColumn.Width - width) > 0.5)
-        {
-            FileNameColumn.Width = width;
-        }
+        RefreshTotals();
     }
 
     private void UpdateFileCount()
     {
-        if (FileCountBlock is not null)
-        {
-            FileCountBlock.Text = $"共 {Files.Count} 个文件";
-        }
+        RefreshTotals();
     }
 
     private void OnAgentWindowClick(object sender, RoutedEventArgs e)
@@ -1876,6 +1897,7 @@ public partial class MainWindow : Window
 
     private void OnMainWindowLoaded(object sender, RoutedEventArgs e)
     {
+        if (SuppressLoadedSideEffects) return;
         TryEnsureTray();
         if (_preferencesLoaded && AgentApiEnabled) _ = EnsureAgentApiAsync();
         if (_preferencesLoaded && !IsHeadlessInvocation()) _ = AutoStartCloudRuntimeAsync();

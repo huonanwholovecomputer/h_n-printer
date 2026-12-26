@@ -1,9 +1,10 @@
 <Window x:Class="Hn.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HN 打印工具 · C# 桌面端"
+        xmlns:local="clr-namespace:Hn.Desktop"
+        Title="HN 打印工具"
         Icon="Assets/HN_printer.ico"
-        Height="900" Width="1220" MinHeight="680" MinWidth="1000"
+        Height="900" Width="1220" MinHeight="700" MinWidth="1060"
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
@@ -13,20 +14,27 @@
         FontSize="13">
 
     <!--
-        布局对齐 Python 版 local_print_tool/gui.py 的主窗口（gui._setup_ui）：
-          菜单栏 → 顶部选项行 → [左：文件表格 + 文件操作 + 添加文件 | 右：任务参数] → 页序预演结果（可折叠）
-          → 底部按钮栏（左「清空列表」、右主操作）→ 日志 → 状态栏。
-        语义不变：页序只来自引擎 plan.duplex 返回值；前端不计算页序、不解析 PDF；不打印、不渲染。
+        主窗口营业骨架（对齐 Python 版 gui.py + styles_*.qss 的 1220×868 主界面）：
+          菜单栏 → 两行顶栏（打印机/单价/DPI + 标签页/派送/优先级/首页）
+          → 标签页工具条 → [左：8列计费表 + 订单汇总/复制 + 添加文件 | 右：完整参数 + 可拖拽备注]
+          → 进度条 → 底部按钮栏（清空可撤销 / 空白页率 / 单面优先 / 开始打印）
+          → 可拖拽日志 → 状态栏（云端连接徽标 / 离线未同步角标）。
+        硬口径：页序只来自引擎 plan.duplex；费用只走 Hn.Core.Pricing.PrintPriceCalculator；不解析 PDF 页序。
     -->
+    <Window.Resources>
+        <local:LogBrushConverter x:Key="LogBrushConverter" />
+    </Window.Resources>
 
-    <Grid Background="{DynamicResource WindowBackgroundBrush}">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="100" MinHeight="44" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- 菜单栏（对应 Python 版 文件 / 选项 / 主题 / 帮助） -->
+        <!-- 菜单栏 -->
         <Menu Grid.Row="0">
             <MenuItem Header="文件(_F)">
                 <MenuItem Header="添加文件…(_O)" Click="OnAddFilesClick" />
@@ -43,7 +51,7 @@
                 <MenuItem Header="日志管理…" Click="OnLogsClick" />
                 <MenuItem Header="检查更新…" Click="OnUpdateClick" />
                 <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
-                    <MenuItem Header="攒批窗（整叠操作）…" Click="OnStackWindowClick" />
+                <MenuItem Header="攒批窗（整叠操作）…" Click="OnStackWindowClick" />
                 <MenuItem Header="继续打印队列…（显式放行）" Click="OnResumeQueueClick" />
                 <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视（绕过工具的作业记账）" IsCheckable="True" Click="OnExternalWatchToggle" />
                 <MenuItem Header="收支结算页…" Click="OnSettlementPageClick" />
@@ -56,12 +64,9 @@
                 <MenuItem Header="双面能力与速度标定…" Click="OnPrinterProfilesClick" />
             </MenuItem>
             <MenuItem Header="主题(_M)">
-                <MenuItem x:Name="ThemeSystemMenuItem" Header="跟随系统" IsCheckable="True"
-                          Click="OnThemeSystemClick" />
-                <MenuItem x:Name="ThemeLightMenuItem" Header="浅色模式" IsCheckable="True" IsChecked="True"
-                          Click="OnThemeLightClick" />
-                <MenuItem x:Name="ThemeDarkMenuItem" Header="深色模式" IsCheckable="True"
-                          Click="OnThemeDarkClick" />
+                <MenuItem x:Name="ThemeSystemMenuItem" Header="跟随系统" IsCheckable="True" Click="OnThemeSystemClick" />
+                <MenuItem x:Name="ThemeLightMenuItem" Header="浅色模式" IsCheckable="True" IsChecked="True" Click="OnThemeLightClick" />
+                <MenuItem x:Name="ThemeDarkMenuItem" Header="深色模式" IsCheckable="True" Click="OnThemeDarkClick" />
             </MenuItem>
             <MenuItem Header="帮助(_H)">
                 <MenuItem Header="关于…" Click="OnAboutClick" />
@@ -72,253 +77,268 @@
         <Grid Grid.Row="1" Margin="{DynamicResource WindowPadding}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- 顶部选项行：整批级参数（Python 版顶栏的位置） -->
-            <Grid Grid.Row="0" Margin="0,0,0,8">
+            <!-- 顶栏第 1 行：打印机下拉 / 刷新 / 保存转换副本 / 单价 / 全局 DPI -->
+            <Border Grid.Row="0" Background="{DynamicResource TopBarBackgroundBrush}" Padding="0,0,0,4">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="打印机：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="PrinterBox" Grid.Column="1" Width="260" VerticalAlignment="Center"
+                              SelectionChanged="OnPrinterSelectionChanged" ToolTip="选择本机打印队列；换选即重判双面能力与攒批显隐" />
+                    <Button x:Name="RefreshPrintersButton" Grid.Column="2" Content="🔄" Click="OnRefreshPrintersClick"
+                            Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,4" Margin="4,0,14,0"
+                            ToolTip="重新枚举系统打印队列" />
+                    <CheckBox x:Name="SaveConvertedCopyCheck" Grid.Column="3" Content="保存转换副本到桌面" VerticalAlignment="Center"
+                              Margin="0,0,14,0" ToolTip="勾选后转换出的 PDF 另存一份到桌面（不改变正常打印流程）" />
+                    <TextBlock x:Name="PriceInfoText" Grid.Column="4" Text="单面：0.20 元/张　双面：0.30 元/张"
+                               VerticalAlignment="Center" Margin="0,0,20,0" ToolTip="来自 print_config.json 的 simplex_price / duplex_price" />
+                    <TextBlock Grid.Column="7" Text="DPI：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="DpiBox" Grid.Column="8" Width="150" VerticalAlignment="Center" SelectedIndex="0"
+                              SelectionChanged="OnGlobalDpiChanged" ToolTip="全局打印 DPI；逐文件可在右侧任务参数覆盖">
+                        <ComboBoxItem Content="自动(设备原生)" Tag="0" />
+                        <ComboBoxItem Content="200" Tag="200" />
+                        <ComboBoxItem Content="300" Tag="300" />
+                        <ComboBoxItem Content="400" Tag="400" />
+                        <ComboBoxItem Content="600" Tag="600" />
+                    </ComboBox>
+                </Grid>
+            </Border>
+
+            <!-- 顶栏第 2 行：标签页状态徽标 + 派送/地点/百分比 + 优先级/价格 + 首页/价格 -->
+            <Border Grid.Row="1" Background="{DynamicResource TopBarBackgroundBrush}" Padding="0,4,0,4">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TabHeaderStatusText" Grid.Column="0" Text="📄 标签页 1" FontWeight="Bold" Width="118" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="派送：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="DeliveryBox" Grid.Column="2" Width="68" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                        <ComboBoxItem Content="否" Tag="no" />
+                        <ComboBoxItem Content="是" Tag="yes" />
+                    </ComboBox>
+                    <ComboBox x:Name="DeliveryLocationBox" Grid.Column="3" Width="88" VerticalAlignment="Center" Margin="6,0,4,0"
+                              SelectionChanged="OnTabComboChanged" ToolTip="派送地点">
+                        <ComboBoxItem Content="校内" Tag="校内" />
+                        <ComboBoxItem Content="校外" Tag="校外" />
+                        <ComboBoxItem Content="宿舍" Tag="宿舍" />
+                    </ComboBox>
+                    <TextBox x:Name="DeliveryPercentBox" Grid.Column="4" Width="58" VerticalAlignment="Center"
+                             TextChanged="OnTabTextChanged" ToolTip="派送比例百分比（0–100）" />
+                    <TextBlock Grid.Column="5" Text="%" VerticalAlignment="Center" Margin="2,0,18,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <TextBlock Grid.Column="7" Text="优先级：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="UrgencyBox" Grid.Column="8" Width="86" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                        <ComboBoxItem Content="低" Tag="低" />
+                        <ComboBoxItem Content="普通" Tag="普通" />
+                        <ComboBoxItem Content="加急" Tag="加急" />
+                    </ComboBox>
+                    <TextBlock x:Name="UrgencyPriceText" Grid.Column="9" Text="0.00 元" VerticalAlignment="Center" Margin="4,0,18,0"
+                               Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <TextBlock Grid.Column="11" Text="首页：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="CoverPageBox" Grid.Column="12" Width="68" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                        <ComboBoxItem Content="否" Tag="no" />
+                        <ComboBoxItem Content="是" Tag="yes" />
+                    </ComboBox>
+                    <TextBlock x:Name="CoverPriceText" Grid.Column="13" Text="0.10 元" VerticalAlignment="Center" Margin="4,0,0,0"
+                               Foreground="{DynamicResource SubtleForegroundBrush}" />
+                </Grid>
+            </Border>
+
+            <!-- 标签页工具条：[−] [标签页 N] [+] [状态徽标] [🗑 空] …… 首次添加 / 打印发起时间 -->
+            <Grid Grid.Row="2" Margin="0,4,0,6">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0" Orientation="Horizontal">
-                    <CheckBox x:Name="BatchDuplexCheck" Content="整批双面" IsChecked="True"
-                              Checked="OnBatchDuplexChanged" Unchecked="OnBatchDuplexChanged"
-                              VerticalAlignment="Center" Margin="0,0,16,0"
-                              ToolTip="取消 = 整批单面" />
-
-                    <TextBlock Text="整批份数：" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" />
-                    <TextBox x:Name="BatchCopiesBox" Text="1" Width="64" TextChanged="OnBatchCopiesChanged"
-                             VerticalAlignment="Center" ToolTip="1–1000（引擎 plan.duplex.copies）" />
-
-                    <TextBlock Text="首页约定：" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" Margin="16,0,2,0" />
-                    <RadioButton x:Name="FirstOddRadio" GroupName="FirstMode" Content="奇数页先打" IsChecked="True"
-                                 Checked="OnFirstOddChecked" VerticalAlignment="Center" Margin="0,0,10,0"
-                                 ToolTip="first = odd（奇数页先打）" />
-                    <RadioButton x:Name="FirstEvenRadio" GroupName="FirstMode" Content="偶数页先打"
-                                 Checked="OnFirstEvenChecked" VerticalAlignment="Center"
-                                 ToolTip="first = even（偶数页先打）" />
-
-                    <TextBlock Text="装订方向：" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" Margin="16,0,2,0" />
-                    <RadioButton x:Name="BindLongRadio" GroupName="BindingMode" Content="长边" IsChecked="True"
-                                 Checked="OnBindingLongChecked" VerticalAlignment="Center" Margin="0,0,10,0"
-                                 ToolTip="装订方向 long-edge；只用于算每份文件的 secondRotate" />
-                    <RadioButton x:Name="BindShortRadio" GroupName="BindingMode" Content="短边"
-                                 Checked="OnBindingShortChecked" VerticalAlignment="Center"
-                                 ToolTip="装订方向 short-edge；只用于算每份文件的 secondRotate" />
-                </StackPanel>
-
-                <TextBlock Grid.Column="1"
-                           Text="纸路径档案：未接入（D2），暂用默认 secondRotate180 = true"
-                           Style="{StaticResource WarningHintStyle}"
-                           TextWrapping="NoWrap"
-                           TextTrimming="CharacterEllipsis"
-                           HorizontalAlignment="Right"
-                           VerticalAlignment="Center"
-                           Margin="16,0,0,0"
-                           ToolTip="纸路径档案未接入（D2）；secondRotate 由装订方向与默认 secondRotate180=true 合成（与引擎/契约默认一致）。" />
+                <Button x:Name="RemoveTabButton" Grid.Column="0" Content="−" Click="OnRemoveTabClick"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
+                        ToolTip="关闭当前标签页（空页直接关；有文件会先确认）" />
+                <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnCycleTabClick"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4" Margin="4,0"
+                        FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
+                        ToolTip="点击切换到下一个标签页（多订单并行）" />
+                <Button x:Name="AddTabButton" Grid.Column="2" Content="+" Click="OnAddTabClick"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
+                        ToolTip="新建标签页（Ctrl+T / Ctrl+N）" />
+                <TextBlock x:Name="TabBadgeText" Grid.Column="3" Text="✏ 编辑中" VerticalAlignment="Center" Margin="10,0,8,0"
+                           Foreground="{DynamicResource SubtleForegroundBrush}" ToolTip="正在编辑 / 打印完成后冻结为只读 🔒" />
+                <Button x:Name="ClearTabButton" Grid.Column="4" Content="🗑 空" Click="OnClearActiveTabClick"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4"
+                        ToolTip="清空当前标签页的文件（5 秒内可撤销）" />
+                <TextBlock x:Name="TabTimeText" Grid.Column="7" VerticalAlignment="Center"
+                           Foreground="{DynamicResource SubtleForegroundBrush}" Text="首次添加：—　打印发起：—" />
             </Grid>
 
-            <!-- 中部：左文件表格 / 右任务参数（对应 Python 版 QSplitter） -->
-            <Grid Grid.Row="1">
+            <!-- 中部：左文件表 / 右任务参数 + 备注 -->
+            <Grid Grid.Row="3">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" MinWidth="420" />
+                    <ColumnDefinition Width="*" MinWidth="460" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="252" MinWidth="220" MaxWidth="420" />
+                    <ColumnDefinition Width="304" MinWidth="260" MaxWidth="440" />
                 </Grid.ColumnDefinitions>
 
-                <!-- 左侧：文件列表 -->
+                <!-- 左侧：8 列计费表 + 订单汇总/复制 + 添加文件 -->
                 <Grid Grid.Column="0">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" Margin="0,0,0,4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="📄 文件列表" Style="{StaticResource SectionLabelStyle}" VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal">
-                            <Button Content="删除选中" Click="OnRemoveFilesClick" Style="{StaticResource CompactButtonStyle}" Margin="0,0,4,0" />
-                            <Button Content="上移" Click="OnMoveUpClick" Style="{StaticResource CompactButtonStyle}" Margin="0,0,4,0" />
-                            <Button Content="下移" Click="OnMoveDownClick" Style="{StaticResource CompactButtonStyle}" />
-                        </StackPanel>
-                    </Grid>
-
-                    <Border Grid.Row="1"
+                    <Border Grid.Row="0"
                             Background="{DynamicResource TableBackgroundBrush}"
                             BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{DynamicResource ControlCornerRadius}"
                             SnapsToDevicePixels="True">
-                        <ListView x:Name="FileList"
+                        <DataGrid x:Name="FileList"
                                   AllowDrop="True"
                                   SelectionMode="Extended"
+                                  SelectionUnit="FullRow"
                                   DragOver="OnFilesDragOver"
                                   Drop="OnFilesDrop"
-                                  SizeChanged="OnFileListSizeChanged">
-                            <ListView.View>
-                                <GridView AllowsColumnReorder="False">
-                                    <GridViewColumn x:Name="FileNameColumn" Header="文件名" Width="400">
-                                        <GridViewColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding Label}"
-                                                           ToolTip="{Binding Path}"
-                                                           ToolTipService.ShowDuration="20000"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           VerticalAlignment="Center"
-                                                           Margin="8,0,8,0" />
-                                            </DataTemplate>
-                                        </GridViewColumn.CellTemplate>
-                                    </GridViewColumn>
-
-                                    <GridViewColumn Header="份数" Width="64">
-                                        <GridViewColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding CopiesText}"
-                                                           HorizontalAlignment="Center"
-                                                           VerticalAlignment="Center" />
-                                            </DataTemplate>
-                                        </GridViewColumn.CellTemplate>
-                                    </GridViewColumn>
-
-                                    <GridViewColumn Header="页码范围" Width="132">
-                                        <GridViewColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Text" Value="{Binding PageRange}" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding PageRange}" Value="">
-                                                                    <Setter Property="Text" Value="全部" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </DataTemplate>
-                                        </GridViewColumn.CellTemplate>
-                                    </GridViewColumn>
-
-                                    <GridViewColumn Header="页数" Width="72">
-                                        <GridViewColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Text" Value="{Binding PageCountText}" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding PageCountText}" Value="">
-                                                                    <Setter Property="Text" Value="—" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </DataTemplate>
-                                        </GridViewColumn.CellTemplate>
-                                    </GridViewColumn>
-
-                                    <GridViewColumn Header="首页单面" Width="88">
-                                        <GridViewColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="✓" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Visibility" Value="Collapsed" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding FirstPageSimplex}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Visible" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </DataTemplate>
-                                        </GridViewColumn.CellTemplate>
-                                    </GridViewColumn>
-                                </GridView>
-                            </ListView.View>
-                        </ListView>
+                                  SelectionChanged="OnFileSelectionChanged"
+                                  RowHeight="30"
+                                  HeadersVisibility="Column">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="文件名" Width="1.5*" MinWidth="160">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Label}" ToolTip="{Binding Path}"
+                                                       Style="{StaticResource DataGridTextCellStyle}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="56"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="单/双面" Binding="{Binding DuplexDisplay}" Width="86"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="页码范围" Binding="{Binding RangeDisplay}" Width="82"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="页数" Binding="{Binding PageCountDisplay}" Width="54"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="方向" Binding="{Binding OrientationText}" Width="48"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="引擎" Binding="{Binding EngineText}" Width="74"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                                <DataGridTextColumn Header="费用" Binding="{Binding CostText}" Width="1.3*" MinWidth="170"
+                                                    ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
                     </Border>
 
-                    <!-- 文件数 + 页数/页序来源说明（Python 版合计行的位置） -->
-                    <Grid Grid.Row="2" Margin="0,6,0,4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="FileCountBlock" Text="共 0 个文件"
-                                   Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1"
-                                   Text="页数来自引擎 pdf.inspect（可手填覆盖）· 页序来自 plan.duplex"
-                                   Style="{StaticResource CaptionTextStyle}"
-                                   HorizontalAlignment="Right"
-                                   VerticalAlignment="Center"
-                                   TextWrapping="NoWrap"
-                                   TextTrimming="CharacterEllipsis"
-                                   Margin="12,0,0,0" />
-                    </Grid>
+                    <!-- 订单汇总与复制栏 -->
+                    <Border Grid.Row="1" Margin="0,6,0,0" Padding="8,6"
+                            Background="{DynamicResource PanelAltBackgroundBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            CornerRadius="{DynamicResource ControlCornerRadius}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="📋 订单号" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                            <TextBox x:Name="OrderNumberBox" Grid.Column="1" Width="118" Margin="4,0,8,0"
+                                     TextChanged="OnTabTextChanged" ToolTip="订单号（可选）；留空时打印自动生成 HN 本地单号" />
+                            <TextBlock Grid.Column="2" Text="归属" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                            <ComboBox x:Name="OwnerCombo" Grid.Column="3" Width="92" Margin="4,0,6,0"
+                                      SelectionChanged="OnTabComboChanged" ToolTip="该订单归属成员">
+                                <ComboBoxItem Content="（无成员）" Tag="" />
+                                <ComboBoxItem Content="管理员" Tag="管理员" />
+                            </ComboBox>
+                            <CheckBox x:Name="AdminPrintCheck" Grid.Column="4" Content="管理员自行打印" VerticalAlignment="Center"
+                                      Checked="OnTabCheckChanged" Unchecked="OnTabCheckChanged"
+                                      ToolTip="管理员自行打印的订单不列入成员业绩" />
+                            <TextBlock x:Name="PaperSummaryText" Grid.Column="6" Text="耗纸: 0张; 预估时间: 0分0秒"
+                                       VerticalAlignment="Center" Margin="0,0,8,0" FontSize="11"
+                                       Foreground="{DynamicResource SubtleForegroundBrush}" />
+                            <TextBlock x:Name="TotalCostText" Grid.Column="7" Text="合计：¥0.00" VerticalAlignment="Center"
+                                       FontWeight="Bold" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,6,0" />
+                            <Button x:Name="CopyPriceButton" Grid.Column="8" Content="📋 复制" Click="OnCopyPriceClick"
+                                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,4"
+                                        ToolTip="复制当前订单合计金额（页数未确认时禁止复制）" />
+                            <Button x:Name="DetailToggleButton" Grid.Column="9" Content="⏷" Click="OnTogglePriceDetailClick"
+                                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="4,4" Margin="4,0,0,0"
+                                    ToolTip="展开/收起计费明细" />
+                        </Grid>
+                    </Border>
+                    <Border x:Name="PriceDetailBorder" Grid.Row="2" Visibility="Collapsed" Margin="0,4,0,0" Padding="8,4"
+                            Background="{DynamicResource LogBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
+                        <TextBlock x:Name="PriceDetailText" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFontFamily}"
+                                   FontSize="12" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    </Border>
 
-                    <Button Grid.Row="3" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch" />
+                    <Button Grid.Row="3" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
+                            Margin="0,6,0,0" ToolTip="添加 PDF / Word / 表格 / 图片 / Markdown（也可直接拖入窗口）" />
                 </Grid>
 
-                <!-- 分隔条（对应 Python 版 QSplitter） -->
-                <GridSplitter Grid.Column="1"
-                              Width="6"
-                              HorizontalAlignment="Center"
-                              VerticalAlignment="Stretch"
-                              ResizeBehavior="PreviousAndNext"
-                              ResizeDirection="Columns"
-                              Margin="0,4"
+                <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                              ResizeBehavior="PreviousAndNext" ResizeDirection="Columns" Margin="0,4"
                               ToolTip="拖动调整右侧任务参数面板宽度" />
 
-                <!-- 右侧：任务参数（对应 Python 版 _setup_edit_panel） -->
+                <!-- 右侧：完整任务参数 + 底部可拖拽备注 -->
                 <Grid Grid.Column="2" Margin="4,0,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="104" MinHeight="64" />
                     </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Row="0" Text="⚙ 任务参数" Style="{StaticResource SectionLabelStyle}" Margin="0,2,0,2" />
+                    <TextBlock Grid.Row="0" Text="⚙ 任务参数" Style="{StaticResource SectionLabelStyle}" Margin="0,2,0,4" />
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                   Background="{DynamicResource WindowBackgroundBrush}">
                         <StackPanel>
-                            <TextBlock Margin="0,2,0,0"
-                                       Text="在上方表格中选中一行后，可在这里编辑该文件的份数、页数、页码范围与首页单面。">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock" BasedOn="{StaticResource CaptionTextStyle}">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ElementName=FileList, Path=SelectedItem}" Value="{x:Null}">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
+                            <TextBlock x:Name="EditHintText" Margin="0,0,0,2"
+                                       Text="在上方表格选中文件后可在这里编辑；按住 Ctrl/Shift 多选可批量修改。"
+                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" TextWrapping="Wrap" />
 
-                            <GroupBox x:Name="EditGroup" Header="编辑选中文件">
-                                <GroupBox.Style>
-                                    <Style TargetType="GroupBox" BasedOn="{StaticResource {x:Type GroupBox}}">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ElementName=FileList, Path=SelectedItem}" Value="{x:Null}">
-                                                <Setter Property="IsEnabled" Value="False" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </GroupBox.Style>
-
+                            <GroupBox x:Name="EditGroup" Header="编辑选中任务">
                                 <StackPanel>
                                     <TextBlock Text="份数：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
                                     <Grid>
@@ -328,30 +348,48 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Button Grid.Column="0" Content="−" Width="32" MinWidth="0" Padding="0" Height="30"
-                                                Click="OnCopiesMinusClick" ToolTip="份数减 1" />
-                                        <TextBox Grid.Column="1"
+                                                Click="OnCopiesMinusClick" ToolTip="份数减 1（多选时应用到全部选中行）" />
+                                        <TextBox x:Name="CopiesBox" Grid.Column="1"
                                                  Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesText, UpdateSourceTrigger=PropertyChanged}"
-                                                 MinWidth="0" Margin="4,0" TextAlignment="Center"
-                                                 HorizontalAlignment="Stretch"
-                                                 ToolTip="每行份数通过重复 FileSpec 送达引擎（plan.duplex 只有整批 copies）" />
+                                                 MinWidth="0" Margin="4,0" TextAlignment="Center" HorizontalAlignment="Stretch"
+                                                 ToolTip="每行份数（1–1000）" />
                                         <Button Grid.Column="2" Content="+" Width="32" MinWidth="0" Padding="0" Height="30"
-                                                Click="OnCopiesPlusClick" ToolTip="份数加 1" />
+                                                Click="OnCopiesPlusClick" ToolTip="份数加 1（多选时应用到全部选中行）" />
                                     </Grid>
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.CopiesError}"
                                                Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
 
-                                    <TextBlock Text="页数：" Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,4" />
+                                    <TextBlock Text="页数：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
                                     <TextBox Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountText, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先，引擎返回值另存）" />
+                                             ToolTip="页数来自引擎 pdf.inspect；手填可覆盖（本行显示值优先）" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.PageCountSourceText}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="2,3,0,0"
-                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                               Style="{StaticResource CaptionTextStyle}" Margin="2,3,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.LandscapeHint}"
                                                Style="{StaticResource WarningHintStyle}" Margin="0,2,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.InspectErrorText}"
                                                Style="{StaticResource ErrorHintStyle}" Margin="0,2,0,0" />
 
-                                    <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,4" />
+                                    <TextBlock Text="单/双面：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <ComboBox x:Name="RowDuplexCombo" SelectionChanged="OnRowDuplexChanged" ToolTip="逐文件单/双面（1 页文件请求双面会自动降为单面）">
+                                        <ComboBoxItem Content="双面" Tag="on" />
+                                        <ComboBoxItem Content="单面" Tag="off" />
+                                    </ComboBox>
+
+                                    <TextBlock Text="双面模式：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <ComboBox x:Name="RowDuplexModeCombo" SelectionChanged="OnRowDuplexModeChanged" ToolTip="双面翻转方向（长边/短边）">
+                                        <ComboBoxItem Content="自动（按页面方向）" Tag="" />
+                                        <ComboBoxItem Content="长边翻转" Tag="long-edge" />
+                                        <ComboBoxItem Content="短边翻转" Tag="short-edge" />
+                                    </ComboBox>
+
+                                    <CheckBox x:Name="FirstPageSimplexCheck" Content="封面单独打印（首页单面）"
+                                              IsChecked="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplex, Mode=TwoWay}"
+                                              Margin="0,10,0,0"
+                                              ToolTip="勾选后该文件首页按单面单独打印，其余页正常；一次只支持 1 份文件" />
+                                    <TextBlock Text="一次只支持 1 份文件勾选（引擎 fromPages 是单文件入口）。"
+                                               Style="{StaticResource CaptionTextStyle}" Margin="0,3,0,0" />
+
+                                    <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
                                     <TextBox Text="{Binding ElementName=FileList, Path=SelectedItem.PageRange, UpdateSourceTrigger=PropertyChanged}"
                                              ToolTip="示例：1-3,5；留空 = 全部页；非法输入只在行内标红，不弹窗阻塞" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeError}"
@@ -359,135 +397,181 @@
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.RangeWarning}"
                                                Style="{StaticResource WarningHintStyle}" Margin="0,2,0,0" />
 
-                                    <CheckBox Content="首页单面（封面拆单）"
-                                              IsChecked="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplex, Mode=TwoWay}"
-                                              Margin="0,12,0,0"
-                                              ToolTip="勾选 ⇒ 该文件走 plan.duplex 的 fromPages 入口，simplexPages=[1]（31 页封面拆单形态）" />
-                                    <TextBlock Text="一次只支持 1 份文件勾选（引擎 fromPages 是单文件入口）。"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="0,4,0,0" />
+                                    <CheckBox x:Name="BlankTailExcludeCheck" Content="排除末尾空白页"
+                                              IsChecked="{Binding ElementName=FileList, Path=SelectedItem.BlankTailExclude, Mode=TwoWay}"
+                                              Margin="0,10,0,0" ToolTip="打印前排除该文件末尾的空白页" />
+
+                                    <TextBlock Text="PDF 转换引擎：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <ComboBox x:Name="RowEngineCombo" SelectionChanged="OnRowEngineChanged" ToolTip="Office/Markdown 转 PDF 使用的引擎（PDF 原文件无需转换）">
+                                        <ComboBoxItem Content="自动" Tag="" />
+                                        <ComboBoxItem Content="Word / WPS（COM）" Tag="word" />
+                                        <ComboBoxItem Content="LibreOffice" Tag="libreoffice" />
+                                        <ComboBoxItem Content="wkhtmltopdf" Tag="wkhtmltopdf" />
+                                        <ComboBoxItem Content="浏览器（无头）" Tag="browser" />
+                                        <ComboBoxItem Content="pandoc" Tag="pandoc" />
+                                    </ComboBox>
+
+                                    <TextBlock Text="逐文件 DPI（留空跟随顶栏全局 DPI）：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <TextBox x:Name="RowDpiBox" Text="{Binding ElementName=FileList, Path=SelectedItem.DpiText, UpdateSourceTrigger=LostFocus}"
+                                             ToolTip="每文件 DPI 覆盖（如 300）；留空 = 跟随全局 DPI" />
+
+                                    <TextBlock Text="图片方向：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />
+                                    <ComboBox x:Name="RowImageOrientationCombo" SelectionChanged="OnRowImageOrientationChanged" ToolTip="图片转 PDF 时的页面方向">
+                                        <ComboBoxItem Content="自动" Tag="auto" />
+                                        <ComboBoxItem Content="横向" Tag="landscape" />
+                                        <ComboBoxItem Content="纵向" Tag="portrait" />
+                                    </ComboBox>
 
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.FormatNote}"
-                                               Style="{StaticResource CaptionTextStyle}" Margin="0,10,0,0" />
+                                               Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,0" />
                                     <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.Path}"
                                                Style="{StaticResource CaptionTextStyle}" Margin="0,2,0,0" />
                                 </StackPanel>
                             </GroupBox>
+
+                            <!-- 选中 Excel 文件时展开的表格版式 -->
+                            <GroupBox x:Name="SheetLayoutGroup" Header="表格版式（Excel）" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock Text="纸张大小：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,3" />
+                                    <ComboBox x:Name="SheetPaperBox">
+                                        <ComboBoxItem Content="A4" Tag="A4" />
+                                        <ComboBoxItem Content="A5" Tag="A5" />
+                                        <ComboBoxItem Content="A3" Tag="A3" />
+                                        <ComboBoxItem Content="Letter" Tag="Letter" />
+                                    </ComboBox>
+                                    <TextBlock Text="纸张方向：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <ComboBox x:Name="SheetOrientationBox">
+                                        <ComboBoxItem Content="自动" Tag="" />
+                                        <ComboBoxItem Content="纵向" Tag="portrait" />
+                                        <ComboBoxItem Content="横向" Tag="landscape" />
+                                    </ComboBox>
+                                    <TextBlock Text="缩放：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <ComboBox x:Name="SheetFitBox">
+                                        <ComboBoxItem Content="不缩放（自定义缩放生效）" Tag="none" />
+                                        <ComboBoxItem Content="按页缩放" Tag="sheet" />
+                                        <ComboBoxItem Content="所有列调整为一页" Tag="cols" />
+                                        <ComboBoxItem Content="所有行调整为一页" Tag="rows" />
+                                    </ComboBox>
+                                    <TextBlock Text="打印范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <ComboBox x:Name="SheetPrintRangeBox">
+                                        <ComboBoxItem Content="活动工作表" Tag="active" />
+                                        <ComboBoxItem Content="整个工作簿" Tag="workbook" />
+                                        <ComboBoxItem Content="忽略打印区域" Tag="ignore_area" />
+                                        <ComboBoxItem Content="选定区域" Tag="selection" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="SheetCenterCheck" Content="水平居中" Margin="0,8,0,0" />
+                                    <TextBlock Text="页眉：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <TextBox x:Name="SheetHeaderBox" ToolTip="Excel 页眉文本（留空使用默认）" />
+                                    <TextBlock Text="页脚：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <TextBox x:Name="SheetFooterBox" ToolTip="Excel 页脚文本（留空使用默认）" />
+                                    <TextBlock Text="工作表：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,3" />
+                                    <TextBox x:Name="SheetNameBox" ToolTip="指定工作表名称（留空 = 全部/活动工作表）" />
+                                    <Button Content="应用并重新转换" Click="OnApplySheetLayoutClick" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </GroupBox>
+
+                            <TextBlock Text="全局打印缩放与默认任务参数：选项 → 默认任务参数…" Style="{StaticResource CaptionTextStyle}" Margin="0,8,0,2" />
                         </StackPanel>
                     </ScrollViewer>
+
+                    <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  ResizeBehavior="PreviousAndNext" ResizeDirection="Rows" Margin="0,2"
+                                  ToolTip="拖动调整任务参数/备注区高度" />
+
+                    <Border Grid.Row="3" Background="{DynamicResource PanelAltBackgroundBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            CornerRadius="{DynamicResource ControlCornerRadius}" Padding="8,4,8,6">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="📝 备注（最多 100 字）"
+                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontWeight="Bold" Margin="0,0,0,4" />
+                            <TextBox x:Name="NotesBox" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="100"
+                                     TextChanged="OnNotesChanged" VerticalScrollBarVisibility="Auto"
+                                     ToolTip="订单备注（选填，最多 100 字；随标签页保存）" />
+                        </DockPanel>
+                    </Border>
                 </Grid>
             </Grid>
 
-            <!-- 页序预演结果（C# 预演模式特有；默认折叠，预演后自动展开） -->
-            <StackPanel Grid.Row="2" Margin="0,2,0,0">
-                <Button x:Name="PreviewToggleButton"
-                        Style="{StaticResource FlatButtonStyle}"
-                        Content="▸ 页序预演结果（引擎 plan.duplex 返回值）"
-                        Click="OnPreviewToggleClick"
-                        HorizontalAlignment="Left"
-                        ToolTip="点开/收起两趟页序的引擎返回值（预演「预演页序」后会自动展开）" />
-                <Border x:Name="PreviewPanel" Visibility="Collapsed" Margin="0,2,0,0">
-                    <StackPanel>
-                        <TextBlock x:Name="SummaryBlock"
-                                   Text="预演结果：尚未运行（点右下「预演页序」）"
-                                   Style="{StaticResource SubtleTextStyle}"
-                                   Margin="0,0,0,6" />
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+            <!-- 进度条 -->
+            <ProgressBar x:Name="PrintProgressBar" Grid.Row="4" Height="16" Value="0" Margin="0,6,0,0"
+                         ToolTip="打印进度（等待/转换/打印中 / 总份数）" />
 
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="第 1 趟 · 引擎 plan.duplex.firstPass"
-                                           Style="{StaticResource SectionLabelStyle}" Margin="0,0,0,4" />
-                                <Border Background="{DynamicResource LogBackgroundBrush}"
-                                        BorderBrush="{DynamicResource BorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="{DynamicResource ControlCornerRadius}"
-                                        Height="112">
-                                    <TextBox x:Name="FirstPassBox" Style="{StaticResource CodeBoxStyle}"
-                                             IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
-                                </Border>
-                            </StackPanel>
-
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="第 2 趟 · 引擎返回值（逆序由 reverseSecond 决定）"
-                                           Style="{StaticResource SectionLabelStyle}" Margin="0,0,0,4" />
-                                <Border Background="{DynamicResource LogBackgroundBrush}"
-                                        BorderBrush="{DynamicResource BorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="{DynamicResource ControlCornerRadius}"
-                                        Height="112">
-                                    <TextBox x:Name="SecondPassBox" Style="{StaticResource CodeBoxStyle}"
-                                             IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
-                                </Border>
-                            </StackPanel>
-                        </Grid>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
-
-            <!-- 底部按钮栏：左「清空列表」/ 右主操作（Python 版底部按钮栏的位置） -->
-            <Grid Grid.Row="3" Margin="0,8,0,6">
+            <!-- 底部按钮栏 -->
+            <Grid Grid.Row="5" Margin="0,8,0,4">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Button Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="104" />
-                <Button x:Name="PreviewButton" Grid.Column="2" Content="▶ 预演页序" Click="OnPreviewClick"
-                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="140" Margin="0,0,8,0"
-                        ToolTip="只调引擎 plan.duplex 算页序，不打印、不渲染、不写配置" />
-                <Button x:Name="PrintButton" Grid.Column="3" Content="🖨 打印…" Click="OnPrintClick"
-                        MinWidth="120"
-                        ToolTip="打开受控打印对话框：默认只录单 RecordOnly；必须显式确认才向实体打印机出纸" />
+                <Button x:Name="ClearButton" Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="104"
+                        ToolTip="清空当前标签页的文件；5 秒内可点同一按钮撤销" />
+                <TextBlock x:Name="BlankRateText" Grid.Column="1" Text="空白页率 0%（0 张里 0 张背面空）"
+                           VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                <CheckBox x:Name="SingleSideFirstCheck" Grid.Column="2" Content="单面文件优先打印"
+                          VerticalAlignment="Center" Margin="20,0,0,0" ToolTip="空白率拆单时先打单面文件块，再打双面/整单块" />
+                <CheckBox x:Name="AutoPopupPrintListCheck" Grid.Column="5" Content="打印列表自动弹出"
+                          IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"
+                          ToolTip="点「开始打印」后自动弹出打印列表窗口" />
+                <Button x:Name="StackModeButton" Grid.Column="6" Content="🖐 攒批模式" Visibility="Collapsed"
+                        Click="OnStackWindowClick" MinWidth="0" Padding="10,6" Margin="0,0,8,0"
+                        ToolTip="手动双面队列的攒批模式（仅手动双面机型显示）" />
+                <Button x:Name="StackListButton" Grid.Column="7" Content="🖐 攒批列表" Click="OnStackWindowClick"
+                        MinWidth="0" Padding="10,6" Margin="0,0,8,0"
+                        ToolTip="打开攒批/打印列表窗（整叠操作；第 2 趟仅由操作员点击）" />
+                <Border Grid.Column="8" Width="1" Background="{DynamicResource BorderBrush}" Margin="0,2,8,2" />
+                <Button x:Name="PrintButton" Grid.Column="9" Content="▶ 开始打印" Click="OnStartPrintClick"
+                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="150" Height="40"
+                        ToolTip="直接发往顶栏已选打印机（真实出纸）；操作即表示已核对份数/单双面/页数" />
             </Grid>
-
-            <!-- 日志（Python 版 logTextEdit 的位置：按钮栏下方、状态栏上方） -->
-            <Border Grid.Row="4"
-                    Background="{DynamicResource LogBackgroundBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}"
-                    BorderThickness="1"
-                    CornerRadius="{DynamicResource ControlCornerRadius}"
-                    Height="100"
-                    Padding="2">
-                <ListBox x:Name="LogList"
-                         ItemContainerStyle="{StaticResource LogItemStyle}"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         Foreground="{DynamicResource SubtleForegroundBrush}"
-                         FontFamily="{DynamicResource MonoFontFamily}"
-                         FontSize="12"
-                         ToolTip="日志（最近 50 条；错误码保留原文 + 中文人话）">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding}" TextWrapping="Wrap" />
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </Border>
         </Grid>
 
-        <!-- 状态栏 -->
-        <Border Grid.Row="2"
-                Background="{DynamicResource StatusBackgroundBrush}"
-                BorderBrush="{DynamicResource BorderBrush}"
-                BorderThickness="0,1,0,0"
-                Padding="12,5">
+        <!-- 日志区（可拖拽高度；按级别着色） -->
+        <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                      ResizeBehavior="PreviousAndNext" ResizeDirection="Rows"
+                      ToolTip="拖动调整日志区高度" />
+        <Border Grid.Row="3" Background="{DynamicResource LogBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}" Padding="2">
+            <ListBox x:Name="LogList" ItemContainerStyle="{StaticResource LogItemStyle}"
+                     Background="Transparent" BorderThickness="0"
+                     FontFamily="{DynamicResource MonoFontFamily}" FontSize="12"
+                     ToolTip="日志（最近 50 条；绿=成功，橙=警告，红=错误）">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap"
+                                   Foreground="{Binding Converter={StaticResource LogBrushConverter}}" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <!-- 状态栏：左状态 + 云端连接徽标 / 离线未同步角标 / 连接云端 -->
+        <Border Grid.Row="4" Background="{DynamicResource StatusBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="12,5">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="StatusBlock" Grid.Column="0" Text="就绪" TextWrapping="Wrap"
-                           FontSize="12" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Text="默认录单 · 显式确认才真出纸"
-                           Style="{StaticResource CaptionTextStyle}"
-                           VerticalAlignment="Center" Margin="12,0,0,0" />
+                <TextBlock x:Name="StatusBlock" Grid.Column="0" Text="就绪" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="CloudStatusText" Grid.Column="1" Text="☁ 未连接" FontSize="12" VerticalAlignment="Center"
+                           Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                <Button x:Name="OfflineOrdersButton" Grid.Column="2" Content="离线未同步 0" Click="OnConnectCloudClick"
+                        Visibility="Collapsed" Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,2"
+                        Margin="8,0,0,0" Foreground="{DynamicResource WarningBrush}"
+                        ToolTip="本机有尚未上报云端的订单；点击查看/重试（云端任务窗口 / 离线补报）" />
+                <Button x:Name="ConnectCloudButton" Grid.Column="3" Content="连接云端" Click="OnConnectCloudClick"
+                        MinWidth="0" Padding="10,3" Margin="8,0,0,0" FontSize="12"
+                        ToolTip="连接云端并检查待打印任务" />
             </Grid>
         </Border>
     </Grid>

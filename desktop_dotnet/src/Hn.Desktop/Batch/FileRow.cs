@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using Hn.Core.Pricing;
 using Hn.Desktop.Engine;
 using PageRangeCore = Hn.Core.Pages.PageRange;
 
@@ -34,6 +35,17 @@ public sealed class FileRow : INotifyPropertyChanged
     private string? _inspectErrorMessage;
     private bool _pagesManualOverride;
     private bool _suppressManualOverride;
+    private decimal _simplexPrice = 0.2m;
+    private decimal _duplexPrice = 0.3m;
+    private string _agentDuplex = "off";
+    private string _agentDuplexMode = "";
+    private string _agentRemark = "";
+    private string _agentEngine = "";
+    private int _agentDpi;
+    private string _agentImageOrientation = "auto";
+    private string _agentMdEngine = "";
+    private string _agentXlsxOptionsJson = "{}";
+    private bool _blankTailExclude;
 
     public FileRow(string path, string? stagedPath = null)
     {
@@ -47,14 +59,116 @@ public sealed class FileRow : INotifyPropertyChanged
     public string Path { get; }
 
     // W6 Agent 双向同步：主窗口/行编辑可直接改这些字段，下一次 Agent op 前会拉取同一份值。
-    public string AgentDuplex { get; set; } = "off";
-    public string AgentDuplexMode { get; set; } = "";
-    public string AgentRemark { get; set; } = "";
-    public string AgentEngine { get; set; } = "";
-    public int AgentDpi { get; set; }
-    public string AgentImageOrientation { get; set; } = "auto";
-    public string AgentMdEngine { get; set; } = "";
-    public string AgentXlsxOptionsJson { get; set; } = "{}";
+    // 同时作为主窗口右侧参数面板的绑定源（改值即刷新表格里的单/双面、方向与费用）。
+    public string AgentDuplex
+    {
+        get => _agentDuplex;
+        set
+        {
+            if (_agentDuplex == value) return;
+            _agentDuplex = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EffectiveDuplex));
+            OnPropertyChanged(nameof(DuplexDisplay));
+            OnPropertyChanged(nameof(CostValue));
+            OnPropertyChanged(nameof(CostText));
+        }
+    }
+
+    public string AgentDuplexMode
+    {
+        get => _agentDuplexMode;
+        set
+        {
+            if (_agentDuplexMode == value) return;
+            _agentDuplexMode = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DuplexDisplay));
+        }
+    }
+
+    public string AgentRemark
+    {
+        get => _agentRemark;
+        set
+        {
+            if (_agentRemark == value) return;
+            _agentRemark = value ?? "";
+            OnPropertyChanged();
+        }
+    }
+
+    public string AgentEngine
+    {
+        get => _agentEngine;
+        set
+        {
+            if (_agentEngine == value) return;
+            _agentEngine = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EngineText));
+        }
+    }
+
+    public int AgentDpi
+    {
+        get => _agentDpi;
+        set
+        {
+            if (_agentDpi == value) return;
+            _agentDpi = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DpiText));
+        }
+    }
+
+    public string AgentImageOrientation
+    {
+        get => _agentImageOrientation;
+        set
+        {
+            if (_agentImageOrientation == value) return;
+            _agentImageOrientation = value ?? "auto";
+            OnPropertyChanged();
+        }
+    }
+
+    public string AgentMdEngine
+    {
+        get => _agentMdEngine;
+        set
+        {
+            if (_agentMdEngine == value) return;
+            _agentMdEngine = value ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EngineText));
+        }
+    }
+
+    public string AgentXlsxOptionsJson
+    {
+        get => _agentXlsxOptionsJson;
+        set
+        {
+            if (_agentXlsxOptionsJson == value) return;
+            _agentXlsxOptionsJson = value ?? "{}";
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>排除末尾空白页（每文件开关；主窗口参数面板绑定）。</summary>
+    public bool BlankTailExclude
+    {
+        get => _blankTailExclude;
+        set
+        {
+            if (_blankTailExclude == value) return;
+            _blankTailExclude = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CostValue));
+            OnPropertyChanged(nameof(CostText));
+        }
+    }
 
     /// <summary>实际送打印/暂存使用的路径（AddPaths 接入 FileStaging 后指向 file_cache 副本；未暂存时等于 Path）。</summary>
     public string StagedPath { get; }
@@ -65,6 +179,101 @@ public sealed class FileRow : INotifyPropertyChanged
     public bool IsPdf => Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
     public string FormatNote => IsPdf ? "PDF（页数由引擎读取）" : "非 PDF（暂未读取页数）";
+
+    // ============================================================
+    // 主窗口营业表格与参数面板用的派生显示（中文人话；不参与页序计算）
+    // ============================================================
+
+    /// <summary>实际生效的单/双面：1 页文件请求双面一律降为单面（单页硬闸门）。</summary>
+    public string EffectiveDuplex => AgentDuplex == "on" && PageCount != 1 ? "on" : "off";
+
+    /// <summary>表格「单/双面」列：单面 / 双面(长边) / 双面(短边)。</summary>
+    public string DuplexDisplay => EffectiveDuplex != "on"
+        ? "单面"
+        : AgentDuplexMode == "short-edge" ? "双面(短边)" : "双面(长边)";
+
+    public string RangeDisplay => string.IsNullOrWhiteSpace(PageRange) ? "全部" : PageRange.Trim();
+
+    public string PageCountDisplay => string.IsNullOrWhiteSpace(PageCountText) ? "—" : PageCountText.Trim();
+
+    public string DpiText
+    {
+        get => AgentDpi > 0 ? AgentDpi.ToString(CultureInfo.InvariantCulture) : "";
+        set
+        {
+            var parsed = int.TryParse((value ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var dpi) && dpi > 0 ? dpi : 0;
+            AgentDpi = parsed;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>表格「方向」列：竖 / 横 / 混（来自引擎 pdf.inspect 的横幅页列表）。</summary>
+    public string OrientationText
+    {
+        get
+        {
+            if (PageCount is not int total || total <= 0) return "—";
+            if (_landscapePages.Count == 0) return "竖";
+            return _landscapePages.Count >= total ? "横" : "混";
+        }
+    }
+
+    /// <summary>表格「引擎」列：按扩展名/已选转换引擎显示人话。</summary>
+    public string EngineText
+    {
+        get
+        {
+            var ext = System.IO.Path.GetExtension(Path).ToLowerInvariant();
+            return ext switch
+            {
+                ".pdf" => "PDF",
+                ".doc" or ".docx" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? "Word" : AgentEngine,
+                ".xls" or ".xlsx" => "表格",
+                ".ppt" or ".pptx" => "PPT",
+                ".md" or ".markdown" => string.IsNullOrWhiteSpace(AgentMdEngine) || AgentMdEngine == "auto" ? "Markdown" : AgentMdEngine,
+                ".txt" or ".csv" => "文本",
+                ".html" or ".htm" => "HTML",
+                ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".webp" => "图片",
+                _ => ext.Length > 1 ? ext.TrimStart('.').ToUpperInvariant() : "—",
+            };
+        }
+    }
+
+    public bool IsSpreadsheet => System.IO.Path.GetExtension(Path).ToLowerInvariant() is ".xls" or ".xlsx";
+
+    public void SetPrices(decimal simplexPrice, decimal duplexPrice)
+    {
+        if (_simplexPrice == simplexPrice && _duplexPrice == duplexPrice) return;
+        _simplexPrice = simplexPrice;
+        _duplexPrice = duplexPrice;
+        OnPropertyChanged(nameof(CostValue));
+        OnPropertyChanged(nameof(CostText));
+    }
+
+    private (decimal Cost, string Formula) ComputeCost()
+    {
+        if (PageCount is not int pages || pages <= 0)
+        {
+            return (0m, string.Empty);
+        }
+
+        var copies = Copies ?? 1;
+        var simplexPages = FirstPageSimplex ? "1" : "";
+        return PrintPriceCalculator.CalcCost(pages, copies, EffectiveDuplex, _simplexPrice, _duplexPrice, PageRange, simplexPages);
+    }
+
+    public decimal CostValue => ComputeCost().Cost;
+
+    /// <summary>表格「费用」列：计价式=¥金额（例：(3张×0.30+1张×0.20)×2份=¥2.20）；页数未知显示 —。</summary>
+    public string CostText
+    {
+        get
+        {
+            var (cost, formula) = ComputeCost();
+            if (PageCount is not int pages || pages <= 0) return "—";
+            return formula.Length == 0 ? $"¥{cost:0.00}" : $"{formula}=¥{cost:0.00}";
+        }
+    }
 
     /// <summary>可编辑页数（引擎 pdf.inspect 回填；用户手填优先）。</summary>
     public string PageCountText
@@ -128,6 +337,8 @@ public sealed class FileRow : INotifyPropertyChanged
             if (SetField(ref _firstPageSimplex, value))
             {
                 OnPropertyChanged(nameof(FirstPageSimplexHint));
+                OnPropertyChanged(nameof(CostValue));
+                OnPropertyChanged(nameof(CostText));
             }
         }
     }
@@ -275,6 +486,12 @@ public sealed class FileRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasInspectError));
         OnPropertyChanged(nameof(PageCountSourceText));
         OnPropertyChanged(nameof(LandscapeHint));
+        OnPropertyChanged(nameof(OrientationText));
+        OnPropertyChanged(nameof(PageCountDisplay));
+        OnPropertyChanged(nameof(EffectiveDuplex));
+        OnPropertyChanged(nameof(DuplexDisplay));
+        OnPropertyChanged(nameof(CostValue));
+        OnPropertyChanged(nameof(CostText));
     }
 
     // ============================================================
@@ -383,6 +600,13 @@ public sealed class FileRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasRangeError));
         OnPropertyChanged(nameof(HasRangeWarning));
         OnPropertyChanged(nameof(HasCopiesError));
+        OnPropertyChanged(nameof(RangeDisplay));
+        OnPropertyChanged(nameof(PageCountDisplay));
+        OnPropertyChanged(nameof(OrientationText));
+        OnPropertyChanged(nameof(EffectiveDuplex));
+        OnPropertyChanged(nameof(DuplexDisplay));
+        OnPropertyChanged(nameof(CostValue));
+        OnPropertyChanged(nameof(CostText));
     }
 
     private static bool TryParsePageCount(string? text)

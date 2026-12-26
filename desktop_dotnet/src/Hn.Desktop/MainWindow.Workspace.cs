@@ -1,0 +1,852 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using Hn.Cloud;
+using Hn.Core.Duplex;
+using Hn.Core.Pages;
+using Hn.Desktop.Batch;
+using Hn.Desktop.Cloud;
+using Hn.Desktop.Preferences;
+using Hn.Desktop.ViewModels;
+using Hn.Persistence;
+using Hn.Printing;
+using CorePageRange = Hn.Core.Pages.PageRange;
+
+namespace Hn.Desktop;
+
+/// <summary>
+/// 主窗口营业骨架（P0-1~P0-7）：
+///   · 两行顶栏（打印机/单价/DPI + 标签页/派送/优先级/首页）；
+///   · 多订单标签页、8 列计费表、订单汇总/复制栏、完整参数面板与可拖拽备注；
+///   · 进度条、底部按钮栏、可拖拽日志与云端状态栏。
+/// 费用一律走 Hn.Core.Pricing.PrintPriceCalculator；本文件只做界面编排，不改页序计算口径。
+/// </summary>
+public partial class MainWindow
+{
+    private const string DefaultPrinterLabel = "（系统默认打印机）";
+
+    /// <summary>诊断渲染 Show 窗口时跳过 Loaded 的托盘/Agent 启动副作用。</summary>
+    internal bool SuppressLoadedSideEffects { get; set; }
+
+    private bool _inRefreshTotals;
+    private decimal _coverPagePrice = 0.10m;
+    private readonly Dictionary<string, decimal> _urgencyPrices = new(StringComparer.Ordinal);
+
+    private void InitializeWorkspace()
+    {
+        LogList.ItemsSource = Logs;
+        foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox })
+        {
+            if (box is not null && box.SelectedIndex < 0 && box.Items.Count > 0) box.SelectedIndex = 0;
+        }
+
+        var first = AddTabModel();
+        AttachTab(first);
+        LoadPrinters();
+        _syncingTabUi = true;
+        try
+        {
+            if (DeliveryBox.Items.Count > 0) DeliveryBox.SelectedIndex = 0;
+            if (DeliveryLocationBox.Items.Count > 0) DeliveryLocationBox.SelectedIndex = 0;
+            if (UrgencyBox.Items.Count > 0) UrgencyBox.SelectedIndex = 0;
+            if (CoverPageBox.Items.Count > 0) CoverPageBox.SelectedIndex = 0;
+            if (OwnerCombo.Items.Count > 0) OwnerCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _syncingTabUi = false;
+        }
+
+        PrintProgressBar.Value = 0;
+        UpdateGlobalDpiFromCombo();
+    }
+
+    // ============================================================
+    // 标签页模型与切换
+    // ============================================================
+
+    private MainTab AddTabModel()
+    {
+        var tab = new MainTab { TabId = ++_nextTabId };
+        _tabs.Add(tab);
+        return tab;
+    }
+
+    /// <summary>新建并切换到新标签页（Ctrl+T / Ctrl+N 也走这里）。</summary>
+    public MainTab CreateAndActivateTab()
+    {
+        var tab = AddTabModel();
+        AttachTab(tab);
+        PushLog($"新建标签页 {tab.TabId}。");
+        return tab;
+    }
+
+    public void ActivateTab(MainTab tab)
+    {
+        if (!_tabs.Contains(tab)) return;
+        AttachTab(tab);
+    }
+
+    private void AttachTab(MainTab tab)
+    {
+        if (_activeTab is not null)
+        {
+            try
+            {
+                _activeTab.Files.CollectionChanged -= OnActiveFilesChanged;
+                _activeTab.PropertyChanged -= OnActiveTabPropertyChanged;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        _activeTab = tab;
+        tab.Files.CollectionChanged += OnActiveFilesChanged;
+        tab.PropertyChanged += OnActiveTabPropertyChanged;
+        FileList.ItemsSource = tab.Files;
+        _syncingTabUi = true;
+        try
+        {
+            OrderNumberBox.Text = tab.OrderNumber;
+            DeliveryBox.SelectedIndex = tab.DeliveryEnabled ? 1 : 0;
+            SelectComboByTag(DeliveryLocationBox, tab.DeliveryLocation);
+            DeliveryPercentBox.Text = tab.DeliveryPercentText;
+            SelectComboByTag(UrgencyBox, tab.Urgency);
+            CoverPageBox.SelectedIndex = tab.CoverPageEnabled ? 1 : 0;
+            AdminPrintCheck.IsChecked = tab.IsAdminPrint;
+            SelectComboByTag(OwnerCombo, tab.OwnerName);
+            NotesBox.Text = tab.Remark;
+        }
+        finally
+        {
+            _syncingTabUi = false;
+        }
+
+        ApplyTabEditability();
+        UpdateTabChrome();
+        UpdateRowSelectionUi();
+        RefreshTotals();
+    }
+
+    private void ApplyTabEditability()
+    {
+        var editable = !_activeTab.IsFrozen;
+        OrderNumberBox.IsEnabled = editable;
+        DeliveryBox.IsEnabled = editable;
+        DeliveryLocationBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
+        DeliveryPercentBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
+        UrgencyBox.IsEnabled = editable;
+        CoverPageBox.IsEnabled = editable;
+        AdminPrintCheck.IsEnabled = editable;
+        OwnerCombo.IsEnabled = editable;
+        NotesBox.IsEnabled = editable;
+        PrintButton.IsEnabled = editable;
+        EditGroup.IsEnabled = editable && FileList.SelectedItems.Count > 0;
+    }
+
+    private void UpdateTabChrome()
+    {
+        if (_activeTab is null) return;
+        TabSwitchButton.Content = _tabs.Count > 1 ? $"{_activeTab.DisplayTitle}（{_tabs.IndexOf(_activeTab) + 1}/{_tabs.Count}）" : _activeTab.DisplayTitle;
+        TabBadgeText.Text = _activeTab.IsFrozen ? "🔒 已完成" : "✏ 编辑中";
+        TabTimeText.Text = _activeTab.TimeText;
+        if (TabHeaderStatusText is not null) TabHeaderStatusText.Text = _activeTab.IsFrozen ? $"🔒 {_activeTab.DisplayTitle}" : $"📄 {_activeTab.DisplayTitle}";
+    }
+
+    private void OnActiveTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _activeTab))
+        {
+            UpdateTabChrome();
+            if (e.PropertyName is nameof(MainTab.IsFrozen) or nameof(MainTab.DeliveryEnabled))
+            {
+                ApplyTabEditability();
+                UpdateRowSelectionUi();
+            }
+        }
+    }
+
+    private void OnAddTabClick(object sender, RoutedEventArgs e) => CreateAndActivateTab();
+
+    private void OnCycleTabClick(object sender, RoutedEventArgs e)
+    {
+        if (_tabs.Count <= 1)
+        {
+            StatusBlock.Text = "只有一个标签页；点「+」新建标签页。";
+            return;
+        }
+
+        var index = _tabs.IndexOf(_activeTab);
+        AttachTab(_tabs[(index + 1) % _tabs.Count]);
+        StatusBlock.Text = $"已切换到 {_activeTab.DisplayTitle}（共 {_tabs.Count} 个标签页）。";
+    }
+
+    private void OnRemoveTabClick(object sender, RoutedEventArgs e)
+    {
+        if (_tabs.Count <= 1)
+        {
+            StatusBlock.Text = "至少保留一个标签页；要清空当前页请点「🗑 空」。";
+            return;
+        }
+
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "该标签页已完成并冻结，不能关闭；可新建标签页继续。";
+            return;
+        }
+
+        if (_activeTab.Files.Count > 0)
+        {
+            var answer = MessageBox.Show(this, $"当前标签页还有 {_activeTab.Files.Count} 个文件，关闭将丢弃它们。确定关闭吗？", "关闭标签页", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        var index = _tabs.IndexOf(_activeTab);
+        var closing = _activeTab;
+        closing.Files.CollectionChanged -= OnActiveFilesChanged;
+        closing.PropertyChanged -= OnActiveTabPropertyChanged;
+        foreach (var row in closing.Files) _rowCloudTasks.Remove(row);
+        _tabs.Remove(closing);
+        var next = _tabs[Math.Min(index, _tabs.Count - 1)];
+        AttachTab(next);
+        StatusBlock.Text = $"已关闭 {closing.DisplayTitle}，当前 {next.DisplayTitle}。";
+        PushLog($"关闭标签页 {closing.DisplayTitle}。");
+    }
+
+    private void OnClearActiveTabClick(object sender, RoutedEventArgs e) => OnClearListClick(sender, e);
+
+    private void OnActiveFilesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.NewItems is not null)
+        {
+            foreach (FileRow row in e.NewItems) row.PropertyChanged += OnFileRowPropertyChanged;
+        }
+
+        if (e.OldItems is not null)
+        {
+            foreach (FileRow row in e.OldItems) row.PropertyChanged -= OnFileRowPropertyChanged;
+        }
+
+        if (e.Action == NotifyCollectionChangedAction.Add && _activeTab.Files.Count == (e.NewItems?.Count ?? 0))
+        {
+            _activeTab.FirstAddedAt = DateTime.Now;
+        }
+
+        if (e.Action is NotifyCollectionChangedAction.Reset or NotifyCollectionChangedAction.Remove && _activeTab.Files.Count == 0)
+        {
+            ClearPreview("列表已清空：请重新添加文件并预演。");
+        }
+
+        UpdateTabChrome();
+        RefreshTotals();
+        UpdateRowSelectionUi();
+    }
+
+    private void OnFileRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_inRefreshTotals) return;
+        if (sender is FileRow row && _activeTab is not null && _activeTab.Files.Contains(row))
+        {
+            if (ReferenceEquals(row, FileList.SelectedItem)
+                && e.PropertyName is nameof(FileRow.AgentDuplex) or nameof(FileRow.AgentDuplexMode) or nameof(FileRow.AgentEngine) or nameof(FileRow.AgentImageOrientation))
+            {
+                UpdateRowSelectionUi();
+            }
+
+            RefreshTotals();
+        }
+    }
+
+    private System.Windows.Threading.DispatcherTimer CreateUndoTimer()
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        timer.Tick += (_, _) =>
+        {
+            if (_undoClearFiles is null)
+            {
+                timer.Stop();
+                return;
+            }
+
+            var remaining = _undoClearDeadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                _undoClearFiles = null;
+                _undoClearTab = null;
+                ClearButton.Content = "✖ 清空列表";
+                timer.Stop();
+            }
+            else
+            {
+                ClearButton.Content = $"↩ 撤销清空（{Math.Ceiling(remaining.TotalSeconds):0}s）";
+            }
+        };
+        return timer;
+    }
+
+    // ============================================================
+    // 计价、合计与复制
+    // ============================================================
+
+    private static decimal ReadDecimal(JsonObject root, string key, decimal fallback)
+    {
+        if (!root.TryGetPropertyValue(key, out var node) || node is null) return fallback;
+        if (node is JsonValue value)
+        {
+            if (value.TryGetValue<double>(out var d)) return (decimal)d;
+            if (value.TryGetValue<long>(out var l)) return l;
+            if (value.TryGetValue<string>(out var s) && decimal.TryParse(s, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)) return parsed;
+        }
+
+        return fallback;
+    }
+
+    private void LoadPricesFromConfig()
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            _simplexPrice = Math.Max(0m, ReadDecimal(document.Root, "simplex_price", 0.2m));
+            _duplexPrice = Math.Max(0m, ReadDecimal(document.Root, "duplex_price", 0.3m));
+            _coverPagePrice = Math.Max(0m, ReadDecimal(document.Root, "cover_page_price", 0.10m));
+            _urgencyPrices.Clear();
+            if (document.Root["urgency_prices"] is JsonObject urgency)
+            {
+                foreach (var pair in urgency)
+                {
+                    if (pair.Value is JsonValue v && v.TryGetValue<double>(out var d)) _urgencyPrices[pair.Key] = (decimal)d;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+
+        foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
+    }
+
+    private void RefreshTotals()
+    {
+        if (_inRefreshTotals || _activeTab is null || PriceDetailText is null) return;
+        _inRefreshTotals = true;
+        try
+        {
+            var tab = _activeTab;
+            foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
+            decimal total = 0m;
+            var sheets = 0;
+            var blanks = 0;
+            var detail = new StringBuilder();
+            foreach (var row in tab.Files)
+            {
+                total += row.CostValue;
+                if (row.PageCount is not int pages || pages <= 0) continue;
+                try
+                {
+                    var selected = CorePageRange.SelectedPages(row.PageRange, pages);
+                    if (selected.Count == 0) selected = Enumerable.Range(1, pages).ToList();
+                    var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.FirstPageSimplex ? "1" : "");
+                    var copies = row.Copies ?? 1;
+                    if (row.EffectiveDuplex == "on")
+                    {
+                        var (pairs, remainder) = ManualDuplexPlanner.ChargeUnits(selected, simplex);
+                        sheets += (pairs + remainder) * copies;
+                        if (remainder > 0) blanks += copies;
+                    }
+                    else
+                    {
+                        sheets += selected.Count * copies;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                }
+            }
+
+            var urgencyExtra = _urgencyPrices.TryGetValue(tab.Urgency, out var u) ? u : 0m;
+            var coverExtra = tab.CoverPageEnabled ? _coverPagePrice : 0m;
+            total += urgencyExtra + coverExtra;
+
+            PriceInfoText.Text = $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张";
+            PaperSummaryText.Text = $"耗纸: {sheets}张; 预估时间: {sheets * 4 / 60}分{sheets * 4 % 60}秒";
+            TotalCostText.Text = $"合计：¥{total:0.00}";
+            var rate = sheets > 0 ? 100.0 * blanks / sheets : 0.0;
+            BlankRateText.Text = $"空白页率 {rate:0}%（{sheets} 张里 {blanks} 张背面空）";
+            UrgencyPriceText.Text = $"{urgencyExtra:0.00} 元";
+            CoverPriceText.Text = $"{_coverPagePrice:0.00} 元";
+            DeliveryLocationBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
+            DeliveryPercentBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
+
+            detail.Append($"计费明细（{DateTime.Now:HH:mm:ss}）：页数未确认的文件不参与合计");
+            foreach (var row in tab.Files)
+            {
+                detail.AppendLine();
+                detail.Append($"· {row.Label}：{row.CostText}（{row.Copies ?? 1} 份 / {row.DuplexDisplay} / 范围 {row.RangeDisplay}）");
+            }
+
+            if (urgencyExtra > 0)
+            {
+                detail.AppendLine();
+                detail.Append($"· 加急（{tab.Urgency}）：+¥{urgencyExtra:0.00}");
+            }
+
+            if (coverExtra > 0)
+            {
+                detail.AppendLine();
+                detail.Append($"· 首页封面：+¥{coverExtra:0.00}");
+            }
+
+            detail.AppendLine();
+            detail.Append($"合计：¥{total:0.00}");
+            PriceDetailText.Text = detail.ToString();
+        }
+        finally
+        {
+            _inRefreshTotals = false;
+        }
+    }
+
+    private void OnCopyPriceClick(object sender, RoutedEventArgs e)
+    {
+        var blocked = PriceCopyBlockMessage("复制价格", _activeTab.Files);
+        if (blocked.Length > 0)
+        {
+            StatusBlock.Text = blocked;
+            PushLog("⚠ 复制价格被拦截：" + blocked);
+            MessageBox.Show(this, blocked, "复制价格", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var total = _activeTab.Files.Sum(r => r.CostValue)
+                    + (_urgencyPrices.TryGetValue(_activeTab.Urgency, out var u) ? u : 0m)
+                    + (_activeTab.CoverPageEnabled ? _coverPagePrice : 0m);
+        try
+        {
+            Clipboard.SetText(total.ToString("0.00", CultureInfo.InvariantCulture));
+            StatusBlock.Text = $"已复制合计金额：¥{total:0.00}";
+            PushLog($"✅ 已复制合计：¥{total:0.00}");
+        }
+        catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException or ExternalException)
+        {
+            StatusBlock.Text = "复制失败（剪贴板被占用）：" + exception.Message;
+        }
+    }
+
+    private void OnTogglePriceDetailClick(object sender, RoutedEventArgs e)
+    {
+        var show = PriceDetailBorder.Visibility != Visibility.Visible;
+        PriceDetailBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DetailToggleButton.Content = show ? "⏶" : "⏷";
+        if (show) RefreshTotals();
+    }
+
+    // ============================================================
+    // 标签页附加服务（派送 / 优先级 / 首页）与备注
+    // ============================================================
+
+    private static string ComboTag(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+    private static void SelectComboByTag(ComboBox box, string? tag)
+    {
+        var wanted = tag ?? "";
+        for (var i = 0; i < box.Items.Count; i++)
+        {
+            if (box.Items[i] is ComboBoxItem item && string.Equals(item.Tag as string ?? "", wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                box.SelectedIndex = i;
+                return;
+            }
+        }
+
+        if (box.Items.Count > 0) box.SelectedIndex = 0;
+    }
+
+    private void OnTabComboChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingTabUi || _activeTab is null) return;
+        _activeTab.DeliveryEnabled = DeliveryBox.SelectedIndex == 1;
+        _activeTab.DeliveryLocation = ComboTag(DeliveryLocationBox) is { Length: > 0 } location ? location : "校内";
+        _activeTab.Urgency = ComboTag(UrgencyBox) is { Length: > 0 } urgency ? urgency : "低";
+        _activeTab.CoverPageEnabled = CoverPageBox.SelectedIndex == 1;
+        if (_activeTab.OwnerName != ComboTag(OwnerCombo))
+        {
+            var tag = ComboTag(OwnerCombo);
+            _activeTab.OwnerName = tag;
+        }
+
+        RefreshTotals();
+    }
+
+    private void OnTabTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingTabUi || _activeTab is null) return;
+        if (ReferenceEquals(sender, OrderNumberBox))
+        {
+            _activeTab.OrderNumber = OrderNumberBox.Text ?? "";
+        }
+        else if (ReferenceEquals(sender, DeliveryPercentBox))
+        {
+            _activeTab.DeliveryPercentText = DeliveryPercentBox.Text ?? "0";
+        }
+        else if (ReferenceEquals(sender, NotesBox))
+        {
+            _activeTab.Remark = NotesBox.Text ?? "";
+        }
+    }
+
+    private void OnTabCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingTabUi || _activeTab is null) return;
+        _activeTab.IsAdminPrint = AdminPrintCheck.IsChecked == true;
+    }
+
+    private void OnNotesChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingTabUi || _activeTab is null) return;
+        _activeTab.Remark = NotesBox.Text ?? "";
+    }
+
+    // ============================================================
+    // 选中行参数面板
+    // ============================================================
+
+    private List<FileRow> SelectedRows() =>
+        FileList.SelectedItems is null ? new List<FileRow>() : FileList.SelectedItems.Cast<FileRow>().ToList();
+
+    private void OnFileSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateRowSelectionUi();
+
+    private void UpdateRowSelectionUi()
+    {
+        if (EditGroup is null || _activeTab is null) return;
+        var selected = SelectedRows();
+        var editable = !_activeTab.IsFrozen;
+        EditGroup.IsEnabled = editable && selected.Count > 0;
+        EditHintText.Visibility = selected.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (selected.Count == 0)
+        {
+            SheetLayoutGroup.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var first = selected[0];
+        _syncingRowUi = true;
+        try
+        {
+            SelectComboByTag(RowDuplexCombo, first.AgentDuplex == "on" ? "on" : "off");
+            SelectComboByTag(RowDuplexModeCombo, first.AgentDuplexMode);
+            SelectComboByTag(RowEngineCombo, first.AgentEngine);
+            SelectComboByTag(RowImageOrientationCombo, string.IsNullOrEmpty(first.AgentImageOrientation) ? "auto" : first.AgentImageOrientation);
+        }
+        finally
+        {
+            _syncingRowUi = false;
+        }
+
+        SheetLayoutGroup.Visibility = selected.Any(r => r.IsSpreadsheet) ? Visibility.Visible : Visibility.Collapsed;
+        if (SheetLayoutGroup.Visibility == Visibility.Visible)
+        {
+            var sheet = selected.First(r => r.IsSpreadsheet);
+            try
+            {
+                if (JsonNode.Parse(string.IsNullOrWhiteSpace(sheet.AgentXlsxOptionsJson) ? "{}" : sheet.AgentXlsxOptionsJson) is JsonObject opts)
+                {
+                    SelectComboByTag(SheetPaperBox, opts["paper_size"]?.GetValue<string>() is { Length: > 0 } paper ? paper : "A4");
+                    SelectComboByTag(SheetOrientationBox, opts["orientation"]?.GetValue<string>() ?? "");
+                    SelectComboByTag(SheetFitBox, opts["fit"]?.GetValue<string>() is { Length: > 0 } fit ? fit : "none");
+                    SelectComboByTag(SheetPrintRangeBox, opts["print_range"]?.GetValue<string>() is { Length: > 0 } range ? range : "active");
+                    SheetCenterCheck.IsChecked = opts["center_h"]?.GetValue<bool>() == true;
+                    SheetHeaderBox.Text = opts["header"]?.GetValue<string>() ?? "";
+                    SheetFooterBox.Text = opts["footer"]?.GetValue<string>() ?? "";
+                    SheetNameBox.Text = opts["sheet"]?.GetValue<string>() ?? "";
+                }
+            }
+            catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+            {
+            }
+        }
+    }
+
+    private void ApplyToSelectedRows(Action<FileRow> apply)
+    {
+        var selected = SelectedRows();
+        if (selected.Count == 0) return;
+        foreach (var row in selected) apply(row);
+        RefreshTotals();
+    }
+
+    private void OnRowDuplexChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var tag = ComboTag(RowDuplexCombo);
+        if (tag.Length == 0) return;
+        ApplyToSelectedRows(row => row.AgentDuplex = tag);
+    }
+
+    private void OnRowDuplexModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var tag = ComboTag(RowDuplexModeCombo);
+        ApplyToSelectedRows(row => row.AgentDuplexMode = tag);
+    }
+
+    private void OnRowEngineChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var tag = ComboTag(RowEngineCombo);
+        ApplyToSelectedRows(row =>
+        {
+            row.AgentEngine = tag;
+            if (tag is "" or "browser" or "wkhtmltopdf" or "pandoc") row.AgentMdEngine = tag;
+        });
+    }
+
+    private void OnRowImageOrientationChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var tag = ComboTag(RowImageOrientationCombo);
+        if (tag.Length == 0) return;
+        ApplyToSelectedRows(row => row.AgentImageOrientation = tag);
+    }
+
+    private void OnApplySheetLayoutClick(object sender, RoutedEventArgs e)
+    {
+        var options = new JsonObject
+        {
+            ["paper_size"] = ComboTag(SheetPaperBox) is { Length: > 0 } paper ? paper : "A4",
+            ["orientation"] = ComboTag(SheetOrientationBox),
+            ["fit"] = ComboTag(SheetFitBox) is { Length: > 0 } fit ? fit : "none",
+            ["print_range"] = ComboTag(SheetPrintRangeBox) is { Length: > 0 } range ? range : "active",
+            ["center_h"] = SheetCenterCheck.IsChecked == true,
+            ["header"] = SheetHeaderBox.Text ?? "",
+            ["footer"] = SheetFooterBox.Text ?? "",
+            ["sheet"] = SheetNameBox.Text ?? "",
+        };
+        var targets = SelectedRows().Where(r => r.IsSpreadsheet).ToList();
+        foreach (var row in targets) row.AgentXlsxOptionsJson = options.ToJsonString();
+        StatusBlock.Text = targets.Count == 0
+            ? "当前选中行里没有 Excel 文件。"
+            : $"表格版式已应用到 {targets.Count} 个表格文件（下一次转换/打印读取）。";
+        PushLog(targets.Count == 0 ? "表格版式：未选中 Excel 文件。" : $"表格版式：已保存到 {targets.Count} 个文件。");
+    }
+
+    // ============================================================
+    // 顶栏：打印机 / 全局 DPI
+    // ============================================================
+
+    private void LoadPrinters()
+    {
+        _loadingPrinters = true;
+        try
+        {
+            var previous = PrinterBox.SelectedItem as string;
+            var list = new List<string> { DefaultPrinterLabel };
+            try
+            {
+                foreach (string name in System.Drawing.Printing.PrinterSettings.InstalledPrinters)
+                {
+                    if (!string.IsNullOrWhiteSpace(name) && !list.Contains(name)) list.Add(name);
+                }
+            }
+            catch (Exception)
+            {
+                // 无打印服务/无队列环境：只保留系统默认项。
+            }
+
+            PrinterBox.ItemsSource = list;
+            PrinterBox.SelectedItem = previous is not null && list.Contains(previous) ? previous : list[0];
+        }
+        finally
+        {
+            _loadingPrinters = false;
+        }
+    }
+
+    private static string ResolveDefaultPrinterName()
+    {
+        try
+        {
+            var settings = new System.Drawing.Printing.PrinterSettings();
+            return settings.IsValid ? settings.PrinterName : string.Empty;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    private string SelectedPrinterName()
+    {
+        if (PrinterBox.SelectedIndex > 0 && PrinterBox.SelectedItem is string name && name != DefaultPrinterLabel)
+        {
+            return name;
+        }
+
+        return ResolveDefaultPrinterName();
+    }
+
+    private void OnRefreshPrintersClick(object sender, RoutedEventArgs e)
+    {
+        LoadPrinters();
+        UpdatePrinterDependentUi();
+        StatusBlock.Text = $"打印机队列已刷新：共 {Math.Max(0, PrinterBox.Items.Count - 1)} 台可用。";
+        PushLog($"刷新打印机队列：{Math.Max(0, PrinterBox.Items.Count - 1)} 台可用。");
+    }
+
+    private void OnPrinterSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingPrinters) return;
+        UpdatePrinterDependentUi();
+        if (PrinterBox.SelectedItem is string name)
+        {
+            PushLog($"打印队列：已选择「{name}」。");
+        }
+    }
+
+    /// <summary>换选打印机后重判显隐：攒批模式按钮仅手动双面队列可见（能力来自本地档案，缺省按自动双面/不显示）。</summary>
+    private void UpdatePrinterDependentUi()
+    {
+        var name = PrinterBox.SelectedIndex > 0 ? PrinterBox.SelectedItem as string ?? "" : "";
+        var manual = false;
+        try
+        {
+            var profilesPath = System.IO.Path.Combine(SprintDataDirectory, "printer_profiles.json");
+            if (name.Length > 0 && File.Exists(profilesPath) && JsonNode.Parse(File.ReadAllText(profilesPath)) is JsonObject root
+                && root["queues"] is JsonObject queues && queues[name] is JsonObject profile
+                && profile["auto_duplex"] is JsonValue value && value.TryGetValue<string>(out var capability))
+            {
+                manual = capability == "manual";
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        {
+        }
+
+        StackModeButton.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateGlobalDpiFromCombo()
+    {
+        if (DpiBox.SelectedItem is ComboBoxItem item && int.TryParse(item.Tag as string, out var dpi))
+        {
+            _globalDpi = Math.Max(0, dpi);
+        }
+    }
+
+    private void OnGlobalDpiChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DpiBox.SelectedItem is null) return;
+        UpdateGlobalDpiFromCombo();
+        if (StatusBlock is null) return;
+        StatusBlock.Text = _globalDpi > 0 ? $"全局 DPI：{_globalDpi}" : "全局 DPI：自动（设备原生）";
+    }
+
+    // ============================================================
+    // 开始打印 / 云端连接
+    // ============================================================
+
+    private async void OnStartPrintClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已完成并冻结（🔒 只读）；请点「+」新建标签页。";
+            return;
+        }
+
+        if (Files.Count == 0)
+        {
+            PushLog("打印：文件列表为空。");
+            StatusBlock.Text = "文件列表为空：请先添加文件。";
+            return;
+        }
+
+        var printerName = SelectedPrinterName();
+        if (string.IsNullOrWhiteSpace(printerName))
+        {
+            MessageBox.Show(this, "未找到可用的打印机队列。请在顶栏选择打印队列，或在系统设置中添加打印机。", "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+            StatusBlock.Text = "未选择打印机";
+            return;
+        }
+
+        _activeTab.PrintStartedAt = DateTime.Now;
+        var mode = Files.Any(row => row.EffectiveDuplex == "on") ? PrintSequenceMode.AutoDuplex : PrintSequenceMode.Simplex;
+        var gate = new PrintSafetyGate(PrintExecutionBackend.WinGdi, PhysicalPrintConfirmed: true, PrinterName: printerName);
+        PrintButton.IsEnabled = false;
+        PrintProgressBar.Value = 5;
+        StatusBlock.Text = $"正在开始打印（{printerName}，共 {Files.Count} 个文件）…";
+        PushLog($"开始打印：打印机「{printerName}」，{Files.Count} 个文件，模式 {mode}。");
+        try
+        {
+            var snapshot = await RunPrintSprintAsync(gate, mode).ConfigureAwait(true);
+            if (snapshot.Phase == PrintJobPhase.Completed)
+            {
+                PrintProgressBar.Value = 100;
+                _activeTab.IsFrozen = true;
+                StatusBlock.Text = "✅ 打印完成：标签页已冻结（🔒 只读）。";
+                PushLog("✅ 打印完成，标签页已冻结。");
+            }
+            else
+            {
+                PrintProgressBar.Value = 0;
+                StatusBlock.Text = $"打印结束：{snapshot.Phase}" + (snapshot.Error is null ? string.Empty : "；" + snapshot.Error);
+                PushLog("打印结束：" + snapshot.Phase + (snapshot.Error is null ? string.Empty : "；" + snapshot.Error));
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            PrintProgressBar.Value = 0;
+            StatusBlock.Text = "打印异常：" + exception.Message;
+            PushLog("❌ 打印异常：" + exception.Message);
+            MessageBox.Show(this, "打印异常：" + exception.Message, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            PrintButton.IsEnabled = !_activeTab.IsFrozen;
+        }
+    }
+
+    private async void OnConnectCloudClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
+            if (!options.IsConfigured)
+            {
+                StatusBlock.Text = "☁ 云端未配置：请到 选项 → 设置… 填写云端地址与令牌。";
+                PushLog("云端：未配置（未发起网络请求）。");
+                return;
+            }
+
+            await EnsureCloudRuntimeAsync().ConfigureAwait(true);
+            UpdateCloudBadge();
+            OnCloudTasksClick(sender, e);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            StatusBlock.Text = "☁ 连接云端失败：" + exception.Message;
+            PushLog("云端连接失败：" + exception.Message);
+        }
+    }
+
+    private void UpdateCloudBadge()
+    {
+        var runtime = _ownedCloudRuntime;
+        CloudStatusText.Text = runtime is null
+            ? "☁ 未连接"
+            : runtime.Session.State switch
+            {
+                RealtimeChannelState.Connected => "☁ 已连接",
+                RealtimeChannelState.Connecting => "☁ 连接中…",
+                RealtimeChannelState.Reconnecting => "☁ 重连中…",
+                RealtimeChannelState.Faulted => "☁ 连接异常",
+                _ => "☁ 未连接",
+            };
+    }
+}

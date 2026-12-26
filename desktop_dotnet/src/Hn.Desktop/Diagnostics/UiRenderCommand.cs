@@ -48,17 +48,24 @@ internal static class UiRenderCommand
                 await window.RunPreviewAsync().ConfigureAwait(true);
             }
 
-            // 与 MainWindow 默认窗口（1220×900，减去标题栏/边框）一致。
-            const int width = 1220;
-            const int height = 868;
+            // 与 MainWindow 默认窗口（1220×900）一致。星号列宽要等窗口真实 Loaded /
+            // 调度器跑过布局后才分配，否则无头测量会把 * 列压成 20px；这里移屏 Show 一次再截图。
+            window.SuppressLoadedSideEffects = true;
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            System.Threading.Thread.Sleep(120);
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
             if (window.Content is not FrameworkElement content)
             {
                 throw new InvalidOperationException("窗口没有可渲染的内容树");
             }
-
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
+            var width = (int)Math.Round(window.ActualWidth);
+            var height = (int)Math.Round(window.ActualHeight);
 
             // 先铺窗口底色再叠内容：只渲染 window.Content 时未绘制区域是透明的，
             // 浅色主题下看图器会把透明显示成黑色（一部分黑一部分白）。
@@ -70,7 +77,7 @@ internal static class UiRenderCommand
             }
 
             bitmap.Render(background);
-            bitmap.Render(content);
+            bitmap.Render(window);
 
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
