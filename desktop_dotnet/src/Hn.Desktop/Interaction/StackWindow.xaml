@@ -106,7 +106,22 @@
                 <TextBlock x:Name="QueueSummaryBlock" DockPanel.Dock="Top" TextWrapping="Wrap"
                            Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,0,0,6"
                            Text="尚未读取。" />
+                <StackPanel x:Name="QueueActionsPanel" DockPanel.Dock="Bottom" Orientation="Horizontal"
+                            Margin="0,6,0,0" Visibility="Collapsed">
+                    <Button x:Name="ResumeQueueButton" Content="▶ 继续队列" Click="OnResumeQueueClick"
+                            Padding="10,4" Margin="0,0,6,0" IsEnabled="False"
+                            ToolTip="只有 resume=true 且无补救占用的批次可续打；真实出纸先确认" />
+                    <Button x:Name="QueueUpButton" Content="↑ 上移" Click="OnQueueUpClick"
+                            Padding="10,4" Margin="0,0,6,0" IsEnabled="False" />
+                    <Button x:Name="QueueTopButton" Content="⤒ 置顶" Click="OnQueueTopClick"
+                            Padding="10,4" Margin="0,0,6,0" IsEnabled="False" />
+                    <Button x:Name="QueueRemoveButton" Content="✕ 移出" Click="OnQueueRemoveClick"
+                            Padding="10,4" Margin="0,0,6,0" IsEnabled="False" />
+                    <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}"
+                               Text="忙时自动入列（不丢活）；正在打的批次不在队列里，需操作员点「继续队列」。" />
+                </StackPanel>
                 <ListView x:Name="QueueList" SelectionMode="Single"
+                          SelectionChanged="OnQueueSelectionChanged"
                           Background="{DynamicResource PanelBackgroundBrush}" BorderThickness="0">
                     <ListView.View>
                         <GridView>

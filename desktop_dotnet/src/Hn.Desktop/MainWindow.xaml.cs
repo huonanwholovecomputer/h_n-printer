@@ -1911,7 +1911,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        var stackWindow = new Interaction.StackWindow(_stackCoordinator, CreateSelectedPrinterGate, PushLog) { Owner = this };
+        var stackConfigPath = Path.Combine(SprintDataDirectory, "print_config.json");
+        var stackWindow = new Interaction.StackWindow(
+            _stackCoordinator,
+            CreateSelectedPrinterGate,
+            PushLog,
+            stackConfigPath,
+            async gate => await ResumePrintQueueAsync(gate).ConfigureAwait(true)) { Owner = this };
         _stackWindow = stackWindow;
         stackWindow.Closed += (_, _) =>
         {

@@ -1,9 +1,13 @@
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using Hn.Contracts;
 using Hn.Desktop.Engine;
 using Hn.Desktop.ViewModels;
 using Hn.Engine.Client;
+using Hn.Persistence;
 using Hn.Printing;
 
 namespace Hn.Desktop.Interaction;
@@ -21,6 +25,9 @@ public partial class StackWindow : Window
     private readonly Func<PrintSafetyGate>? _gateProvider;
     private readonly Action<string>? _log;
     private DuplexStackSnapshot? _snapshot;
+    private readonly string? _configPath;
+    private readonly Func<PrintSafetyGate, Task>? _resumeQueue;
+    private bool _queueBusy;
 
     public StackWindow(EngineGateway gateway)
     {
@@ -33,11 +40,18 @@ public partial class StackWindow : Window
     }
 
     /// <summary>可操作攒批窗：读/续打/继续第 2 趟/确认取走对账全部落到 DuplexStackCoordinator（无自动第 2 趟）。</summary>
-    public StackWindow(DuplexStackCoordinator coordinator, Func<PrintSafetyGate>? gateProvider = null, Action<string>? log = null)
+    public StackWindow(
+        DuplexStackCoordinator coordinator,
+        Func<PrintSafetyGate>? gateProvider = null,
+        Action<string>? log = null,
+        string? configPath = null,
+        Func<PrintSafetyGate, Task>? resumeQueue = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _gateProvider = gateProvider;
         _log = log;
+        _configPath = string.IsNullOrWhiteSpace(configPath) ? null : configPath;
+        _resumeQueue = resumeQueue;
         InitializeComponent();
         Title = "攒批窗（整叠操作；第 2 趟仅由操作员点击）";
         HeaderText.Text = "攒批模式 · 整叠操作（复用 DuplexStack 落盘清单）";
@@ -47,6 +61,10 @@ public partial class StackWindow : Window
         EntryList.ItemsSource = Entries;
         PlanList.ItemsSource = Plans;
         QueueList.ItemsSource = QueueItems;
+        if (_configPath is not null && _resumeQueue is not null)
+        {
+            QueueActionsPanel.Visibility = Visibility.Visible;
+        }
         Loaded += async (_, _) => await RefreshStackAsync().ConfigureAwait(true);
     }
 
@@ -60,7 +78,202 @@ public partial class StackWindow : Window
         if (_coordinator is null) return;
         var snapshot = _coordinator.Stack is null ? _coordinator.Resume() : _coordinator.CurrentSnapshot;
         ApplyCoordinatorSnapshot(snapshot);
+        RefreshCoordinatorQueue();
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 直接读 print_config.json 的 print_queue（与工程师打印后台同一份落盘队列），
+    /// 供「继续队列 / 上移 / 置顶 / 移出」操作；未知字段由 PrintQueueStore.Write 原样保留。
+    /// </summary>
+    private void RefreshCoordinatorQueue()
+    {
+        if (_configPath is null) return;
+        try
+        {
+            var snapshot = PrintQueueStore.Read(_configPath);
+            QueueItems.Clear();
+            if (!snapshot.Exists)
+            {
+                QueueSummaryBlock.Text = "尚未创建打印队列配置文件。";
+                return;
+            }
+
+            if (!snapshot.Readable)
+            {
+                QueueSummaryBlock.Text = "读取打印队列失败：" + (snapshot.Error ?? "未知原因");
+                return;
+            }
+
+            if (!snapshot.HasQueue)
+            {
+                QueueSummaryBlock.Text = "本机打印列表为空（忙时若已有任务在打，会自动排到这里等操作员继续）。";
+                return;
+            }
+
+            var position = 0;
+            foreach (var batch in snapshot.Items)
+            {
+                var info = new QueueItemInfo
+                {
+                    Id = batch.Id,
+                    Tab = batch.Tab,
+                    Created = batch.Created,
+                    Resume = batch.Resume,
+                    JobCount = batch.Jobs.Count,
+                    PageCount = batch.Jobs.Sum(EstimateQueuedPages),
+                    Jobs = batch.Jobs.Select(QueuedJobInfo).ToList(),
+                };
+                QueueItems.Add(new QueueRow(++position, info));
+            }
+
+            QueueSummaryBlock.Text = $"{snapshot.Items.Count} 个批次在排队 · {snapshot.Items.Sum(b => b.Jobs.Count)} 个文件 · 等操作员「继续队列」逐批续打。";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            QueueItems.Clear();
+            QueueSummaryBlock.Text = "读取打印队列失败：" + exception.Message;
+        }
+        finally
+        {
+            UpdateQueueButtons();
+        }
+    }
+
+    private static QueueJobInfo QueuedJobInfo(JsonElement element)
+    {
+        string Str(string key) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
+        var label = Str("display_name");
+        if (label.Length == 0) label = Str("label");
+        if (label.Length == 0)
+        {
+            var path = Str("file_path");
+            label = path.Length > 0 ? Path.GetFileName(path) : "";
+        }
+
+        return new QueueJobInfo
+        {
+            Label = label,
+            Copies = element.ValueKind == JsonValueKind.Object && element.TryGetProperty("copies", out var copies) && copies.TryGetInt32(out var c) ? c : 1,
+            Duplex = Str("duplex"),
+        };
+    }
+
+    private static int EstimateQueuedPages(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return 0;
+        if (element.TryGetProperty("page_count", out var pages) && pages.TryGetInt32(out var count) && count > 0) return count;
+        if (element.TryGetProperty("sprint_job", out var descriptor) && descriptor.ValueKind == JsonValueKind.String)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(descriptor.GetString() ?? "");
+                if (document.RootElement.TryGetProperty("pages", out var arr) && arr.ValueKind == JsonValueKind.Array) return arr.GetArrayLength();
+                if (document.RootElement.TryGetProperty("Pages", out var pagesArr) && pagesArr.ValueKind == JsonValueKind.Array) return pagesArr.GetArrayLength();
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return 0;
+    }
+
+    private void UpdateQueueButtons()
+    {
+        var selected = QueueList.SelectedItem as QueueRow;
+        var index = QueueList.SelectedIndex;
+        var enabled = !_queueBusy && selected is not null && _configPath is not null && _resumeQueue is not null;
+        ResumeQueueButton.IsEnabled = enabled;
+        QueueUpButton.IsEnabled = enabled && index > 0;
+        QueueTopButton.IsEnabled = enabled && index > 0;
+        QueueRemoveButton.IsEnabled = enabled;
+    }
+
+    private void OnQueueSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateQueueButtons();
+
+    private async void OnResumeQueueClick(object sender, RoutedEventArgs e)
+    {
+        if (_queueBusy || _resumeQueue is null) return;
+        var gate = _gateProvider?.Invoke() ?? new PrintSafetyGate();
+        if (gate.IsPhysical && gate.PhysicalAllowed)
+        {
+            var answer = MessageBox.Show(
+                this,
+                $"将按排队顺序向打印机「{gate.PrinterName}」继续打印本机打印列表（真实出纸）。\n\n只续打 resume=true 且不含待补救任务的批次；确定继续吗？",
+                "确认继续打印队列",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        _queueBusy = true;
+        UpdateQueueButtons();
+        try
+        {
+            await _resumeQueue(gate).ConfigureAwait(true);
+            _log?.Invoke("攒批窗：操作员已点「继续队列」续打本机打印队列。");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            QueueSummaryBlock.Text = "继续队列异常：" + exception.Message;
+        }
+        finally
+        {
+            _queueBusy = false;
+        }
+
+        await RefreshStackAsync().ConfigureAwait(true);
+    }
+
+    private void MoveSelectedQueue(int delta, bool toTop)
+    {
+        if (_configPath is null || _queueBusy || QueueList.SelectedItem is not QueueRow row) return;
+        try
+        {
+            var snapshot = PrintQueueStore.Read(_configPath);
+            var list = snapshot.Items.ToList();
+            var index = list.FindIndex(b => b.Id == row.Item.Id);
+            if (index < 0) return;
+            var target = toTop ? 0 : Math.Max(0, index - 1);
+            if (target == index) return;
+            var batch = list[index];
+            list.RemoveAt(index);
+            list.Insert(target, batch);
+            PrintQueueStore.Write(_configPath, list);
+            _log?.Invoke(toTop ? $"攒批窗：打印列表批次 #{batch.Id} 已置顶。" : $"攒批窗：打印列表批次 #{batch.Id} 已上移。");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            QueueSummaryBlock.Text = "调整打印列表顺序失败：" + exception.Message;
+        }
+
+        RefreshCoordinatorQueue();
+    }
+
+    private void OnQueueUpClick(object sender, RoutedEventArgs e) => MoveSelectedQueue(-1, toTop: false);
+
+    private void OnQueueTopClick(object sender, RoutedEventArgs e) => MoveSelectedQueue(-1, toTop: true);
+
+    private void OnQueueRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (_configPath is null || _queueBusy || QueueList.SelectedItem is not QueueRow row) return;
+        try
+        {
+            if (PrintQueueStore.Remove(_configPath, row.Item.Id))
+            {
+                _log?.Invoke($"攒批窗：已从打印列表移出批次 #{row.Item.Id}。");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            QueueSummaryBlock.Text = "移出打印列表失败：" + exception.Message;
+        }
+
+        RefreshCoordinatorQueue();
     }
 
     public void ApplyCoordinatorSnapshot(DuplexStackSnapshot snapshot)
