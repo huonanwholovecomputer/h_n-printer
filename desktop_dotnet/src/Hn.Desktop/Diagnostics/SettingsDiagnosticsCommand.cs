@@ -143,7 +143,7 @@ internal static class SettingsDiagnosticsCommand
         return failures.Count == 0 ? 0 : 1;
     }
 
-    public static int RunRender(string outputPath, bool dark)
+    public static int RunRender(string outputPath, bool dark, int page = 0)
     {
         var fullPath = Path.GetFullPath(outputPath);
         var directory = Path.GetDirectoryName(fullPath);
@@ -164,6 +164,7 @@ internal static class SettingsDiagnosticsCommand
             }
 
             var window = new SettingsWindow(configPath);
+            window.ShowPageForRender(page);
             const int width = 720;
             const int height = 690;
             if (window.Content is not FrameworkElement content)

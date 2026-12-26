@@ -57,6 +57,7 @@ public partial class SettingsWindow : Window
         PopulateFrom(_loaded);
         SelectPage(0);
         UpdateSummaryTexts();
+        RefreshProfileSummaries();
     }
 
     private void PopulateFrom(PrintConfigSettings settings)
@@ -121,6 +122,7 @@ public partial class SettingsWindow : Window
     private void SelectPage(int page)
     {
         _currentPage = Math.Clamp(page, 0, 7);
+        if (_currentPage is 6 or 7) RefreshProfileSummaries();
         var pages = new[] { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageSpeed, PageCapability };
         for (var i = 0; i < pages.Length; i++)
         {
@@ -136,6 +138,9 @@ public partial class SettingsWindow : Window
             navs[i].FontWeight = i == _currentPage ? FontWeights.Bold : FontWeights.Normal;
         }
     }
+
+    /// <summary>诊断渲染用：切换到指定分类页后 Measure/Render。</summary>
+    internal void ShowPageForRender(int page) => SelectPage(page);
 
     private void OnNavClick(object sender, RoutedEventArgs e)
     {
@@ -191,6 +196,7 @@ public partial class SettingsWindow : Window
         }
 
         OpenPrinterProfiles();
+        RefreshProfileSummaries();
     }
 
     private List<string> EffectiveDirtyKeys()
@@ -565,8 +571,83 @@ public partial class SettingsWindow : Window
         }
     }
 
+    /// <summary>读取 printer_profiles.json 展示各打印队列的能力/速度摘要（只读；详细编辑在独立标定窗）。</summary>
+    private void RefreshProfileSummaries()
+    {
+        try
+        {
+            var profilesPath = PrinterProfileStore.ProfilesPathFor(_configPath);
+            if (!File.Exists(profilesPath))
+            {
+                SpeedProfileList.ItemsSource = Array.Empty<PrinterProfileSummary>();
+                CapabilityProfileList.ItemsSource = Array.Empty<PrinterProfileSummary>();
+                SpeedEmptyText.Text = "尚无速度标定档案；打开标定窗口并保存后会生成 printer_profiles.json。";
+                CapabilityEmptyText.Text = "尚无打印机能力档案；打开能力窗口并保存后会生成 printer_profiles.json。";
+                SpeedEmptyText.Visibility = Visibility.Visible;
+                CapabilityEmptyText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var read = PrinterProfileStore.ReadFile(profilesPath);
+            if (!read.Healthy)
+            {
+                SpeedEmptyText.Text = "速度档案损坏或结构非法（原文件已保留，请打开标定窗检查）。";
+                CapabilityEmptyText.Text = "双面能力档案损坏或结构非法（原文件已保留，请打开能力窗检查）。";
+                SpeedProfileList.ItemsSource = Array.Empty<PrinterProfileSummary>();
+                CapabilityProfileList.ItemsSource = Array.Empty<PrinterProfileSummary>();
+                SpeedEmptyText.Visibility = Visibility.Visible;
+                CapabilityEmptyText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var items = read.Profiles
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(pair => new PrinterProfileSummary(pair.Key, pair.Value))
+                .ToList();
+            SpeedProfileList.ItemsSource = items;
+            CapabilityProfileList.ItemsSource = items;
+            SpeedEmptyText.Text = "尚无速度标定档案；打开标定窗口并保存后会生成 printer_profiles.json。";
+            CapabilityEmptyText.Text = "尚无打印机能力档案；打开能力窗口并保存后会生成 printer_profiles.json。";
+            SpeedEmptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            CapabilityEmptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            SpeedEmptyText.Text = "读取档案失败：" + exception.Message;
+            CapabilityEmptyText.Text = "读取档案失败：" + exception.Message;
+            SpeedEmptyText.Visibility = Visibility.Visible;
+            CapabilityEmptyText.Visibility = Visibility.Visible;
+        }
+    }
+
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
         DialogResult = false;
     }
+}
+
+/// <summary>设置窗「打印速度/双面能力」页的只读队列摘要行。</summary>
+public sealed record PrinterProfileSummary(string Queue, PrinterProfile Profile)
+{
+    public string SpeedAText => Profile.SpeedManualA > 0 ? Profile.SpeedManualA.ToString("0.##", CultureInfo.InvariantCulture) : "自动";
+    public string SpeedBText => Profile.SpeedManualB > 0 ? Profile.SpeedManualB.ToString("0.##", CultureInfo.InvariantCulture) : "自动";
+    public string GateRatioText => Profile.GateRatio.ToString("0.##", CultureInfo.InvariantCulture);
+    public string SamplesText => Profile.SpeedSamples.Count.ToString(CultureInfo.InvariantCulture) + " 组";
+    public string CapabilityText => Profile.AutoDuplex switch
+    {
+        true => "支持自动双面",
+        false => "不支持 / 手动",
+        null => "未知",
+    };
+    public string SourceText => Profile.CapabilitySource switch
+    {
+        "manual" => "人工",
+        "probe" => "探测",
+        "" => "未定",
+        _ => Profile.CapabilitySource,
+    };
+    public string ManualText => Profile.ManualDuplex ? "支持" : "不支持";
+    public string VerifiedText => string.IsNullOrWhiteSpace(Profile.VerifiedAt)
+        ? "未验证"
+        : Profile.VerifiedAt + (string.IsNullOrWhiteSpace(Profile.VerifiedBy) ? "" : " · " + Profile.VerifiedBy);
 }

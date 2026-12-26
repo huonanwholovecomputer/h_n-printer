@@ -179,7 +179,8 @@ public partial class App : Application
             var output = ArgumentValue(args, "--render-settings") ?? Path.Combine("artifacts", "phase3", "w1-settings-window.png");
             try
             {
-                Environment.Exit(SettingsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            Environment.Exit(SettingsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark"),
+                int.TryParse(ArgumentValue(args, "--settings-page"), out var settingsPage) ? settingsPage : 0));
             }
             catch (Exception exception)
             {

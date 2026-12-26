@@ -275,6 +275,20 @@
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
                                        Text="手动双面第 1 趟预计用时由「双面能力与速度标定」窗口按打印队列记录的速度样本/手动覆盖计算；首趟闸门只放开第 2 趟按钮，绝不自动发第 2 趟。" />
                             <TextBlock x:Name="SpeedSummaryText" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            <ListView x:Name="SpeedProfileList" Height="170" Margin="0,10,0,0"
+                                      Background="{DynamicResource TableBackgroundBrush}" BorderThickness="0">
+                                <ListView.View>
+                                    <GridView>
+                                        <GridViewColumn Header="打印队列" Width="210" DisplayMemberBinding="{Binding Queue}" />
+                                        <GridViewColumn Header="速度 A" Width="90" DisplayMemberBinding="{Binding SpeedAText}" />
+                                        <GridViewColumn Header="速度 B" Width="90" DisplayMemberBinding="{Binding SpeedBText}" />
+                                        <GridViewColumn Header="第 2 趟闸门比例" Width="130" DisplayMemberBinding="{Binding GateRatioText}" />
+                                        <GridViewColumn Header="速度样本" Width="100" DisplayMemberBinding="{Binding SamplesText}" />
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                            <TextBlock x:Name="SpeedEmptyText" Margin="0,6,0,0" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                       Text="尚无速度标定档案。" Visibility="Collapsed" />
                             <Button x:Name="PrintProfilesButton" Content="⏱ 打开双面能力与速度标定窗口…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="12,6" Margin="0,10,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
@@ -291,6 +305,20 @@
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
                                        Text="能力三态（自动支持 / 手动双面 / 不支持）按打印队列名记录在 printer_profiles.json；驱动探测值可能虚报，只有人工确认结论才上报/回填云端。" />
                             <TextBlock x:Name="CapabilitySummaryText" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            <ListView x:Name="CapabilityProfileList" Height="190" Margin="0,10,0,0"
+                                      Background="{DynamicResource TableBackgroundBrush}" BorderThickness="0">
+                                <ListView.View>
+                                    <GridView>
+                                        <GridViewColumn Header="打印队列" Width="190" DisplayMemberBinding="{Binding Queue}" />
+                                        <GridViewColumn Header="自动双面" Width="125" DisplayMemberBinding="{Binding CapabilityText}" />
+                                        <GridViewColumn Header="结论来源" Width="82" DisplayMemberBinding="{Binding SourceText}" />
+                                        <GridViewColumn Header="手动双面" Width="82" DisplayMemberBinding="{Binding ManualText}" />
+                                        <GridViewColumn Header="验证记录" Width="200" DisplayMemberBinding="{Binding VerifiedText}" />
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                            <TextBlock x:Name="CapabilityEmptyText" Margin="0,6,0,0" Foreground="{DynamicResource SubtleForegroundBrush}"
+                                       Text="尚无打印机能力档案。" Visibility="Collapsed" />
                             <Button Content="🔄 打开双面能力与速度标定窗口（含验证向导）…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="12,6" Margin="0,10,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
