@@ -184,7 +184,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="460" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="304" MinWidth="260" MaxWidth="440" />
+                    <ColumnDefinition Width="280" MinWidth="260" MaxWidth="440" />
                 </Grid.ColumnDefinitions>
 
                 <!-- 左侧：8 列计费表 + 订单汇总/复制 + 添加文件 -->
