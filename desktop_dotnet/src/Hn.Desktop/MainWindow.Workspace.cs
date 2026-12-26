@@ -36,6 +36,7 @@ public partial class MainWindow
 
     private bool _inRefreshTotals;
     private decimal _coverPagePrice = 0.10m;
+    private bool _suppressConvertedCopyPrompt;
     private readonly Dictionary<string, decimal> _urgencyPrices = new(StringComparer.Ordinal);
 
     private void InitializeWorkspace()
@@ -66,6 +67,94 @@ public partial class MainWindow
         PrintProgressBar.Value = 0;
         UpdateGlobalDpiFromCombo();
         UpdateCloudBadge();
+        _suppressConvertedCopyPrompt = true;
+        try
+        {
+            SaveConvertedCopyCheck.IsChecked = PrintConfigStore.Read(AppPaths.PrintConfigPath).Root["keep_temp_pdf"] is JsonValue keep && keep.TryGetValue<bool>(out var keepOn) && keepOn;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            SaveConvertedCopyCheck.IsChecked = false;
+        }
+        finally
+        {
+            _suppressConvertedCopyPrompt = false;
+        }
+    }
+
+    /// <summary>D-12：是否开启「保存转换副本到桌面」——读/写 print_config.json 的 keep_temp_pdf。</summary>
+    private void OnSaveConvertedCopyChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressConvertedCopyPrompt) return;
+        var want = SaveConvertedCopyCheck.IsChecked == true;
+        if (want)
+        {
+            var answer = MessageBox.Show(
+                this,
+                "开启「保存转换副本到桌面」后，转换出的 PDF 会额外复制到桌面。\n\n"
+                + "注意：桌面副本包含顾客文档全文，且不受本工具保留期清理保护（保留期只清理本工具缓存目录）；"
+                + "请在用完后手动删除，公用电脑请勿开启。\n\n确定要开启吗？",
+                "确认开启「保存转换副本到桌面」",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes)
+            {
+                _suppressConvertedCopyPrompt = true;
+                SaveConvertedCopyCheck.IsChecked = false;
+                _suppressConvertedCopyPrompt = false;
+                StatusBlock.Text = "已取消开启「保存转换副本到桌面」。";
+                return;
+            }
+        }
+
+        try
+        {
+            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
+            document.Root["keep_temp_pdf"] = JsonValue.Create(want);
+            PrintConfigStore.Save(AppPaths.PrintConfigPath, document);
+            StatusBlock.Text = want ? "已开启「保存转换副本到桌面」：转换出的 PDF 会另存到桌面。" : "已关闭「保存转换副本到桌面」。";
+            PushLog(want ? "保留策略：已开启保存转换副本到桌面（桌面副本不受保留期清理保护）。" : "保留策略：已关闭保存转换副本到桌面。");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            _suppressConvertedCopyPrompt = true;
+            SaveConvertedCopyCheck.IsChecked = !want;
+            _suppressConvertedCopyPrompt = false;
+            StatusBlock.Text = "保存保留策略失败：" + exception.Message;
+        }
+    }
+
+    /// <summary>开启「保存转换副本到桌面」时把转换结果复制到桌面（不覆盖已有同名文件）。</summary>
+    private void CopyConvertedPdfToDesktop(FileRow row, string pdfPath)
+    {
+        if (SaveConvertedCopyCheck.IsChecked != true) return;
+        try
+        {
+            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (string.IsNullOrWhiteSpace(desktop) || !Directory.Exists(desktop))
+            {
+                PushLog("转换副本：桌面目录不可用，未复制。");
+                return;
+            }
+
+            var invalid = Path.GetInvalidFileNameChars();
+            var stem = new string(Path.GetFileNameWithoutExtension(row.Label).Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+            if (stem.Length == 0) stem = "converted";
+            if (stem.Length > 80) stem = stem[..80];
+            var target = Path.Combine(desktop, stem + ".pdf");
+            if (File.Exists(target))
+            {
+                target = Path.Combine(desktop, $"{stem}_{DateTime.Now:yyyyMMdd_HHmmss}.pdf");
+            }
+
+            File.Copy(pdfPath, target, overwrite: false);
+            PushLog($"转换副本：已保存到桌面「{Path.GetFileName(target)}」（不受保留期清理保护）。");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            PushLog("转换副本：复制到桌面失败：" + exception.Message);
+        }
     }
 
     // ============================================================

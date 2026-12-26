@@ -545,6 +545,7 @@ public partial class MainWindow : Window
             var converted = await ConvertToPdfAsync(row, null, conversionIndex, CancellationToken.None).ConfigureAwait(true);
             if (converted is null) continue;
             _convertedPreview[row] = converted;
+            CopyConvertedPdfToDesktop(row, converted);
             try
             {
                 var inspect = await _agentPdfInspect.InspectAsync(new[] { converted }).ConfigureAwait(true);

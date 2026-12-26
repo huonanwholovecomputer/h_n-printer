@@ -112,7 +112,7 @@
                             Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,4" Margin="4,0,14,0"
                             ToolTip="重新枚举系统打印队列" />
                     <CheckBox x:Name="SaveConvertedCopyCheck" Grid.Column="3" Content="保存转换副本到桌面" VerticalAlignment="Center"
-                              Margin="0,0,14,0" ToolTip="勾选后转换出的 PDF 另存一份到桌面（不改变正常打印流程）" />
+                              Margin="0,0,14,0" ToolTip="勾选后转换出的 PDF 另存一份到桌面（不改变正常打印流程）" Click="OnSaveConvertedCopyChanged" />
                     <TextBlock x:Name="PriceInfoText" Grid.Column="4" Text="单面：0.20 元/张　双面：0.30 元/张"
                                VerticalAlignment="Center" Margin="0,0,20,0" ToolTip="来自 print_config.json 的 simplex_price / duplex_price" />
                     <TextBlock Grid.Column="7" Text="DPI：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
