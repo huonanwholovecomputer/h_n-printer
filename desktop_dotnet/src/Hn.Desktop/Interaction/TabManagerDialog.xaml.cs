@@ -22,7 +22,7 @@ public sealed class TabManagerRow
     public string StatusText => Tab.IsFrozen ? "🔒 已完成（只读）" : Tab.Files.Count == 0 ? "✏ 编辑中（空）" : "✏ 编辑中";
     public int FileCount => Tab.Files.Count;
     public string AmountText => $"¥{Amount:0.00}";
-    public string TimeText => $"建 {Tab.FirstAddedAt:MM-dd HH:mm} · 打 {(Tab.PrintStartedAt is DateTime t ? t.ToString("MM-dd HH:mm") : "—")}";
+    public string TimeText => $"建 {(Tab.FirstAddedAt == default ? "—" : Tab.FirstAddedAt.ToString("MM-dd HH:mm"))} · 打 {(Tab.PrintStartedAt is DateTime t ? t.ToString("MM-dd HH:mm") : "—")}";
 }
 
 /// <summary>

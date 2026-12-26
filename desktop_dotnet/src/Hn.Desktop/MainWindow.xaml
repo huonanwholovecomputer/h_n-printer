@@ -86,7 +86,6 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -180,40 +179,8 @@
                 </Grid>
             </Border>
 
-            <!-- 标签页工具条：[−] [标签页 N] [+] [状态徽标] [🗑 空] …… 首次添加 / 打印发起时间 -->
-            <Grid Grid.Row="2" Margin="0,4,0,6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Button x:Name="RemoveTabButton" Grid.Column="0" Content="−" Click="OnRemoveTabClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
-                        ToolTip="关闭当前标签页（空页直接关；有文件会先确认）" />
-                <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnTabManagerClick"
-                        MinWidth="0" Width="36" Height="32" Padding="0" BorderThickness="0" Background="Transparent" Margin="2,0"
-                        FontSize="14" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
-                        ToolTip="打开标签页管理窗（切换 / 重命名 / 清理空页 / 删除；Ctrl+Shift+T）" />
-                <Button x:Name="AddTabButton" Grid.Column="2" Content="+" Click="OnAddTabClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
-                        ToolTip="新建标签页（Ctrl+T / Ctrl+N）" />
-                <TextBlock x:Name="TabBadgeText" Grid.Column="3" Text="" Width="20" VerticalAlignment="Center" Margin="4,0,4,0"
-                           TextAlignment="Center"
-                           Foreground="{DynamicResource SubtleForegroundBrush}" ToolTip="正在编辑 / 打印完成后冻结为只读 🔒" />
-                <Button x:Name="ClearTabButton" Grid.Column="4" Content="🗑 空" Click="OnClearActiveTabClick"
-                        MinWidth="80" Height="32" Padding="16,0" FontSize="13"
-                        ToolTip="清空当前标签页的文件（5 秒内可撤销）" />
-                <TextBlock x:Name="TabTimeText" Grid.Column="7" VerticalAlignment="Center"
-                           Foreground="{DynamicResource SubtleForegroundBrush}" Text="首次添加：—　打印发起：—" />
-            </Grid>
-
             <!-- 中部：左文件表 / 右任务参数 + 备注 -->
-            <Grid Grid.Row="3">
+            <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="460" />
                     <ColumnDefinition Width="Auto" />
@@ -223,13 +190,46 @@
                 <!-- 左侧：8 列计费表 + 订单汇总/复制 + 添加文件 -->
                 <Grid Grid.Column="0">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0"
+                    <!-- 标签页工具条（只占左侧文件区宽度，右侧任务面板与它并排从顶开始，对齐 Python 布局）。 -->
+                    <Grid Grid.Row="0" Margin="0,4,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="RemoveTabButton" Grid.Column="0" Content="−" Click="OnRemoveTabClick"
+                                Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
+                                ToolTip="关闭当前标签页（空页直接关；有文件会先确认）" />
+                        <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnTabManagerClick"
+                                MinWidth="0" Width="36" Height="32" Padding="0" BorderThickness="0" Background="Transparent" Margin="2,0"
+                                FontSize="14" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
+                                ToolTip="打开标签页管理窗（切换 / 重命名 / 清理空页 / 删除；Ctrl+Shift+T）" />
+                        <Button x:Name="AddTabButton" Grid.Column="2" Content="+" Click="OnAddTabClick"
+                                Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
+                                ToolTip="新建标签页（Ctrl+T / Ctrl+N）" />
+                        <TextBlock x:Name="TabBadgeText" Grid.Column="3" Text="" Width="20" VerticalAlignment="Center" Margin="4,0,4,0"
+                                   TextAlignment="Center"
+                                   Foreground="{DynamicResource SubtleForegroundBrush}" ToolTip="正在编辑 / 打印完成后冻结为只读 🔒" />
+                        <Button x:Name="ClearTabButton" Grid.Column="4" Content="🗑 空" Click="OnClearActiveTabClick"
+                                MinWidth="116" Height="32" Padding="16,0" FontSize="13"
+                                ToolTip="清空当前标签页的文件（5 秒内可撤销）" />
+                        <TextBlock x:Name="TabTimeText" Grid.Column="7" VerticalAlignment="Center" FontSize="12"
+                                   Foreground="{DynamicResource SubtleForegroundBrush}" Text="首次添加：—　打印发起：—" />
+                    </Grid>
+
+                    <Border Grid.Row="1"
                             Background="{DynamicResource TableBackgroundBrush}"
                             BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="1"
@@ -268,7 +268,8 @@
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
-                                <DataGridTemplateColumn Header="文件名" Width="1.5*" MinWidth="160">
+                                <!-- 对齐 Python QHeaderView：文件名 Stretch 吃掉剩余宽度，其余列 ResizeToContents（Auto）。 -->
+                                <DataGridTemplateColumn Header="文件名" Width="*" MinWidth="200">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -281,26 +282,26 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="56"
+                                <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="单/双面" Binding="{Binding DuplexDisplay}" Width="86"
+                                <DataGridTextColumn Header="单/双面" Binding="{Binding DuplexDisplay}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="页码范围" Binding="{Binding RangeDisplay}" Width="82"
+                                <DataGridTextColumn Header="页码范围" Binding="{Binding RangeDisplay}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="页数" Binding="{Binding PageCountDisplay}" Width="54"
+                                <DataGridTextColumn Header="页数" Binding="{Binding PageCountDisplay}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="方向" Binding="{Binding OrientationText}" Width="48"
+                                <DataGridTextColumn Header="方向" Binding="{Binding OrientationText}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="引擎" Binding="{Binding EngineText}" Width="74"
+                                <DataGridTextColumn Header="引擎" Binding="{Binding EngineText}" Width="Auto"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                                <DataGridTextColumn Header="费用" Binding="{Binding CostText}" Width="1.3*" MinWidth="170"
+                                <DataGridTextColumn Header="费用" Binding="{Binding CostText}" Width="Auto" MinWidth="80"
                                                     ElementStyle="{StaticResource DataGridTextCellStyle}" />
                             </DataGrid.Columns>
                         </DataGrid>
                     </Border>
 
                     <!-- 订单汇总与复制栏 -->
-                    <Border Grid.Row="1" Margin="0,6,0,0" Padding="8,6"
+                    <Border Grid.Row="2" Margin="0,6,0,0" Padding="8,6"
                             Background="{DynamicResource PanelAltBackgroundBrush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                             CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -347,14 +348,14 @@
                                     ToolTip="展开计费明细" />
                         </Grid>
                     </Border>
-                    <Border x:Name="PriceDetailBorder" Grid.Row="2" Visibility="Collapsed" Margin="0,4,0,0" Padding="8,4"
+                    <Border x:Name="PriceDetailBorder" Grid.Row="3" Visibility="Collapsed" Margin="0,4,0,0" Padding="8,4"
                             Background="{DynamicResource LogBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
                         <TextBlock x:Name="PriceDetailText" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFontFamily}"
                                    FontSize="12" Foreground="{DynamicResource SubtleForegroundBrush}" />
                     </Border>
 
-                    <Button Grid.Row="3" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
+                    <Button Grid.Row="4" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
                             Margin="0,6,0,0" ToolTip="添加 PDF / Word / 表格 / 图片 / Markdown（也可直接拖入窗口）" />
                 </Grid>
 
@@ -663,11 +664,11 @@
             </Grid>
 
             <!-- 进度条 -->
-            <ProgressBar x:Name="PrintProgressBar" Grid.Row="4" Height="16" Value="0" Margin="0,6,0,0"
+            <ProgressBar x:Name="PrintProgressBar" Grid.Row="3" Height="16" Value="0" Margin="0,6,0,0"
                          ToolTip="打印进度（等待/转换/打印中 / 总份数）" />
 
             <!-- 底部按钮栏 -->
-            <Grid Grid.Row="5" Margin="0,8,0,4">
+            <Grid Grid.Row="4" Margin="0,8,0,4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />

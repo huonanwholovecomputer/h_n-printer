@@ -41,6 +41,8 @@ public class TaskPanelDisplayTests
                 // 顶栏第二行对齐 Python：地点来自配置表并默认选中 delivery_location，百分比是只读展示。
                 Assert.Equal("TEST-A", (window.DeliveryLocationBox.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag);
                 Assert.Equal("25%", window.DeliveryPercentText.Text);
+                // 空标签页首次添加时间显示「—」，直到真正加入第一个文件（对齐 Python）；打印发起同样默认「—」。
+                Assert.Equal("首次添加：—　打印发起：—", window.ActiveTab.TimeText);
                 Assert.False(window.EditGroup.IsEnabled);
                 Assert.Equal(Visibility.Collapsed, window.SimplexPagesRow.Visibility);
 

@@ -21,7 +21,7 @@ public sealed class MainTab : INotifyPropertyChanged
     private string _deliveryPercentText = "0";
     private string _urgency = "低";
     private bool _coverPageEnabled;
-    private DateTime _firstAddedAt = DateTime.Now;
+    private DateTime _firstAddedAt;
     private DateTime? _printStartedAt;
 
     public int TabId { get; init; }
@@ -143,7 +143,7 @@ public sealed class MainTab : INotifyPropertyChanged
         set { _printStartedAt = value; OnPropertyChanged(); OnPropertyChanged(nameof(TimeText)); }
     }
 
-    public string TimeText => $"首次添加：{FirstAddedAt:yyyy-MM-dd HH:mm:ss}　打印发起：{(PrintStartedAt is DateTime t ? t.ToString("HH:mm:ss") : "—")}";
+    public string TimeText => $"首次添加：{(FirstAddedAt == default ? "—" : FirstAddedAt.ToString("yyyy-MM-dd HH:mm:ss"))}　打印发起：{(PrintStartedAt is DateTime t ? t.ToString("HH:mm:ss") : "—")}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
