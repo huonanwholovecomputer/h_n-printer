@@ -264,6 +264,29 @@ public partial class MainWindow
         dialog.ShowDialog();
     }
 
+    private void OnDuplexRemedyClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.DuplexRemedyDialog(this) { Owner = this };
+        dialog.ShowDialog();
+        UpdateRemedyMenuBadge();
+    }
+
+    private void UpdateRemedyMenuBadge()
+    {
+        try
+        {
+            var pending = Hn.Persistence.DuplexRemedyLedger.ForConfigDirectory(SprintDataDirectory).PendingCount();
+            if (RemedyMenuItem is not null)
+            {
+                RemedyMenuItem.Header = pending > 0 ? $"⚠ 半成品补救（{pending}）…" : "🩹 半成品补救…";
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            if (RemedyMenuItem is not null) RemedyMenuItem.Header = "🩹 半成品补救…";
+        }
+    }
+
     /// <summary>新建并切换到新标签页（Ctrl+T / Ctrl+N 也走这里）。</summary>
     public MainTab CreateAndActivateTab()
     {
@@ -1048,5 +1071,6 @@ public partial class MainWindow
         {
             OfflineOrdersButton.Visibility = Visibility.Collapsed;
         }
+        UpdateRemedyMenuBadge();
     }
 }

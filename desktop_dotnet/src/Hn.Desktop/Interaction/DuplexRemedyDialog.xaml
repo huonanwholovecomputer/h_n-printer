@@ -1,0 +1,76 @@
+<Window x:Class="Hn.Desktop.Interaction.DuplexRemedyDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="半成品补救" Width="1000" Height="610" MinWidth="860" MinHeight="520"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="🩹 半成品补救（手动双面待补救批次）" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,4"
+                       Text="跳过/关窗/第 2 趟失败只入补救台账（硬规矩 13）：不进成功/失败统计，不自动发第 2 趟。补打成功才报云端成功，显式作废才报失败。" />
+            <TextBlock x:Name="SummaryText" FontWeight="Bold" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Background="{DynamicResource TableBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <DataGrid x:Name="RemedyGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectionMode="Single" SelectionUnit="FullRow" RowHeight="30"
+                      SelectionChanged="OnSelectionChanged">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="订单号" Binding="{Binding OrderText}" Width="180"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="入账时间" Binding="{Binding CreatedAt}" Width="152"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="阶段" Binding="{Binding StageText}" Width="168"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="打印机" Binding="{Binding PrinterText}" Width="150"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                    <DataGridTextColumn Header="纸张/原因" Binding="{Binding SummaryText}" Width="*"
+                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+
+        <Border Grid.Row="2" Margin="0,8,0,0" Padding="10,8"
+                Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <TextBlock x:Name="DetailText" TextWrapping="Wrap" MaxHeight="86" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" Text="选择一条待补救记录查看详情。" />
+        </Border>
+
+        <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+            <Button x:Name="RefreshButton" Content="🔄 刷新" Click="OnRefreshClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
+            <Button x:Name="ReprintSecondButton" Content="🖨 仅补打第 2 趟（真实出纸）" Click="OnReprintSecondClick"
+                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+            <Button x:Name="WholeReprintButton" Content="↻ 整单重打" Click="OnWholeReprintClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0"
+                    ToolTip="基于台账快照重建整单重新打印" />
+            <Button x:Name="AbandonButton" Content="🚫 作废…" Click="OnAbandonClick"
+                    Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+        </WrapPanel>
+
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" Text="就绪。" />
+            <Button Grid.Column="1" Content="关闭" Click="OnCloseClick" MinWidth="92" Margin="8,0,0,0" />
+        </Grid>
+    </Grid>
+</Window>

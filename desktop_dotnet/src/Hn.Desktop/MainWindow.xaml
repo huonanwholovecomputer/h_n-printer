@@ -50,6 +50,7 @@
             </MenuItem>
             <MenuItem Header="选项(_O)">
                 <MenuItem Header="⚙ 设置…" Click="OnSettingsClick" />
+                <MenuItem x:Name="RemedyMenuItem" Header="🩹 半成品补救…" Click="OnDuplexRemedyClick" />
                 <MenuItem x:Name="ExternalWatchMenuItem" Header="外部打印监视" IsCheckable="True" Click="OnExternalWatchToggle" />
                 <MenuItem x:Name="ExternalLedgerMenuItem" Header="🖨 外部打印账本…" Click="OnExternalLedgerClick" />
                 <MenuItem Header="⏸ 暂停接单时段…" Click="OnPauseScheduleClick" />

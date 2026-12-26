@@ -95,6 +95,46 @@ internal static class Phase4DialogsDiagnosticsCommand
                     dialog = new DownloadCodeDialog(previewResult: new Hn.Cloud.CloudDownloadCodeResult(
                         true, "TEST-CODE-8X2K", "periodic", "2027-01-25 23:59:59", true, "https://github.com/TEST/repo/releases", ""));
                 }
+                else if (string.Equals(kind, "remedy", StringComparison.OrdinalIgnoreCase))
+                {
+                    var ledger = Hn.Persistence.DuplexRemedyLedger.ForConfigDirectory(tempDir);
+                    ledger.Add(new Hn.Persistence.DuplexRemedyRecord
+                    {
+                        Id = "TEST-REMEDY-0001",
+                        CreatedAt = Hn.Persistence.DuplexRemedyLedger.FormatTimestamp(DateTime.Now.AddMinutes(-12)),
+                        State = Hn.Persistence.DuplexRemedyLedger.StatePending,
+                        Stage = Hn.Persistence.DuplexRemedyLedger.StagePass1Done,
+                        Printer = "TEST-LaserJet 1020",
+                        Reason = "第1趟已出纸，第2趟前操作员跳过（TEST）",
+                        SheetCount = 3,
+                        TotalSides = 6,
+                        FilePlans = new List<Hn.Persistence.DuplexRemedyFilePlan>
+                        {
+                            new() { Label = "TEST-论文定稿.pdf", Pages = new List<int> { 1, 2, 3, 4, 5, 6 }, Duplex = true },
+                        },
+                        Items = new List<Hn.Persistence.DuplexRemedyItem>
+                        {
+                            new() { OrderNumber = "TEST-20261226-001", DisplayName = "TEST-论文定稿.pdf", Copies = 2, FilePath = "TEST-论文定稿.pdf" },
+                        },
+                    });
+                    ledger.Add(new Hn.Persistence.DuplexRemedyRecord
+                    {
+                        Id = "TEST-REMEDY-0002",
+                        CreatedAt = Hn.Persistence.DuplexRemedyLedger.FormatTimestamp(DateTime.Now.AddMinutes(-48)),
+                        State = Hn.Persistence.DuplexRemedyLedger.StatePending,
+                        Stage = Hn.Persistence.DuplexRemedyLedger.StagePass2Partial,
+                        Printer = "TEST-M232",
+                        Reason = "第2趟中途打印机缺纸（TEST）",
+                        LastError = "缺纸",
+                        SheetCount = 2,
+                        TotalSides = 4,
+                        Items = new List<Hn.Persistence.DuplexRemedyItem>
+                        {
+                            new() { OrderNumber = "TEST-20261226-002", DisplayName = "TEST-实验报告.docx", Copies = 1, FilePath = "TEST-实验报告.docx" },
+                        },
+                    });
+                    dialog = new DuplexRemedyDialog(window);
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");
