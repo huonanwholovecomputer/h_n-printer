@@ -135,6 +135,10 @@ internal static class Phase4DialogsDiagnosticsCommand
                     });
                     dialog = new DuplexRemedyDialog(window);
                 }
+                else if (string.Equals(kind, "prevorder", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new PrevOrderDialog("TEST-20261226-001", "TEST-论文定稿.pdf", 45);
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");

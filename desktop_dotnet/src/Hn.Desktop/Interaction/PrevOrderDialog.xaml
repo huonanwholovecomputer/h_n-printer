@@ -1,0 +1,52 @@
+<Window x:Class="Hn.Desktop.Interaction.PrevOrderDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="上一单还在出纸" Width="600" Height="480" MinWidth="520" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="⏳ 上一单还在出纸" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,0"
+                       Text="自动双面/手动双面把上一单送进打印后台后，「提交完成」不等于纸已出完。现在发下一单，驱动可能当成同一个作业接着打，导致串页、两份内容混成一摞、出纸槽计数和订单归属错乱。" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Padding="12" Margin="0,0,0,10"
+                Background="{DynamicResource PanelAltBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock x:Name="OrderText" FontSize="16" FontWeight="Bold" TextWrapping="Wrap" />
+                <TextBlock x:Name="DetailText" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                <TextBlock x:Name="TimerText" Margin="0,10,0,0" FontFamily="{DynamicResource MonoFontFamily}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
+        <StackPanel Grid.Row="2" Margin="0,0,0,8">
+            <TextBlock Text="请选择（本窗没有默认按钮，不会替你放行下一单）：" FontWeight="SemiBold" />
+            <TextBlock TextWrapping="Wrap" Margin="0,6,0,0" Text="• 「确定上一单已完成」：先看出纸槽，确认上一单真的出完了 → 放行并开始下一单。" />
+            <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="• 「跳过本批」：本单先不打，一个字节都还没送进打印机，不产生半成品纸，也不报失败。" />
+            <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="• 到倒计时结束还没确认：按无人值守安全放行下一单。" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+            <Button x:Name="ConfirmButton" Content="✔ 确定上一单已完成" Click="OnConfirmClick"
+                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="0" Padding="16,7" Margin="0,0,10,0" />
+            <Button x:Name="SkipButton" Content="⏭ 跳过本批" Click="OnSkipClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="16,7" />
+        </StackPanel>
+
+        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,10,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource SubtleForegroundBrush}" Text="等待操作员确认上一单出纸完成。" />
+    </Grid>
+</Window>

@@ -37,6 +37,9 @@ public partial class MainWindow
     private bool _inRefreshTotals;
     private decimal _coverPagePrice = 0.10m;
     private bool _suppressConvertedCopyPrompt;
+    private DateTime _prevOrderWatchDeadline;
+    private double _prevOrderEstimateSeconds;
+    private string _prevOrderLabel = "";
     private readonly Dictionary<string, decimal> _urgencyPrices = new(StringComparer.Ordinal);
 
     private void InitializeWorkspace()
@@ -986,6 +989,11 @@ public partial class MainWindow
         _activeTab.PrintStartedAt = DateTime.Now;
         var mode = Files.Any(row => row.EffectiveDuplex == "on") ? PrintSequenceMode.AutoDuplex : PrintSequenceMode.Simplex;
         var gate = new PrintSafetyGate(PrintExecutionBackend.WinGdi, PhysicalPrintConfirmed: true, PrinterName: printerName);
+        if (!await ConfirmPrevOrderGateAsync().ConfigureAwait(true))
+        {
+            return;
+        }
+
         PrintButton.IsEnabled = false;
         PrintProgressBar.Value = 5;
         StatusBlock.Text = $"正在开始打印（{printerName}，共 {Files.Count} 个文件）…";
@@ -999,6 +1007,17 @@ public partial class MainWindow
                 _activeTab.IsFrozen = true;
                 StatusBlock.Text = "✅ 打印完成：标签页已冻结（🔒 只读）。";
                 PushLog("✅ 打印完成，标签页已冻结。");
+                if (snapshot.IsManualDuplex && gate.IsPhysical)
+                {
+                    var estimate = _printCoordinator?.LastManualTiming?.EstimateSeconds ?? 0;
+                    if (estimate > 0)
+                    {
+                        _prevOrderWatchDeadline = DateTime.UtcNow.AddSeconds(estimate + 30);
+                        _prevOrderEstimateSeconds = estimate;
+                        _prevOrderLabel = snapshot.Label ?? "";
+                        PushLog($"出纸观察：上一单第 2 趟预估 {estimate:0.#} 秒（+30 秒宽限），期内开始下一单会先确认出纸是否完成。");
+                    }
+                }
             }
             else
             {
@@ -1017,6 +1036,34 @@ public partial class MainWindow
         finally
         {
             PrintButton.IsEnabled = !_activeTab.IsFrozen;
+        }
+    }
+
+    /// <summary>
+    /// D-4 上一单仍在出纸确认：在上一单第 2 趟出纸观察窗（预估+30秒宽限）内开始下一单时，
+    /// 要求操作员确认（放行并记样本）、跳过本批（本单一个字节都不发）或等待到点自动放行（不记样本）。
+    /// </summary>
+    private async Task<bool> ConfirmPrevOrderGateAsync()
+    {
+        if (_prevOrderWatchDeadline == default || DateTime.UtcNow >= _prevOrderWatchDeadline) return true;
+        if (!IsVisible || IsHeadlessInvocation()) return true;
+        await Task.CompletedTask.ConfigureAwait(true);
+        var dialog = new Hn.Desktop.Interaction.PrevOrderDialog(_activeTab.OrderNumber, _prevOrderLabel, _prevOrderEstimateSeconds) { Owner = this };
+        dialog.ShowDialog();
+        switch (dialog.Outcome)
+        {
+            case "confirmed":
+                _prevOrderWatchDeadline = default;
+                PushLog("出纸观察：操作员确认上一单已出完，放行下一单。");
+                return true;
+            case "expired":
+                _prevOrderWatchDeadline = default;
+                PushLog("出纸观察：等待到宽限结束自动放行下一单（未人工确认）。");
+                return true;
+            default:
+                StatusBlock.Text = "已跳过本批：上一单可能仍在出纸，本单尚未开始打印。";
+                PushLog("出纸观察：操作员选择跳过本批（未向打印机发送任何字节）。");
+                return false;
         }
     }
 
