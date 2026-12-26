@@ -97,27 +97,31 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="打印机：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    <ComboBox x:Name="PrinterBox" Grid.Column="1" Width="260" VerticalAlignment="Center"
+                    <ComboBox x:Name="PrinterBox" Grid.Column="1" MinWidth="200" Margin="0,0,4,0" VerticalAlignment="Center"
                               SelectionChanged="OnPrinterSelectionChanged" ToolTip="选择本机打印队列；换选即重判双面能力与攒批显隐" />
                     <Button x:Name="RefreshPrintersButton" Grid.Column="2" Content="🔄" Click="OnRefreshPrintersClick"
-                            Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,4" Margin="4,0,14,0"
+                            MinWidth="0" Width="36" Height="36" Padding="0" FontSize="14" Margin="0,0,12,0"
                             ToolTip="重新枚举系统打印队列" />
-                    <CheckBox x:Name="SaveConvertedCopyCheck" Grid.Column="3" Content="保存转换副本到桌面" VerticalAlignment="Center"
-                              Margin="0,0,14,0" ToolTip="勾选后转换出的 PDF 另存一份到桌面（不改变正常打印流程）" Click="OnSaveConvertedCopyChanged" />
-                    <TextBlock x:Name="PriceInfoText" Grid.Column="4" Text="单面：0.20 元/张　双面：0.30 元/张"
-                               VerticalAlignment="Center" Margin="0,0,20,0" ToolTip="来自 print_config.json 的 simplex_price / duplex_price" />
-                    <TextBlock Grid.Column="7" Text="DPI：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    <ComboBox x:Name="DpiBox" Grid.Column="8" Width="150" VerticalAlignment="Center" SelectedIndex="0"
+                    <TextBlock Grid.Column="3" Text="保存转换副本到桌面：" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SaveConvertedCopyCombo" Grid.Column="4" MinWidth="34" Margin="4,0,12,0" VerticalAlignment="Center"
+                              SelectionChanged="OnSaveConvertedCopyChanged"
+                              ToolTip="选「是」后转换出的 PDF 会额外复制到桌面（含顾客文档全文，不受保留期清理保护）">
+                        <ComboBoxItem Content="否" Tag="no" />
+                        <ComboBoxItem Content="是" Tag="yes" />
+                    </ComboBox>
+                    <TextBlock x:Name="PriceInfoText" Grid.Column="5" Text="单面：0.20 元/张　双面：0.30 元/张"
+                               VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="来自 print_config.json 的 simplex_price / duplex_price" />
+                    <TextBlock Grid.Column="6" Text="DPI：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                    <ComboBox x:Name="DpiBox" Grid.Column="7" VerticalAlignment="Center" SelectedIndex="0"
                               SelectionChanged="OnGlobalDpiChanged" ToolTip="全局打印 DPI；逐文件可在右侧任务参数覆盖">
                         <ComboBoxItem Content="自动(设备原生)" Tag="0" />
                         <ComboBoxItem Content="200" Tag="200" />
@@ -147,23 +151,24 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="TabHeaderStatusText" Grid.Column="0" Text="📄 标签页 1" FontWeight="Bold" Width="118" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TabHeaderStatusText" Grid.Column="0" Text="📄 标签页 1" FontWeight="Bold" Width="118" VerticalAlignment="Center"
+                               Foreground="{DynamicResource AccentBrush}" />
                     <TextBlock Grid.Column="1" Text="派送：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    <ComboBox x:Name="DeliveryBox" Grid.Column="2" Width="68" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                    <ComboBox x:Name="DeliveryBox" Grid.Column="2" MinWidth="34" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
                         <ComboBoxItem Content="否" Tag="no" />
                         <ComboBoxItem Content="是" Tag="yes" />
                     </ComboBox>
-                    <ComboBox x:Name="DeliveryLocationBox" Grid.Column="3" Width="88" VerticalAlignment="Center" Margin="6,0,4,0"
+                    <ComboBox x:Name="DeliveryLocationBox" Grid.Column="3" Width="80" VerticalAlignment="Center" Margin="6,0,4,0"
                               SelectionChanged="OnTabComboChanged" ToolTip="派送地点">
                         <ComboBoxItem Content="校内" Tag="校内" />
                         <ComboBoxItem Content="校外" Tag="校外" />
                         <ComboBoxItem Content="宿舍" Tag="宿舍" />
                     </ComboBox>
-                    <TextBox x:Name="DeliveryPercentBox" Grid.Column="4" Width="58" VerticalAlignment="Center"
+                    <TextBox x:Name="DeliveryPercentBox" Grid.Column="4" Width="34" VerticalAlignment="Center"
                              TextChanged="OnTabTextChanged" ToolTip="派送比例百分比（0–100）" />
                     <TextBlock Grid.Column="5" Text="%" VerticalAlignment="Center" Margin="2,0,18,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
                     <TextBlock Grid.Column="7" Text="优先级：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    <ComboBox x:Name="UrgencyBox" Grid.Column="8" Width="86" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                    <ComboBox x:Name="UrgencyBox" Grid.Column="8" MinWidth="46" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
                         <ComboBoxItem Content="低" Tag="低" />
                         <ComboBoxItem Content="普通" Tag="普通" />
                         <ComboBoxItem Content="加急" Tag="加急" />
@@ -171,7 +176,7 @@
                     <TextBlock x:Name="UrgencyPriceText" Grid.Column="9" Text="0.00 元" VerticalAlignment="Center" Margin="4,0,18,0"
                                Foreground="{DynamicResource SubtleForegroundBrush}" />
                     <TextBlock Grid.Column="11" Text="首页：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    <ComboBox x:Name="CoverPageBox" Grid.Column="12" Width="68" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
+                    <ComboBox x:Name="CoverPageBox" Grid.Column="12" MinWidth="34" VerticalAlignment="Center" SelectionChanged="OnTabComboChanged">
                         <ComboBoxItem Content="否" Tag="no" />
                         <ComboBoxItem Content="是" Tag="yes" />
                     </ComboBox>
@@ -193,19 +198,20 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Button x:Name="RemoveTabButton" Grid.Column="0" Content="−" Click="OnRemoveTabClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
                         ToolTip="关闭当前标签页（空页直接关；有文件会先确认）" />
                 <Button x:Name="TabSwitchButton" Grid.Column="1" Content="标签页 1" Click="OnTabManagerClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4" Margin="4,0"
-                        FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
+                        MinWidth="0" Width="36" Height="32" Padding="0" BorderThickness="0" Background="Transparent" Margin="2,0"
+                        FontSize="14" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
                         ToolTip="打开标签页管理窗（切换 / 重命名 / 清理空页 / 删除；Ctrl+Shift+T）" />
                 <Button x:Name="AddTabButton" Grid.Column="2" Content="+" Click="OnAddTabClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="34" Padding="0,4"
+                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="32" Height="32" Padding="0" FontSize="16" FontWeight="Bold"
                         ToolTip="新建标签页（Ctrl+T / Ctrl+N）" />
-                <TextBlock x:Name="TabBadgeText" Grid.Column="3" Text="✏ 编辑中" VerticalAlignment="Center" Margin="10,0,8,0"
+                <TextBlock x:Name="TabBadgeText" Grid.Column="3" Text="" Width="20" VerticalAlignment="Center" Margin="4,0,4,0"
+                           TextAlignment="Center"
                            Foreground="{DynamicResource SubtleForegroundBrush}" ToolTip="正在编辑 / 打印完成后冻结为只读 🔒" />
                 <Button x:Name="ClearTabButton" Grid.Column="4" Content="🗑 空" Click="OnClearActiveTabClick"
-                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4"
+                        MinWidth="80" Height="32" Padding="16,0" FontSize="13"
                         ToolTip="清空当前标签页的文件（5 秒内可撤销）" />
                 <TextBlock x:Name="TabTimeText" Grid.Column="7" VerticalAlignment="Center"
                            Foreground="{DynamicResource SubtleForegroundBrush}" Text="首次添加：—　打印发起：—" />
@@ -320,7 +326,7 @@
                             <TextBox x:Name="OrderNumberBox" Grid.Column="1" Width="118" Margin="4,0,8,0"
                                      TextChanged="OnTabTextChanged" ToolTip="订单号（可选）；留空时打印自动生成 HN 本地单号" />
                             <TextBlock Grid.Column="2" Text="归属" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                            <ComboBox x:Name="OwnerCombo" Grid.Column="3" Width="92" Margin="4,0,6,0"
+                            <ComboBox x:Name="OwnerCombo" Grid.Column="3" Width="110" Margin="4,0,6,0"
                                       SelectionChanged="OnTabComboChanged" ToolTip="该订单归属成员">
                                 <ComboBoxItem Content="（无成员）" Tag="" />
                                 <ComboBoxItem Content="管理员" Tag="管理员" />
@@ -334,7 +340,7 @@
                             <TextBlock x:Name="TotalCostText" Grid.Column="7" Text="合计：¥0.00" VerticalAlignment="Center"
                                        FontWeight="Bold" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,6,0" />
                             <Button x:Name="CopyPriceButton" Grid.Column="8" Content="📋 复制" Click="OnCopyPriceClick"
-                                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,4"
+                                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="100" Padding="8,4"
                                         ToolTip="复制当前订单合计金额（页数未确认时禁止复制）" />
                             <Button x:Name="DetailToggleButton" Grid.Column="9" Content="⏷" Click="OnTogglePriceDetailClick"
                                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="4,4" Margin="4,0,0,0"
@@ -674,24 +680,25 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Button x:Name="ClearButton" Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="104"
+                <Button x:Name="ClearButton" Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="110" Height="32" Padding="16,0"
                         ToolTip="清空当前标签页的文件；5 秒内可点同一按钮撤销" />
                 <TextBlock x:Name="BlankRateText" Grid.Column="1" Text="空白页率 0%（0 张里 0 张背面空）"
-                           VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                <CheckBox x:Name="SingleSideFirstCheck" Grid.Column="2" Content="单面文件优先打印"
-                          VerticalAlignment="Center" Margin="20,0,0,0" ToolTip="空白率拆单时先打单面文件块，再打双面/整单块" />
-                <CheckBox x:Name="AutoPopupPrintListCheck" Grid.Column="5" Content="打印列表自动弹出"
+                           VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" Visibility="Collapsed" />
+                <Button x:Name="SimplexFirstButton" Grid.Column="2" Content="单面文件优先打印" Click="OnSimplexFirstClick"
+                        Height="32" Padding="16,0" VerticalAlignment="Center" Margin="20,0,0,0"
+                        ToolTip="把整份只需单面的文件排到最前；2 个以上时捆成一个集合（需 2 个以上可真单面的文件）" />
+                <CheckBox x:Name="AutoPopupPrintListCheck" Grid.Column="5" Content="🖨 打印列表自动弹出"
                           IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"
                           ToolTip="点「开始打印」后自动弹出打印列表窗口" />
                 <Button x:Name="StackModeButton" Grid.Column="6" Content="🖐 攒批模式" Visibility="Collapsed"
-                        Click="OnStackWindowClick" MinWidth="0" Padding="10,6" Margin="0,0,8,0"
+                        Click="OnStackWindowClick" Height="32" Padding="16,0" Margin="0,0,8,0"
                         ToolTip="手动双面队列的攒批模式（仅手动双面机型显示）" />
                 <Button x:Name="StackListButton" Grid.Column="7" Content="🖐 攒批列表" Click="OnStackWindowClick"
-                        MinWidth="0" Padding="10,6" Margin="0,0,8,0"
+                        Height="32" Padding="16,0" Margin="0,0,8,0"
                         ToolTip="打开攒批/打印列表窗（整叠操作；第 2 趟仅由操作员点击）" />
                 <Border Grid.Column="8" Width="1" Background="{DynamicResource BorderBrush}" Margin="0,2,8,2" />
                 <Button x:Name="PrintButton" Grid.Column="9" Content="▶ 开始打印" Click="OnStartPrintClick"
-                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="150" Height="40"
+                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="130" Height="40"
                         ToolTip="直接发往顶栏已选打印机（真实出纸）；操作即表示已核对份数/单双面/页数" />
             </Grid>
         </Grid>

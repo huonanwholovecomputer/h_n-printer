@@ -82,7 +82,8 @@
         <Setter Property="Background" Value="{DynamicResource ButtonBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Padding" Value="14,6" />
+        <!-- 对齐 Python QPushButton：padding 6px 16px（WPF 中文字行高略高，纵向 4 保持成品高度约 31px）。 -->
+        <Setter Property="Padding" Value="16,4" />
         <Setter Property="MinWidth" Value="80" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
@@ -347,9 +348,10 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="26" />
+                    <ColumnDefinition Width="0" />
                 </Grid.ColumnDefinitions>
                 <Path Grid.Column="1"
+                      Visibility="Collapsed"
                       HorizontalAlignment="Center"
                       VerticalAlignment="Center"
                       Data="M 0,0 L 4.5,4.5 L 9,0"
@@ -386,7 +388,7 @@
                               Content="{TemplateBinding SelectionBoxItem}"
                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                               ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
-                              Margin="9,0,28,0"
+                              Margin="9,0,9,0"
                               HorizontalAlignment="Left"
                               VerticalAlignment="Center"
                               TextElement.Foreground="{DynamicResource ForegroundBrush}" />

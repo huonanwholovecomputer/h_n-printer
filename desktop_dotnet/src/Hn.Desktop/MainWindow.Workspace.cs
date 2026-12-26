@@ -78,11 +78,11 @@ public partial class MainWindow
         _suppressConvertedCopyPrompt = true;
         try
         {
-            SaveConvertedCopyCheck.IsChecked = PrintConfigStore.Read(AppPaths.PrintConfigPath).Root["keep_temp_pdf"] is JsonValue keep && keep.TryGetValue<bool>(out var keepOn) && keepOn;
+            SaveConvertedCopyCombo.SelectedIndex = PrintConfigStore.Read(AppPaths.PrintConfigPath).Root["keep_temp_pdf"] is JsonValue keep && keep.TryGetValue<bool>(out var keepOn) && keepOn ? 1 : 0;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            SaveConvertedCopyCheck.IsChecked = false;
+            SaveConvertedCopyCombo.SelectedIndex = 0;
         }
         finally
         {
@@ -91,10 +91,10 @@ public partial class MainWindow
     }
 
     /// <summary>D-12：是否开启「保存转换副本到桌面」——读/写 print_config.json 的 keep_temp_pdf。</summary>
-    private void OnSaveConvertedCopyChanged(object sender, RoutedEventArgs e)
+    private void OnSaveConvertedCopyChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressConvertedCopyPrompt) return;
-        var want = SaveConvertedCopyCheck.IsChecked == true;
+        var want = SaveConvertedCopyCombo.SelectedIndex == 1;
         if (want)
         {
             var answer = MessageBox.Show(
@@ -109,7 +109,7 @@ public partial class MainWindow
             if (answer != MessageBoxResult.Yes)
             {
                 _suppressConvertedCopyPrompt = true;
-                SaveConvertedCopyCheck.IsChecked = false;
+                SaveConvertedCopyCombo.SelectedIndex = 0;
                 _suppressConvertedCopyPrompt = false;
                 StatusBlock.Text = "已取消开启「保存转换副本到桌面」。";
                 return;
@@ -127,7 +127,7 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
             _suppressConvertedCopyPrompt = true;
-            SaveConvertedCopyCheck.IsChecked = !want;
+            SaveConvertedCopyCombo.SelectedIndex = want ? 0 : 1;
             _suppressConvertedCopyPrompt = false;
             StatusBlock.Text = "保存保留策略失败：" + exception.Message;
         }
@@ -136,7 +136,7 @@ public partial class MainWindow
     /// <summary>开启「保存转换副本到桌面」时把转换结果复制到桌面（不覆盖已有同名文件）。</summary>
     private void CopyConvertedPdfToDesktop(FileRow row, string pdfPath)
     {
-        if (SaveConvertedCopyCheck.IsChecked != true) return;
+        if (SaveConvertedCopyCombo.SelectedIndex != 1) return;
         try
         {
             var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -371,8 +371,10 @@ public partial class MainWindow
     private void UpdateTabChrome()
     {
         if (_activeTab is null) return;
-        TabSwitchButton.Content = _tabs.Count > 1 ? $"{_activeTab.DisplayTitle}（{_tabs.IndexOf(_activeTab) + 1}/{_tabs.Count}）" : _activeTab.DisplayTitle;
-        TabBadgeText.Text = _activeTab.IsFrozen ? "🔒 已完成" : "✏ 编辑中";
+        // 对齐 Python：工具条中间是固定 36px 的页号「数字」；完整标题在上一行左侧状态徽标里。
+        TabSwitchButton.Content = (_tabs.IndexOf(_activeTab) + 1).ToString(CultureInfo.InvariantCulture);
+        TabBadgeText.Text = _activeTab.IsFrozen ? "🔒" : "";
+        TabBadgeText.ToolTip = _activeTab.IsFrozen ? "已完成并冻结为只读" : "正在编辑（打印完成后冻结为只读 🔒）";
         TabTimeText.Text = _activeTab.TimeText;
         if (TabHeaderStatusText is not null) TabHeaderStatusText.Text = _activeTab.IsFrozen ? $"🔒 {_activeTab.DisplayTitle}" : $"📄 {_activeTab.DisplayTitle}";
     }
@@ -597,6 +599,8 @@ public partial class MainWindow
             TotalCostText.Text = $"合计：¥{total:0.00}";
             var rate = sheets > 0 ? 100.0 * blanks / sheets : 0.0;
             BlankRateText.Text = $"空白页率 {rate:0}%（{sheets} 张里 {blanks} 张背面空）";
+            // 与 Python 一致：没有空白背面就整块隐藏；否则空列表也常驻一条 0%，会把「单面文件优先打印」推远。
+            BlankRateText.Visibility = blanks > 0 && sheets > 0 ? Visibility.Visible : Visibility.Collapsed;
             UrgencyPriceText.Text = $"{urgencyExtra:0.00} 元";
             CoverPriceText.Text = $"{_coverPagePrice:0.00} 元";
             DeliveryLocationBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
@@ -1044,6 +1048,76 @@ public partial class MainWindow
             ? "当前选中行里没有 Excel 文件。"
             : $"表格版式已应用到 {targets.Count} 个表格文件（下一次转换/打印读取）。";
         PushLog(targets.Count == 0 ? "表格版式：未选中 Excel 文件。" : $"表格版式：已保存到 {targets.Count} 个文件。");
+    }
+
+    /// <summary>该行是否整份不需要背面（与 blank_split FileEntry.NeedsBackSide 同口径；页数未知按需要双面保守处理）。</summary>
+    private static bool RowNeedsBackSide(FileRow row)
+    {
+        if (row.PageCount is not int pages || pages <= 0) return true;
+        if (row.EffectiveDuplex != "on" || pages <= 1) return false;
+        var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.SimplexPages);
+        return simplex.Count < pages;
+    }
+
+    /// <summary>「单面文件优先打印」（对齐 Python _on_simplex_first）：整份单面的文件排到最前，≥2 个捆成一个集合；混合集合整块不动。</summary>
+    private void OnSimplexFirstClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能调整打印顺序。";
+            PushLog("⚠ 标签页已固定，单面文件优先未调整顺序。");
+            return;
+        }
+
+        var jobs = Files.ToList();
+        if (jobs.Count < 2)
+        {
+            StatusBlock.Text = "至少要有两个文件才谈得上「单面优先」。";
+            PushLog("ℹ 至少要有两个文件才谈得上「单面优先」");
+            return;
+        }
+
+        try
+        {
+            var needBack = jobs.ToDictionary(row => row, RowNeedsBackSide);
+            var bundleOf = jobs.ToDictionary(row => row, row => row.BundleId);
+            var mixed = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var row in jobs)
+            {
+                var bundle = bundleOf[row];
+                if (bundle.Length == 0) continue;
+                mixed[bundle] = (mixed.TryGetValue(bundle, out var alreadyMixed) && alreadyMixed) || needBack[row];
+            }
+
+            var simplex = jobs.Where(row => !needBack[row]
+                && (bundleOf[row].Length == 0 || !mixed[bundleOf[row]])).ToList();
+            if (simplex.Count < 2)
+            {
+                StatusBlock.Text = "这一单里能整份单面打印的文件不足 2 个，不用调整顺序。";
+                PushLog("ℹ 这一单里能整份单面打印的文件不足 2 个，不用调整顺序");
+                return;
+            }
+
+            var picked = simplex.ToHashSet();
+            var ordered = simplex.Concat(jobs.Where(row => !picked.Contains(row))).ToList();
+            var newBundle = $"GRP-{DateTime.Now:HHmmss}-{++_bundleSequence:00}";
+            foreach (var row in simplex) row.BundleId = newBundle;
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var current = Files.IndexOf(ordered[i]);
+                if (current != i && current >= 0) Files.Move(current, i);
+            }
+
+            SelectFileRange(0, simplex.Count - 1);
+            RefreshTotals();
+            StatusBlock.Text = $"单面文件优先：{simplex.Count} 个整份单面文件已排到最前并捆成集合。";
+            PushLog($"单面文件优先：{simplex.Count} 个文件排到最前并捆绑为 {newBundle}（空白页率拆单口径）。");
+        }
+        catch (ArgumentException exception)
+        {
+            StatusBlock.Text = "单面文件优先：没能算出哪些文件是单面，本次未调整。";
+            PushLog("⚠ 单面优先判定失败，本次未调整：" + exception.Message);
+        }
     }
 
     // ============================================================
