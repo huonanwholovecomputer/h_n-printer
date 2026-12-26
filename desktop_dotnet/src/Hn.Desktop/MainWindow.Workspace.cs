@@ -596,6 +596,8 @@ public partial class MainWindow
 
             PriceInfoText.Text = $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张";
             PaperSummaryText.Text = $"耗纸: {sheets}张; 预估时间: {sheets * 4 / 60}分{sheets * 4 % 60}秒";
+            // 对齐 Python _print_estimate_label：没有文件时整块隐藏（否则 0 张占位把合计/复制推挤，展开复制明细会溢出）。
+            PaperSummaryText.Visibility = tab.Files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             TotalCostText.Text = $"合计：¥{total:0.00}";
             var rate = sheets > 0 ? 100.0 * blanks / sheets : 0.0;
             BlankRateText.Text = $"空白页率 {rate:0}%（{sheets} 张里 {blanks} 张背面空）";
@@ -665,8 +667,31 @@ public partial class MainWindow
     {
         var show = PriceDetailBorder.Visibility != Visibility.Visible;
         PriceDetailBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        CopyDetailButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         DetailToggleButton.Content = show ? "⏶" : "⏷";
+        DetailToggleButton.ToolTip = show ? "隐藏计费明细" : "展开计费明细";
         if (show) RefreshTotals();
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _copyDetailFeedbackTimer;
+
+    /// <summary>「📋 复制计费明细」按钮：沿用 Ctrl+Shift+C 同一复制/拦截口径，成功后按钮短暂显示「✅ 已复制」并禁用 5 秒（对齐 Python）。</summary>
+    private void OnCopyDetailClick(object sender, RoutedEventArgs e)
+    {
+        CopyPriceDetailToClipboard();
+        if (!StatusBlock.Text.StartsWith("已复制计费明细", StringComparison.Ordinal)) return;
+        CopyDetailButton.Content = "✅ 已复制";
+        CopyDetailButton.IsEnabled = false;
+        _copyDetailFeedbackTimer?.Stop();
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _copyDetailFeedbackTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            CopyDetailButton.Content = "📋 复制计费明细";
+            CopyDetailButton.IsEnabled = true;
+        };
+        timer.Start();
     }
 
     // ============================================================

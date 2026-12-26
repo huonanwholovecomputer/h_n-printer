@@ -321,6 +321,7 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="📋 订单号" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
                             <TextBox x:Name="OrderNumberBox" Grid.Column="1" Width="118" Margin="4,0,8,0"
@@ -340,11 +341,14 @@
                             <TextBlock x:Name="TotalCostText" Grid.Column="7" Text="合计：¥0.00" VerticalAlignment="Center"
                                        FontWeight="Bold" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,6,0" />
                             <Button x:Name="CopyPriceButton" Grid.Column="8" Content="📋 复制" Click="OnCopyPriceClick"
-                                        Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="100" Padding="8,4"
+                                        MinWidth="0" Width="100"
                                         ToolTip="复制当前订单合计金额（页数未确认时禁止复制）" />
-                            <Button x:Name="DetailToggleButton" Grid.Column="9" Content="⏷" Click="OnTogglePriceDetailClick"
-                                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="4,4" Margin="4,0,0,0"
-                                    ToolTip="展开/收起计费明细" />
+                            <Button x:Name="CopyDetailButton" Grid.Column="9" Content="📋 复制计费明细" Click="OnCopyDetailClick"
+                                    Visibility="Collapsed" Margin="4,0,0,0"
+                                    ToolTip="复制当前展开的计费明细到剪贴板（含订单号；无成员时禁止）" />
+                            <Button x:Name="DetailToggleButton" Grid.Column="10" Content="⏷" Click="OnTogglePriceDetailClick"
+                                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Width="20" Height="30" Padding="0" FontSize="10" Margin="4,0,0,0"
+                                    ToolTip="展开计费明细" />
                         </Grid>
                     </Border>
                     <Border x:Name="PriceDetailBorder" Grid.Row="2" Visibility="Collapsed" Margin="0,4,0,0" Padding="8,4"
