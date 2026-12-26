@@ -3,6 +3,8 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using Hn.Desktop.Batch;
+using Hn.Desktop.ViewModels;
+using Hn.Printing;
 using Xunit;
 
 namespace Hn.Desktop.Tests;
@@ -96,6 +98,25 @@ public class UiParityTests
                 // 6) 切换回第一个标签页，数据不受第二页影响。
                 window.ActivateTab(firstTab);
                 Assert.Equal("TEST-notes.txt", Assert.Single(window.Files).Label);
+
+                // 7) 封面/单面页多段（非仅首份首页）：从双面任务拆出单面封面任务，其余页保持原模式与份数。
+                var coverRow = new FileRow(Path.Combine(dir, "TEST-cover.pdf")) { PageCountText = "5", SimplexPages = "1,3-4" };
+                Assert.True(coverRow.FirstPageSimplex is false);
+                var duplexJob = new PrintSprintJob
+                {
+                    Id = "TESTJOB", StagedPath = coverRow.Path, DisplayName = coverRow.Label, Copies = 2,
+                    Mode = PrintSequenceMode.ManualDuplex, Pages = new[] { 1, 2, 3, 4, 5 },
+                };
+                var parts = window.SplitJobForSimplexPages(coverRow, null, duplexJob);
+                Assert.Equal(2, parts.Count);
+                Assert.Equal(PrintSequenceMode.Simplex, parts[0].Mode);
+                Assert.Equal(new[] { 1, 3, 4 }, parts[0].Pages);
+                Assert.Equal(2, parts[0].Copies);
+                Assert.Equal(PrintSequenceMode.ManualDuplex, parts[1].Mode);
+                Assert.Equal(new[] { 2, 5 }, parts[1].Pages);
+                coverRow.SimplexPages = "1-5";
+                var allSimplex = Assert.Single(window.SplitJobForSimplexPages(coverRow, null, duplexJob));
+                Assert.Equal(PrintSequenceMode.Simplex, allSimplex.Mode);
             }
             finally
             {

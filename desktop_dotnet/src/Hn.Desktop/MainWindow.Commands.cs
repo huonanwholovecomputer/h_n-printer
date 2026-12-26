@@ -504,7 +504,8 @@ public partial class MainWindow
             AgentRemark = source.AgentRemark,
             CopiesText = source.CopiesText,
             PageRange = source.PageRange,
-            FirstPageSimplex = source.FirstPageSimplex,
+        FirstPageSimplex = source.FirstPageSimplex,
+            SimplexPages = source.SimplexPages,
             BlankTailExclude = source.BlankTailExclude,
         };
         if (source.PageCount is int pages && pages > 0) copy.ApplyInspect(pages, source.LandscapePages);

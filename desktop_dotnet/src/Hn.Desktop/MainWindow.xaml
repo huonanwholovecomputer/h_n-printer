@@ -418,11 +418,12 @@
                                         <ComboBoxItem Content="短边翻转" Tag="short-edge" />
                                     </ComboBox>
 
-                                    <CheckBox x:Name="FirstPageSimplexCheck" Content="封面单独打印（首页单面）"
-                                              IsChecked="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplex, Mode=TwoWay}"
-                                              Margin="0,10,0,0"
-                                              ToolTip="勾选后该文件首页按单面单独打印，其余页正常；一次只支持 1 份文件" />
-                                    <TextBlock Text="一次只支持 1 份文件勾选（引擎 fromPages 是单文件入口）。"
+                                    <TextBlock Text="封面单独打印 / 单面页（多段可选，如 1 或 1,16-23）："
+                                               Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,4" />
+                                    <TextBox x:Name="SimplexPagesBox"
+                                             Text="{Binding ElementName=FileList, Path=SelectedItem.SimplexPages, UpdateSourceTrigger=PropertyChanged}"
+                                             ToolTip="留空 = 不单独单面；可填多段页码（如 1,16-23）。这些页按单面单独打印，其余页按单/双面设置打印；多份文件的每份都会包含" />
+                                    <TextBlock Text="{Binding ElementName=FileList, Path=SelectedItem.FirstPageSimplexHint}"
                                                Style="{StaticResource CaptionTextStyle}" Margin="0,3,0,0" />
 
                                     <TextBlock Text="页码范围：" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,4" />

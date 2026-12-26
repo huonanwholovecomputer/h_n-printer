@@ -561,7 +561,7 @@ public partial class MainWindow
                 {
                     var selected = CorePageRange.SelectedPages(row.PageRange, pages);
                     if (selected.Count == 0) selected = Enumerable.Range(1, pages).ToList();
-                    var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.FirstPageSimplex ? "1" : "");
+        var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.SimplexPages);
                     var copies = row.Copies ?? 1;
                     if (row.EffectiveDuplex == "on")
                     {

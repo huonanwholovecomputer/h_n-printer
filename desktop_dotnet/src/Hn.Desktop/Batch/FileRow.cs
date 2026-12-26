@@ -28,6 +28,7 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _copiesText = "1";
     private string _pageRange = string.Empty;
     private bool _firstPageSimplex;
+    private string _simplexPages = "";
 
     private int? _pagesFromInspect;
     private IReadOnlyList<int> _landscapePages = Array.Empty<int>();
@@ -301,7 +302,7 @@ public sealed class FileRow : INotifyPropertyChanged
         }
 
         var copies = Copies ?? 1;
-        var simplexPages = FirstPageSimplex ? "1" : "";
+        var simplexPages = _simplexPages;
         return PrintPriceCalculator.CalcCost(pages, copies, EffectiveDuplex, _simplexPrice, _duplexPrice, PageRange, simplexPages);
     }
 
@@ -377,16 +378,43 @@ public sealed class FileRow : INotifyPropertyChanged
         get => _firstPageSimplex;
         set
         {
-            if (SetField(ref _firstPageSimplex, value))
-            {
-                OnPropertyChanged(nameof(FirstPageSimplexHint));
-                OnPropertyChanged(nameof(CostValue));
-                OnPropertyChanged(nameof(CostText));
-            }
+            var normalized = value ? "1" : "";
+            var changed = _firstPageSimplex != value;
+            _firstPageSimplex = value;
+            if (SetField(ref _simplexPages, normalized)) OnPropertyChanged(nameof(SimplexPages));
+            if (!changed) return;
+            OnPropertyChanged(nameof(FirstPageSimplex));
+            OnPropertyChanged(nameof(FirstPageSimplexHint));
+            OnPropertyChanged(nameof(CostValue));
+            OnPropertyChanged(nameof(CostText));
         }
     }
 
-    public string FirstPageSimplexHint => FirstPageSimplex ? "走 fromPages（simplexPages=[1]）" : string.Empty;
+    /// <summary>
+    /// 封面/单面页多段选择（如 "1" 或 "1,16-23"）：保存在文件行、参与计价与 fromPages 导出；
+    /// 留空 = 不单独单面；"1" 兼容旧 FirstPageSimplex 语义（首份首页单面）。
+    /// </summary>
+    public string SimplexPages
+    {
+        get => _simplexPages;
+        set
+        {
+            var normalized = (value ?? "").Trim();
+            if (!SetField(ref _simplexPages, normalized)) return;
+            var isFirstOnly = string.Equals(normalized, "1", StringComparison.Ordinal);
+            if (_firstPageSimplex != isFirstOnly)
+            {
+                _firstPageSimplex = isFirstOnly;
+                OnPropertyChanged(nameof(FirstPageSimplex));
+            }
+            OnPropertyChanged(nameof(SimplexPages));
+            OnPropertyChanged(nameof(FirstPageSimplexHint));
+            OnPropertyChanged(nameof(CostValue));
+            OnPropertyChanged(nameof(CostText));
+        }
+    }
+
+    public string FirstPageSimplexHint => _simplexPages.Length > 0 ? $"单面页：{_simplexPages}（走 fromPages / 单独单面打印）" : string.Empty;
 
     /// <summary>引擎 pdf.inspect 读到的页数（null = 未读取/失败/非 PDF）；与显示值分开保存。</summary>
     public int? PagesFromInspect => _pagesFromInspect;

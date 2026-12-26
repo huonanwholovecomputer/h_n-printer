@@ -1395,10 +1395,55 @@ public partial class MainWindow : Window
             localIndex++;
             _rowCloudTasks.TryGetValue(row, out var cloudTask);
             var job = await BuildPrintJobAsync(row, cloudTask, gate, mode, localIndex, cancellationToken).ConfigureAwait(true);
-            if (job is not null) jobs.Add(job);
+            if (job is not null) jobs.AddRange(SplitJobForSimplexPages(row, cloudTask, job));
         }
 
         return jobs;
+    }
+
+    /// <summary>
+    /// 封面/单面页多段选择：本地文件若在双面任务中指定了单面页（如 "1" 或 "1,16-23"），
+    /// 把所选页拆成先打的单面任务、其余页保持原模式（自动双面/手动双面）随后打印；全部页均为单面页时整单转单面。
+    /// 云端任务保持原单整交（不拆分，避免同一云端任务重复回执）。
+    /// </summary>
+    internal List<PrintSprintJob> SplitJobForSimplexPages(FileRow row, CloudPrintTask? cloudTask, PrintSprintJob job)
+    {
+        if (cloudTask is not null || string.IsNullOrWhiteSpace(row.SimplexPages) || job.Pages.Count == 0
+            || job.Mode == PrintSequenceMode.Simplex)
+        {
+            return new List<PrintSprintJob> { job };
+        }
+
+        IReadOnlySet<int> simplex;
+        try
+        {
+            var pageCount = row.PageCount is int known && known > 0 ? known : job.Pages.Max();
+            simplex = CorePageRange.SimplexPageSet(row.PageRange, pageCount, row.SimplexPages);
+        }
+        catch (ArgumentException)
+        {
+            PushLog($"打印：{row.Label} 的封面单面页「{row.SimplexPages}」无法解析，按整单原模式打印。");
+            return new List<PrintSprintJob> { job };
+        }
+
+        var simplexPages = job.Pages.Where(simplex.Contains).ToList();
+        if (simplexPages.Count == 0)
+        {
+            PushLog($"打印：{row.Label} 的封面单面页「{row.SimplexPages}」与当前页码范围无交集，按整单原模式打印。");
+            return new List<PrintSprintJob> { job };
+        }
+
+        if (simplexPages.Count == job.Pages.Count)
+        {
+            return new List<PrintSprintJob> { job with { Mode = PrintSequenceMode.Simplex } };
+        }
+
+        var bodyPages = job.Pages.Where(page => !simplex.Contains(page)).ToList();
+        return new List<PrintSprintJob>
+        {
+            job with { Id = job.Id + "-cover", Pages = simplexPages, Mode = PrintSequenceMode.Simplex },
+            job with { Id = job.Id + "-body", Pages = bodyPages },
+        };
     }
 
     /// <summary>把一行（本地列表行或云端任务自持副本）构造成打印任务；页数/页码范围/份数均按既有口径。</summary>
@@ -2168,8 +2213,8 @@ public partial class MainWindow : Window
                 PagesKnown = pages is > 0 && !row.HasInspectError,
                 LandscapePages = row.LandscapePages.ToList(),
                 InspectErrorCode = row.InspectErrorCode, InspectErrorMessage = row.InspectErrorMessage,
-                SimplexEnabled = row.FirstPageSimplex,
-                SimplexPages = row.FirstPageSimplex ? "1" : "",
+                SimplexEnabled = row.SimplexPages.Length > 0,
+                SimplexPages = row.SimplexPages,
                 Remark = row.AgentRemark, Engine = row.AgentEngine, Dpi = row.AgentDpi,
                 ImageOrientation = row.AgentImageOrientation,
                 MdEngine = row.AgentMdEngine,
@@ -2232,7 +2277,7 @@ public partial class MainWindow : Window
             }
             row.CopiesText = Math.Max(1, job.Copies).ToString(System.Globalization.CultureInfo.InvariantCulture);
             row.PageRange = job.PageRange;
-            row.FirstPageSimplex = job.SimplexEnabled && job.SimplexPages.Split(',').Any(p => p.Trim() == "1");
+        row.SimplexPages = job.SimplexEnabled ? job.SimplexPages : "";
             row.AgentDuplex = job.Duplex; row.AgentDuplexMode = job.DuplexMode; row.AgentRemark = job.Remark;
             row.AgentEngine = job.Engine; row.AgentDpi = job.Dpi; row.AgentImageOrientation = job.ImageOrientation;
             row.AgentMdEngine = job.MdEngine ?? "";
