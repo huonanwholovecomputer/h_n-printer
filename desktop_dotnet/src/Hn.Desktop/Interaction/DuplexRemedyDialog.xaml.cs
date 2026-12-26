@@ -3,7 +3,9 @@ using System.Windows;
 using System.Windows.Controls;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.Diagnostics;
+using Hn.Desktop.ViewModels;
 using Hn.Persistence;
+using Hn.Printing;
 
 namespace Hn.Desktop.Interaction;
 
@@ -196,17 +198,197 @@ public partial class DuplexRemedyDialog : Window
         }
     }
 
-    private void OnWholeReprintClick(object sender, RoutedEventArgs e)
+    private async void OnWholeReprintClick(object sender, RoutedEventArgs e)
     {
-        if (RemedyGrid.SelectedItem is not RemedyRow row) return;
-        StatusText.Text = "整单重打需回到原标签页重新打印整个订单；当前补救窗支持「仅补打第 2 趟」或「作废」。";
-        MessageBox.Show(
+        if (RemedyGrid.SelectedItem is not RemedyRow row || _busy) return;
+        var record = row.Record;
+        if (!string.Equals(record.State, DuplexRemedyLedger.StatePending, StringComparison.Ordinal)) return;
+        if (string.IsNullOrWhiteSpace(record.Printer))
+        {
+            StatusText.Text = "该补救记录未保存打印队列名，无法整单重打。";
+            return;
+        }
+
+        var build = DuplexRemedyLedger.BuildPlan(record);
+        if (!build.Success || build.Plan is null || build.Plan.FirstPass.Count == 0 || build.Plan.SecondPass.Count == 0)
+        {
+            StatusText.Text = "整单重打无法重建两趟页序：" + (build.Error ?? "记录缺少页序计划");
+            return;
+        }
+
+        var pdfPath = record.Pdf;
+        if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath) || !IsInsideDirectory(pdfPath, Ledger.PdfDirectory))
+        {
+            StatusText.Text = "补救记录的 PDF 快照不存在或不在台账快照目录内，无法整单重打（仅可作废）。";
+            return;
+        }
+
+        var confirm = MessageBox.Show(
             this,
-            $"记录 {row.Record.Id}（{DuplexRemedyLedger.OrderText(row.Record)}）的整单重打需要回到原标签页重新打印整个订单。\n\n"
-            + "本窗目前支持：\n· 仅补打第 2 趟（阶段为第 1 趟已出纸时，真实出纸）\n· 作废（标 abandoned，必要时上报 print_fail）",
-            "整单重打",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+            $"将从头重打这一整单（第 1 趟 + 操作员翻纸 + 第 2 趟），向打印机「{record.Printer}」真实出纸：\n\n"
+            + $"订单：{DuplexRemedyLedger.OrderText(record)}\n"
+            + $"第 1 趟面数：{build.Plan.FirstPass.Count}　第 2 趟面数：{build.Plan.SecondPass.Count}\n\n"
+            + "请确认出纸槽已清空、纸盒装好纸张。确定开始整单重打吗？",
+            "确认整单重打（第 1 趟）",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _busy = true;
+        UpdateButtons();
+        var id = record.Id;
+        try
+        {
+            StatusText.Text = $"正在整单重打第 1 趟（{record.Printer}）…";
+            var first = await Task.Run(() => PrintRemedyPass(record, id, secondPass: false)).ConfigureAwait(true);
+            if (!first.Ok)
+            {
+                StatusText.Text = "❌ 整单重打第 1 趟失败（记录保持待补救）。";
+                _window.PushLog($"🩹 补救整单重打第 1 趟失败：{id}");
+                MessageBox.Show(this, "整单重打第 1 趟失败：\n\n" + first.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // 第 1 趟已从头重新打出：记录阶段回到 pass1_done；若操作员稍后取消翻纸，仍可再用「仅补打第 2 趟」。
+            Ledger.Update(id, r =>
+            {
+                r.Stage = DuplexRemedyLedger.StagePass1Done;
+                r.LastError = "";
+            });
+            RefreshRows(id);
+            StatusText.Text = "第 1 趟已重新打完：等待操作员翻纸确认后继续第 2 趟。";
+            var flip = MessageBox.Show(
+                this,
+                $"第 1 趟已重新打完（{build.Plan.FirstPass.Count} 面，打印机「{record.Printer}」）。\n\n"
+                + "请等纸出完，按手动双面要求把纸翻面/调序后放回纸盒，然后点「是」继续第 2 趟。\n"
+                + "点「否」暂停：记录保持待补救（已回到第 1 趟已出纸，可稍后点「仅补打第 2 趟」）。",
+                "确认整单重打（第 2 趟）",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (flip != MessageBoxResult.Yes)
+            {
+                StatusText.Text = "整单重打已暂停在第 1 趟后：纸已出，记录已回到第 1 趟已出纸（可稍后仅补打第 2 趟）。";
+                _window.PushLog($"🩹 补救整单重打暂停于翻纸前：{id}");
+                return;
+            }
+
+            StatusText.Text = $"正在整单重打第 2 趟（{record.Printer}）…";
+            var second = await Task.Run(() => PrintRemedyPass(record, id, secondPass: true)).ConfigureAwait(true);
+            if (!second.Ok)
+            {
+                StatusText.Text = "❌ 整单重打第 2 趟失败（记录保持待补救）。";
+                _window.PushLog($"🩹 补救整单重打第 2 趟失败：{id}");
+                MessageBox.Show(this, "整单重打第 2 趟失败：\n\n" + second.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var saved = Ledger.Resolve(id, note: "C# 补救窗整单重打成功");
+            if (saved is null)
+            {
+                StatusText.Text = "第 2 趟已发送，但台账状态写回失败。";
+                return;
+            }
+
+            try
+            {
+                await RemedyCloudOutcome.ReportResolvedAsync(_stateDir, saved, log: message => _window.PushLog("补救云端：" + message)).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                _window.PushLog("补救整单重打云端回执异常（不影响打印成功状态）：" + exception.Message);
+            }
+
+            StatusText.Text = $"✅ 整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（state={saved.State}）。";
+            _window.PushLog($"🩹 补救整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（{id}）→ {saved.Printer}");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or InvalidDataException)
+        {
+            StatusText.Text = "整单重打异常：" + exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+            RefreshRows(id);
+        }
+    }
+
+    private static bool IsInsideDirectory(string filePath, string directory)
+    {
+        var fullFile = Path.GetFullPath(filePath);
+        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return fullFile.StartsWith(fullDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 整单重打的一趟：从台账快照 PDF + BuildPlan（FirstPass/SecondPass）重建逐面列表，真实 WinGdi 出纸并排空。
+    /// 不做任何状态写回（由调用方在第 1 趟后把阶段置回 pass1_done、两趟成功后 Resolve 并报云端成功）。
+    /// </summary>
+    private static (bool Ok, string Output) PrintRemedyPass(DuplexRemedyRecord record, string id, bool secondPass)
+    {
+        var writer = new StringWriter();
+        try
+        {
+            var build = DuplexRemedyLedger.BuildPlan(record);
+            if (!build.Success || build.Plan is null)
+            {
+                writer.WriteLine("REPRINT FAILED code=INVALID_STATE error=" + (build.Error ?? "页序计划无法重建"));
+                return (false, writer.ToString());
+            }
+
+            var slots = secondPass ? build.Plan.SecondPass : build.Plan.FirstPass;
+            var label = Path.GetFileName(record.Pdf);
+            var sides = slots.Select(slot => new PrintSide
+            {
+                PageNumber = slot.Page,
+                SheetIndex = slot.SheetIndex,
+                Pass = secondPass ? 2 : 1,
+                Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
+                Label = string.IsNullOrWhiteSpace(slot.Label) ? label : slot.Label,
+                Monochrome = true,
+            }).ToList();
+            if (sides.Count == 0)
+            {
+                writer.WriteLine("REPRINT FAILED code=INVALID_STATE error=重建出的整单重打该趟没有任何槽位");
+                return (false, writer.ToString());
+            }
+
+            var job = new PrintJobSpec
+            {
+                JobName = $"HN|remedy whole: {id} pass{(secondPass ? 2 : 1)}",
+                PrinterName = record.Printer,
+                Duplex = "off",
+                Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4" : record.Paper,
+                Orientation = "portrait",
+                Copies = 1,
+                Monochrome = true,
+                SplitAllowed = false,
+                ChunkPauseMs = 400,
+                DrainTimeoutSeconds = 180,
+            };
+            writer.WriteLine($"REPRINT WHOLE START pass={(secondPass ? 2 : 1)} record={id} printer=\"{record.Printer}\" sides={sides.Count}");
+            writer.Flush();
+            using var backendInterface = WinGdiPrintBackend.CreateReal();
+            using var deviceFrames = new DeviceFrameSource(backendInterface, record.Pdf, monochrome: true, record.Printer, writer);
+            Func<PrintSide, RenderedPrintFrame?> frameProvider = side => deviceFrames.GetFrame(side);
+            using var worker = PrintWorker.ForSinglePass(backendInterface, job, sides, frameProvider);
+            worker.Run();
+            var drain = backendInterface.WaitChunkDrained(new PrintChunkPlan(0, 1, 0, 1), job, CancellationToken.None);
+            writer.WriteLine($"REPRINT WHOLE DRAIN pass={(secondPass ? 2 : 1)} drained={drain.Drained} timeout={drain.Timeout} stopped={drain.Stopped}");
+            writer.Flush();
+            return (true, writer.ToString());
+        }
+        catch (PrintBackendException exception)
+        {
+            writer.WriteLine($"REPRINT FAILED code={exception.Code} error={exception.Message}");
+            return (false, writer.ToString());
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            writer.WriteLine("REPRINT FAILED error=" + exception.Message);
+            return (false, writer.ToString());
+        }
     }
 
     private async void OnAbandonClick(object sender, RoutedEventArgs e)
