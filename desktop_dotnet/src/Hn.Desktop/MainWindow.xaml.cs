@@ -1467,6 +1467,7 @@ public partial class MainWindow : Window
         var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
             ? cloudTask.OrderNumber
             : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}";
+        var globalScale = ReadGlobalPrintScale();
         return new PrintSprintJob
         {
             SourcePath = row.Path,
@@ -1491,7 +1492,24 @@ public partial class MainWindow : Window
             Monochrome = true,
             RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
             MdEngine = EffectiveMdEngine(row, cloudTask),
+            ScaleMode = globalScale.Mode,
+            ScalePercent = globalScale.Percent,
         };
+    }
+
+    /// <summary>读取当前配置的全局打印缩放（设置 → 打印缩放）；读取失败按 fit/100 的安全默认。</summary>
+    private (string Mode, double Percent) ReadGlobalPrintScale()
+    {
+        try
+        {
+            var settings = PrintConfigSettings.Read(PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json")));
+            return (settings.ScaleMode, settings.ScalePercent);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            PushLog("打印缩放：读取全局配置失败，按适应可打印区域(100)处理：" + exception.Message);
+            return (PrintConfigSettings.ScaleFit, PrintConfigSettings.ScalePercentDefault);
+        }
     }
 
     /// <summary>打印前文档转换：Word/Excel/WPS/Markdown/图片等经 Hn.Documents 统一管线转 PDF 后再送打印；云端任务禁用 COM。</summary>

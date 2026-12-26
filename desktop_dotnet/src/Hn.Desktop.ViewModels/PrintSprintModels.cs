@@ -63,6 +63,12 @@ public sealed record PrintSprintJob
     public int? RetentionHours { get; init; }
     /// <summary>Markdown 引擎（空=未指定/按全局；仅影响 .md 转换与预览缓存隔离）。</summary>
     public string MdEngine { get; init; } = "";
+
+    /// <summary>全局打印缩放模式（fit/actual/percent；来自 print_config.json，渲染到打印帧时生效）。</summary>
+    public string ScaleMode { get; init; } = "fit";
+
+    /// <summary>全局打印缩放百分比（percent 模式；其余模式忽略）。</summary>
+    public double ScalePercent { get; init; } = 100;
 }
 
 public sealed record PrintSprintSnapshot(

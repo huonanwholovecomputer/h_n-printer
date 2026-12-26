@@ -157,7 +157,7 @@ public sealed class PrintSprintCoordinator : IDisposable
             Func<PrintSide, RenderedPrintFrame?>? frameProvider = null;
             if (backend is WinGdiPrintBackend real)
             {
-                _currentRenderer = new DeviceFrameRenderer(real, job.StagedPath, job.Monochrome);
+                _currentRenderer = new DeviceFrameRenderer(real, job.StagedPath, job.Monochrome, job.ScaleMode, job.ScalePercent);
                 frameProvider = side => _currentRenderer.GetFrame(side);
             }
 
@@ -661,13 +661,17 @@ public sealed class PrintSprintCoordinator : IDisposable
         private readonly WinGdiPrintBackend _backend;
         private readonly string _pdfPath;
         private readonly bool _monochrome;
+        private readonly string _scaleMode;
+        private readonly double _scalePercent;
         private RasterFrameSource? _frames;
 
-        public DeviceFrameRenderer(WinGdiPrintBackend backend, string pdfPath, bool monochrome)
+        public DeviceFrameRenderer(WinGdiPrintBackend backend, string pdfPath, bool monochrome, string? scaleMode = null, double scalePercent = 100)
         {
             _backend = backend;
             _pdfPath = pdfPath;
             _monochrome = monochrome;
+            _scaleMode = scaleMode is "fit" or "actual" or "percent" ? scaleMode : "fit";
+            _scalePercent = double.IsFinite(scalePercent) ? Math.Clamp(scalePercent, 10, 400) : 100;
         }
 
         public RenderedPrintFrame? GetFrame(PrintSide side)
@@ -683,6 +687,8 @@ public sealed class PrintSprintCoordinator : IDisposable
                     PrintableWidth = metrics.PrintableWidth,
                     PrintableHeight = metrics.PrintableHeight,
                     MonochromeDevice = _monochrome,
+                    ScaleMode = _scaleMode,
+                    ScalePercent = _scalePercent,
                 });
             }
 
