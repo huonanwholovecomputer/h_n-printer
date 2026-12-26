@@ -21,6 +21,7 @@ internal static class SmoothScroll
     private const double DurationMs = 180.0;
 
     private static readonly ConditionalWeakTable<Window, object> AttachedWindows = new();
+    private static readonly ConditionalWeakTable<FrameworkElement, object> AttachedElements = new();
     private static readonly ConditionalWeakTable<ScrollViewer, SmoothState> States = new();
     private static bool _globalInstalled;
 
@@ -61,6 +62,51 @@ internal static class SmoothScroll
         }
     }
 
+    /// <summary>
+    /// 给日志列表/日志正文等控件显式接入平滑滚轮：直接从该控件模板内找可纵向滚动 ScrollViewer，
+    /// 不依赖 OriginalSource 的父链（TextBlock Inline / TextBoxView / 虚拟化列表也能稳定命中）。
+    /// </summary>
+    internal static void Enable(FrameworkElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        if (AttachedElements.TryGetValue(element, out _)) return;
+        AttachedElements.Add(element, new object());
+        element.PreviewMouseWheel += OnElementPreviewMouseWheel;
+        if (element is Window window) Attach(window);
+    }
+
+    private static void OnElementPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || e.Delta == 0 || sender is not DependencyObject root) return;
+        var target = FindScrollableDescendant(root);
+        if (target is null && e.OriginalSource is DependencyObject source) target = FindScrollableAncestor(source);
+        if (target is not null && SmoothWheel(target, e.Delta))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private static ScrollViewer? FindScrollableDescendant(DependencyObject root)
+    {
+        if (root is ScrollViewer self && self.ScrollableHeight > 0) return self;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var node = queue.Dequeue();
+            var count = VisualTreeHelper.GetChildrenCount(node);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is null) continue;
+                if (child is ScrollViewer sv && sv.ScrollableHeight > 0) return sv;
+                queue.Enqueue(child);
+            }
+        }
+
+        return null;
+    }
+
     private static ScrollViewer? FindScrollableAncestor(DependencyObject source)
     {
         for (var node = source; node is not null; node = ParentOf(node))
@@ -87,7 +133,10 @@ internal static class SmoothScroll
     {
         if (delta == 0 || sv.ScrollableHeight <= 0) return false;
         var current = sv.VerticalOffset;
-        var target = Math.Clamp(current - delta / 120.0 * StepPerNotch, 0, sv.ScrollableHeight);
+        // 列表（ListBox/DataGrid 虚拟化）的 ScrollViewer.CanContentScroll=true 时偏移单位是「项」而非像素：
+        // 每格 3 项（对齐 Python vbar.singleStep()×3），否则固定 60px 会把一整段日志直接拉到底/顶，看似没有平滑。
+        var step = sv.CanContentScroll ? 3.0 : StepPerNotch;
+        var target = Math.Clamp(current - delta / 120.0 * step, 0, sv.ScrollableHeight);
         var state = States.GetValue(sv, viewer => new SmoothState(viewer));
         if (Math.Abs(target - current) < 0.01)
         {

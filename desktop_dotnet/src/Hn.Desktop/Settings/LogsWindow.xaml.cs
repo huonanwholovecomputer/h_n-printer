@@ -3,6 +3,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using Hn.Desktop.Preferences;
+using Hn.Desktop.Interaction;
 
 namespace Hn.Desktop.Settings;
 
@@ -20,6 +21,10 @@ public partial class LogsWindow : Window
     public LogsWindow(string dataDirectory)
     {
         InitializeComponent();
+        // 日志管理窗：日志文件列表与右侧日志正文（TextBox 内部 ScrollViewer）都显式启用平滑滚轮。
+        SmoothScroll.Attach(this);
+        SmoothScroll.Enable(LogFilesList);
+        SmoothScroll.Enable(LogContentBox);
         _dataDirectory = Path.GetFullPath(dataDirectory);
         Loaded += (_, _) => Refresh();
     }

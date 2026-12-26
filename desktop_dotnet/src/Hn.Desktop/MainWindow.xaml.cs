@@ -157,6 +157,9 @@ public partial class MainWindow : Window
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         InitializeComponent();
         LogList.ItemsSource = Logs;
+        // 日志区显式接入平滑滚轮（不依赖事件源父链/根窗口路由；文件表格仍由全局挂载覆盖）。
+        SmoothScroll.Attach(this);
+        SmoothScroll.Enable(LogList);
         InitializeWorkspace();
         Loaded += OnMainWindowLoaded;
         StateChanged += OnMainWindowStateChanged;

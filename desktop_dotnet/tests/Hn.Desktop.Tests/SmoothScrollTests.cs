@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Hn.Desktop.Interaction;
 using Xunit;
@@ -80,6 +82,95 @@ public class SmoothScrollTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "平滑滚动 STA 测试超时");
+        if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found) return found;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null) return nested;
+        }
+
+        return null;
+    }
+
+    [Fact]
+    public void Log_list_and_log_textbox_consume_wheel_and_animate_their_own_scroll_viewer()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var host = new Grid { Width = 320, Height = 140 };
+                var list = new ListBox { Width = 300, Height = 120 };
+                for (var i = 0; i < 40; i++) list.Items.Add("log line " + i);
+                host.Children.Add(list);
+                host.Measure(new Size(320, 140));
+                host.Arrange(new Rect(0, 0, 320, 140));
+                host.UpdateLayout();
+                list.ApplyTemplate();
+                list.UpdateLayout();
+                var listViewer = FindDescendant<ScrollViewer>(list);
+                Assert.NotNull(listViewer);
+                Assert.True(listViewer!.ScrollableHeight > 0, $"ListBox ScrollableHeight={listViewer.ScrollableHeight}");
+                SmoothScroll.Enable(list);
+                var listWheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                    Source = list,
+                };
+                list.RaiseEvent(listWheel);
+                Assert.True(listWheel.Handled);
+                PumpFor(260);
+                Assert.InRange(listViewer.VerticalOffset, 2.9, 3.1);
+
+                // 日志管理窗右侧只读 TextBox：滚轮应由 TextBox 内部 ScrollViewer 平滑消费，而不是落到别处。
+                var textBox = new TextBox
+                {
+                    Width = 300,
+                    Height = 120,
+                    AcceptsReturn = true,
+                    IsReadOnly = true,
+                    TextWrapping = TextWrapping.NoWrap,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Text = string.Join(Environment.NewLine, Enumerable.Range(0, 120).Select(i => "log line " + i)),
+                };
+                host.Children.Clear();
+                host.Children.Add(textBox);
+                host.Measure(new Size(320, 140));
+                host.Arrange(new Rect(0, 0, 320, 140));
+                textBox.ApplyTemplate();
+                textBox.UpdateLayout();
+                var textViewer = FindDescendant<ScrollViewer>(textBox);
+                Assert.NotNull(textViewer);
+                Assert.True(textViewer!.ScrollableHeight > 0, $"TextBox ScrollableHeight={textViewer.ScrollableHeight}");
+                SmoothScroll.Enable(textBox);
+                var textWheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                    Source = textBox,
+                };
+                textBox.RaiseEvent(textWheel);
+                Assert.True(textWheel.Handled);
+                PumpFor(260);
+                // TextBox 内部 ScrollViewer 同样是 CanContentScroll=true（按行计），每格平滑滚 3 行。
+                Assert.InRange(textViewer.VerticalOffset, 2.9, 3.1);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "日志平滑滚动 STA 测试超时");
         if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
     }
 }
