@@ -1,0 +1,148 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Hn.Desktop.Interaction;
+
+/// <summary>
+/// 全窗口平滑滚轮滚动（对齐 Python <c>_enable_smooth_scroll</c>）：
+///   · 窗口级 PreviewMouseWheel 找到指针下最近的可纵向滚动 ScrollViewer（DataGrid/ListBox 模板内、设置页、日志区、内嵌表单）；
+///   · 拦截默认整段跳行，按 Python 口径每 120 单位滚轮 = 3 倍步长（这里 60px/格）并限制在 0..ScrollableHeight；
+///   · 180ms OutCubic 缓动，窗口内每个 ScrollViewer 独立状态；连续滚轮从当前位置重新起动画（不叠加跳变）；
+///   · 仅纵向滚轮；无纵向可滚动量时不拦截，交给默认行为/外层滚动。
+/// </summary>
+internal static class SmoothScroll
+{
+    private const double StepPerNotch = 60.0;
+    private const double DurationMs = 180.0;
+
+    private static readonly ConditionalWeakTable<Window, object> AttachedWindows = new();
+    private static readonly ConditionalWeakTable<ScrollViewer, SmoothState> States = new();
+    private static bool _globalInstalled;
+
+    /// <summary>正常启动时安装一次：所有已存在与之后 Loaded 的 Window 都接入平滑滚轮。</summary>
+    public static void InstallGlobal()
+    {
+        if (_globalInstalled) return;
+        _globalInstalled = true;
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnAnyWindowLoaded));
+        if (Application.Current is { } app)
+        {
+            foreach (Window window in app.Windows) Attach(window);
+        }
+    }
+
+    private static void OnAnyWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Window window) Attach(window);
+    }
+
+    /// <summary>给指定窗口挂上冒泡前的 PreviewMouseWheel 处理器（幂等）。</summary>
+    internal static void Attach(Window window)
+    {
+        if (AttachedWindows.TryGetValue(window, out _)) return;
+        AttachedWindows.Add(window, new object());
+        window.PreviewMouseWheel += OnWindowPreviewMouseWheel;
+    }
+
+    private static void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || e.Delta == 0) return;
+        if (e.OriginalSource is not DependencyObject source) return;
+        var target = FindScrollableAncestor(source);
+        if (target is null) return;
+        if (SmoothWheel(target, e.Delta))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private static ScrollViewer? FindScrollableAncestor(DependencyObject source)
+    {
+        for (var node = source; node is not null; node = ParentOf(node))
+        {
+            if (node is ScrollViewer sv && sv.ScrollableHeight > 0 && sv.IsVisible) return sv;
+        }
+
+        return null;
+    }
+
+    private static DependencyObject? ParentOf(DependencyObject node)
+    {
+        if (node is Visual or System.Windows.Media.Media3D.Visual3D)
+        {
+            return VisualTreeHelper.GetParent(node) ?? LogicalTreeHelper.GetParent(node);
+        }
+
+        if (node is FrameworkContentElement content) return content.Parent;
+        return LogicalTreeHelper.GetParent(node);
+    }
+
+    /// <summary>按滚轮 delta 启动/续接缓动；返回是否已接管（可滚动时）。</summary>
+    internal static bool SmoothWheel(ScrollViewer sv, int delta)
+    {
+        if (delta == 0 || sv.ScrollableHeight <= 0) return false;
+        var current = sv.VerticalOffset;
+        var target = Math.Clamp(current - delta / 120.0 * StepPerNotch, 0, sv.ScrollableHeight);
+        var state = States.GetValue(sv, viewer => new SmoothState(viewer));
+        if (Math.Abs(target - current) < 0.01)
+        {
+            // 已到顶/底：吞掉事件避开系统整段滚动，但不启动空动画。
+            state.Stop();
+            return true;
+        }
+
+        state.Start(current, target);
+        return true;
+    }
+
+    private sealed class SmoothState
+    {
+        private readonly ScrollViewer _target;
+        private readonly DispatcherTimer _timer;
+        private readonly Stopwatch _clock = new();
+        private double _from;
+        private double _to;
+
+        public SmoothState(ScrollViewer target)
+        {
+            _target = target;
+            _timer = new DispatcherTimer(DispatcherPriority.Input, target.Dispatcher) { Interval = TimeSpan.FromMilliseconds(15) };
+            _timer.Tick += OnTick;
+        }
+
+        public void Start(double from, double to)
+        {
+            _from = from;
+            _to = to;
+            _timer.Stop();
+            _clock.Restart();
+            _timer.Start();
+        }
+
+        public void Stop()
+        {
+            _timer.Stop();
+            _clock.Stop();
+        }
+
+        private void OnTick(object? sender, EventArgs e)
+        {
+            var progress = _clock.Elapsed.TotalMilliseconds / DurationMs;
+            if (progress >= 1.0)
+            {
+                Stop();
+                _target.ScrollToVerticalOffset(_to);
+                return;
+            }
+
+            // OutCubic：先快后慢，与 Python QEasingCurve.OutCubic 同曲线。
+            var eased = 1.0 - Math.Pow(1.0 - progress, 3);
+            _target.ScrollToVerticalOffset(_from + (_to - _from) * eased);
+        }
+    }
+}

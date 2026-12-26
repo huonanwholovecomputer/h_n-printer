@@ -402,6 +402,9 @@ public partial class App : Application
             return;
         }
 
+        // 平滑滚轮：所有窗口（主窗/设置/各对话框/内嵌表单）统一 180ms OutCubic 鼠标滚轮过渡。
+        Hn.Desktop.Interaction.SmoothScroll.InstallGlobal();
+
         _instanceGuard = SingleInstanceGuard.TryAcquire(InstanceMutexName);
         if (_instanceGuard is null)
         {
