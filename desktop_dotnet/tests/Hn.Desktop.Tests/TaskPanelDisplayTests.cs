@@ -24,7 +24,9 @@ public class TaskPanelDisplayTests
         }
 
         var configPath = Path.Combine(dir, "print_config.json");
-        File.WriteAllText(configPath, "{\"scale_mode\":\"percent\",\"scale_percent\":150}", new UTF8Encoding(false));
+        File.WriteAllText(configPath,
+            "{\"scale_mode\":\"percent\",\"scale_percent\":150,\"delivery_location\":\"TEST-A\",\"delivery_percentages\":{\"TEST-A\":25,\"TEST-B\":10}}",
+            new UTF8Encoding(false));
         try
         {
             var window = new MainWindow(loadPreferences: false) { SprintDataDirectory = dir };
@@ -36,6 +38,9 @@ public class TaskPanelDisplayTests
                 Assert.Equal(0, window.RowEngineCombo.SelectedIndex);
                 Assert.Equal(0, window.RowDpiCombo.SelectedIndex);
                 Assert.Equal(0, window.RowImageOrientationCombo.SelectedIndex);
+                // 顶栏第二行对齐 Python：地点来自配置表并默认选中 delivery_location，百分比是只读展示。
+                Assert.Equal("TEST-A", (window.DeliveryLocationBox.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag);
+                Assert.Equal("25%", window.DeliveryPercentText.Text);
                 Assert.False(window.EditGroup.IsEnabled);
                 Assert.Equal(Visibility.Collapsed, window.SimplexPagesRow.Visibility);
 

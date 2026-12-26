@@ -17,7 +17,7 @@ public sealed class MainTab : INotifyPropertyChanged
     private string _remark = "";
     private bool _isFrozen;
     private bool _deliveryEnabled;
-    private string _deliveryLocation = "校内";
+    private string _deliveryLocation = "1号楼北楼";
     private string _deliveryPercentText = "0";
     private string _urgency = "低";
     private bool _coverPageEnabled;
@@ -110,7 +110,7 @@ public sealed class MainTab : INotifyPropertyChanged
     public string DeliveryLocation
     {
         get => _deliveryLocation;
-        set { if (_deliveryLocation == value) return; _deliveryLocation = value ?? "校内"; OnPropertyChanged(); }
+        set { if (_deliveryLocation == value) return; _deliveryLocation = value ?? "1号楼北楼"; OnPropertyChanged(); }
     }
 
     public string DeliveryPercentText

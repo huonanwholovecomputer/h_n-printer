@@ -43,10 +43,14 @@ public partial class MainWindow
     private double _prevOrderEstimateSeconds;
     private string _prevOrderLabel = "";
     private readonly Dictionary<string, decimal> _urgencyPrices = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, decimal> _deliveryPercentages = new(StringComparer.Ordinal);
+    private string _defaultDeliveryLocation = "1号楼北楼";
+    private bool _loadingDeliveryOptions;
 
     private void InitializeWorkspace()
     {
         LogList.ItemsSource = Logs;
+        LoadDeliveryOptionsFromConfig();
         foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox,
                                     RowDuplexCombo, RowDuplexModeCombo, RowEngineCombo, RowDpiCombo,
                                     RowImageOrientationCombo, PanelScaleModeBox })
@@ -171,7 +175,7 @@ public partial class MainWindow
 
     private MainTab AddTabModel()
     {
-        var tab = new MainTab { TabId = ++_nextTabId };
+        var tab = new MainTab { TabId = ++_nextTabId, DeliveryLocation = _defaultDeliveryLocation };
         _tabs.Add(tab);
         return tab;
     }
@@ -181,9 +185,102 @@ public partial class MainWindow
     internal decimal TotalForTab(MainTab tab)
     {
         foreach (var row in tab.Files) row.SetPrices(_simplexPrice, _duplexPrice);
-        return tab.Files.Sum(row => row.CostValue)
+        var baseTotal = tab.Files.Sum(row => row.CostValue);
+        var delivery = tab.DeliveryEnabled ? DeliveryFeeFor(baseTotal, tab.DeliveryLocation) : 0m;
+        return baseTotal + delivery
                + (_urgencyPrices.TryGetValue(tab.Urgency, out var urgency) ? urgency : 0m)
                + (tab.CoverPageEnabled ? _coverPagePrice : 0m);
+    }
+
+    /// <summary>派送百分比（只读展示/计费共用）：按当前地点从 print_config.delivery_percentages 取，缺失为 0。</summary>
+    private decimal DeliveryPercentFor(string? location) =>
+        location is not null && _deliveryPercentages.TryGetValue(location, out var pct) ? pct : 0m;
+
+    private decimal DeliveryFeeFor(decimal baseTotal, string? location)
+    {
+        var pct = DeliveryPercentFor(location);
+        return pct > 0m ? Math.Round(baseTotal * pct / 100m, 2, MidpointRounding.AwayFromZero) : 0m;
+    }
+
+    /// <summary>
+    /// 对齐 Python PrinterConfig：地点下拉来自 print_config.json 的 delivery_percentages（兼容旧键 delivery_locations），
+    /// 默认地点取 delivery_location；缺失/损坏时使用内置默认表（1号楼北楼 0% 等）。只重建下拉，不改已选有效地点。
+    /// </summary>
+    private void LoadDeliveryOptionsFromConfig()
+    {
+        var percentages = new Dictionary<string, decimal>(StringComparer.Ordinal)
+        {
+            ["1号楼北楼"] = 0m,
+            ["1号楼南楼"] = 5m,
+            ["图书馆"] = 10m,
+            ["教学楼E/F"] = 25m,
+            ["女生宿舍"] = 10m,
+        };
+        var defaultLocation = "1号楼北楼";
+        try
+        {
+            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            if ((document.Root["delivery_percentages"] as JsonObject ?? document.Root["delivery_locations"] as JsonObject) is { Count: > 0 } configured)
+            {
+                var parsed = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                foreach (var pair in configured)
+                {
+                    if (TryReadDecimal(pair.Value, out var percentValue)) parsed[pair.Key] = Math.Clamp(percentValue, 0m, 100m);
+                }
+
+                if (parsed.Count > 0) percentages = parsed;
+            }
+
+            if (document.Root["delivery_location"] is JsonValue locationValue && locationValue.TryGetValue<string>(out var configuredDefault)
+                && !string.IsNullOrWhiteSpace(configuredDefault))
+            {
+                defaultLocation = configuredDefault.Trim();
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+
+        if (!percentages.ContainsKey(defaultLocation)) defaultLocation = percentages.Keys.FirstOrDefault() ?? "1号楼北楼";
+        _deliveryPercentages.Clear();
+        foreach (var pair in percentages) _deliveryPercentages[pair.Key] = pair.Value;
+        _defaultDeliveryLocation = defaultLocation;
+        if (DeliveryLocationBox is null) return;
+        var keep = _activeTab?.DeliveryLocation;
+        if (string.IsNullOrWhiteSpace(keep) || !_deliveryPercentages.ContainsKey(keep))
+        {
+            keep = DeliveryLocationBox.SelectedItem is ComboBoxItem old && old.Tag is string oldTag && _deliveryPercentages.ContainsKey(oldTag)
+                ? oldTag
+                : _defaultDeliveryLocation;
+        }
+
+        _loadingDeliveryOptions = true;
+        try
+        {
+            DeliveryLocationBox.Items.Clear();
+            foreach (var location in _deliveryPercentages.Keys)
+            {
+                DeliveryLocationBox.Items.Add(new ComboBoxItem { Content = location, Tag = location });
+            }
+
+            SelectComboByTag(DeliveryLocationBox, keep);
+            if (_activeTab is not null) _activeTab.DeliveryLocation = keep;
+        }
+        finally
+        {
+            _loadingDeliveryOptions = false;
+        }
+    }
+
+    private static bool TryReadDecimal(JsonNode? node, out decimal value)
+    {
+        value = 0m;
+        if (node is not JsonValue json) return false;
+        if (json.TryGetValue<decimal>(out var d)) { value = d; return true; }
+        if (json.TryGetValue<double>(out var f) && !double.IsNaN(f) && !double.IsInfinity(f)) { value = (decimal)f; return true; }
+        if (json.TryGetValue<long>(out var l)) { value = l; return true; }
+        if (json.TryGetValue<int>(out var i)) { value = i; return true; }
+        return false;
     }
 
     /// <summary>标签页管理窗调用：无确认移除一个标签页（至少保留一个）；若是活动页则切到相邻页。</summary>
@@ -334,7 +431,8 @@ public partial class MainWindow
             OrderNumberText.Text = FormatOrderNumber(tab.OrderNumber);
             DeliveryBox.SelectedIndex = tab.DeliveryEnabled ? 1 : 0;
             SelectComboByTag(DeliveryLocationBox, tab.DeliveryLocation);
-            DeliveryPercentBox.Text = tab.DeliveryPercentText;
+            tab.DeliveryLocation = ComboTag(DeliveryLocationBox) is { Length: > 0 } effectiveLocation ? effectiveLocation : _defaultDeliveryLocation;
+            DeliveryPercentText.Text = $"{DeliveryPercentFor(tab.DeliveryLocation):0}%";
             SelectComboByTag(UrgencyBox, tab.Urgency);
             CoverPageBox.SelectedIndex = tab.CoverPageEnabled ? 1 : 0;
             AdminPrintCheck.IsChecked = tab.IsAdminPrint;
@@ -357,7 +455,6 @@ public partial class MainWindow
         var editable = !_activeTab.IsFrozen;
         DeliveryBox.IsEnabled = editable;
         DeliveryLocationBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
-        DeliveryPercentBox.IsEnabled = editable && _activeTab.DeliveryEnabled;
         UrgencyBox.IsEnabled = editable;
         CoverPageBox.IsEnabled = editable;
         AdminPrintCheck.IsEnabled = editable;
@@ -556,6 +653,7 @@ public partial class MainWindow
         {
         }
 
+        LoadDeliveryOptionsFromConfig();
         SyncScalePanelFromConfig();
         foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
     }
@@ -600,7 +698,11 @@ public partial class MainWindow
 
             var urgencyExtra = _urgencyPrices.TryGetValue(tab.Urgency, out var u) ? u : 0m;
             var coverExtra = tab.CoverPageEnabled ? _coverPagePrice : 0m;
-            total += urgencyExtra + coverExtra;
+            var baseTotal = total;
+            var deliveryPercent = DeliveryPercentFor(tab.DeliveryLocation);
+            var deliveryExtra = tab.DeliveryEnabled ? DeliveryFeeFor(baseTotal, tab.DeliveryLocation) : 0m;
+            total += urgencyExtra + coverExtra + deliveryExtra;
+            DeliveryPercentText.Text = $"{deliveryPercent:0}%";
 
             PriceInfoText.Text = $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张";
             PaperSummaryText.Text = $"耗纸: {sheets}张; 预估时间: {sheets * 4 / 60}分{sheets * 4 % 60}秒";
@@ -614,7 +716,6 @@ public partial class MainWindow
             UrgencyPriceText.Text = $"{urgencyExtra:0.00} 元";
             CoverPriceText.Text = $"{_coverPagePrice:0.00} 元";
             DeliveryLocationBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
-            DeliveryPercentBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
 
             detail.Append($"计费明细（{DateTime.Now:HH:mm:ss}）：页数未确认的文件不参与合计");
             foreach (var row in tab.Files)
@@ -633,6 +734,12 @@ public partial class MainWindow
             {
                 detail.AppendLine();
                 detail.Append($"· 首页封面：+¥{coverExtra:0.00}");
+            }
+
+            if (deliveryExtra > 0)
+            {
+                detail.AppendLine();
+                detail.Append($"· 派送（{tab.DeliveryLocation} {deliveryPercent:0}%）：+¥{deliveryExtra:0.00}");
             }
 
             detail.AppendLine();
@@ -725,9 +832,9 @@ public partial class MainWindow
 
     private void OnTabComboChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncingTabUi || _activeTab is null) return;
+        if (_syncingTabUi || _loadingDeliveryOptions || _activeTab is null) return;
         _activeTab.DeliveryEnabled = DeliveryBox.SelectedIndex == 1;
-        _activeTab.DeliveryLocation = ComboTag(DeliveryLocationBox) is { Length: > 0 } location ? location : "校内";
+        _activeTab.DeliveryLocation = ComboTag(DeliveryLocationBox) is { Length: > 0 } location ? location : _defaultDeliveryLocation;
         _activeTab.Urgency = ComboTag(UrgencyBox) is { Length: > 0 } urgency ? urgency : "低";
         _activeTab.CoverPageEnabled = CoverPageBox.SelectedIndex == 1;
         if (_activeTab.OwnerName != ComboTag(OwnerCombo))
@@ -742,11 +849,7 @@ public partial class MainWindow
     private void OnTabTextChanged(object sender, TextChangedEventArgs e)
     {
         if (_syncingTabUi || _activeTab is null) return;
-        if (ReferenceEquals(sender, DeliveryPercentBox))
-        {
-            _activeTab.DeliveryPercentText = DeliveryPercentBox.Text ?? "0";
-        }
-        else if (ReferenceEquals(sender, NotesBox))
+        if (ReferenceEquals(sender, NotesBox))
         {
             _activeTab.Remark = NotesBox.Text ?? "";
         }
