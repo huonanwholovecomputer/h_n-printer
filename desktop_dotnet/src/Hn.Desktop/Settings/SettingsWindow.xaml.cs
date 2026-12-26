@@ -2,6 +2,8 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using Hn.Desktop.Preferences;
 using Hn.Persistence;
 
@@ -22,6 +24,16 @@ public partial class SettingsWindow : Window
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private bool _initializing = true;
     private bool _startupDirty;
+    private int _currentPage;
+
+    /// <summary>由主窗口注入：打开暂停接单时段窗（设置窗内按钮）。</summary>
+    public Action? OpenPauseSchedule { get; set; }
+
+    /// <summary>由主窗口注入：打开默认任务参数窗。</summary>
+    public Action? OpenDefaultTaskOptions { get; set; }
+
+    /// <summary>由主窗口注入：打开双面能力/速度标定窗。</summary>
+    public Action? OpenPrinterProfiles { get; set; }
 
     /// <summary>上次保存实际写入的键（未改动时为空）。</summary>
     public IReadOnlyList<string> WrittenKeys { get; private set; } = Array.Empty<string>();
@@ -43,6 +55,8 @@ public partial class SettingsWindow : Window
         _document = PrintConfigStore.Read(_configPath);
         _loaded = PrintConfigSettings.Read(_document);
         PopulateFrom(_loaded);
+        SelectPage(0);
+        UpdateSummaryTexts();
     }
 
     private void PopulateFrom(PrintConfigSettings settings)
@@ -64,6 +78,19 @@ public partial class SettingsWindow : Window
             ChunkPauseBox.Text = settings.BigJobChunkPauseMs.ToString(CultureInfo.InvariantCulture);
             HealthGateBox.IsChecked = settings.PrinterHealthGate;
             StartupCheckBox.IsChecked = StartupRegistration.IsEnabledFor(StartupRegistration.CurrentExecutablePath());
+
+            // 云端连接页（print_config.json 顶层 cloud_* 键；设备令牌只读展示不回写）。
+            string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+            bool Bool(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+            CloudEnabledCheck.IsChecked = Bool("cloud_enabled");
+            CloudApiUrlBox.Text = Str("cloud_api_url");
+            CloudTokenBox.Text = Str("cloud_token");
+            CloudOwnerNameBox.Text = Str("cloud_owner_name");
+            CloudTakeOrdersCheck.IsChecked = Bool("cloud_take_orders");
+            CloudDeviceTokenText.Text = Str("cloud_device_token").Length > 0
+                ? "本机设备令牌（cloud_device_token）：已配置；保存本页不会清除或改写它（首次认证失败由客户端自动重签并写回）。"
+                : "本机设备令牌（cloud_device_token）：未配置；首次连接云端时自动签发并写回 print_config.json。";
+            CloudPauseSummaryText.Text = "当前接单状态：" + OrderSchedule.DescribeState(CloudOrderScheduleStore.Read(_document), DateTime.Now);
         }
         finally
         {
@@ -71,6 +98,98 @@ public partial class SettingsWindow : Window
         }
 
         UpdateDirtyHint();
+    }
+
+    private void UpdateSummaryTexts()
+    {
+        DeviceInfoText.Text = $"设备名：{Environment.MachineName}　用户：{Environment.UserName}　数据目录：{Path.GetDirectoryName(_configPath)}";
+        try
+        {
+            var options = DefaultTaskOptions.Read(_document);
+            DefaultTaskSummaryText.Text = $"当前默认：单/双面 {options.Duplex} · 双面模式 {(options.DuplexMode.Length > 0 ? options.DuplexMode : "自动")} · Markdown 引擎 {options.MdEngine} · 图片方向 {options.ImageOrientation} · 表格缩放 {options.Fit}";
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException)
+        {
+            DefaultTaskSummaryText.Text = "读取默认任务参数失败：" + exception.Message;
+        }
+
+        SpeedSummaryText.Text = "当前速度样本保存在同目录的 printer_profiles.json；打开标定窗口可查看每个打印队列的速度样本、首趟预估与释放比例。";
+        CapabilitySummaryText.Text = "双面能力三态与来源（人工/探测）按打印队列记录在 printer_profiles.json；打开窗口可查看与修改。";
+    }
+
+    private void SelectPage(int page)
+    {
+        _currentPage = Math.Clamp(page, 0, 7);
+        var pages = new[] { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageSpeed, PageCapability };
+        for (var i = 0; i < pages.Length; i++)
+        {
+            pages[i].Visibility = i == _currentPage ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        var navs = new[] { Nav0, Nav1, Nav2, Nav3, Nav4, Nav5, Nav6, Nav7 };
+        var accent = TryFindResource("AccentSubtleBrush") as Brush;
+        var normal = TryFindResource("ButtonBackgroundBrush") as Brush;
+        for (var i = 0; i < navs.Length; i++)
+        {
+            navs[i].Background = i == _currentPage && accent is not null ? accent : normal;
+            navs[i].FontWeight = i == _currentPage ? FontWeights.Bold : FontWeights.Normal;
+        }
+    }
+
+    private void OnNavClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && int.TryParse(button.Tag as string, out var page)) SelectPage(page);
+    }
+
+    private void OnCloudFieldChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ReferenceEquals(sender, CloudEnabledCheck)) MarkDirty("cloud_enabled");
+        else if (ReferenceEquals(sender, CloudTakeOrdersCheck)) MarkDirty("cloud_take_orders");
+    }
+
+    private void OnCloudFieldChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var key = ReferenceEquals(sender, CloudApiUrlBox) ? "cloud_api_url"
+            : ReferenceEquals(sender, CloudTokenBox) ? "cloud_token"
+            : "cloud_owner_name";
+        MarkDirty(key);
+    }
+
+    private void OnOpenPauseScheduleClick(object sender, RoutedEventArgs e)
+    {
+        if (OpenPauseSchedule is null)
+        {
+            MessageBox.Show(this, "请在主窗口 选项 → 暂停接单时段… 设置。", "暂停接单时段", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        OpenPauseSchedule();
+        CloudPauseSummaryText.Text = "当前接单状态：" + OrderSchedule.DescribeState(CloudOrderScheduleStore.Read(PrintConfigStore.Read(_configPath)), DateTime.Now);
+    }
+
+    private void OnOpenDefaultTaskClick(object sender, RoutedEventArgs e)
+    {
+        if (OpenDefaultTaskOptions is null)
+        {
+            MessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 默认任务参数… 打开。", "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        OpenDefaultTaskOptions();
+        UpdateSummaryTexts();
+    }
+
+    private void OnOpenPrinterProfilesClick(object sender, RoutedEventArgs e)
+    {
+        if (OpenPrinterProfiles is null)
+        {
+            MessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 双面能力与速度标定… 打开。", "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        OpenPrinterProfiles();
     }
 
     private List<string> EffectiveDirtyKeys()
@@ -273,7 +392,39 @@ public partial class SettingsWindow : Window
             return WrittenKeys;
         }
 
-        var written = PrintConfigSettingsWriter.ApplyTo(_document, edited, keys);
+        // 云端连接页：写入顶层 cloud_* 键（启用时做地址/令牌的最低校验；不触碰 cloud_device_token）。
+        var cloudKeys = keys.Where(k => k.StartsWith("cloud_", StringComparison.Ordinal)).ToList();
+        if (cloudKeys.Count > 0)
+        {
+            var enabled = CloudEnabledCheck.IsChecked == true;
+            var api = (CloudApiUrlBox.Text ?? "").Trim().TrimEnd('/');
+            var token = (CloudTokenBox.Text ?? "").Trim();
+            var hasDeviceToken = _document.Root["cloud_device_token"] is JsonValue dv && dv.TryGetValue<string>(out var ds) && !string.IsNullOrWhiteSpace(ds);
+            if (enabled && (!Uri.TryCreate(api, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)))
+            {
+                throw new InvalidOperationException("启用云端需要填写有效的服务器地址（http:// 或 https:// 开头）。");
+            }
+
+            if (enabled && token.Length == 0 && !hasDeviceToken)
+            {
+                throw new InvalidOperationException("启用云端需要填写访问令牌（cloud_token），或先完成一次设备令牌签发。");
+            }
+        }
+
+        var written = PrintConfigSettingsWriter.ApplyTo(_document, edited, keys.Where(k => !k.StartsWith("cloud_", StringComparison.Ordinal)).ToList()).ToList();
+        foreach (var key in cloudKeys)
+        {
+            _document.Root[key] = key switch
+            {
+                "cloud_enabled" => JsonValue.Create(CloudEnabledCheck.IsChecked == true),
+                "cloud_take_orders" => JsonValue.Create(CloudTakeOrdersCheck.IsChecked == true),
+                "cloud_api_url" => JsonValue.Create((CloudApiUrlBox.Text ?? "").Trim().TrimEnd('/')),
+                "cloud_token" => JsonValue.Create((CloudTokenBox.Text ?? "").Trim()),
+                _ => JsonValue.Create((CloudOwnerNameBox.Text ?? "").Trim()),
+            };
+            written.Add(key);
+        }
+
         if (written.Count > 0)
         {
             PrintConfigStore.Save(_configPath, _document);

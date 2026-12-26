@@ -1071,7 +1071,26 @@ public partial class MainWindow : Window
     {
         try
         {
-            var dialog = new SettingsWindow(AppPaths.PrintConfigPath) { Owner = this };
+            SettingsWindow? dialog = null;
+            dialog = new SettingsWindow(AppPaths.PrintConfigPath)
+            {
+                Owner = this,
+                OpenPauseSchedule = () =>
+                {
+                    var pause = new Hn.Desktop.Interaction.PauseScheduleDialog(this) { Owner = dialog! };
+                    pause.ShowDialog();
+                },
+                OpenDefaultTaskOptions = () =>
+                {
+                    var options = new DefaultTaskOptionsWindow(AppPaths.PrintConfigPath) { Owner = dialog };
+                    options.ShowDialog();
+                },
+                OpenPrinterProfiles = () =>
+                {
+                    var profiles = new PrinterProfilesWindow(AppPaths.PrintConfigPath) { Owner = dialog };
+                    profiles.ShowDialog();
+                },
+            };
             if (dialog.ShowDialog() == true)
             {
                 if (dialog.SavedAny || dialog.StartupChanged)
