@@ -238,14 +238,17 @@
                     BorderThickness="1"
                     VerticalAlignment="Center"
                     SnapsToDevicePixels="True">
-                <Path x:Name="check"
-                      Data="M 3.2,8.2 L 6.4,11.2 L 12.6,4.8"
-                      Stroke="{DynamicResource AccentForegroundBrush}"
-                      StrokeThickness="1.8"
-                      StrokeStartLineCap="Round"
-                      StrokeEndLineCap="Round"
-                      StrokeLineJoin="Round"
-                      Visibility="Collapsed" />
+                <!-- 对号独立 Viewbox 居中（不按 16px 斜线坐标偏移；蓝底内上下左右对称）。 -->
+                <Viewbox Width="9" Height="7" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Path x:Name="check"
+                          Data="M 0,3.5 L 3.5,7 L 9,0"
+                          Stroke="{DynamicResource AccentForegroundBrush}"
+                          StrokeThickness="1.8"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          StrokeLineJoin="Round"
+                          Visibility="Collapsed" />
+                </Viewbox>
             </Border>
             <ContentPresenter x:Name="content"
                               Margin="6,0,0,0"

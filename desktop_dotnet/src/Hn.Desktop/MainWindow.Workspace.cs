@@ -35,6 +35,7 @@ public partial class MainWindow
     internal bool SuppressLoadedSideEffects { get; set; }
 
     private bool _inRefreshTotals;
+    private string _priceDetailSnapshot = string.Empty;
     private decimal _coverPagePrice = 0.10m;
     private bool _suppressConvertedCopyPrompt;
     private bool _syncingScalePanel;
@@ -660,7 +661,7 @@ public partial class MainWindow
 
     private void RefreshTotals()
     {
-        if (_inRefreshTotals || _activeTab is null || PriceDetailText is null) return;
+        if (_inRefreshTotals || _activeTab is null) return;
         _inRefreshTotals = true;
         try
         {
@@ -744,11 +745,63 @@ public partial class MainWindow
 
             detail.AppendLine();
             detail.Append($"合计：¥{total:0.00}");
-            PriceDetailText.Text = detail.ToString();
+            _priceDetailSnapshot = detail.ToString();
+            UpdateTableColumnWidths(tab);
         }
         finally
         {
             _inRefreshTotals = false;
+        }
+    }
+
+    /// <summary>
+    /// 对齐 Python QHeaderView.ResizeToContents：非文件名列按「表头 + 所有行当前显示文本」测量并自适应加宽/缩短；
+    /// 文件名列保持 * 吃掉剩余宽度。只设像素宽度，避免 DataGrid Width=Auto 在运行中添加/修改行后不重算导致省略号。
+    /// </summary>
+    private void UpdateTableColumnWidths(MainTab tab)
+    {
+        if (FileList?.Columns is null || FileList.Columns.Count < 8) return;
+        var family = FileList.FontFamily ?? new System.Windows.Media.FontFamily("Microsoft YaHei UI");
+        var pixelsPerDip = System.Windows.Media.VisualTreeHelper.GetDpi(FileList).PixelsPerDip;
+        if (!(pixelsPerDip > 0)) pixelsPerDip = 1.0;
+        var specs = new (int Index, string Header, Func<FileRow, string> Value)[]
+        {
+            (1, "份数", row => row.CopiesText),
+            (2, "单/双面", row => row.DuplexDisplay),
+            (3, "页码范围", row => row.RangeDisplay),
+            (4, "页数", row => row.PageCountDisplay),
+            (5, "方向", row => row.OrientationText),
+            (6, "引擎", row => row.EngineText),
+            (7, "费用", row => row.CostText),
+        };
+        const double horizontalPadding = 18.0;
+        double Measure(string? text, FontWeight weight, double fontSize)
+        {
+            var formatted = new System.Windows.Media.FormattedText(
+                text ?? "",
+                CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new System.Windows.Media.Typeface(family, FontStyles.Normal, weight, FontStretches.Normal),
+                fontSize,
+                System.Windows.Media.Brushes.White,
+                pixelsPerDip);
+            return formatted.WidthIncludingTrailingWhitespace;
+        }
+
+        foreach (var spec in specs)
+        {
+            var width = Measure(spec.Header, FontWeights.Bold, 12) + horizontalPadding;
+            foreach (var row in tab.Files)
+            {
+                width = Math.Max(width, Measure(spec.Value(row), FontWeights.Normal, 12) + horizontalPadding);
+            }
+
+            width = Math.Ceiling(width);
+            var column = FileList.Columns[spec.Index];
+            if (column.Width.IsAuto || Math.Abs(column.Width.Value - width) > 0.01)
+            {
+                column.Width = new System.Windows.Controls.DataGridLength(width);
+            }
         }
     }
 
@@ -780,8 +833,8 @@ public partial class MainWindow
 
     private void OnTogglePriceDetailClick(object sender, RoutedEventArgs e)
     {
-        var show = PriceDetailBorder.Visibility != Visibility.Visible;
-        PriceDetailBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        // 对齐 Python _on_toggle_detail：这里只展开/收起「📋 复制计费明细」按钮，不再内联展示计费明细文本窗。
+        var show = CopyDetailButton.Visibility != Visibility.Visible;
         CopyDetailButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         DetailToggleButton.Content = show ? "⏶" : "⏷";
         DetailToggleButton.ToolTip = show ? "隐藏计费明细" : "展开计费明细";
@@ -882,7 +935,6 @@ public partial class MainWindow
         var selected = SelectedRows();
         var editable = !_activeTab.IsFrozen;
         EditGroup.IsEnabled = editable && selected.Count > 0;
-        EditHintText.Visibility = selected.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (selected.Count == 0)
         {
             SheetLayoutGroup.Visibility = Visibility.Collapsed;

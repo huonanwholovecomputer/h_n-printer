@@ -91,6 +91,14 @@ public class TaskPanelDisplayTests
                 Assert.Equal("percent", afterPercent["scale_mode"]!.GetValue<string>());
                 Assert.Equal(250, afterPercent["scale_percent"]!.GetValue<int>());
                 Assert.Equal("250%", window.PanelScalePercentBox.Text);
+
+                // 非文件名列自适应内容宽度（对齐 Python ResizeToContents）：费用长文本加宽，清空后缩回表头宽度。
+                var costWidth = window.FileList.Columns[7].Width.Value;
+                Assert.True(costWidth > 100, $"费用列未按内容加宽：{costWidth}");
+                window.Files.Clear();
+                PumpIdle();
+                var costWidthEmpty = window.FileList.Columns[7].Width.Value;
+                Assert.True(costWidthEmpty < costWidth, $"清空后费用列未缩回：有数据 {costWidth}，空表 {costWidthEmpty}");
             }
             finally
             {

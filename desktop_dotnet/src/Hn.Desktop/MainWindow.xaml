@@ -194,7 +194,6 @@
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <!-- 标签页工具条（只占左侧文件区宽度，右侧任务面板与它并排从顶开始，对齐 Python 布局）。 -->
@@ -348,14 +347,7 @@
                                     ToolTip="展开计费明细" />
                         </Grid>
                     </Border>
-                    <Border x:Name="PriceDetailBorder" Grid.Row="3" Visibility="Collapsed" Margin="0,4,0,0" Padding="8,4"
-                            Background="{DynamicResource LogBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                            BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}">
-                        <TextBlock x:Name="PriceDetailText" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFontFamily}"
-                                   FontSize="12" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                    </Border>
-
-                    <Button Grid.Row="4" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
+                    <Button Grid.Row="3" Content="📂 添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
                             Margin="0,6,0,0" ToolTip="添加 PDF / Word / 表格 / 图片 / Markdown（也可直接拖入窗口）" />
                 </Grid>
 
@@ -377,10 +369,6 @@
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                   Background="{DynamicResource WindowBackgroundBrush}">
                         <StackPanel>
-                            <TextBlock x:Name="EditHintText" Margin="0,0,0,2"
-                                       Text="在上方表格选中文件后可在这里编辑；按住 Ctrl/Shift 多选可批量修改。"
-                                       Foreground="{DynamicResource SubtleForegroundBrush}" FontSize="11" TextWrapping="Wrap" />
-
                             <GroupBox x:Name="EditGroup" Header="编辑选中任务" Margin="0,4,0,0" Padding="8,18,8,8">
                                 <StackPanel>
                                     <TextBlock Text="份数：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,3" />

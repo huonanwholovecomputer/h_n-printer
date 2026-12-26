@@ -264,7 +264,7 @@ public partial class MainWindow
         RefreshTotals();
         try
         {
-            Clipboard.SetText(PriceDetailText.Text ?? "");
+            Clipboard.SetText(_priceDetailSnapshot ?? "");
             StatusBlock.Text = "已复制计费明细。";
             PushLog("✅ 已复制计费明细。");
         }
