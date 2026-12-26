@@ -52,6 +52,8 @@ public static class ThemeManager
         }
 
         IsDark = dark;
+        // 原生标题栏同步：所有已创建窗口（主窗/设置/对话框）立即跟随当前深色/浅色主题。
+        TitleBarTheme.ApplyAll();
         return IsDark;
     }
 

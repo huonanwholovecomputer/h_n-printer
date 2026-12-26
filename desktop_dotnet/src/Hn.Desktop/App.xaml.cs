@@ -29,6 +29,8 @@ public partial class App : Application
     {
         base.OnStartup(e);
         HookWindowIcons();
+        // 原生标题栏跟随应用深浅色：Loaded 类处理器统一给每个窗口套用 DWM immersive dark mode。
+        Hn.Desktop.Themes.TitleBarTheme.HookAllWindows();
         var args = e.Args ?? Array.Empty<string>();
 
         if (HasArgument(args, "--engine-probe"))
