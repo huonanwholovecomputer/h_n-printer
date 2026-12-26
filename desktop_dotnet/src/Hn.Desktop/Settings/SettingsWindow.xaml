@@ -343,6 +343,8 @@
                                        Text="下方直接内嵌「双面能力与速度标定」表单：按打印队列名维护自动双面人工结论、手动页序、速度样本/速度 A/B、第 2 趟闸门比例、攒批容量与提醒；只写改动项，档案存于同目录 printer_profiles.json。" />
                             <Button x:Name="OpenProfilesWindowButton" Content="↗ 在独立窗口打开（含验证向导）…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
+                            <Button x:Name="CalibrationWizardButton" Content="🧪 实机校准 / 验证向导（打印双面验证页）…" Click="OnCalibrationWizardClick"
+                                    MinWidth="0" Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
                     </Border>
                     <TextBlock x:Name="ProfilesEmbedErrorText" Grid.Row="1" Margin="0,0,0,6" TextWrapping="Wrap"

@@ -1,0 +1,69 @@
+<Window x:Class="Hn.Desktop.Interaction.PrinterCalibrationWizardDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="打印机实机校准 / 验证向导" Width="700" Height="660" MinWidth="620" MinHeight="600"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <Grid Margin="{DynamicResource WindowPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="🧪 打印机实机校准 / 验证向导" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,0"
+                       Text="通过本机真实出纸确认打印队列的双面能力，并把人工结论、验证时间与验证人写回 printer_profiles.json（不把驱动探测值当人工结论）。" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Padding="10" Margin="0,0,0,8" Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="① 选择要验证的打印队列（可选已有档案或直接输入队列名）：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
+                <ComboBox x:Name="QueueBox" IsEditable="True" Width="380" HorizontalAlignment="Left"
+                          ToolTip="打印队列名必须与 Windows 打印机名称一致；真实出纸" />
+                <TextBlock x:Name="QueueHintText" Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                <Button x:Name="PrintTestButton" Content="🖨 ② 打印双面验证页（真实出纸，2 页）" Click="OnPrintTestClick"
+                        Style="{StaticResource PrimaryButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,8,0,0" HorizontalAlignment="Left" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Padding="10" Margin="0,0,0,8" Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="③ 看实际出纸结果，再点对应结论（只由操作员人工确认）：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
+                <WrapPanel>
+                    <Button x:Name="ConfirmOkButton" Content="✔ 双面都正常出纸 → 人工确认支持自动双面" Click="OnConfirmOkClick"
+                            MinWidth="0" Padding="12,6" Margin="0,0,8,0" IsEnabled="False" />
+                    <Button x:Name="ConfirmFailButton" Content="✖ 只出一面 / 未双面 / 卡纸 → 人工确认不支持自动双面" Click="OnConfirmFailClick"
+                            MinWidth="0" Padding="12,6" IsEnabled="False" />
+                </WrapPanel>
+                <TextBlock x:Name="ElapsedText" Margin="0,8,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="3" Padding="10" Background="{DynamicResource PanelAltBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource ControlCornerRadius}">
+            <StackPanel>
+                <TextBlock Text="验证说明" FontWeight="SemiBold" Margin="0,0,0,4" />
+                <TextBlock TextWrapping="Wrap" Text="· 验证页为 2 页 A4 文本 PDF，经 WinGdi 真实发送到所选队列并置 Duplex=on（驱动自动双面）。" />
+                <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="· 若机型为手动双面（如 LaserJet 1020），通常会只出一面或驱动拒绝：请按实际结果选「不支持自动双面」，手动双面仍可在档案中单独启用。" />
+                <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="· 确认后写入：auto_duplex、capability_source=manual、manual_duplex=true、verified_at、verified_by；保存前备份原档案为 .bak。" />
+                <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="· 耗时仅显示供参考，不自动写入手动速度 A/B 数值；需要固定速度请在档案表单里填写并保存。" />
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,10,0,0" TextWrapping="Wrap" Text="请先选择/输入打印队列，再点「打印双面验证页」。" />
+
+        <Button Grid.Row="5" Content="关闭" Click="OnCloseClick" MinWidth="92" HorizontalAlignment="Right" Margin="0,10,0,0" />
+    </Grid>
+</Window>

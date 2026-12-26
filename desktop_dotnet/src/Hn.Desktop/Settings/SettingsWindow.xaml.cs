@@ -258,6 +258,21 @@ public partial class SettingsWindow : Window
         RefreshProfileSummaries();
     }
 
+    private void OnCalibrationWizardClick(object sender, RoutedEventArgs e)
+    {
+        var wizard = new Hn.Desktop.Interaction.PrinterCalibrationWizardDialog(_configPath, RebuildEmbeddedProfiles) { Owner = this };
+        wizard.ShowDialog();
+    }
+
+    /// <summary>实机验证写入档案后重建内嵌档案表单（丢弃尚未保存的旧控件状态，显示最新磁盘档案）。</summary>
+    private void RebuildEmbeddedProfiles()
+    {
+        ProfilesHost.Content = null;
+        _embeddedProfiles = null;
+        EmbedProfilesPanel();
+        RefreshProfileSummaries();
+    }
+
     private List<string> EffectiveDirtyKeys()
     {
         var keys = _dirty.ToList();
