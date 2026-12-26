@@ -412,6 +412,28 @@ public partial class PrinterProfilesWindow : Window
         return WrittenKeys;
     }
 
+    /// <summary>
+    /// 嵌入设置窗用：把当前选中队列的可编辑档案字段恢复为模型默认值并标脏（不写盘）；自动双面人工结论保持原值。
+    /// 没有选中任何队列时返回 false。
+    /// </summary>
+    internal bool ResetSelectedProfileToDefaults()
+    {
+        if (_originalCurrent is null || string.IsNullOrEmpty(_currentQueue)) return false;
+        PopulateFrom(new PrinterProfile());
+        foreach (var key in new[]
+                 {
+                     "manual_duplex", "first", "reverse_second", "second_rotate_180",
+                     "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
+                     "stack_capacity", "stack_warn_after_sec", "landscape_fill", "next_order_gate", "note",
+                 })
+        {
+            _dirty.Add(key);
+        }
+
+        UpdateDirtyHint();
+        return true;
+    }
+
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
         try

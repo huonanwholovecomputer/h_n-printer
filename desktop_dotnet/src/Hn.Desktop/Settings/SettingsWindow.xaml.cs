@@ -605,6 +605,20 @@ public partial class SettingsWindow : Window
                 return;
             case 6:
             case 7:
+                if (_embeddedProfiles is not null)
+                {
+                    if (_embeddedProfiles.ResetSelectedProfileToDefaults())
+                    {
+                        MessageBox.Show(this, "已把当前选中打印队列的档案字段恢复为默认值（自动双面人工结论保持原值，尚未写盘）；点「保存本页」或「保存」才会生效。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                    else
+                    {
+                        MessageBox.Show(this, "当前没有选中的打印队列档案；请先在上方表单中选择队列。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+
+                    return;
+                }
+
                 MessageBox.Show(this, "打印队列档案按机型/队列各不相同，没有统一默认值；请直接在下方内嵌表单中修改或保持原值（不会自动覆盖已有档案）。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
         }
