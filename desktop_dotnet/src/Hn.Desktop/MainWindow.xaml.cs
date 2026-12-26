@@ -1494,6 +1494,7 @@ public partial class MainWindow : Window
             MdEngine = EffectiveMdEngine(row, cloudTask),
             ScaleMode = globalScale.Mode,
             ScalePercent = globalScale.Percent,
+            RenderDpi = row.AgentDpi > 0 ? row.AgentDpi : _globalDpi,
         };
     }
 

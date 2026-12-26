@@ -69,6 +69,9 @@ public sealed record PrintSprintJob
 
     /// <summary>全局打印缩放百分比（percent 模式；其余模式忽略）。</summary>
     public double ScalePercent { get; init; } = 100;
+
+    /// <summary>渲染 DPI 上限（0=设备原生；来自逐文件 DPI 或顶栏全局 DPI；作为 RasterFrameSource 的 DpiCap，不改变设备物理出纸尺寸）。</summary>
+    public int RenderDpi { get; init; }
 }
 
 public sealed record PrintSprintSnapshot(
