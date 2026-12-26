@@ -90,6 +90,11 @@ internal static class Phase4DialogsDiagnosticsCommand
                 {
                     dialog = new ShortcutsDialog();
                 }
+                else if (string.Equals(kind, "downloadcode", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new DownloadCodeDialog(previewResult: new Hn.Cloud.CloudDownloadCodeResult(
+                        true, "TEST-CODE-8X2K", "periodic", "2027-01-25 23:59:59", true, "https://github.com/TEST/repo/releases", ""));
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");

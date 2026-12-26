@@ -625,4 +625,53 @@ public sealed class CloudHttpClient
             return (response.IsSuccessStatusCode, (int)response.StatusCode, parsed, response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}");
         }
     }
+
+    /// <summary>
+    /// 只读读取「安装包下载码」（GET /api/printer/dl/code，需管理员/超管令牌 scope）：
+    /// 不创建、不轮换；任何失败都返回 Success=false + 中文说明，不抛业务异常。
+    /// </summary>
+    public async Task<CloudDownloadCodeResult> FetchDownloadCodeAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var (ok, status, root, error) = await CallAuthorizedJsonAsync(
+                HttpMethod.Get, "/api/printer/dl/code", null, cancellationToken).ConfigureAwait(false);
+            if (!ok || root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var success) && success))
+            {
+                var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) && m.Length > 0
+                    ? m
+                    : status == 401 || status == 403
+                        ? $"当前设备令牌无权读取（HTTP {status}）；只有超级管理员在管理端可见。"
+                        : error ?? (status > 0 ? $"HTTP {status}" : "网络错误");
+                return new CloudDownloadCodeResult(false, "", "", "", false, "", message);
+            }
+
+            string S(string key) => root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+            var cosReady = root["cos_ready"] is JsonValue cv && cv.TryGetValue<bool>(out var cb) && cb;
+            return new CloudDownloadCodeResult(
+                true, S("code"), S("mode"), S("expires_at"), cosReady, S("github_url"), "");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
+        {
+            return new CloudDownloadCodeResult(false, "", "", "", false, "", exception.Message);
+        }
+    }
+}
+
+/// <summary>安装包下载码只读查询结果（成功时 Code 为带连字符的 8 位展示码）。</summary>
+public sealed record CloudDownloadCodeResult(
+    bool Success,
+    string Code,
+    string Mode,
+    string ExpiresAt,
+    bool CosReady,
+    string GithubUrl,
+    string Message)
+{
+    public string ValidityText => Mode switch
+    {
+        "permanent" => "永不过期",
+        _ when ExpiresAt.Length > 0 => "有效期至 " + ExpiresAt,
+        _ => "定期更换",
+    };
 }

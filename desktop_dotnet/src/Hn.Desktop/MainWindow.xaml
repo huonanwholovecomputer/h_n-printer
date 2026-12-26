@@ -66,6 +66,7 @@
                 <MenuItem Header="打印 Worker 自检（仅录单，不出纸）" Click="OnPrintWorkerSelfCheckClick" />
                 <MenuItem Header="日志…" Click="OnLogsClick" />
                 <MenuItem Header="检查更新…" Click="OnUpdateClick" />
+                <MenuItem x:Name="DownloadCodeMenuItem" Header="🔑 安装包下载码…" Click="OnDownloadCodeClick" />
                 <MenuItem Header="☁ 云端字体库…" Click="OnCloudFontsClick" />
                 <MenuItem Header="关于…" Click="OnAboutClick" />
                 <Separator />

@@ -125,6 +125,10 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public CloudConnectionSupervisor Supervisor => _supervisor;
     public CloudTaskInbox Inbox => _inbox;
     public CloudStatusOutbox Outbox => _outbox;
+
+    /// <summary>安装包下载码只读查询（管理员 scope；不创建/不轮换）。</summary>
+    public Task<CloudDownloadCodeResult> FetchDownloadCodeAsync(CancellationToken cancellationToken = default) =>
+        _httpApi.FetchDownloadCodeAsync(cancellationToken);
     public CloudAckTracker AckTracker => _ackTracker;
     public CloudStatusReporter Reporter => _reporter;
     public CloudHttpClient Http => _httpApi;

@@ -169,6 +169,12 @@ public partial class MainWindow
         dialog.ShowDialog();
     }
 
+    private void OnDownloadCodeClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Hn.Desktop.Interaction.DownloadCodeDialog(this) { Owner = this };
+        dialog.ShowDialog();
+    }
+
     /// <summary>新建并切换到新标签页（Ctrl+T / Ctrl+N 也走这里）。</summary>
     public MainTab CreateAndActivateTab()
     {
