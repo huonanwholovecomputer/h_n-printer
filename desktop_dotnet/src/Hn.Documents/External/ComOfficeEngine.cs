@@ -30,11 +30,12 @@ public sealed class ComOfficeEngine : IOfficeConversionEngine
     private readonly string _progId;
     private readonly TimeSpan _timeout;
 
-    public ComOfficeEngine(string name, string progId, IComOfficeRunner? runner = null, TimeSpan? timeout = null, bool spreadsheet = false)
+    public ComOfficeEngine(string name, string progId, IComOfficeRunner? runner = null, TimeSpan? timeout = null, bool spreadsheet = false,
+        Hn.Documents.Conversion.XlsxLayoutOptions? xlsxLayout = null)
     {
         Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("name 不能为空", nameof(name)) : name;
         _progId = string.IsNullOrWhiteSpace(progId) ? throw new ArgumentException("progId 不能为空", nameof(progId)) : progId;
-        _runner = runner ?? new OutOfProcessComOfficeRunner();
+        _runner = runner ?? new OutOfProcessComOfficeRunner(xlsxLayout);
         _timeout = timeout ?? TimeSpan.FromSeconds(90);
         IsSpreadsheetComEngine = spreadsheet;
     }
@@ -122,6 +123,13 @@ public sealed class ComOfficeEngine : IOfficeConversionEngine
 /// </summary>
 public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
 {
+    private readonly Hn.Documents.Conversion.XlsxLayoutOptions? _xlsxLayout;
+
+    public OutOfProcessComOfficeRunner(Hn.Documents.Conversion.XlsxLayoutOptions? xlsxLayout = null)
+    {
+        _xlsxLayout = xlsxLayout;
+    }
+
     private static readonly string[] WordProcesses = { "WINWORD" };
     private static readonly string[] WpsProcesses = { "wps", "wpsoffice", "et" };
     private static readonly string[] ExcelProcesses = { "EXCEL" };
@@ -159,7 +167,7 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
             {
                 if (IsExcelProgId(progId))
                 {
-                    ConvertExcelViaCom(type, inputPath, outputPdfPath);
+                    ConvertExcelViaCom(type, inputPath, outputPdfPath, _xlsxLayout);
                 }
                 else
                 {
@@ -226,11 +234,13 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
         return progId.Contains("Word", StringComparison.OrdinalIgnoreCase) ? "word" : "wps";
     }
 
-    private static void ConvertExcelViaCom(Type type, string inputPath, string outputPath)
+    private static void ConvertExcelViaCom(Type type, string inputPath, string outputPath, Hn.Documents.Conversion.XlsxLayoutOptions? layout = null)
     {
         object? application = null;
         object? workbooks = null;
         object? workbook = null;
+        object? sheet = null;
+        object? pageSetup = null;
         try
         {
             application = Activator.CreateInstance(type) ?? throw new InvalidOperationException($"无法创建 COM 对象 {type.FullName}");
@@ -242,11 +252,39 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
             // Workbooks.Open(FileName, UpdateLinks=0, ReadOnly=true, Format, Password, WriteResPassword, IgnoreReadOnlyRecommended=true)
             workbook = InvokeMethod(workbooks, "Open", inputPath, 0, true, Type.Missing, Type.Missing, Type.Missing, true)
                 ?? throw new InvalidOperationException("Workbooks.Open 返回空");
-            // Workbook.ExportAsFixedFormat(Type=0(xlTypePDF), Filename, Quality=0, IncludeDocProperties=false, IgnorePrintAreas=false, From, To, OpenAfterPublish=false)
-            InvokeMethod(workbook, "ExportAsFixedFormat", 0, outputPath, 0, false, false, Type.Missing, Type.Missing, false);
+            object exportTarget = workbook;
+            if (layout is not null)
+            {
+                object? sheets = null;
+                try
+                {
+                    sheets = GetProperty(workbook, "Worksheets");
+                    if (sheets is not null && !string.IsNullOrWhiteSpace(layout.Sheet))
+                    {
+                        try { sheet = InvokeMethod(sheets, "Item", layout.Sheet); } catch (Exception) { sheet = null; }
+                    }
+
+                    sheet ??= GetProperty(workbook, "ActiveSheet");
+                    if (sheet is not null)
+                    {
+                        pageSetup = GetProperty(sheet, "PageSetup");
+                        if (pageSetup is not null) ApplyExcelPageSetup(pageSetup, layout);
+                        if (string.Equals(layout.PrintRange, "active", StringComparison.OrdinalIgnoreCase)) exportTarget = sheet;
+                    }
+                }
+                finally
+                {
+                    if (sheets is not null) TryRelease(sheets);
+                }
+            }
+
+            // ExportAsFixedFormat(Type=0(xlTypePDF), Filename, Quality=0, IncludeDocProperties=false, IgnorePrintAreas=false, From, To, OpenAfterPublish=false)
+            InvokeMethod(exportTarget, "ExportAsFixedFormat", 0, outputPath, 0, false, false, Type.Missing, Type.Missing, false);
         }
         finally
         {
+            if (pageSetup is not null) TryRelease(pageSetup);
+            if (sheet is not null) TryRelease(sheet);
             if (workbook is not null)
             {
                 TryInvoke(workbook, "Close", false);
@@ -264,6 +302,51 @@ public sealed class OutOfProcessComOfficeRunner : IComOfficeRunner
                 TryRelease(application);
             }
         }
+    }
+
+    /// <summary>
+    /// 应用主窗口「表格版式」到 Excel/WPS 表格 PageSetup（属性通过反射晚绑定；个别属性 WPS 不支持时忽略）。
+    /// </summary>
+    private static void ApplyExcelPageSetup(object pageSetup, Hn.Documents.Conversion.XlsxLayoutOptions layout)
+    {
+        var paper = layout.PaperSize?.Trim().ToUpperInvariant() switch
+        {
+            "A3" => 8,
+            "A5" => 11,
+            "LETTER" => 1,
+            "LEGAL" => 5,
+            "B5" => 13,
+            _ => 9,
+        };
+        TrySetProperty(pageSetup, "PaperSize", paper);
+        if (string.Equals(layout.Orientation, "landscape", StringComparison.OrdinalIgnoreCase)) TrySetProperty(pageSetup, "Orientation", 2);
+        else if (string.Equals(layout.Orientation, "portrait", StringComparison.OrdinalIgnoreCase)) TrySetProperty(pageSetup, "Orientation", 1);
+
+        switch ((layout.Fit ?? "").Trim().ToLowerInvariant())
+        {
+            case "cols":
+                TrySetProperty(pageSetup, "Zoom", false);
+                TrySetProperty(pageSetup, "FitToPagesWide", 1);
+                TrySetProperty(pageSetup, "FitToPagesTall", false);
+                break;
+            case "rows":
+                TrySetProperty(pageSetup, "Zoom", false);
+                TrySetProperty(pageSetup, "FitToPagesWide", false);
+                TrySetProperty(pageSetup, "FitToPagesTall", 1);
+                break;
+            case "sheet":
+                TrySetProperty(pageSetup, "Zoom", false);
+                TrySetProperty(pageSetup, "FitToPagesWide", 1);
+                TrySetProperty(pageSetup, "FitToPagesTall", 1);
+                break;
+            case "none":
+                TrySetProperty(pageSetup, "Zoom", true);
+                break;
+        }
+
+        TrySetProperty(pageSetup, "CenterHorizontally", layout.CenterH);
+        TrySetProperty(pageSetup, "LeftHeader", layout.Header ?? "");
+        TrySetProperty(pageSetup, "LeftFooter", layout.Footer ?? "");
     }
 
     private static void ConvertViaCom(Type type, string inputPath, string outputPath)

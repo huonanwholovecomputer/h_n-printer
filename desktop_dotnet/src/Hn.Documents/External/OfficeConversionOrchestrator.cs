@@ -7,6 +7,9 @@ namespace Hn.Documents.External;
 public sealed record OfficeConversionOptions(bool FromCloud = false, bool AllowCloudCom = false)
 {
     public bool ComEnginesAllowed => !FromCloud || AllowCloudCom;
+
+    /// <summary>Excel 表格版式（传给 Excel/WPS 表格 COM 引擎；LibreOffice 降级不使用）。</summary>
+    public Hn.Documents.Conversion.XlsxLayoutOptions? XlsxLayout { get; init; }
 }
 
 /// <summary>Office 转换引擎抽象（P1-03 降级链）：Word/WPS COM out-of-proc 适配器待实现，当前提供 LibreOfficeEngine。</summary>
@@ -73,8 +76,8 @@ public sealed class OfficeConversionOrchestrator
         {
             engines.Add(new ComOfficeEngine("word", "Word.Application"));
             engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
-            engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true));
-            engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true));
+            engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+            engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
         }
 
         engines.Add(new LibreOfficeEngine(libreOfficePath, runner));

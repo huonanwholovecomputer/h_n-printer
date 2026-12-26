@@ -1602,7 +1602,37 @@ public partial class MainWindow : Window
         FromCloud = cloudTask is not null,
         AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
         MarkdownEngine = EffectiveMdEngine(row, cloudTask),
+        XlsxLayout = ParseXlsxLayout(row),
     };
+
+    /// <summary>解析右侧「表格版式」保存的 JSON（空对象/非表格/null）；格式不合法按不套用版式处理。</summary>
+    internal static XlsxLayoutOptions? ParseXlsxLayout(FileRow row)
+    {
+        if (!row.IsSpreadsheet) return null;
+        var json = (row.AgentXlsxOptionsJson ?? "").Trim();
+        if (json.Length == 0 || json == "{}") return null;
+        try
+        {
+            if (JsonNode.Parse(json) is not JsonObject obj || obj.Count == 0) return null;
+            string S(string key, string fallback) => obj[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : fallback;
+            bool B(string key) => obj[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+            return new XlsxLayoutOptions
+            {
+                PaperSize = S("paper_size", "A4"),
+                Orientation = S("orientation", ""),
+                Fit = S("fit", "none"),
+                PrintRange = S("print_range", "active"),
+                CenterH = B("center_h"),
+                Header = S("header", ""),
+                Footer = S("footer", ""),
+                Sheet = S("sheet", ""),
+            };
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
 
     internal string EffectiveMdEngine(FileRow row, CloudPrintTask? cloudTask, string? taskOptionsMdEngine = null)
     {

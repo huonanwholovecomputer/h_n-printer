@@ -22,6 +22,9 @@ public sealed record DocumentConversionOptions
 
     public string? BrowserPath { get; init; }
 
+    /// <summary>Excel 表格版式（来自主窗口右侧「表格版式」，仅 .xls/.xlsx 等表格走 COM 转换时应用；null = 保持工作簿原样）。</summary>
+    public XlsxLayoutOptions? XlsxLayout { get; init; }
+
     public string? PandocPath { get; init; }
 
     /// <summary>来源标记（S1-04 预留）：true=云端顾客文件，Office 默认禁止 COM 只走 LibreOffice。</summary>
@@ -29,6 +32,19 @@ public sealed record DocumentConversionOptions
 
     /// <summary>管理员上传文件的显式 COM 放行位（预留；默认 false）。</summary>
     public bool AllowCloudCom { get; init; }
+}
+
+/// <summary>主窗口表格版式面板保存到 FileRow.AgentXlsxOptionsJson 的字段（paper_size/orientation/fit/print_range/center_h/header/footer/sheet）。</summary>
+public sealed record XlsxLayoutOptions
+{
+    public string PaperSize { get; init; } = "A4";
+    public string Orientation { get; init; } = "";
+    public string Fit { get; init; } = "none";
+    public string PrintRange { get; init; } = "active";
+    public bool CenterH { get; init; }
+    public string Header { get; init; } = "";
+    public string Footer { get; init; } = "";
+    public string Sheet { get; init; } = "";
 }
 
 /// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
@@ -171,7 +187,7 @@ public static class DocumentConversionService
                 var orchestrator = OfficeConversionOrchestrator.CreateDefault(
                     opt.LibreOfficePath,
                     runner,
-                    new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom));
+                    new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom) { XlsxLayout = opt.XlsxLayout });
                 var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, result.Engine ?? "libreoffice", result.Code, result.Failure, pages);

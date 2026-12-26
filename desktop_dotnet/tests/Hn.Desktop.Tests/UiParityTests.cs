@@ -117,6 +117,24 @@ public class UiParityTests
                 coverRow.SimplexPages = "1-5";
                 var allSimplex = Assert.Single(window.SplitJobForSimplexPages(coverRow, null, duplexJob));
                 Assert.Equal(PrintSequenceMode.Simplex, allSimplex.Mode);
+
+                // 8) 表格版式 JSON 解析并进入转换选项（仅 Excel 行；空对象/非法 JSON 按未设置）。
+                var xlsxRow = new FileRow(Path.Combine(dir, "TEST-book.xlsx"))
+                {
+                    AgentXlsxOptionsJson = "{\"paper_size\":\"A3\",\"orientation\":\"landscape\",\"fit\":\"sheet\",\"print_range\":\"active\",\"center_h\":true,\"header\":\"&D\",\"footer\":\"第 &P 页\",\"sheet\":\"汇总\"}",
+                };
+                var xlsxLayout = MainWindow.ParseXlsxLayout(xlsxRow);
+                Assert.NotNull(xlsxLayout);
+                Assert.Equal("A3", xlsxLayout!.PaperSize);
+                Assert.Equal("landscape", xlsxLayout.Orientation);
+                Assert.Equal("sheet", xlsxLayout.Fit);
+                Assert.True(xlsxLayout.CenterH);
+                Assert.Equal("汇总", xlsxLayout.Sheet);
+                Assert.Equal(xlsxLayout, window.BuildConversionOptions(xlsxRow, null).XlsxLayout);
+                xlsxRow.AgentXlsxOptionsJson = "{}";
+                Assert.Null(MainWindow.ParseXlsxLayout(xlsxRow));
+                xlsxRow.AgentXlsxOptionsJson = "not-json";
+                Assert.Null(MainWindow.ParseXlsxLayout(xlsxRow));
             }
             finally
             {
