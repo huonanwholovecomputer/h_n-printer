@@ -1404,12 +1404,13 @@ public partial class MainWindow : Window
     /// <summary>
     /// 封面/单面页多段选择：本地文件若在双面任务中指定了单面页（如 "1" 或 "1,16-23"），
     /// 把所选页拆成先打的单面任务、其余页保持原模式（自动双面/手动双面）随后打印；全部页均为单面页时整单转单面。
-    /// 云端任务保持原单整交（不拆分，避免同一云端任务重复回执）。
+    /// 云端任务按云端 simplexPages 同样拆分：单面封面任务不携带 CloudTaskId（不单独发云端回执），
+    /// 仅剩余页任务携带 CloudTaskId 在整单末尾发成功回执，避免同一云端任务重复上报。
     /// </summary>
     internal List<PrintSprintJob> SplitJobForSimplexPages(FileRow row, CloudPrintTask? cloudTask, PrintSprintJob job)
     {
-        if (cloudTask is not null || string.IsNullOrWhiteSpace(row.SimplexPages) || job.Pages.Count == 0
-            || job.Mode == PrintSequenceMode.Simplex)
+        var simplexSpec = cloudTask is not null ? cloudTask.SimplexPages : row.SimplexPages;
+        if (string.IsNullOrWhiteSpace(simplexSpec) || job.Pages.Count == 0 || job.Mode == PrintSequenceMode.Simplex)
         {
             return new List<PrintSprintJob> { job };
         }
@@ -1418,18 +1419,19 @@ public partial class MainWindow : Window
         try
         {
             var pageCount = row.PageCount is int known && known > 0 ? known : job.Pages.Max();
-            simplex = CorePageRange.SimplexPageSet(row.PageRange, pageCount, row.SimplexPages);
+            var pageRange = cloudTask is not null ? cloudTask.PageRange : row.PageRange;
+            simplex = CorePageRange.SimplexPageSet(pageRange, pageCount, simplexSpec);
         }
         catch (ArgumentException)
         {
-            PushLog($"打印：{row.Label} 的封面单面页「{row.SimplexPages}」无法解析，按整单原模式打印。");
+            PushLog($"打印：{row.Label} 的封面单面页「{simplexSpec}」无法解析，按整单原模式打印。");
             return new List<PrintSprintJob> { job };
         }
 
         var simplexPages = job.Pages.Where(simplex.Contains).ToList();
         if (simplexPages.Count == 0)
         {
-            PushLog($"打印：{row.Label} 的封面单面页「{row.SimplexPages}」与当前页码范围无交集，按整单原模式打印。");
+            PushLog($"打印：{row.Label} 的封面单面页「{simplexSpec}」与当前页码范围无交集，按整单原模式打印。");
             return new List<PrintSprintJob> { job };
         }
 
@@ -1439,9 +1441,18 @@ public partial class MainWindow : Window
         }
 
         var bodyPages = job.Pages.Where(page => !simplex.Contains(page)).ToList();
+        // 只有剩余页任务保留云端任务号/文件号：整单在末尾只发一次成功回执；封面任务作为本地前置单面出纸。
+        var coverJob = job with
+        {
+            Id = job.Id + "-cover",
+            Pages = simplexPages,
+            Mode = PrintSequenceMode.Simplex,
+            CloudTaskId = null,
+            CloudFileId = null,
+        };
         return new List<PrintSprintJob>
         {
-            job with { Id = job.Id + "-cover", Pages = simplexPages, Mode = PrintSequenceMode.Simplex },
+            coverJob,
             job with { Id = job.Id + "-body", Pages = bodyPages },
         };
     }
