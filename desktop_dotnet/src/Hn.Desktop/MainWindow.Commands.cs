@@ -733,9 +733,11 @@ public partial class MainWindow
                 }
             }
 
-            // 捕获鼠标期间光标可移到右侧面板/日志/窗口外：选框端点夹在文件表格自身边界内，绝不溢出到别的控件上。
-            var clampedX = Math.Clamp(position.X, 0, Math.Max(0, FileList.ActualWidth));
-            var clampedY = Math.Clamp(position.Y, 0, Math.Max(0, FileList.ActualHeight));
+            // 捕获鼠标期间光标可移到列头/右侧面板/日志/窗口外：选框端点夹在文件表格的「数据行视口」内
+            // （列头下方、横向/纵向滚动条上方/左方），绝不盖住标题栏和别的控件。
+            var viewport = GetFileListMarqueeBounds();
+            var clampedX = Math.Clamp(position.X, viewport.Left, viewport.Right);
+            var clampedY = Math.Clamp(position.Y, viewport.Top, viewport.Bottom);
             var left = Math.Min(_marqueeStart.X, clampedX);
             var top = Math.Min(_marqueeStart.Y, clampedY);
             var rect = new Rect(left, top, Math.Abs(clampedX - _marqueeStart.X), Math.Abs(clampedY - _marqueeStart.Y));
@@ -771,6 +773,45 @@ public partial class MainWindow
         _dragCandidate = null;
         var data = new DataObject(InternalDragFormat, dragged);
         DragDrop.DoDragDrop(FileList, data, DragDropEffects.Move);
+    }
+
+    /// <summary>文件数据行视口（FileList 坐标系）：扣掉列头高度与可见滚动条；无行时仍保留列头以下的空白区。</summary>
+    private Rect GetFileListMarqueeBounds()
+    {
+        var bounds = new Rect(0, 0, Math.Max(0, FileList.ActualWidth), Math.Max(0, FileList.ActualHeight));
+        void Visit(DependencyObject node)
+        {
+            var count = VisualTreeHelper.GetChildrenCount(node);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is DataGridColumnHeader header && header.ActualHeight > 0)
+                {
+                    var bottom = header.TranslatePoint(new Point(0, header.ActualHeight), FileList).Y;
+                    if (bottom > bounds.Top && bottom < bounds.Bottom)
+                    {
+                        bounds = new Rect(bounds.Left, bottom, bounds.Width, Math.Max(0, bounds.Bottom - bottom));
+                    }
+                }
+                else if (child is ScrollBar bar && bar.IsVisible && bar.ActualHeight > 0)
+                {
+                    var origin = bar.TranslatePoint(new Point(0, 0), FileList);
+                    if (bar.Orientation == Orientation.Horizontal && origin.Y > bounds.Top && origin.Y < bounds.Bottom)
+                    {
+                        bounds = new Rect(bounds.Left, bounds.Top, bounds.Width, Math.Max(0, origin.Y - bounds.Top));
+                    }
+                    else if (bar.Orientation == Orientation.Vertical && origin.X > bounds.Left && origin.X < bounds.Right)
+                    {
+                        bounds = new Rect(bounds.Left, bounds.Top, Math.Max(0, origin.X - bounds.Left), bounds.Height);
+                    }
+                }
+
+                Visit(child);
+            }
+        }
+
+        Visit(FileList);
+        return new Rect(bounds.Left, bounds.Top, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height));
     }
 
     private static bool ExceededDragThreshold(Point position, Point start) =>
