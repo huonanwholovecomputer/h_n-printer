@@ -24,14 +24,14 @@ public sealed record ExternalPrintRow(int Index, ExternalPrintRecord Record)
                 catch (ArgumentOutOfRangeException) { }
             }
 
-            return string.IsNullOrWhiteSpace(Record.DetectedAt) ? "—" : Record.DetectedAt;
+            return string.IsNullOrWhiteSpace(Record.DetectedAt) ? "—": Record.DetectedAt;
         }
     }
 
-    public string PrinterText => string.IsNullOrWhiteSpace(Record.Printer) ? "—" : Record.Printer;
-    public string DocumentText => string.IsNullOrWhiteSpace(Record.Document) ? "（未命名）" : Record.Document;
+    public string PrinterText => string.IsNullOrWhiteSpace(Record.Printer) ? "—": Record.Printer;
+    public string DocumentText => string.IsNullOrWhiteSpace(Record.Document) ? "（未命名）": Record.Document;
     public string PagesText => Record.Pages > 0
-        ? $"{Record.Pages} 页" + (Record.PagesSource == ExternalPrintConstants.SourceConfirmed ? "（已确认）" : "")
+        ? $"{Record.Pages} 页" + (Record.PagesSource == ExternalPrintConstants.SourceConfirmed ? "（已确认）": "")
         : "0 页（待补录）";
     public string DuplexText => Record.Duplex switch
     {
@@ -46,9 +46,9 @@ public sealed record ExternalPrintRow(int Index, ExternalPrintRecord Record)
         (_, "pending") => "人工待发送",
         (_, "failed") => "人工失败",
         (_, "cancelled") => "人工取消",
-        (ExternalPrintConstants.StatusNew, _) => "⏳ 待确认",
-        ("confirmed", _) => "✅ 已确认",
-        ("ignored", _) => "🚫 已忽略",
+        (ExternalPrintConstants.StatusNew, _) => "待确认",
+        ("confirmed", _) => "已确认",
+        ("ignored", _) => "已忽略",
         _ => Record.Status,
     };
 }

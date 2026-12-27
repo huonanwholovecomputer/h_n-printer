@@ -15,7 +15,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="🖨 外部打印账本" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="外部打印账本" FontSize="18" FontWeight="SemiBold" />
             <TextBlock Text="绕过本工具直接送到打印机的作业由只读轮询记账；0 页机型（如 LaserJet 1020）可对选中记录补录页数后导出 CSV。"
                        Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,4" />
             <TextBlock x:Name="SummaryText" FontWeight="Bold" />
@@ -52,9 +52,9 @@
                      ToolTip="补录真实页数（1–100000）；保存后来源标为已确认" />
             <Button x:Name="SavePagesButton" Content="保存页数" Click="OnSavePagesClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
-            <Button x:Name="RefreshButton" Content="🔄 刷新" Click="OnRefreshClick"
+            <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
-            <Button x:Name="ExportButton" Content="⬇ 导出 CSV…" Click="OnExportClick"
+            <Button x:Name="ExportButton" Content="导出 CSV…" Click="OnExportClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" />
             <Button x:Name="CloseButton" Content="关闭" Click="OnCloseClick" MinWidth="92" HorizontalAlignment="Right" />
         </StackPanel>

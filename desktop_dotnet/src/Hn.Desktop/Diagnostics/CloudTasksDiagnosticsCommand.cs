@@ -73,7 +73,7 @@ internal static class CloudTasksDiagnosticsCommand
 
         // 诊断态「添加」只改状态，不联网、不下载。
         orders[0].CanOperate = false;
-        orders[0].StatusText = "✅ 已添加到标签页";
+        orders[0].StatusText = "已添加到标签页";
         Check("order status is notifiable", orders[0].StatusText.Contains("已添加"));
 
         try
@@ -101,7 +101,7 @@ internal static class CloudTasksDiagnosticsCommand
             Console.WriteLine("  failed: " + failure);
         }
 
-        Console.WriteLine(failures.Count == 0 ? "CLOUD TASKS PROBE OK" : $"CLOUD TASKS PROBE FAIL {failures.Count}");
+        Console.WriteLine(failures.Count == 0 ? "CLOUD TASKS PROBE OK": $"CLOUD TASKS PROBE FAIL {failures.Count}");
         return failures.Count == 0 ? 0 : 1;
     }
 
@@ -125,7 +125,7 @@ internal static class CloudTasksDiagnosticsCommand
 
             var window = new CloudTasksWindow(Unconfigured(workDir), workDir);
             window.LoadDiagnosticRows(
-                "☁ 已连接云端：https://cloud.example.test（演示数据，不联网）",
+                "已连接云端：https://cloud.example.test（演示数据，不联网）",
                 SampleRows,
                 "演示：3 个待确认订单（4 个文件）；「添加到新标签页」只下载并入列，不自动打印。");
             // ★ 星号列宽要真实窗口 Loaded + 调度器跑过布局后才分配；移屏 Show 一次再截图。

@@ -17,7 +17,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="🧪 打印机实机校准 / 验证向导" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="打印机实机校准 / 验证向导" FontSize="18" FontWeight="SemiBold" />
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,0"
                        Text="通过本机真实出纸确认打印队列的双面能力，并把人工结论、验证时间与验证人写回 printer_profiles.json（不把驱动探测值当人工结论）。" />
         </StackPanel>
@@ -30,7 +30,7 @@
                 <ComboBox x:Name="QueueBox" IsEditable="True" Width="380" HorizontalAlignment="Left"
                           ToolTip="打印队列名必须与 Windows 打印机名称一致；真实出纸" />
                 <TextBlock x:Name="QueueHintText" Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" />
-                <Button x:Name="PrintTestButton" Content="🖨 ② 打印双面验证页（真实出纸，2 页）" Click="OnPrintTestClick"
+                <Button x:Name="PrintTestButton" Content="② 打印双面验证页（真实出纸，2 页）" Click="OnPrintTestClick"
                         Style="{StaticResource PrimaryButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,8,0,0" HorizontalAlignment="Left" />
             </StackPanel>
         </Border>

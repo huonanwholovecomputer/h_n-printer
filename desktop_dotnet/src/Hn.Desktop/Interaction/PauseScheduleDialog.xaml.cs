@@ -42,9 +42,9 @@ public sealed class PauseRuleRow : INotifyPropertyChanged
         }
     }
 
-    public string EnabledText => Enabled ? "✅ 启用" : "⏸ 停用";
+    public string EnabledText => Enabled ? "启用": "停用";
     public string TimeText => $"{Start} – {End}";
-    public string DaysText => Days.Count == 7 ? "每天" : string.Join("、", Days.Select(DayName));
+    public string DaysText => Days.Count == 7 ? "每天": string.Join("、", Days.Select(DayName));
 
     public static string DayName(int day) => day switch
     {
@@ -166,7 +166,7 @@ public partial class PauseScheduleDialog : Window
         }
 
         row.Enabled = !row.Enabled;
-        StatusText.Text = $"规则「{row.Name}」已{(row.Enabled ? "启用" : "停用")}（点「保存并关闭」生效）。";
+        StatusText.Text = $"规则「{row.Name}」已{(row.Enabled ? "启用": "停用")}（点「保存并关闭」生效）。";
     }
 
     private void OnDeleteRuleClick(object sender, RoutedEventArgs e)
@@ -189,7 +189,7 @@ public partial class PauseScheduleDialog : Window
         var updated = OrderSchedule.SetManualPause(cfg, minutes, null, (ReasonBox.Text ?? "").Trim(), now);
         _window.SaveCloudOrderSchedule(updated, now);
         UpdateStateText();
-        StatusText.Text = minutes is { } m ? $"已手动暂停接单 {m} 分钟。" : "已手动暂停接单（持续到手动恢复）。";
+        StatusText.Text = minutes is { } m ? $"已手动暂停接单 {m} 分钟。": "已手动暂停接单（持续到手动恢复）。";
     }
 
     private void OnManualResumeClick(object sender, RoutedEventArgs e)

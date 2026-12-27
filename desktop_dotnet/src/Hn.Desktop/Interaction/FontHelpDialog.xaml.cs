@@ -11,7 +11,7 @@ using Microsoft.Win32;
 namespace Hn.Desktop.Interaction;
 
 /// <summary>
-/// D-10 字体缺失详情窗（文件表格右键「🖋 字体缺失详情…」进入）：
+/// D-10 字体缺失详情窗（文件表格右键「字体缺失详情…」进入）：
 ///   · 列出该文件检查出的缺失/未嵌入字体（来自 PdfFontInspector 逐行结果）；
 ///   · 一键复制选中字体名 / 全部字体名；浏览本地 .ttf/.otf/.ttc 并安装到当前用户；
 ///   · 「打开云端字体库」跳转到主窗口云端字体库（未接入回调时提示）。
@@ -100,7 +100,7 @@ public partial class FontHelpDialog : Window
             if (report.Installed.Count > 0) parts.Add($"已安装 {report.Installed.Count} 个：" + string.Join("、", report.Installed));
             if (report.Skipped.Count > 0) parts.Add($"跳过 {report.Skipped.Count} 个：" + string.Join("；", report.Skipped.Select(s => s.Reason)));
             if (report.Errors.Count > 0) parts.Add($"失败 {report.Errors.Count} 个：" + string.Join("；", report.Errors.Select(x => x.Reason)));
-            StatusText.Text = parts.Count == 0 ? "安装未产生结果。" : string.Join(" | ", parts);
+            StatusText.Text = parts.Count == 0 ? "安装未产生结果。": string.Join(" | ", parts);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
@@ -112,7 +112,7 @@ public partial class FontHelpDialog : Window
     {
         if (_openCloudFonts is null)
         {
-            StatusText.Text = "当前窗口未接入云端字体库跳转；可在主窗口「帮助 → ☁ 云端字体库…」打开。";
+            StatusText.Text = "当前窗口未接入云端字体库跳转；可在主窗口「帮助 → 云端字体库…」打开。";
             return;
         }
 

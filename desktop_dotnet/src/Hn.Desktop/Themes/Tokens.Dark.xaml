@@ -18,7 +18,7 @@
     <SolidColorBrush x:Key="InputBackgroundBrush" Color="#181818" />
     <SolidColorBrush x:Key="LogBackgroundBrush" Color="#181818" />
     <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#1F1F1F" />
-    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#2E2E2E" />
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#181818" />
     <SolidColorBrush x:Key="BorderBrush" Color="#2B2B2B" />
     <SolidColorBrush x:Key="BorderStrongBrush" Color="#454545" />
     <SolidColorBrush x:Key="ControlHoverBorderBrush" Color="#3C3C3C" />
@@ -78,6 +78,7 @@
     <SolidColorBrush x:Key="MenuPopupBackgroundBrush" Color="#1F1F1F" />
     <SolidColorBrush x:Key="MenuHoverBrush" Color="#2B2B2B" />
     <SolidColorBrush x:Key="MenuBorderBrush" Color="#454545" />
+    <DropShadowEffect x:Key="MenuShadowEffect" Color="#000000" Opacity="0.55" BlurRadius="18" ShadowDepth="5" Direction="270" RenderingBias="Quality" />
     <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#202020" />
     <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#454545" />
 

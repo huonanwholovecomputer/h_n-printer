@@ -98,7 +98,7 @@ public partial class MainWindow
                 _rowCloudTasks.Remove(row);
             }
 
-            StatusBlock.Text = $"{(reverse ? "已撤销添加" : "已重做删除")}：移除 {entry.Rows.Count} 个文件。";
+            StatusBlock.Text = $"{(reverse ? "已撤销添加": "已重做删除")}：移除 {entry.Rows.Count} 个文件。";
         }
         else
         {
@@ -109,7 +109,7 @@ public partial class MainWindow
                 index++;
             }
 
-            StatusBlock.Text = $"{(reverse ? "已恢复" : "已重做添加")} {entry.Rows.Count} 个文件。";
+            StatusBlock.Text = $"{(reverse ? "已恢复": "已重做添加")} {entry.Rows.Count} 个文件。";
         }
 
         ClearPreview("列表已变化：请重新添加并预演。");
@@ -176,7 +176,7 @@ public partial class MainWindow
         var shift = direction < 0 ? -1 : 1;
         SelectFileRange(first + shift, last + shift);
         ClearPreview("排序已变化：请重新预演。");
-        StatusBlock.Text = $"已{(direction < 0 ? "上移" : "下移")} {indices.Count} 个文件。";
+        StatusBlock.Text = $"已{(direction < 0 ? "上移": "下移")} {indices.Count} 个文件。";
         return true;
     }
 
@@ -259,7 +259,7 @@ public partial class MainWindow
         if (blocked.Length > 0)
         {
             StatusBlock.Text = blocked;
-            PushLog("⚠ 复制计费明细被拦截：" + blocked);
+            PushLog("复制计费明细被拦截：" + blocked);
             return;
         }
 
@@ -268,7 +268,7 @@ public partial class MainWindow
         {
             Clipboard.SetText(_priceDetailSnapshot ?? "");
             StatusBlock.Text = "已复制计费明细。";
-            PushLog("✅ 已复制计费明细。");
+            PushLog("已复制计费明细。");
         }
         catch (Exception exception) when (exception is COMException or ExternalException or InvalidOperationException)
         {
@@ -420,25 +420,70 @@ public partial class MainWindow
         }
     }
 
+    private bool CanPasteFiles()
+    {
+        try
+        {
+            if (Clipboard.ContainsFileDropList()) return true;
+            if (Clipboard.ContainsText())
+            {
+                var text = Clipboard.GetText() ?? "";
+                foreach (var line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (File.Exists(line) || Directory.Exists(line)) return true;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is COMException or ExternalException or InvalidOperationException)
+        {
+        }
+        return false;
+    }
+
     private void OnFileListContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         var indices = SelectedIndices();
         var has = indices.Count > 0;
-        var first = has ? indices[0] : -1;
-        var last = has ? indices[^1] : -1;
-        var selectedRows = has ? SelectedRows() : new List<FileRow>();
-        CtxMoveUp.IsEnabled = has && first > 0;
-        CtxMoveDown.IsEnabled = has && last < Files.Count - 1;
+        var itemVis = has ? Visibility.Visible : Visibility.Collapsed;
+
+        // 对齐 Python _build_table_context_menu：列表为空/未选中任何行时，右键菜单仅展示「粘贴」。
+        CtxMoveUp.Visibility = itemVis;
+        CtxMoveDown.Visibility = itemVis;
+        CtxMoveTop.Visibility = itemVis;
+        CtxMoveBottom.Visibility = itemVis;
+        CtxSep1.Visibility = itemVis;
+        CtxBundle.Visibility = itemVis;
+        CtxUnbundle.Visibility = itemVis;
+        CtxSep2.Visibility = itemVis;
+        CtxRemove.Visibility = itemVis;
+        CtxAddToNewTab.Visibility = itemVis;
+        CtxSep3.Visibility = itemVis;
+        CtxToggleBlankTail.Visibility = itemVis;
+        CtxReconvert.Visibility = itemVis;
+        CtxFontHelp.Visibility = itemVis;
+        CtxPasteSep.Visibility = itemVis;
+        CtxPaste.Visibility = Visibility.Visible;
+        CtxPaste.IsEnabled = !_activeTab.IsFrozen && CanPasteFiles();
+
+        if (!has) return;
+
+        var first = indices[0];
+        var last = indices[^1];
+        var selectedRows = SelectedRows();
+        CtxMoveUp.IsEnabled = first > 0;
+        CtxMoveDown.IsEnabled = last < Files.Count - 1;
         CtxMoveTop.IsEnabled = CtxMoveUp.IsEnabled;
         CtxMoveBottom.IsEnabled = CtxMoveDown.IsEnabled;
-        CtxBundle.IsEnabled = has;
+        CtxBundle.IsEnabled = true;
         CtxUnbundle.IsEnabled = selectedRows.Any(r => r.BundleId.Length > 0);
-        CtxRemove.IsEnabled = has;
-        CtxAddToNewTab.IsEnabled = has && _activeTab.IsFrozen;
-        CtxReconvert.IsEnabled = has;
-        CtxToggleBlankTail.IsEnabled = has;
-        CtxToggleBlankTail.Header = has && selectedRows[0].BlankTailExclude ? "恢复末尾空白页" : "排除末尾空白页";
+        CtxRemove.IsEnabled = true;
+        CtxAddToNewTab.IsEnabled = _activeTab.IsFrozen;
+        CtxReconvert.IsEnabled = true;
+        CtxToggleBlankTail.IsEnabled = true;
+        CtxToggleBlankTail.Header = selectedRows[0].BlankTailExclude ? "恢复末尾空白页": "排除末尾空白页";
     }
+
+    private void OnCtxPasteClick(object sender, RoutedEventArgs e) => PasteFilesFromClipboard();
 
     private void OnCtxMoveUpClick(object sender, RoutedEventArgs e) => MoveSelectedBlock(-1);
 
@@ -457,7 +502,7 @@ public partial class MainWindow
         var id = $"GRP-{DateTime.Now:HHmmss}-{++_bundleSequence:00}";
         foreach (var row in rows) row.BundleId = id;
         StatusBlock.Text = $"已将 {rows.Count} 个文件捆绑成集合 {id}。";
-        PushLog($"🧷 捆绑集合 {id}：{rows.Count} 个文件。");
+        PushLog($"捆绑集合 {id}：{rows.Count} 个文件。");
     }
 
     private void OnCtxUnbundleClick(object sender, RoutedEventArgs e)
@@ -467,7 +512,7 @@ public partial class MainWindow
         if (rows.Count > 0)
         {
             StatusBlock.Text = $"已解除 {rows.Count} 个文件的集合捆绑。";
-            PushLog($"🔗 解绑集合：{rows.Count} 个文件。");
+            PushLog($"解绑集合：{rows.Count} 个文件。");
         }
     }
 
@@ -489,7 +534,7 @@ public partial class MainWindow
         }
 
         StatusBlock.Text = $"已把 {sources.Count} 个文件添加到新标签页 {tab.DisplayTitle}（可继续补打/调整）。";
-        PushLog($"➕ 从冻结页复制 {sources.Count} 个文件到新标签页 {tab.DisplayTitle}。");
+        PushLog($"从冻结页复制 {sources.Count} 个文件到新标签页 {tab.DisplayTitle}。");
     }
 
     private FileRow CloneRowForTab(FileRow source)
@@ -522,7 +567,7 @@ public partial class MainWindow
         if (rows.Count == 0) return;
         var next = !rows[0].BlankTailExclude;
         foreach (var row in rows) row.BlankTailExclude = next;
-        StatusBlock.Text = next ? $"已对 {rows.Count} 个文件排除末尾空白页。" : $"已恢复 {rows.Count} 个文件的末尾空白页。";
+        StatusBlock.Text = next ? $"已对 {rows.Count} 个文件排除末尾空白页。": $"已恢复 {rows.Count} 个文件的末尾空白页。";
         RefreshTotals();
     }
 
@@ -560,7 +605,7 @@ public partial class MainWindow
 
         RefreshTotals();
         StatusBlock.Text = $"重新转换/检测完成：{rows.Count} 个文件。";
-        PushLog($"🔄 重新转换/检测：{rows.Count} 个文件。");
+        PushLog($"重新转换/检测：{rows.Count} 个文件。");
     }
 
     private void OnCtxFontHelpClick(object sender, RoutedEventArgs e)
@@ -956,7 +1001,7 @@ public partial class MainWindow
         if (Hn.Desktop.Preferences.ControlledProcessLauncher.TryOpenDocument(path))
         {
             StatusBlock.Text = $"已用系统默认程序打开：{row.Label}";
-            PushLog($"👁 打开/预览原文件：{row.Label}");
+            PushLog($"打开/预览原文件：{row.Label}");
         }
         else
         {

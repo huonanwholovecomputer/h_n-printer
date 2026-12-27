@@ -9,13 +9,15 @@ using Hn.Printing;
 
 namespace Hn.Desktop.Interaction;
 
-/// <summary>补救台账一行（只读展示，带记录 id 供操作）。</summary>
+/// <summary>补救台账一行（对齐 Python DuplexRemedyDialog 4 列：时间 / 状态 / 张数 / 订单）。</summary>
 public sealed record RemedyRow(DuplexRemedyRecord Record)
 {
     public string OrderText => DuplexRemedyLedger.OrderText(Record);
-    public string CreatedAt => string.IsNullOrWhiteSpace(Record.CreatedAt) ? "—" : Record.CreatedAt;
+    public string CreatedAt => string.IsNullOrWhiteSpace(Record.CreatedAt) ? "—": Record.CreatedAt;
+    public string CreatedAtShort => CreatedAt.Length >= 16 ? CreatedAt[5..16] : CreatedAt;
     public string StageText => DuplexRemedyLedger.StageLabel(Record);
-    public string PrinterText => string.IsNullOrWhiteSpace(Record.Printer) ? "（未记录打印机）" : Record.Printer;
+    public string SheetsText => Record.SheetCount > 0 ? $"{Record.SheetCount} 张": "—";
+    public string PrinterText => string.IsNullOrWhiteSpace(Record.Printer) ? "（未记录打印机）": Record.Printer;
     public string SummaryText => DuplexRemedyLedger.SummaryLine(Record);
 }
 
@@ -43,6 +45,22 @@ public partial class DuplexRemedyDialog : Window
 
     private DuplexRemedyLedger Ledger => DuplexRemedyLedger.ForConfigDirectory(_stateDir);
 
+    private string _statusMessage = "";
+
+    private void SetStatus(string message)
+    {
+        _statusMessage = message;
+        if (RemedyGrid.SelectedItem is null && !string.IsNullOrWhiteSpace(message))
+        {
+            DetailText.Text = message;
+        }
+        else if (!string.IsNullOrWhiteSpace(message))
+        {
+            UpdateDetail();
+            DetailText.Text = message + "\n\n" + DetailText.Text;
+        }
+    }
+
     private void RefreshRows(string? selectId = null)
     {
         IReadOnlyList<DuplexRemedyRecord> records;
@@ -53,7 +71,7 @@ public partial class DuplexRemedyDialog : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
             RemedyGrid.ItemsSource = Array.Empty<RemedyRow>();
-            SummaryText.Text = "读取补救台账失败：" + exception.Message;
+            DetailText.Text = "读取补救台账失败：" + exception.Message;
             UpdateButtons();
             return;
         }
@@ -66,9 +84,6 @@ public partial class DuplexRemedyDialog : Window
             RemedyGrid.SelectedIndex = index;
         }
 
-        SummaryText.Text = rows.Count == 0
-            ? "✅ 没有待补救批次。"
-            : $"⚠ 有 {rows.Count} 个批次待补救（其中可仅补打第 2 趟 {rows.Count(r => CanSecondPass(r.Record))} 条）。";
         UpdateButtons();
         UpdateDetail();
     }
@@ -89,14 +104,21 @@ public partial class DuplexRemedyDialog : Window
         ReprintSecondButton.IsEnabled = enabled && record is not null && CanSecondPass(record);
         AbandonButton.IsEnabled = enabled && record is not null && string.Equals(record.State, DuplexRemedyLedger.StatePending, StringComparison.Ordinal);
         WholeReprintButton.IsEnabled = enabled;
-        RefreshButton.IsEnabled = !_busy;
     }
 
     private void UpdateDetail()
     {
+        if (RemedyGrid.Items.Count == 0)
+        {
+            DetailText.Text = string.IsNullOrWhiteSpace(_statusMessage)
+                ? "没有待补救的半成品批次。"
+                : _statusMessage + "\n\n没有待补救的半成品批次。";
+            return;
+        }
+
         if (RemedyGrid.SelectedItem is not RemedyRow row)
         {
-            DetailText.Text = "选择一条待补救记录查看详情。";
+            DetailText.Text = "选中左侧一条记录，这里会显示两趟页序与处理步骤。";
             return;
         }
 
@@ -104,9 +126,14 @@ public partial class DuplexRemedyDialog : Window
         var items = r.Items.Count > 0
             ? "文件：" + string.Join("、", r.Items.Select(i => $"{i.DisplayName}×{i.Copies}"))
             : "文件：（记录未含快照项）";
-        var error = string.IsNullOrWhiteSpace(r.LastError) ? "" : $"　最后错误：{r.LastError}";
-        DetailText.Text = $"记录 {r.Id} · 状态 {r.State} · 阶段 {DuplexRemedyLedger.StageLabel(r)} · 打印队列 {(string.IsNullOrWhiteSpace(r.Printer) ? "未记录" : r.Printer)} · "
-                          + $"纸张 {r.SheetCount} 张 / {r.TotalSides} 面 · 尝试 {r.Attempts} 次\n{items}\n原因：{(string.IsNullOrWhiteSpace(r.Reason) ? "—" : r.Reason)}{error}";
+        var error = string.IsNullOrWhiteSpace(r.LastError) ? "": $"\n最后错误：{r.LastError}";
+        DetailText.Text = $"订单：{DuplexRemedyLedger.OrderText(r)}\n"
+                          + $"记录：{r.Id}\n"
+                          + $"状态：{r.State} · 阶段：{DuplexRemedyLedger.StageLabel(r)}\n"
+                          + $"打印队列：{(string.IsNullOrWhiteSpace(r.Printer) ? "未记录": r.Printer)}\n"
+                          + $"纸张：{r.SheetCount} 张 / {r.TotalSides} 面 · 尝试：{r.Attempts} 次\n"
+                          + $"{items}\n"
+                          + $"原因：{(string.IsNullOrWhiteSpace(r.Reason) ? "—": r.Reason)}{error}";
     }
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -115,25 +142,19 @@ public partial class DuplexRemedyDialog : Window
         UpdateDetail();
     }
 
-    private void OnRefreshClick(object sender, RoutedEventArgs e)
-    {
-        RefreshRows((RemedyGrid.SelectedItem as RemedyRow)?.Record.Id);
-        StatusText.Text = "已重新读取补救台账。";
-    }
-
     private async void OnReprintSecondClick(object sender, RoutedEventArgs e)
     {
         if (RemedyGrid.SelectedItem is not RemedyRow row || _busy) return;
         var record = row.Record;
         if (!CanSecondPass(record))
         {
-            StatusText.Text = $"该记录阶段（{DuplexRemedyLedger.StageLabel(record)}）不能仅补打第 2 趟；需整单重打或作废。";
+            SetStatus($"该记录阶段（{DuplexRemedyLedger.StageLabel(record)}）不能仅补打第 2 趟；需整单重打或作废。");
             return;
         }
 
         if (string.IsNullOrWhiteSpace(record.Printer))
         {
-            StatusText.Text = "该补救记录未保存打印队列名，无法补打第 2 趟（请作废或回原标签页整单重打）。";
+            SetStatus("该补救记录未保存打印队列名，无法补打第 2 趟（请作废或回原标签页整单重打）。");
             return;
         }
 
@@ -151,7 +172,7 @@ public partial class DuplexRemedyDialog : Window
 
         _busy = true;
         UpdateButtons();
-        StatusText.Text = $"正在向「{record.Printer}」补打第 2 趟…";
+        SetStatus($"正在向「{record.Printer}」补打第 2 趟…");
         var id = record.Id;
         var printer = record.Printer;
         var exitCode = -1;
@@ -186,13 +207,13 @@ public partial class DuplexRemedyDialog : Window
         var tail = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
         if (exitCode == 0)
         {
-            StatusText.Text = "✅ 第 2 趟补打成功：补救记录已 resolved" + (tail.Length > 0 ? $"（{tail}）" : "。");
-            _window.PushLog($"🩹 补救补打第 2 趟成功：{DuplexRemedyLedger.OrderText(record)}（{id}）→ {printer}");
+            SetStatus("第 2 趟补打成功：补救记录已 resolved" + (tail.Length > 0 ? $"（{tail}）": "。"));
+            _window.PushLog($"补救补打第 2 趟成功：{DuplexRemedyLedger.OrderText(record)}（{id}）→ {printer}");
         }
         else
         {
-            StatusText.Text = "❌ 第 2 趟补打失败（记录保留待补救）：" + (tail.Length > 0 ? tail : output);
-            _window.PushLog($"🩹 补救补打第 2 趟失败：{id} → {tail}");
+            SetStatus("第 2 趟补打失败（记录保留待补救）：" + (tail.Length > 0 ? tail : output));
+            _window.PushLog($"补救补打第 2 趟失败：{id} → {tail}");
             MessageBox.Show(this, "补打失败，记录仍保持待补救状态：\n\n" + (output.Length > 3000 ? output[..3000] : output),
                 "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -205,21 +226,21 @@ public partial class DuplexRemedyDialog : Window
         if (!string.Equals(record.State, DuplexRemedyLedger.StatePending, StringComparison.Ordinal)) return;
         if (string.IsNullOrWhiteSpace(record.Printer))
         {
-            StatusText.Text = "该补救记录未保存打印队列名，无法整单重打。";
+            SetStatus("该补救记录未保存打印队列名，无法整单重打。");
             return;
         }
 
         var build = DuplexRemedyLedger.BuildPlan(record);
         if (!build.Success || build.Plan is null || build.Plan.FirstPass.Count == 0 || build.Plan.SecondPass.Count == 0)
         {
-            StatusText.Text = "整单重打无法重建两趟页序：" + (build.Error ?? "记录缺少页序计划");
+            SetStatus("整单重打无法重建两趟页序：" + (build.Error ?? "记录缺少页序计划"));
             return;
         }
 
         var pdfPath = record.Pdf;
         if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath) || !IsInsideDirectory(pdfPath, Ledger.PdfDirectory))
         {
-            StatusText.Text = "补救记录的 PDF 快照不存在或不在台账快照目录内，无法整单重打（仅可作废）。";
+            SetStatus("补救记录的 PDF 快照不存在或不在台账快照目录内，无法整单重打（仅可作废）。");
             return;
         }
 
@@ -240,12 +261,12 @@ public partial class DuplexRemedyDialog : Window
         var id = record.Id;
         try
         {
-            StatusText.Text = $"正在整单重打第 1 趟（{record.Printer}）…";
+            SetStatus($"正在整单重打第 1 趟（{record.Printer}）…");
             var first = await Task.Run(() => PrintRemedyPass(record, id, secondPass: false)).ConfigureAwait(true);
             if (!first.Ok)
             {
-                StatusText.Text = "❌ 整单重打第 1 趟失败（记录保持待补救）。";
-                _window.PushLog($"🩹 补救整单重打第 1 趟失败：{id}");
+                SetStatus("整单重打第 1 趟失败（记录保持待补救）。");
+                _window.PushLog($"补救整单重打第 1 趟失败：{id}");
                 MessageBox.Show(this, "整单重打第 1 趟失败：\n\n" + first.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -257,7 +278,7 @@ public partial class DuplexRemedyDialog : Window
                 r.LastError = "";
             });
             RefreshRows(id);
-            StatusText.Text = "第 1 趟已重新打完：等待操作员翻纸确认后继续第 2 趟。";
+            SetStatus("第 1 趟已重新打完：等待操作员翻纸确认后继续第 2 趟。");
             var flip = MessageBox.Show(
                 this,
                 $"第 1 趟已重新打完（{build.Plan.FirstPass.Count} 面，打印机「{record.Printer}」）。\n\n"
@@ -269,17 +290,17 @@ public partial class DuplexRemedyDialog : Window
                 MessageBoxResult.No);
             if (flip != MessageBoxResult.Yes)
             {
-                StatusText.Text = "整单重打已暂停在第 1 趟后：纸已出，记录已回到第 1 趟已出纸（可稍后仅补打第 2 趟）。";
-                _window.PushLog($"🩹 补救整单重打暂停于翻纸前：{id}");
+                SetStatus("整单重打已暂停在第 1 趟后：纸已出，记录已回到第 1 趟已出纸（可稍后仅补打第 2 趟）。");
+                _window.PushLog($"补救整单重打暂停于翻纸前：{id}");
                 return;
             }
 
-            StatusText.Text = $"正在整单重打第 2 趟（{record.Printer}）…";
+            SetStatus($"正在整单重打第 2 趟（{record.Printer}）…");
             var second = await Task.Run(() => PrintRemedyPass(record, id, secondPass: true)).ConfigureAwait(true);
             if (!second.Ok)
             {
-                StatusText.Text = "❌ 整单重打第 2 趟失败（记录保持待补救）。";
-                _window.PushLog($"🩹 补救整单重打第 2 趟失败：{id}");
+                SetStatus("整单重打第 2 趟失败（记录保持待补救）。");
+                _window.PushLog($"补救整单重打第 2 趟失败：{id}");
                 MessageBox.Show(this, "整单重打第 2 趟失败：\n\n" + second.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -287,7 +308,7 @@ public partial class DuplexRemedyDialog : Window
             var saved = Ledger.Resolve(id, note: "C# 补救窗整单重打成功");
             if (saved is null)
             {
-                StatusText.Text = "第 2 趟已发送，但台账状态写回失败。";
+                SetStatus("第 2 趟已发送，但台账状态写回失败。");
                 return;
             }
 
@@ -300,12 +321,12 @@ public partial class DuplexRemedyDialog : Window
                 _window.PushLog("补救整单重打云端回执异常（不影响打印成功状态）：" + exception.Message);
             }
 
-            StatusText.Text = $"✅ 整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（state={saved.State}）。";
-            _window.PushLog($"🩹 补救整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（{id}）→ {saved.Printer}");
+            SetStatus($"整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（state={saved.State}）。");
+            _window.PushLog($"补救整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（{id}）→ {saved.Printer}");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or InvalidDataException)
         {
-            StatusText.Text = "整单重打异常：" + exception.Message;
+            SetStatus("整单重打异常：" + exception.Message);
         }
         finally
         {
@@ -359,7 +380,7 @@ public partial class DuplexRemedyDialog : Window
                 JobName = $"HN|remedy whole: {id} pass{(secondPass ? 2 : 1)}",
                 PrinterName = record.Printer,
                 Duplex = "off",
-                Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4" : record.Paper,
+                Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4": record.Paper,
                 Orientation = "portrait",
                 Copies = 1,
                 Monochrome = true,
@@ -412,17 +433,17 @@ public partial class DuplexRemedyDialog : Window
             var saved = await RemedyCloudOutcome.AbandonAndReportAsync(_stateDir, record.Id, "操作员在补救窗显式作废").ConfigureAwait(true);
             if (saved is null)
             {
-                StatusText.Text = "作废失败：记录不存在或已被处理。";
+                SetStatus("作废失败：记录不存在或已被处理。");
             }
             else
             {
-                StatusText.Text = $"🚫 已作废：{DuplexRemedyLedger.OrderText(record)}（state={saved.State}）。";
-                _window.PushLog($"🩹 补救记录已由操作员作废：{record.Id}（{DuplexRemedyLedger.OrderText(record)}）。");
+                SetStatus($"已作废：{DuplexRemedyLedger.OrderText(record)}（state={saved.State}）。");
+                _window.PushLog($"补救记录已由操作员作废：{record.Id}（{DuplexRemedyLedger.OrderText(record)}）。");
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or InvalidDataException)
         {
-            StatusText.Text = "作废失败：" + exception.Message;
+            SetStatus("作废失败：" + exception.Message);
         }
         finally
         {

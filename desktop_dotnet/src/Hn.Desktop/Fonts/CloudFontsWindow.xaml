@@ -1,7 +1,7 @@
 <Window x:Class="Hn.Desktop.Fonts.CloudFontsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="☁ 云端字体库"
+        Title="云端字体库"
         Width="1020" Height="660" MinWidth="760" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBackgroundBrush}"
@@ -19,7 +19,7 @@
 
         <!-- 标题 + 本机缺失概况（对齐 Python 字体库顶部） -->
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="☁ 云端字体库" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="云端字体库" FontSize="18" FontWeight="SemiBold" />
             <TextBlock x:Name="ConnectionText" Margin="0,4,0,0" TextWrapping="Wrap"
                        Foreground="{DynamicResource SubtleForegroundBrush}"
                        Text="从云端清单查看可用字体，并安装到当前用户（无需管理员）；勾选后可一键安装。" />
@@ -54,7 +54,7 @@
             <CheckBox x:Name="OnlyInstallableCheck" Grid.Column="3" Content="只看可一键装"
                       VerticalAlignment="Center" Margin="0,0,10,0"
                       Checked="OnOnlyInstallableChanged" Unchecked="OnOnlyInstallableChanged" />
-            <Button x:Name="RefreshButton" Grid.Column="4" Content="🔄 刷新云端清单"
+            <Button x:Name="RefreshButton" Grid.Column="4" Content="刷新云端清单"
                     Click="OnRefreshClick" Style="{StaticResource CompactButtonStyle}"
                     ToolTip="从云端拉取字体清单（强制刷新）" />
         </Grid>
@@ -110,7 +110,7 @@
                        Foreground="{DynamicResource SubtleForegroundBrush}" />
             <TextBox x:Name="MissingNamesBox" Width="260" VerticalContentAlignment="Center"
                      ToolTip="输入文档里缺少的字体名，查询并上报云端字体库" />
-            <Button x:Name="ReportButton" Content="📋 上报缺失" Click="OnReportClick"
+            <Button x:Name="ReportButton" Content="上报缺失" Click="OnReportClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="8,0,0,0" />
         </StackPanel>
 
@@ -124,7 +124,7 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="SelectAllButton" Grid.Column="0" Content="全选可装" Click="OnSelectAllClick"
                     MinWidth="96" Margin="0,0,8,0" ToolTip="勾选列表里所有可一键装的字体" />
-            <Button x:Name="InstallButton" Grid.Column="1" Content="⬇ 安装选中字体" Click="OnInstallClick"
+            <Button x:Name="InstallButton" Grid.Column="1" Content="安装选中字体" Click="OnInstallClick"
                     Margin="0,0,8,0" ToolTip="依次下载校验 SHA-256 并安装到当前用户（只装勾选的完整字体）" />
             <Button Grid.Column="3" Content="关闭" Click="OnCloseClick" MinWidth="96" />
         </Grid>

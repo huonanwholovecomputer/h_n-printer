@@ -244,7 +244,7 @@ public partial class StackWindow : Window
             list.RemoveAt(index);
             list.Insert(target, batch);
             PrintQueueStore.Write(_configPath, list);
-            _log?.Invoke(toTop ? $"攒批窗：打印列表批次 #{batch.Id} 已置顶。" : $"攒批窗：打印列表批次 #{batch.Id} 已上移。");
+            _log?.Invoke(toTop ? $"攒批窗：打印列表批次 #{batch.Id} 已置顶。": $"攒批窗：打印列表批次 #{batch.Id} 已上移。");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
@@ -287,8 +287,8 @@ public partial class StackWindow : Window
         var lines = stack is null ? string.Empty : Environment.NewLine + string.Join(Environment.NewLine, stack.DescribeLines(20));
         SummaryBlock.Text =
             $"阶段：{snapshot.Phase} · 批次 {snapshot.BatchId} · {snapshot.EntryCount} 单 / 在叠 {snapshot.PresentSheets} 张 / 原始 {snapshot.TotalSheets} 张 / 已取走 {snapshot.TakenSheets} 张"
-            + $" · 容量 {snapshot.Capacity} · 锁 {(snapshot.LockHeld ? "持有" : "未持有")} · 第 2 趟 {(snapshot.SecondPassCompleted ? "已完成" : "未完成")}"
-            + (snapshot.Error is null ? string.Empty : Environment.NewLine + "⚠ " + snapshot.Error)
+            + $" · 容量 {snapshot.Capacity} · 锁 {(snapshot.LockHeld ? "持有": "未持有")} · 第 2 趟 {(snapshot.SecondPassCompleted ? "已完成": "未完成")}"
+            + (snapshot.Error is null ? string.Empty : Environment.NewLine + snapshot.Error)
             + lines;
         Entries.Clear();
         Plans.Clear();
@@ -345,7 +345,7 @@ public partial class StackWindow : Window
         if (PlanList.SelectedItem is StackPlanRow row)
         {
             ToggleTakenButton.IsEnabled = _coordinator?.Stack is not null;
-            ToggleTakenButton.Content = row.Plan.Taken ? "↩ 恢复该份未取走" : "✓ 标记该份已取走（第 2 趟不再送）";
+            ToggleTakenButton.Content = row.Plan.Taken ? "↩ 恢复该份未取走": "✓ 标记该份已取走（第 2 趟不再送）";
         }
         else
         {
@@ -380,7 +380,7 @@ public partial class StackWindow : Window
         try
         {
             DuplexStackStore.SaveManifestFile(_coordinator.ManifestPath, stack);
-            _log?.Invoke($"攒批窗：第 {seq} 单第 {index + 1} 份已{(wantTaken ? "标记取走（第 2 趟不再送）" : "恢复未取走")}。");
+            _log?.Invoke($"攒批窗：第 {seq} 单第 {index + 1} 份已{(wantTaken ? "标记取走（第 2 趟不再送）": "恢复未取走")}。");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
@@ -525,7 +525,7 @@ public partial class StackWindow : Window
         var warnings = new List<string>();
         if (result.Tainted)
         {
-            warnings.Add("清单存疑：" + (string.IsNullOrWhiteSpace(result.TaintReason) ? "页序需人工核对" : result.TaintReason));
+            warnings.Add("清单存疑：" + (string.IsNullOrWhiteSpace(result.TaintReason) ? "页序需人工核对": result.TaintReason));
         }
 
         if (result.Pass2Inflight)
@@ -535,7 +535,7 @@ public partial class StackWindow : Window
 
         if (warnings.Count > 0)
         {
-            warnings.Insert(0, "⚠");
+            warnings.Insert(0, "");
         }
 
         SummaryBlock.Text =
@@ -579,7 +579,7 @@ public partial class StackWindow : Window
         if (!result.HasQueue)
         {
             QueueSummaryBlock.Text =
-                "打印队列为空（没有排队中的批次）" + $" · 攒批模式 {(result.StackMode ? "开" : "关")}";
+                "打印队列为空（没有排队中的批次）" + $" · 攒批模式 {(result.StackMode ? "开": "关")}";
             return;
         }
 
@@ -587,8 +587,8 @@ public partial class StackWindow : Window
         var pages = result.Items.Sum(item => item.PageCount);
         QueueSummaryBlock.Text =
             $"{result.Count} 个批次在排队 · {files} 个文件 · 共 {pages} 页"
-            + $" · 攒批模式 {(result.StackMode ? "开" : "关")}"
-            + (result.Truncated ? " · 已截断（超过 200 批）" : string.Empty);
+            + $" · 攒批模式 {(result.StackMode ? "开": "关")}"
+            + (result.Truncated ? " · 已截断（超过 200 批）": string.Empty);
 
         var position = 0;
         foreach (var item in result.Items)
@@ -649,14 +649,14 @@ public sealed class QueueRow
 
     public string PositionText => Position.ToString();
 
-    public string SourceText => string.IsNullOrWhiteSpace(Item.Tab) ? "—" : Item.Tab;
+    public string SourceText => string.IsNullOrWhiteSpace(Item.Tab) ? "—": Item.Tab;
 
     public string JobsText
     {
         get
         {
             var labels = Item.Jobs
-                .Select(job => string.IsNullOrWhiteSpace(job.Label) ? "（未命名）" : job.Label)
+                .Select(job => string.IsNullOrWhiteSpace(job.Label) ? "（未命名）": job.Label)
                 .ToList();
             if (labels.Count == 0)
             {
@@ -664,13 +664,13 @@ public sealed class QueueRow
             }
 
             var head = string.Join("、", labels.Take(3));
-            return labels.Count > 3 ? $"{head}…（{labels.Count} 个）" : head;
+            return labels.Count > 3 ? $"{head}…（{labels.Count} 个）": head;
         }
     }
 
     public string PagesText => Item.PageCount.ToString();
 
-    public string StatusText => Item.Resume ? "待操作员点「继续队列」" : "排队中（前面打完自动接上）";
+    public string StatusText => Item.Resume ? "待操作员点「继续队列」": "排队中（前面打完自动接上）";
 }
 
 /// <summary>一单的显示行（把 Python 状态码翻成人话；不参与任何计算）。</summary>
@@ -685,9 +685,9 @@ public sealed class StackEntryRow
 
     public string SeqText => Entry.Seq.ToString();
 
-    public string OrderText => string.IsNullOrWhiteSpace(Entry.OrderNumber) ? "—" : Entry.OrderNumber;
+    public string OrderText => string.IsNullOrWhiteSpace(Entry.OrderNumber) ? "—": Entry.OrderNumber;
 
-    public string Title => string.IsNullOrWhiteSpace(Entry.Title) ? "（未命名）" : Entry.Title;
+    public string Title => string.IsNullOrWhiteSpace(Entry.Title) ? "（未命名）": Entry.Title;
 
     public string StateText => Entry.State switch
     {
@@ -710,11 +710,11 @@ public sealed class StackPlanRow
 
     public StackFilePlanInfo Plan { get; }
 
-    public string Label => string.IsNullOrWhiteSpace(Plan.Label) ? "（未命名）" : Plan.Label;
+    public string Label => string.IsNullOrWhiteSpace(Plan.Label) ? "（未命名）": Plan.Label;
 
-    public string PagesText => Plan.Pages.Count == 0 ? "—" : string.Join(",", Plan.Pages);
+    public string PagesText => Plan.Pages.Count == 0 ? "—": string.Join(",", Plan.Pages);
 
-    public string DuplexText => Plan.Duplex ? "双面" : "单面";
+    public string DuplexText => Plan.Duplex ? "双面": "单面";
 
     public string SecondText
     {
@@ -733,7 +733,7 @@ public sealed class StackPlanRow
             var slots = Plan.SecondPages.Count == 0
                 ? "—"
                 : string.Join(",", Plan.SecondPages.Select(page => page?.ToString() ?? "空"));
-            return slots + (Plan.SecondRotate == true ? " · 转180°" : string.Empty);
+            return slots + (Plan.SecondRotate == true ? " · 转180°": string.Empty);
         }
     }
 }

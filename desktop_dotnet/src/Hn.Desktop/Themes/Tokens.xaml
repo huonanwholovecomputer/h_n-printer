@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
 
     <!--
         浅色主题 token（默认）— 对齐 Python 版 styles_light.qss（Catppuccin Latte）：
@@ -18,7 +19,7 @@
     <SolidColorBrush x:Key="InputBackgroundBrush" Color="#E6E9EF" />
     <SolidColorBrush x:Key="LogBackgroundBrush" Color="#DCE0E8" />
     <SolidColorBrush x:Key="StatusBackgroundBrush" Color="#EFF1F5" />
-    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#DCE0E8" />
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#E6E9EF" />
     <SolidColorBrush x:Key="BorderBrush" Color="#CCD0DA" />
     <SolidColorBrush x:Key="BorderStrongBrush" Color="#BCC0CC" />
     <SolidColorBrush x:Key="ControlHoverBorderBrush" Color="#BCC0CC" />
@@ -78,6 +79,7 @@
     <SolidColorBrush x:Key="MenuPopupBackgroundBrush" Color="#EFF1F5" />
     <SolidColorBrush x:Key="MenuHoverBrush" Color="#CCD0DA" />
     <SolidColorBrush x:Key="MenuBorderBrush" Color="#CCD0DA" />
+    <DropShadowEffect x:Key="MenuShadowEffect" Color="#000000" Opacity="0.18" BlurRadius="14" ShadowDepth="4" Direction="270" RenderingBias="Quality" />
     <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#E6E9EF" />
     <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#CCD0DA" />
 
@@ -100,5 +102,10 @@
     <CornerRadius x:Key="PanelCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="InputCornerRadius">4</CornerRadius>
     <CornerRadius x:Key="SmallCornerRadius">4</CornerRadius>
+    <!-- 1 物理像素发丝边框（默认 1 DIP；高分屏由 MainWindow 按 1 / PixelsPerDip 运行时刷新，对齐 Qt/Python 1px） -->
+    <sys:Double x:Key="HairlineThickness">1</sys:Double>
+    <Thickness x:Key="HairlineBorder">1</Thickness>
+    <Thickness x:Key="HairlineBottomBorder">0,0,0,1</Thickness>
+    <Thickness x:Key="HairlineTopBorder">0,1,0,0</Thickness>
 
 </ResourceDictionary>

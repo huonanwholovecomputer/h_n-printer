@@ -14,7 +14,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="⌨ 快捷键说明" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="快捷键说明" FontSize="18" FontWeight="SemiBold" />
             <TextBlock Text="输入框/下拉框获焦时，编辑类快捷键（复制/粘贴/撤销/方向键）仍归输入控件处理。"
                        Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
@@ -41,7 +41,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button x:Name="CopyButton" Grid.Column="0" Content="📋 复制全部快捷键" Click="OnCopyClick"
+            <Button x:Name="CopyButton" Grid.Column="0" Content="复制全部快捷键" Click="OnCopyClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,10,0" />
             <TextBlock x:Name="StatusText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
                        Foreground="{DynamicResource SubtleForegroundBrush}" Text="右键菜单还提供：上移/下移/移到顶/移到底、捆绑/解绑、添加到新标签页（冻结页）、排除/恢复空白尾页、重新转换、字体缺失详情。" />

@@ -32,28 +32,28 @@
                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                     CornerRadius="{DynamicResource ControlCornerRadius}" Padding="6">
                 <StackPanel>
-                    <Button x:Name="Nav0" Content="⚙ 常规" Click="OnNavClick" Tag="0" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav0" Content="常规" Click="OnNavClick" Tag="0" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="开机启动/登录后启动与设备信息" />
-                    <Button x:Name="Nav1" Content="☁ 云端连接" Click="OnNavClick" Tag="1" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav1" Content="云端连接" Click="OnNavClick" Tag="1" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="启用云端、服务器地址、令牌、接单开关、暂停接单时段" />
-                    <Button x:Name="Nav2" Content="📋 默认任务参数" Click="OnNavClick" Tag="2" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav2" Content="默认任务参数" Click="OnNavClick" Tag="2" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="默认份数、单双面、页码范围、装订方向、Markdown 引擎" />
-                    <Button x:Name="Nav3" Content="🖨 打印缩放" Click="OnNavClick" Tag="3" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav3" Content="打印缩放" Click="OnNavClick" Tag="3" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="纸张大小、缩放模式、缩放百分比" />
-                    <Button x:Name="Nav4" Content="📄 空白页率拆单" Click="OnNavClick" Tag="4" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav4" Content="空白页率拆单" Click="OnNavClick" Tag="4" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="手动双面/自动双面空白率阈值与拆单前询问" />
-                    <Button x:Name="Nav5" Content="🛡 大作业保护" Click="OnNavClick" Tag="5" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav5" Content="大作业保护" Click="OnNavClick" Tag="5" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="大作业分块面数/触发阈值/块间停顿/打印机健康闸门" />
-                    <Button x:Name="Nav6" Content="⏱ 打印速度" Click="OnNavClick" Tag="6" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav6" Content="打印速度" Click="OnNavClick" Tag="6" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="按打印队列记录速度样本与首趟预估" />
-                    <Button x:Name="Nav7" Content="🔄 打印机双面能力" Click="OnNavClick" Tag="7" HorizontalContentAlignment="Left"
+                    <Button x:Name="Nav7" Content="打印机双面能力" Click="OnNavClick" Tag="7" HorizontalContentAlignment="Left"
                             MinWidth="0" Padding="10,7" Margin="0,0,0,3" BorderThickness="0"
                             ToolTip="按打印队列的人工/探测双面能力（含验证）" />
                 </StackPanel>
@@ -122,7 +122,7 @@
                                 <TextBlock Text="暂停接单时段" FontWeight="SemiBold" Margin="0,0,0,6" />
                                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}"
                                            Text="云端接单可按每周规则/手动覆盖暂停；只暂停接收新单，转换 worker 独立运行。" />
-                                <Button x:Name="PauseScheduleButton" Content="⏸ 暂停接单时段…" Click="OnOpenPauseScheduleClick"
+                                <Button x:Name="PauseScheduleButton" Content="暂停接单时段…" Click="OnOpenPauseScheduleClick"
                                         MinWidth="0" Padding="12,6" Margin="0,8,0,0" HorizontalAlignment="Left" />
                                 <TextBlock x:Name="CloudPauseSummaryText" Margin="0,6,0,0" TextWrapping="Wrap"
                                            Foreground="{DynamicResource SubtleForegroundBrush}" />
@@ -291,7 +291,7 @@
                             </ListView>
                             <TextBlock x:Name="SpeedEmptyText" Margin="0,6,0,0" Foreground="{DynamicResource SubtleForegroundBrush}"
                                        Text="尚无速度标定档案。" Visibility="Collapsed" />
-                            <Button x:Name="PrintProfilesButton" Content="⏱ 打开双面能力与速度标定窗口…" Click="OnOpenPrinterProfilesClick"
+                            <Button x:Name="PrintProfilesButton" Content="打开双面能力与速度标定窗口…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="12,6" Margin="0,10,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
                     </Border>
@@ -321,7 +321,7 @@
                             </ListView>
                             <TextBlock x:Name="CapabilityEmptyText" Margin="0,6,0,0" Foreground="{DynamicResource SubtleForegroundBrush}"
                                        Text="尚无打印机能力档案。" Visibility="Collapsed" />
-                            <Button Content="🔄 打开双面能力与速度标定窗口（含验证向导）…" Click="OnOpenPrinterProfilesClick"
+                            <Button Content="打开双面能力与速度标定窗口（含验证向导）…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="12,6" Margin="0,10,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
                     </Border>
@@ -343,7 +343,7 @@
                                        Text="下方直接内嵌「双面能力与速度标定」表单：按打印队列名维护自动双面人工结论、手动页序、速度样本/速度 A/B、第 2 趟闸门比例、攒批容量与提醒；只写改动项，档案存于同目录 printer_profiles.json。" />
                             <Button x:Name="OpenProfilesWindowButton" Content="↗ 在独立窗口打开（含验证向导）…" Click="OnOpenPrinterProfilesClick"
                                     MinWidth="0" Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
-                            <Button x:Name="CalibrationWizardButton" Content="🧪 实机校准 / 验证向导（打印双面验证页）…" Click="OnCalibrationWizardClick"
+                            <Button x:Name="CalibrationWizardButton" Content="实机校准 / 验证向导（打印双面验证页）…" Click="OnCalibrationWizardClick"
                                     MinWidth="0" Padding="10,4" Margin="0,6,0,0" HorizontalAlignment="Left" />
                         </StackPanel>
                     </Border>
@@ -365,7 +365,7 @@
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="ResetPageButton" Content="↺ 恢复本页默认" Click="OnResetPageClick" Padding="12,5" Margin="0,0,8,0"
                         ToolTip="只把当前分类页的控件恢复为默认值（不立即写盘，点「保存本页」或「保存」才生效）" />
-                <Button x:Name="SavePageButton" Content="💾 保存本页" Click="OnSavePageClick" Padding="12,5" Margin="0,0,8,0"
+                <Button x:Name="SavePageButton" Content="保存本页" Click="OnSavePageClick" Padding="12,5" Margin="0,0,8,0"
                         ToolTip="只写当前分类页中你改动过的设置项，不影响其他页的未保存修改" />
                 <Button Content="取消" Click="OnCancelClick" IsCancel="True" Padding="16,5" Margin="0,0,8,0" />
                 <Button Content="保存" Click="OnSaveClick" IsDefault="True" Padding="16,5" />

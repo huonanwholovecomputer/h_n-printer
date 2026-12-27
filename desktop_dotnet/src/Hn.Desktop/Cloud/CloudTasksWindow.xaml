@@ -1,7 +1,7 @@
 <Window x:Class="Hn.Desktop.Cloud.CloudTasksWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="☁ 云端任务列表"
+        Title="云端任务列表"
         Width="1020" Height="660" MinWidth="940" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBackgroundBrush}"
@@ -18,7 +18,7 @@
 
         <!-- 标题 + 云端连接状态 -->
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="☁ 云端任务列表" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="云端任务列表" FontSize="18" FontWeight="SemiBold" />
             <TextBlock x:Name="ConnectionText" Margin="0,4,0,0"
                        Foreground="{DynamicResource SubtleForegroundBrush}"
                        TextWrapping="Wrap"
@@ -83,7 +83,7 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Content="📥 添加到新标签页" Click="OnAddOrderClick"
+                                    <Button Content="添加到新标签页" Click="OnAddOrderClick"
                                             Style="{StaticResource CompactButtonStyle}"
                                             MinWidth="0" Padding="8,3" FontSize="12"
                                             IsEnabled="{Binding CanOperate}"
@@ -115,10 +115,10 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button x:Name="RefreshButton" Grid.Column="0" Content="🔄 刷新任务" Click="OnRefreshClick"
+            <Button x:Name="RefreshButton" Grid.Column="0" Content="刷新任务" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" Padding="12,6" Margin="0,0,8,0"
                     ToolTip="从云端拉取待确认任务；已接收的任务按任务号去重，不会重复入队" />
-            <Button x:Name="AddAllButton" Grid.Column="1" Content="📥 全部添加到新标签页" Click="OnAddAllClick"
+            <Button x:Name="AddAllButton" Grid.Column="1" Content="全部添加到新标签页" Click="OnAddAllClick"
                     Style="{StaticResource CompactButtonStyle}" Padding="12,6" Margin="0,0,8,0"
                     ToolTip="下载全部待确认订单的文件并加入主窗口新标签页；不自动打印" />
             <Button x:Name="RejectAllButton" Grid.Column="2" Content="↩ 全部打回" Click="OnRejectAllClick"

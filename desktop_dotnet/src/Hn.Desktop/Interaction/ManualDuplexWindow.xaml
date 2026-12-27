@@ -32,7 +32,7 @@
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="ContinueButton" Content="▶ 继续打第 2 趟" Click="OnContinueClick" MinWidth="160" Padding="16,8"
                             IsEnabled="False" IsDefault="False" Style="{StaticResource PrimaryButtonStyle}" />
-                    <Button x:Name="SkipButton" Content="⏭ 跳过本任务（入补救台账）" Click="OnSkipClick" Margin="10,0,0,0" Padding="14,6" IsCancel="False" />
+                    <Button x:Name="SkipButton" Content="跳过本任务（入补救台账）" Click="OnSkipClick" Margin="10,0,0,0" Padding="14,6" IsCancel="False" />
                 </StackPanel>
             </StackPanel>
         </Border>

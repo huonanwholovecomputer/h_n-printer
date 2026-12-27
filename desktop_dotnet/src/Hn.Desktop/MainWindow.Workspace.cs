@@ -126,8 +126,8 @@ public partial class MainWindow
             var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
             document.Root["keep_temp_pdf"] = JsonValue.Create(want);
             PrintConfigStore.Save(AppPaths.PrintConfigPath, document);
-            StatusBlock.Text = want ? "已开启「保存转换副本到桌面」：转换出的 PDF 会另存到桌面。" : "已关闭「保存转换副本到桌面」。";
-            PushLog(want ? "保留策略：已开启保存转换副本到桌面（桌面副本不受保留期清理保护）。" : "保留策略：已关闭保存转换副本到桌面。");
+            StatusBlock.Text = want ? "已开启「保存转换副本到桌面」：转换出的 PDF 会另存到桌面。": "已关闭「保存转换副本到桌面」。";
+            PushLog(want ? "保留策略：已开启保存转换副本到桌面（桌面副本不受保留期清理保护）。": "保留策略：已关闭保存转换副本到桌面。");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
@@ -321,13 +321,67 @@ public partial class MainWindow
     internal int CleanEmptyTabsForManager()
     {
         var removed = 0;
-        foreach (var tab in _tabs.Where(t => t.Files.Count == 0).ToList())
+        foreach (var tab in _tabs.Where(t => !ReferenceEquals(t, _activeTab) && t.Files.Count == 0).ToList())
         {
             if (_tabs.Count <= 1) break;
             if (CloseTabForManager(tab)) removed++;
         }
 
         return removed;
+    }
+
+    internal bool IsTabFromCloud(MainTab tab) => tab.Files.Any(row => _rowCloudTasks.ContainsKey(row));
+
+    internal int DeleteFrozenTabsForManager()
+    {
+        var frozen = _tabs.Where(t => t.IsFrozen).ToList();
+        if (frozen.Count == 0) return 0;
+        var removed = 0;
+        foreach (var tab in frozen)
+        {
+            if (_tabs.Count <= 1)
+            {
+                ClearTabForReset(tab);
+                removed++;
+                break;
+            }
+            if (CloseTabForManager(tab)) removed++;
+        }
+        return removed;
+    }
+
+    internal void ClearAllTabsForManager()
+    {
+        var keep = _tabs[0];
+        foreach (var tab in _tabs.Skip(1).ToList())
+        {
+            CloseTabForManager(tab);
+        }
+        ClearTabForReset(keep);
+        AttachTab(keep);
+        UpdateTabChrome();
+        RefreshTotals();
+    }
+
+    private void ClearTabForReset(MainTab tab)
+    {
+        foreach (var row in tab.Files.ToList())
+        {
+            _rowCloudTasks.Remove(row);
+            _convertedPreview.Remove(row);
+        }
+        tab.Files.Clear();
+        tab.OrderNumber = "";
+        tab.OwnerName = "";
+        tab.IsAdminPrint = false;
+        tab.Remark = "";
+        tab.Title = "";
+        tab.IsFrozen = false;
+        tab.DeliveryEnabled = false;
+        tab.Urgency = "低";
+        tab.CoverPageEnabled = false;
+        tab.FirstAddedAt = default;
+        tab.PrintStartedAt = null;
     }
 
     internal void RenameTabForManager(MainTab tab, string title)
@@ -384,12 +438,12 @@ public partial class MainWindow
             var pending = Hn.Persistence.DuplexRemedyLedger.ForConfigDirectory(SprintDataDirectory).PendingCount();
             if (RemedyMenuItem is not null)
             {
-                RemedyMenuItem.Header = pending > 0 ? $"⚠ 半成品补救（{pending}）…" : "🩹 半成品补救…";
+                RemedyMenuItem.Header = pending > 0 ? $"半成品补救…（{pending}）(_R)": "半成品补救…(_R)";
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            if (RemedyMenuItem is not null) RemedyMenuItem.Header = "🩹 半成品补救…";
+            if (RemedyMenuItem is not null) RemedyMenuItem.Header = "半成品补救…(_R)";
         }
     }
 
@@ -470,10 +524,19 @@ public partial class MainWindow
         if (_activeTab is null) return;
         // 对齐 Python：工具条中间是固定 36px 的页号「数字」；完整标题在上一行左侧状态徽标里。
         TabSwitchButton.Content = (_tabs.IndexOf(_activeTab) + 1).ToString(CultureInfo.InvariantCulture);
-        TabBadgeText.Text = _activeTab.IsFrozen ? "🔒" : "";
-        TabBadgeText.ToolTip = _activeTab.IsFrozen ? "已完成并冻结为只读" : "正在编辑（打印完成后冻结为只读 🔒）";
+        TabBadgeText.Text = _activeTab.IsFrozen ? "已锁": "";
+        TabBadgeText.ToolTip = _activeTab.IsFrozen ? "已完成并冻结为只读": "正在编辑（打印完成后冻结为只读）";
         TabTimeText.Text = _activeTab.TimeText;
-        if (TabHeaderStatusText is not null) TabHeaderStatusText.Text = _activeTab.IsFrozen ? $"🔒 {_activeTab.DisplayTitle}" : $"📄 {_activeTab.DisplayTitle}";
+        TabTimeText.SetResourceReference(
+            System.Windows.Controls.TextBlock.ForegroundProperty,
+            _activeTab.FirstAddedAt == default ? "DisabledForegroundBrush" : "SubtleForegroundBrush");
+        if (ClearTabButton is not null)
+        {
+            var hasOtherEmpty = _tabs.Any(t => !ReferenceEquals(t, _activeTab) && t.Files.Count == 0);
+            ClearTabButton.IsEnabled = hasOtherEmpty;
+            ClearTabButton.ToolTip = hasOtherEmpty ? "删除所有空标签页（不含当前）" : "没有其他空标签页可清理";
+        }
+        if (TabHeaderStatusText is not null) TabHeaderStatusText.Text = _activeTab.IsFrozen ? $"{_activeTab.DisplayTitle}": $"{_activeTab.DisplayTitle}";
     }
 
     private void OnActiveTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -494,9 +557,9 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>订单号只读展示（对齐 Python）：未分配显示「📋 未分配订单号」，已有号显示「📋 单号」。</summary>
+    /// <summary>订单号只读展示（对齐 Python）：未分配显示「未分配订单号」，已有号显示「单号」。</summary>
     private static string FormatOrderNumber(string? orderNumber) =>
-        string.IsNullOrWhiteSpace(orderNumber) ? "📋 未分配订单号" : $"📋 {orderNumber.Trim()}";
+        string.IsNullOrWhiteSpace(orderNumber) ? "未分配订单号": $"{orderNumber.Trim()}";
 
     private void OnAddTabClick(object sender, RoutedEventArgs e) => CreateAndActivateTab();
 
@@ -517,7 +580,7 @@ public partial class MainWindow
     {
         if (_tabs.Count <= 1)
         {
-            StatusBlock.Text = "至少保留一个标签页；要清空当前页请点「🗑 空」。";
+            StatusBlock.Text = "至少保留一个标签页；要清空当前页请点「空」。";
             return;
         }
 
@@ -543,6 +606,14 @@ public partial class MainWindow
         AttachTab(next);
         StatusBlock.Text = $"已关闭 {closing.DisplayTitle}，当前 {next.DisplayTitle}。";
         PushLog($"关闭标签页 {closing.DisplayTitle}。");
+    }
+
+    private void OnCleanEmptyTabsClick(object sender, RoutedEventArgs e)
+    {
+        var removed = CleanEmptyTabsForManager();
+        if (removed > 0) PushLog($"已清理 {removed} 个空标签页。");
+        UpdateTabChrome();
+        RefreshTotals();
     }
 
     private void OnClearActiveTabClick(object sender, RoutedEventArgs e) => OnClearListClick(sender, e);
@@ -704,6 +775,9 @@ public partial class MainWindow
             var deliveryExtra = tab.DeliveryEnabled ? DeliveryFeeFor(baseTotal, tab.DeliveryLocation) : 0m;
             total += urgencyExtra + coverExtra + deliveryExtra;
             DeliveryPercentText.Text = $"{deliveryPercent:0}%";
+            DeliveryPercentText.SetResourceReference(
+                System.Windows.Controls.TextBlock.ForegroundProperty,
+                tab.DeliveryEnabled && deliveryPercent > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
 
             PriceInfoText.Text = $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张";
             PaperSummaryText.Text = $"耗纸: {sheets}张; 预估时间: {sheets * 4 / 60}分{sheets * 4 % 60}秒";
@@ -715,7 +789,13 @@ public partial class MainWindow
             // 与 Python 一致：没有空白背面就整块隐藏；否则空列表也常驻一条 0%，会把「单面文件优先打印」推远。
             BlankRateText.Visibility = blanks > 0 && sheets > 0 ? Visibility.Visible : Visibility.Collapsed;
             UrgencyPriceText.Text = $"{urgencyExtra:0.00} 元";
-            CoverPriceText.Text = $"{_coverPagePrice:0.00} 元";
+            UrgencyPriceText.SetResourceReference(
+                System.Windows.Controls.TextBlock.ForegroundProperty,
+                urgencyExtra > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
+            CoverPriceText.Text = $"{coverExtra:0.00} 元";
+            CoverPriceText.SetResourceReference(
+                System.Windows.Controls.TextBlock.ForegroundProperty,
+                coverExtra > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
             DeliveryLocationBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
 
             detail.Append($"计费明细（{DateTime.Now:HH:mm:ss}）：页数未确认的文件不参与合计");
@@ -755,13 +835,14 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 对齐 Python QHeaderView.ResizeToContents：非文件名列按「表头 + 所有行当前显示文本」测量并自适应加宽/缩短；
-    /// 文件名列保持 * 吃掉剩余宽度。只设像素宽度，避免 DataGrid Width=Auto 在运行中添加/修改行后不重算导致省略号。
+    /// 对齐 Python QHeaderView.ResizeToContents：非文件名列完全按「表头 + 所有行当前显示文本」测量并自适应加宽/缩短；
+    /// 文件名列保持 * 吃掉剩余宽度；同时锁定 MinWidth ≥ 表头实测宽度且禁止手动调列宽，杜绝表头被挤窄或裁切。
     /// </summary>
     private void UpdateTableColumnWidths(MainTab tab)
     {
         if (FileList?.Columns is null || FileList.Columns.Count < 8) return;
         var family = FileList.FontFamily ?? new System.Windows.Media.FontFamily("Microsoft YaHei UI");
+        var fontSize = FileList.FontSize > 0 ? FileList.FontSize : 13.0;
         var pixelsPerDip = System.Windows.Media.VisualTreeHelper.GetDpi(FileList).PixelsPerDip;
         if (!(pixelsPerDip > 0)) pixelsPerDip = 1.0;
         var specs = new (int Index, string Header, Func<FileRow, string> Value)[]
@@ -774,8 +855,9 @@ public partial class MainWindow
             (6, "引擎", row => row.EngineText),
             (7, "费用", row => row.CostText),
         };
-        const double horizontalPadding = 18.0;
-        double Measure(string? text, FontWeight weight, double fontSize)
+        // 表头与单元格左右各 Padding 8px（共 16px）+ 6px 留白，防止 DPI 取整或加粗字形边缘触发省略号。
+        const double horizontalPadding = 22.0;
+        double Measure(string? text, FontWeight weight)
         {
             var formatted = new System.Windows.Media.FormattedText(
                 text ?? "",
@@ -784,21 +866,33 @@ public partial class MainWindow
                 new System.Windows.Media.Typeface(family, FontStyles.Normal, weight, FontStretches.Normal),
                 fontSize,
                 System.Windows.Media.Brushes.White,
+                new System.Windows.Media.NumberSubstitution(),
+                System.Windows.Media.TextFormattingMode.Display,
                 pixelsPerDip);
             return formatted.WidthIncludingTrailingWhitespace;
         }
 
+        // 文件名列也保证不低于自身表头宽度，避免极窄窗口下表头裁切。
+        var fileHeaderMin = Math.Ceiling(Measure("文件名", FontWeights.Bold) + horizontalPadding);
+        FileList.Columns[0].CanUserResize = false;
+        FileList.Columns[0].MinWidth = Math.Max(160.0, fileHeaderMin);
+
         foreach (var spec in specs)
         {
-            var width = Measure(spec.Header, FontWeights.Bold, 12) + horizontalPadding;
+            var headerWidth = Math.Ceiling(Measure(spec.Header, FontWeights.Bold) + horizontalPadding);
+            var width = headerWidth;
             foreach (var row in tab.Files)
             {
-                width = Math.Max(width, Measure(spec.Value(row), FontWeights.Normal, 12) + horizontalPadding);
+                width = Math.Max(width, Math.Ceiling(Measure(spec.Value(row), FontWeights.Normal) + horizontalPadding));
             }
 
-            width = Math.Ceiling(width);
             var column = FileList.Columns[spec.Index];
-            if (column.Width.IsAuto || Math.Abs(column.Width.Value - width) > 0.01)
+            column.CanUserResize = false;
+            if (Math.Abs(column.MinWidth - headerWidth) > 0.01)
+            {
+                column.MinWidth = headerWidth;
+            }
+            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > 0.01)
             {
                 column.Width = new System.Windows.Controls.DataGridLength(width);
             }
@@ -811,7 +905,7 @@ public partial class MainWindow
         if (blocked.Length > 0)
         {
             StatusBlock.Text = blocked;
-            PushLog("⚠ 复制价格被拦截：" + blocked);
+            PushLog("复制价格被拦截：" + blocked);
             MessageBox.Show(this, blocked, "复制价格", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -823,7 +917,7 @@ public partial class MainWindow
         {
             Clipboard.SetText(total.ToString("0.00", CultureInfo.InvariantCulture));
             StatusBlock.Text = $"已复制合计金额：¥{total:0.00}";
-            PushLog($"✅ 已复制合计：¥{total:0.00}");
+            PushLog($"已复制合计：¥{total:0.00}");
         }
         catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException or ExternalException)
         {
@@ -833,22 +927,22 @@ public partial class MainWindow
 
     private void OnTogglePriceDetailClick(object sender, RoutedEventArgs e)
     {
-        // 对齐 Python _on_toggle_detail：这里只展开/收起「📋 复制计费明细」按钮，不再内联展示计费明细文本窗。
+        // 对齐 Python _on_toggle_detail：这里只展开/收起「复制计费明细」按钮，不再内联展示计费明细文本窗。
         var show = CopyDetailButton.Visibility != Visibility.Visible;
         CopyDetailButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        DetailToggleButton.Content = show ? "⏶" : "⏷";
-        DetailToggleButton.ToolTip = show ? "隐藏计费明细" : "展开计费明细";
+        DetailToggleButton.Content = show ? "⏶": "⏷";
+        DetailToggleButton.ToolTip = show ? "隐藏计费明细": "展开计费明细";
         if (show) RefreshTotals();
     }
 
     private System.Windows.Threading.DispatcherTimer? _copyDetailFeedbackTimer;
 
-    /// <summary>「📋 复制计费明细」按钮：沿用 Ctrl+Shift+C 同一复制/拦截口径，成功后按钮短暂显示「✅ 已复制」并禁用 5 秒（对齐 Python）。</summary>
+    /// <summary>「复制计费明细」按钮：沿用 Ctrl+Shift+C 同一复制/拦截口径，成功后按钮短暂显示「已复制」并禁用 5 秒（对齐 Python）。</summary>
     private void OnCopyDetailClick(object sender, RoutedEventArgs e)
     {
         CopyPriceDetailToClipboard();
         if (!StatusBlock.Text.StartsWith("已复制计费明细", StringComparison.Ordinal)) return;
-        CopyDetailButton.Content = "✅ 已复制";
+        CopyDetailButton.Content = "已复制";
         CopyDetailButton.IsEnabled = false;
         _copyDetailFeedbackTimer?.Stop();
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -856,7 +950,7 @@ public partial class MainWindow
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            CopyDetailButton.Content = "📋 复制计费明细";
+            CopyDetailButton.Content = "复制计费明细";
             CopyDetailButton.IsEnabled = true;
         };
         timer.Start();
@@ -964,10 +1058,10 @@ public partial class MainWindow
         _syncingRowUi = true;
         try
         {
-            SelectComboByTag(RowDuplexCombo, first.AgentDuplex == "on" ? "on" : "off");
+            SelectComboByTag(RowDuplexCombo, first.AgentDuplex == "on"? "on": "off");
             SelectComboByTag(RowDuplexModeCombo, first.AgentDuplexMode);
             SelectComboByTag(RowEngineCombo, first.AgentEngine);
-            SelectComboByTag(RowImageOrientationCombo, string.IsNullOrEmpty(first.AgentImageOrientation) ? "auto" : first.AgentImageOrientation);
+            SelectComboByTag(RowImageOrientationCombo, string.IsNullOrEmpty(first.AgentImageOrientation) ? "auto": first.AgentImageOrientation);
             SelectComboByTag(RowDpiCombo, Math.Max(0, first.AgentDpi).ToString(CultureInfo.InvariantCulture));
             SimplexEnabledCheck.IsChecked = first.SimplexPages.Length > 0;
             SimplexPagesRow.Visibility = SimplexEnabledCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -983,7 +1077,7 @@ public partial class MainWindow
             var sheet = selected.First(r => r.IsSpreadsheet);
             try
             {
-                if (JsonNode.Parse(string.IsNullOrWhiteSpace(sheet.AgentXlsxOptionsJson) ? "{}" : sheet.AgentXlsxOptionsJson) is JsonObject opts)
+                if (JsonNode.Parse(string.IsNullOrWhiteSpace(sheet.AgentXlsxOptionsJson) ? "{}": sheet.AgentXlsxOptionsJson) is JsonObject opts)
                 {
                     SelectComboByTag(SheetPaperBox, opts["paper_size"]?.GetValue<string>() is { Length: > 0 } paper ? paper : "A4");
                     SelectComboByTag(SheetOrientationBox, opts["orientation"]?.GetValue<string>() ?? "");
@@ -1033,7 +1127,7 @@ public partial class MainWindow
             PrintConfigSettings.ScalePercentMode => $"按 {PanelScalePercentBox.Text.Trim().TrimEnd('%')}% 出纸（10–400）",
             _ => "超出才缩，小页面不放大（默认）",
         };
-        var suffix = _scaleRowUsable ? "；全局设置，下一批生效，表格不受影响" : "（选中 PDF / Word 文件后可调）";
+        var suffix = _scaleRowUsable ? "；全局设置，下一批生效，表格不受影响": "（选中 PDF / Word 文件后可调）";
         PanelScaleHintText.Text = tip + suffix;
     }
 
@@ -1184,7 +1278,7 @@ public partial class MainWindow
         if (!int.TryParse(ComboTag(RowDpiCombo), NumberStyles.Integer, CultureInfo.InvariantCulture, out var dpi)) return;
         dpi = dpi > 0 ? Math.Clamp(dpi, 72, 1200) : 0;
         ApplyToSelectedRows(row => row.AgentDpi = dpi);
-        StatusBlock.Text = dpi > 0 ? $"该文件 DPI：{dpi}" : "该文件 DPI：跟随全局（默认）";
+        StatusBlock.Text = dpi > 0 ? $"该文件 DPI：{dpi}": "该文件 DPI：跟随全局（默认）";
     }
 
     /// <summary>「封面单独打印」开关：勾上默认预填 1，仅此时显示单面页输入行；取消清空单面页（= 关闭）。</summary>
@@ -1231,7 +1325,7 @@ public partial class MainWindow
         StatusBlock.Text = targets.Count == 0
             ? "当前选中行里没有 Excel 文件。"
             : $"表格版式已应用到 {targets.Count} 个表格文件（下一次转换/打印读取）。";
-        PushLog(targets.Count == 0 ? "表格版式：未选中 Excel 文件。" : $"表格版式：已保存到 {targets.Count} 个文件。");
+        PushLog(targets.Count == 0 ? "表格版式：未选中 Excel 文件。": $"表格版式：已保存到 {targets.Count} 个文件。");
     }
 
     /// <summary>该行是否整份不需要背面（与 blank_split FileEntry.NeedsBackSide 同口径；页数未知按需要双面保守处理）。</summary>
@@ -1249,7 +1343,7 @@ public partial class MainWindow
         if (_activeTab.IsFrozen)
         {
             StatusBlock.Text = "当前标签页已冻结（只读），不能调整打印顺序。";
-            PushLog("⚠ 标签页已固定，单面文件优先未调整顺序。");
+            PushLog("标签页已固定，单面文件优先未调整顺序。");
             return;
         }
 
@@ -1300,7 +1394,7 @@ public partial class MainWindow
         catch (ArgumentException exception)
         {
             StatusBlock.Text = "单面文件优先：没能算出哪些文件是单面，本次未调整。";
-            PushLog("⚠ 单面优先判定失败，本次未调整：" + exception.Message);
+            PushLog("单面优先判定失败，本次未调整：" + exception.Message);
         }
     }
 
@@ -1334,7 +1428,7 @@ public partial class MainWindow
             return;
         }
 
-        var title = simplexPages ? "选择封面 / 单面页" : "选择页码范围";
+        var title = simplexPages ? "选择封面 / 单面页": "选择页码范围";
         var picker = new Hn.Desktop.Interaction.PagePickerDialog(pages, simplexPages ? row.SimplexPages : row.PageRange, title) { Owner = this };
         if (picker.ShowDialog() != true) return;
         if (simplexPages)
@@ -1343,7 +1437,7 @@ public partial class MainWindow
             StatusBlock.Text = picker.Result.Length == 0
                 ? $"封面 / 单面页：已清空（整份按单/双面设置打印）。"
                 : $"封面 / 单面页：已选择 {picker.Result}（共 {pages} 页中选中的单面页）。";
-            PushLog($"页数选择器：{row.Label} 封面/单面页 → {(picker.Result.Length == 0 ? "（空）" : picker.Result)}");
+            PushLog($"页数选择器：{row.Label} 封面/单面页 → {(picker.Result.Length == 0 ? "（空）": picker.Result)}");
         }
         else
         {
@@ -1351,7 +1445,7 @@ public partial class MainWindow
             StatusBlock.Text = picker.Result.Length == 0
                 ? $"页码范围：全部页（共 {pages} 页）。"
                 : $"页码范围：已选择 {picker.Result}（共 {pages} 页）。";
-            PushLog($"页数选择器：{row.Label} 页码范围 → {(picker.Result.Length == 0 ? "全部页" : picker.Result)}");
+            PushLog($"页数选择器：{row.Label} 页码范围 → {(picker.Result.Length == 0 ? "全部页": picker.Result)}");
         }
 
         RefreshTotals();
@@ -1442,7 +1536,7 @@ public partial class MainWindow
     /// <summary>当前顶栏所选打印队列是否已人工确认「手动翻纸」（printer_profiles.json auto_duplex=manual）。</summary>
     private bool IsManualDuplexPrinter()
     {
-        var name = PrinterBox.SelectedIndex > 0 ? PrinterBox.SelectedItem as string ?? "" : "";
+        var name = PrinterBox.SelectedIndex > 0 ? PrinterBox.SelectedItem as string ?? "": "";
         try
         {
             var profilesPath = System.IO.Path.Combine(SprintDataDirectory, "printer_profiles.json");
@@ -1464,7 +1558,7 @@ public partial class MainWindow
     {
         if (RowDuplexCombo?.Items.Count > 0 && RowDuplexCombo.Items[0] is ComboBoxItem item)
         {
-            var want = manual ? "双面（手动翻纸）" : "双面打印";
+            var want = manual ? "双面（手动翻纸）": "双面打印";
             if (!Equals(item.Content as string, want)) item.Content = want;
         }
     }
@@ -1495,7 +1589,7 @@ public partial class MainWindow
         if (DpiBox.SelectedItem is null) return;
         UpdateGlobalDpiFromCombo();
         if (StatusBlock is null) return;
-        StatusBlock.Text = _globalDpi > 0 ? $"全局 DPI：{_globalDpi}" : "全局 DPI：自动（设备原生）";
+        StatusBlock.Text = _globalDpi > 0 ? $"全局 DPI：{_globalDpi}": "全局 DPI：自动（设备原生）";
     }
 
     // ============================================================
@@ -1506,7 +1600,7 @@ public partial class MainWindow
     {
         if (_activeTab.IsFrozen)
         {
-            StatusBlock.Text = "当前标签页已完成并冻结（🔒 只读）；请点「+」新建标签页。";
+            StatusBlock.Text = "当前标签页已完成并冻结（只读）；请点「+」新建标签页。";
             return;
         }
 
@@ -1544,8 +1638,8 @@ public partial class MainWindow
             {
                 PrintProgressBar.Value = 100;
                 _activeTab.IsFrozen = true;
-                StatusBlock.Text = "✅ 打印完成：标签页已冻结（🔒 只读）。";
-                PushLog("✅ 打印完成，标签页已冻结。");
+                StatusBlock.Text = "打印完成：标签页已冻结（只读）。";
+                PushLog("打印完成，标签页已冻结。");
                 if (snapshot.IsManualDuplex && gate.IsPhysical)
                 {
                     var estimate = _printCoordinator?.LastManualTiming?.EstimateSeconds ?? 0;
@@ -1569,7 +1663,7 @@ public partial class MainWindow
         {
             PrintProgressBar.Value = 0;
             StatusBlock.Text = "打印异常：" + exception.Message;
-            PushLog("❌ 打印异常：" + exception.Message);
+            PushLog("打印异常：" + exception.Message);
             MessageBox.Show(this, "打印异常：" + exception.Message, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
@@ -1614,7 +1708,7 @@ public partial class MainWindow
             var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
             if (!options.IsConfigured)
             {
-                StatusBlock.Text = "☁ 云端未配置：请到 选项 → 设置… 填写云端地址与令牌。";
+                StatusBlock.Text = "云端未配置：请到 选项 → 设置… 填写云端地址与令牌。";
                 PushLog("云端：未配置（未发起网络请求）。");
                 return;
             }
@@ -1625,7 +1719,7 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            StatusBlock.Text = "☁ 连接云端失败：" + exception.Message;
+            StatusBlock.Text = "连接云端失败：" + exception.Message;
             PushLog("云端连接失败：" + exception.Message);
         }
     }
@@ -1634,23 +1728,23 @@ public partial class MainWindow
     {
         var runtime = _ownedCloudRuntime;
         CloudStatusText.Text = runtime is null
-            ? "☁ 未连接"
+            ? "未连接"
             : runtime.Session.State switch
             {
-                RealtimeChannelState.Connected => "☁ 已连接",
-                RealtimeChannelState.Connecting => "☁ 连接中…",
-                RealtimeChannelState.Reconnecting => "☁ 重连中…",
-                RealtimeChannelState.Faulted => "☁ 连接异常",
-                _ => "☁ 未连接",
+                RealtimeChannelState.Connected => "已连接",
+                RealtimeChannelState.Connecting => "连接中…",
+                RealtimeChannelState.Reconnecting => "重连中…",
+                RealtimeChannelState.Faulted => "连接异常",
+                _ => "未连接",
             };
         try
         {
             var pending = new CloudStatusOutbox(CloudStatusOutbox.PathForDataDirectory(SprintDataDirectory)).ReadAll().Count;
             OfflineOrdersButton.Visibility = pending > 0 ? Visibility.Visible : Visibility.Collapsed;
-            OfflineOrdersButton.Content = $"📴 离线未同步 {pending}";
+            OfflineOrdersButton.Content = $"离线未同步 {pending}";
             if (OfflineOrdersMenuItem is not null)
             {
-                OfflineOrdersMenuItem.Header = pending > 0 ? $"📴 离线未同步订单（{pending}）…" : "📴 离线未同步订单…";
+                OfflineOrdersMenuItem.Header = pending > 0 ? $"离线未同步订单…（{pending}）(_O)": "离线未同步订单…(_O)";
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)

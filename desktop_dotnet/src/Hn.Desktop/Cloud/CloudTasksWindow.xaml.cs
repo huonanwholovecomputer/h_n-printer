@@ -50,7 +50,7 @@ public sealed class CloudOrderRow : INotifyPropertyChanged
         MemberText = FirstNonEmpty(Tasks.Select(t => t.OwnerName).Concat(Tasks.Select(t => t.BoundOwnerName))) ?? "—";
         SourceText = MapSource(Tasks.Select(t => t.Source).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)));
         RemarkText = FirstNonEmpty(Tasks.Select(t => t.Remark)) ?? "—";
-        _statusText = "⏳ 待确认";
+        _statusText = "待确认";
     }
 
     /// <summary>诊断/演示用：把若干 CloudTaskRow 合成一个订单行（不触网、不真实下载）。</summary>
@@ -67,7 +67,7 @@ public sealed class CloudOrderRow : INotifyPropertyChanged
         MemberText = "—";
         SourceText = MapSource(DiagnosticRows.Select(r => r.Source).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)));
         RemarkText = "—";
-        _statusText = DiagnosticRows.All(r => r.Status == "已下载") ? "📥 已下载，待添加" : "⏳ 待确认";
+        _statusText = DiagnosticRows.All(r => r.Status == "已下载") ? "已下载，待添加": "待确认";
     }
 
     public IReadOnlyList<CloudPrintTask> Tasks { get; }
@@ -353,18 +353,18 @@ public partial class CloudTasksWindow : Window
         var state = _runtime.Session.State;
         ConnectionText.Text = state switch
         {
-            RealtimeChannelState.Connected => $"☁ 已连接云端：{_runtime.Options.ApiUrl}（设备 {_runtime.Options.ClientId}）",
-            RealtimeChannelState.Connecting => "☁ 正在连接云端…",
-            RealtimeChannelState.Reconnecting => "☁ 正在重新连接云端…",
-            RealtimeChannelState.Faulted => "☁ 云端连接失败：" + (_runtime.LastError?.Message ?? "未知错误"),
-            _ => _runtime.IsRunning ? "☁ 云端未连接，等待重连…" : "☁ 云端未连接。",
+            RealtimeChannelState.Connected => $"已连接云端：{_runtime.Options.ApiUrl}（设备 {_runtime.Options.ClientId}）",
+            RealtimeChannelState.Connecting => "正在连接云端…",
+            RealtimeChannelState.Reconnecting => "正在重新连接云端…",
+            RealtimeChannelState.Faulted => "云端连接失败：" + (_runtime.LastError?.Message ?? "未知错误"),
+            _ => _runtime.IsRunning ? "云端未连接，等待重连…": "云端未连接。",
         };
     }
 
     /// <summary>把待确认任务按订单（订单号优先；缺订单号按单任务成单）分组并排序。</summary>
     public static List<CloudOrderRow> BuildOrders(IEnumerable<CloudPrintTask> tasks) =>
         tasks
-            .GroupBy(t => string.IsNullOrWhiteSpace(t.OrderNumber) ? $"task:{t.TaskId}" : "order:" + t.OrderNumber.Trim())
+            .GroupBy(t => string.IsNullOrWhiteSpace(t.OrderNumber) ? $"task:{t.TaskId}": "order:" + t.OrderNumber.Trim())
             .Select(g => new CloudOrderRow(g.ToList()))
             .OrderBy(o => o.FirstTaskId)
             .ToList();
@@ -384,16 +384,16 @@ public partial class CloudTasksWindow : Window
             if (_statusOverrides.TryGetValue(order.OrderKey, out var status))
             {
                 order.StatusText = status;
-                order.CanOperate = status.StartsWith("✅", StringComparison.Ordinal);
+                order.CanOperate = !status.StartsWith("已添加到标签页", StringComparison.Ordinal);
                 continue;
             }
 
             var downloaded = order.Tasks.Count(t => _runtime.TryGetDownloaded(t.TaskId) is { Success: true });
             order.StatusText = downloaded == 0
-                ? "⏳ 待确认"
+                ? "待确认"
                 : downloaded >= order.Tasks.Count
-                    ? "📥 已下载，待添加"
-                    : $"📥 已下载 {downloaded}/{order.Tasks.Count}";
+                    ? "已下载，待添加"
+                    : $"已下载 {downloaded}/{order.Tasks.Count}";
             order.CanOperate = true;
         }
 
@@ -497,8 +497,8 @@ public partial class CloudTasksWindow : Window
         if ((sender as FrameworkElement)?.DataContext is not CloudOrderRow order || !order.CanOperate) return;
         if (_diagnostic)
         {
-            _statusOverrides[order.OrderKey] = "✅ 已添加到标签页";
-            order.StatusText = "✅ 已添加到标签页";
+            _statusOverrides[order.OrderKey] = "已添加到标签页";
+            order.StatusText = "已添加到标签页";
             order.CanOperate = false;
             StatusText.Text = $"[诊断] 订单 {order.DisplayOrder}：已添加到新标签页（演示，不联网）。";
             OrdersSummary.Text = $"待确认：{_orders.Count(o => o.CanOperate)} 单 · {_orders.Where(o => o.CanOperate).Sum(o => o.Tasks.Count)} 个文件";
@@ -521,7 +521,7 @@ public partial class CloudTasksWindow : Window
                 return;
             }
 
-            _statusOverrides[order.OrderKey] = "✅ 已添加到标签页";
+            _statusOverrides[order.OrderKey] = "已添加到标签页";
             StatusText.Text = $"订单 {order.DisplayOrder}：已下载 {order.Tasks.Count} 个文件并添加到新标签页（不自动打印）。";
             RefreshRows();
         }
@@ -588,8 +588,8 @@ public partial class CloudTasksWindow : Window
         {
             foreach (var order in targets)
             {
-                _statusOverrides[order.OrderKey] = "✅ 已添加到标签页";
-                order.StatusText = "✅ 已添加到标签页";
+                _statusOverrides[order.OrderKey] = "已添加到标签页";
+                order.StatusText = "已添加到标签页";
                 order.CanOperate = false;
             }
 
@@ -618,7 +618,7 @@ public partial class CloudTasksWindow : Window
                     break;
                 }
 
-                _statusOverrides[order.OrderKey] = "✅ 已添加到标签页";
+                _statusOverrides[order.OrderKey] = "已添加到标签页";
                 done++;
             }
 
@@ -764,7 +764,7 @@ public partial class CloudTasksWindow : Window
     {
         _diagnostic = true;
         var orders = rows
-            .GroupBy(r => string.IsNullOrWhiteSpace(r.OrderNumber) ? $"task:{r.TaskId}" : "order:" + r.OrderNumber.Trim())
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.OrderNumber) ? $"task:{r.TaskId}": "order:" + r.OrderNumber.Trim())
             .Select(g => new CloudOrderRow(g.ToList()))
             .OrderBy(o => o.FirstTaskId)
             .ToList();

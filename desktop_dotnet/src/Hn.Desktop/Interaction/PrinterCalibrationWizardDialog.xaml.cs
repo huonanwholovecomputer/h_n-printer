@@ -108,7 +108,7 @@ public partial class PrinterCalibrationWizardDialog : Window
             var output = await Task.Run(() => PrintVerificationPage(printer)).ConfigureAwait(true);
             if (!output.Ok)
             {
-                StatusText.Text = "❌ 验证页打印失败（没有形成可信结论）：" + output.Message;
+                StatusText.Text = "验证页打印失败（没有形成可信结论）：" + output.Message;
                 return;
             }
 
@@ -117,7 +117,7 @@ public partial class PrinterCalibrationWizardDialog : Window
             ElapsedText.Text = $"本次验证页出纸/排空耗时：约 {output.ElapsedSeconds:0.##} 秒（仅参考，不自动写入速度数值）。";
             ConfirmOkButton.IsEnabled = true;
             ConfirmFailButton.IsEnabled = true;
-            StatusText.Text = "✅ 验证页已送出。请看出纸结果：双面都正常 → 点「支持自动双面」；只出一面/未双面/失败 → 点「不支持自动双面」。";
+            StatusText.Text = "验证页已送出。请看出纸结果：双面都正常 → 点「支持自动双面」；只出一面/未双面/失败 → 点「不支持自动双面」。";
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -210,7 +210,7 @@ public partial class PrinterCalibrationWizardDialog : Window
 
         var confirm = MessageBox.Show(
             this,
-            $"将把打印队列「{queue}」的人工验证结论写为：{(autoDuplex ? "支持自动双面" : "不支持自动双面")}\n"
+            $"将把打印队列「{queue}」的人工验证结论写为：{(autoDuplex ? "支持自动双面": "不支持自动双面")}\n"
             + "同时记录 capability_source=manual、manual_duplex=true、验证时间与当前 Windows 用户，并备份原档案。\n\n确定写入吗？",
             "写入人工验证结论",
             MessageBoxButton.YesNo,
@@ -227,7 +227,7 @@ public partial class PrinterCalibrationWizardDialog : Window
                 var read = PrinterProfileStore.ReadFile(_profilesPath);
                 if (!read.Healthy)
                 {
-                    StatusText.Text = "❌ printer_profiles.json 损坏或结构非法，拒绝覆盖（请先在标定窗检查）。";
+                    StatusText.Text = "printer_profiles.json 损坏或结构非法，拒绝覆盖（请先在标定窗检查）。";
                     return;
                 }
 
@@ -251,7 +251,7 @@ public partial class PrinterCalibrationWizardDialog : Window
             ConfirmOkButton.IsEnabled = false;
             ConfirmFailButton.IsEnabled = false;
             _profileChanged?.Invoke();
-            StatusText.Text = $"✅ 已写入人工验证结论：{queue} → {(autoDuplex ? "支持" : "不支持")}自动双面（source=manual，已验证人 {profile.VerifiedBy}，{profile.VerifiedAt}）。";
+            StatusText.Text = $"已写入人工验证结论：{queue} → {(autoDuplex ? "支持": "不支持")}自动双面（source=manual，已验证人 {profile.VerifiedBy}，{profile.VerifiedAt}）。";
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {

@@ -17,7 +17,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="⏸ 暂停接单时段" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="暂停接单时段" FontSize="18" FontWeight="SemiBold" />
             <TextBlock Text="只暂停接收新订单（仅作转换）：云端队列照常收单，暂停期间不下发打印；转换 worker 独立运行。"
                        Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,4" />
             <TextBlock x:Name="StateText" FontWeight="Bold" TextWrapping="Wrap" />
@@ -40,7 +40,7 @@
                              ToolTip="手动暂停/恢复原因（选填，最多 120 字）" />
                 </WrapPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                    <Button x:Name="ManualPauseButton" Content="⏸ 立即暂停接单" Click="OnManualPauseClick"
+                    <Button x:Name="ManualPauseButton" Content="立即暂停接单" Click="OnManualPauseClick"
                             Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
                     <Button x:Name="ManualResumeButton" Content="▶ 立即恢复接单" Click="OnManualResumeClick"
                             MinWidth="0" Padding="14,6" />
@@ -94,7 +94,7 @@
                     <CheckBox x:Name="Day5" Content="周五" Margin="0,0,8,0" />
                     <CheckBox x:Name="Day6" Content="周六" Margin="0,0,8,0" />
                     <CheckBox x:Name="Day7" Content="周日" Margin="0,0,10,0" />
-                    <Button x:Name="AddRuleButton" Content="➕ 添加规则" Click="OnAddRuleClick"
+                    <Button x:Name="AddRuleButton" Content="添加规则" Click="OnAddRuleClick"
                             Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,4" />
                 </WrapPanel>
             </StackPanel>

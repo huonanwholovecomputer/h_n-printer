@@ -81,7 +81,7 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource ButtonBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <!-- 对齐 Python QPushButton：padding 6px 16px（WPF 中文字行高略高，纵向 4 保持成品高度约 31px）。 -->
         <Setter Property="Padding" Value="16,4" />
         <Setter Property="MinWidth" Value="80" />
@@ -194,7 +194,8 @@
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource InputFocusBorderBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="bd" Property="Opacity" Value="0.55" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                <Setter TargetName="PART_ContentHost" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -203,7 +204,7 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="Padding" Value="8,4" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
@@ -212,6 +213,11 @@
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template" Value="{StaticResource TextBoxTemplate}" />
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- 只读等宽文本框（两趟页序预演内容） -->
@@ -235,7 +241,7 @@
                     CornerRadius="4"
                     Background="{DynamicResource InputBackgroundBrush}"
                     BorderBrush="{DynamicResource ButtonBorderBrush}"
-                    BorderThickness="1"
+                    BorderThickness="{DynamicResource HairlineBorder}"
                     VerticalAlignment="Center"
                     SnapsToDevicePixels="True">
                 <!-- 对号独立 Viewbox 居中（不按 16px 斜线坐标偏移；蓝底内上下左右对称）。 -->
@@ -268,7 +274,9 @@
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="root" Property="Opacity" Value="0.5" />
+                <Setter TargetName="box" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
+                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -294,7 +302,7 @@
                     CornerRadius="8"
                     Background="{DynamicResource InputBackgroundBrush}"
                     BorderBrush="{DynamicResource ButtonBorderBrush}"
-                    BorderThickness="1"
+                    BorderThickness="{DynamicResource HairlineBorder}"
                     VerticalAlignment="Center"
                     SnapsToDevicePixels="True">
                 <Ellipse x:Name="dot"
@@ -319,7 +327,9 @@
                 <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="root" Property="Opacity" Value="0.5" />
+                <Setter TargetName="ring" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
+                <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -345,7 +355,7 @@
         <Border x:Name="bd"
                 Background="{DynamicResource InputBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
-                BorderThickness="1"
+                BorderThickness="{DynamicResource HairlineBorder}"
                 CornerRadius="{DynamicResource InputCornerRadius}"
                 SnapsToDevicePixels="True">
             <Grid>
@@ -374,7 +384,7 @@
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="bd" Property="Opacity" Value="0.55" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -397,34 +407,83 @@
                               TextElement.Foreground="{DynamicResource ForegroundBrush}" />
             <Popup x:Name="PART_Popup"
                    Placement="Bottom"
-                   VerticalOffset="2"
+                   HorizontalOffset="-16"
+                   VerticalOffset="-3"
                    AllowsTransparency="True"
                    Focusable="False"
                    PopupAnimation="None"
                    IsOpen="{TemplateBinding IsDropDownOpen}">
-                <Border x:Name="DropDownBorder"
-                        MinWidth="{Binding ActualWidth, ElementName=root}"
-                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                        Background="{DynamicResource MenuPopupBackgroundBrush}"
-                        BorderBrush="{DynamicResource MenuBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="4"
-                        Padding="2"
-                        SnapsToDevicePixels="True">
-                    <ScrollViewer x:Name="DropDownScrollViewer"
-                                  Margin="0"
-                                  SnapsToDevicePixels="True"
-                                  CanContentScroll="False"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  VerticalScrollBarVisibility="Auto">
-                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                    </ScrollViewer>
-                </Border>
+                <!-- 阴影放在独立底层 Border（避免文字变糊），四周留透明 Margin 防 Popup 裁剪；
+                     展开动画只作用在 CardHost 的位移/缩放/透明度上，保证 140ms 丝滑滑出且不受系统动画开关影响。 -->
+                <Grid Margin="16,6,16,22">
+                    <Grid x:Name="DropDownHost"
+                          HorizontalAlignment="Left"
+                          RenderTransformOrigin="0.5,0"
+                          Opacity="1">
+                        <Grid.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="DropDownScale" ScaleX="1" ScaleY="1" />
+                                <TranslateTransform x:Name="DropDownTranslate" Y="0" />
+                            </TransformGroup>
+                        </Grid.RenderTransform>
+                        <Border Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                CornerRadius="6"
+                                IsHitTestVisible="False"
+                                Effect="{DynamicResource MenuShadowEffect}" />
+                        <Border x:Name="DropDownBorder"
+                                MinWidth="{Binding ActualWidth, ElementName=root}"
+                                MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                BorderBrush="{DynamicResource MenuBorderBrush}"
+                                BorderThickness="{DynamicResource HairlineBorder}"
+                                CornerRadius="6"
+                                Padding="4"
+                                SnapsToDevicePixels="True">
+                            <ScrollViewer x:Name="DropDownScrollViewer"
+                                          Margin="0"
+                                          SnapsToDevicePixels="True"
+                                          CanContentScroll="False"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
             </Popup>
         </Grid>
         <ControlTemplate.Triggers>
+            <Trigger Property="IsDropDownOpen" Value="True">
+                <Trigger.EnterActions>
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="DropDownHost"
+                                             Storyboard.TargetProperty="Opacity"
+                                             From="0" To="1" Duration="0:0:0.13">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="DropDownScale"
+                                             Storyboard.TargetProperty="ScaleY"
+                                             From="0.90" To="1" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="DropDownTranslate"
+                                             Storyboard.TargetProperty="Y"
+                                             From="-6" To="0" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.EnterActions>
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="root" Property="Opacity" Value="0.55" />
+                <Setter TargetName="ContentSite" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -432,7 +491,8 @@
     <Style TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -443,15 +503,26 @@
                             Background="{TemplateBinding Background}"
                             CornerRadius="4"
                             Padding="{TemplateBinding Padding}"
+                            Margin="0,1"
                             SnapsToDevicePixels="True">
-                        <ContentPresenter VerticalAlignment="Center" />
+                        <Grid>
+                            <Border x:Name="Indicator"
+                                    Width="3"
+                                    Margin="-7,1,0,1"
+                                    CornerRadius="1.5"
+                                    HorizontalAlignment="Left"
+                                    Background="{DynamicResource AccentBrush}"
+                                    Visibility="Collapsed" />
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsHighlighted" Value="True">
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource RowHoverBrush}" />
                         </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource RowHoverBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="bd" Property="Opacity" Value="0.5" />
@@ -466,7 +537,8 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Padding" Value="8,4" />
         <Setter Property="MinHeight" Value="28" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
@@ -511,10 +583,10 @@
         <Setter Property="Background" Value="{DynamicResource TableHeaderBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TableHeaderForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
-        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
         <Setter Property="Padding" Value="8,6" />
         <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="13" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template" Value="{StaticResource GridViewColumnHeaderTemplate}" />
@@ -652,6 +724,14 @@
                    Background="Transparent"
                    Opacity="0" />
         </Grid>
+        <ControlTemplate.Triggers>
+            <DataTrigger Binding="{Binding Column.CanUserResize, RelativeSource={RelativeSource Self}}" Value="False">
+                <Setter TargetName="PART_RightHeaderGripper" Property="Visibility" Value="Collapsed" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding CanUserResizeColumns, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="False">
+                <Setter TargetName="PART_RightHeaderGripper" Property="Visibility" Value="Collapsed" />
+            </DataTrigger>
+        </ControlTemplate.Triggers>
     </ControlTemplate>
 
     <Style x:Key="DataGridColumnHeaderStyle" TargetType="DataGridColumnHeader">
@@ -659,11 +739,11 @@
         <Setter Property="Background" Value="{DynamicResource TableHeaderBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TableHeaderForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
-        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
         <Setter Property="Padding" Value="8,7" />
         <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontSize" Value="12" />
-        <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template" Value="{StaticResource DataGridColumnHeaderTemplate}" />
@@ -749,7 +829,7 @@
         <Setter Property="Background" Value="{DynamicResource TableBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="RowBackground" Value="{DynamicResource TableBackgroundBrush}" />
         <Setter Property="AlternatingRowBackground" Value="{DynamicResource TableAlternateBackgroundBrush}" />
         <Setter Property="GridLinesVisibility" Value="Horizontal" />
@@ -769,7 +849,7 @@
         <Setter Property="RowStyle" Value="{StaticResource DataGridRowStyle}" />
         <Setter Property="CellStyle" Value="{StaticResource DataGridCellStyle}" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="13" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
     </Style>
 
@@ -781,8 +861,8 @@
         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
         <Setter Property="Background" Value="{DynamicResource ProgressTrackBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Height" Value="16" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
+        <Setter Property="Height" Value="20" />
         <Setter Property="Minimum" Value="0" />
         <Setter Property="Maximum" Value="100" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -805,7 +885,7 @@
                                 Visibility="Collapsed" />
                         <TextBlock x:Name="PercentText"
                                    Text="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=Value, StringFormat={}{0:0}%}"
-                                   FontSize="10"
+                                   FontSize="13"
                                    Foreground="{DynamicResource ForegroundBrush}"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
@@ -917,7 +997,7 @@
     <Style TargetType="GroupBox">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Padding" Value="10,20,10,10" />
         <Setter Property="Margin" Value="0,10,0,0" />
@@ -942,7 +1022,7 @@
                                               RecognizesAccessKey="True"
                                               TextElement.Foreground="{DynamicResource SubtleForegroundBrush}"
                                               TextElement.FontWeight="Bold"
-                                              TextElement.FontSize="12" />
+                                              TextElement.FontSize="13" />
                         </Border>
                         <ContentPresenter x:Name="content"
                                           Margin="{TemplateBinding Padding}"
@@ -1007,27 +1087,76 @@
             </Border>
             <Popup x:Name="PART_Popup"
                    Placement="Bottom"
-                   HorizontalOffset="0"
-                   VerticalOffset="3"
+                   HorizontalOffset="-16"
+                   VerticalOffset="-3"
                    AllowsTransparency="True"
                    Focusable="False"
                    PopupAnimation="None"
                    IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
-                <Border Background="{DynamicResource MenuPopupBackgroundBrush}"
-                        BorderBrush="{DynamicResource MenuBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="6"
-                        Padding="4">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="480"
-                                  Background="{DynamicResource MenuPopupBackgroundBrush}">
-                        <ItemsPresenter x:Name="ItemsPresenter"
-                                        KeyboardNavigation.DirectionalNavigation="Cycle"
-                                        Grid.IsSharedSizeScope="True" />
-                    </ScrollViewer>
-                </Border>
+                <!-- 阴影放在独立底层 Border，避免 DropShadowEffect 把菜单文字一起栅格化变糊；
+                     四周留透明 Margin 防止 Popup 裁剪阴影，偏移量补偿使卡片视觉左对齐菜单标题。 -->
+                <Grid Margin="16,6,16,22">
+                    <Grid x:Name="MenuPopupHost"
+                          HorizontalAlignment="Left"
+                          RenderTransformOrigin="0.5,0"
+                          Opacity="1">
+                        <Grid.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="MenuPopupScale" ScaleX="1" ScaleY="1" />
+                                <TranslateTransform x:Name="MenuPopupTranslate" Y="0" />
+                            </TransformGroup>
+                        </Grid.RenderTransform>
+                        <Border Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                CornerRadius="6"
+                                IsHitTestVisible="False"
+                                Effect="{DynamicResource MenuShadowEffect}" />
+                        <Border Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                BorderBrush="{DynamicResource MenuBorderBrush}"
+                                BorderThickness="{DynamicResource HairlineBorder}"
+                                CornerRadius="6"
+                                Padding="4"
+                                SnapsToDevicePixels="True">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="480"
+                                          Background="Transparent" Focusable="False">
+                                <ItemsPresenter x:Name="ItemsPresenter"
+                                                KeyboardNavigation.DirectionalNavigation="Cycle"
+                                                Grid.IsSharedSizeScope="True" />
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
             </Popup>
         </Grid>
         <ControlTemplate.Triggers>
+            <Trigger Property="IsSubmenuOpen" Value="True">
+                <Trigger.EnterActions>
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="MenuPopupHost"
+                                             Storyboard.TargetProperty="Opacity"
+                                             From="0" To="1" Duration="0:0:0.13">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="MenuPopupScale"
+                                             Storyboard.TargetProperty="ScaleY"
+                                             From="0.92" To="1" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="MenuPopupTranslate"
+                                             Storyboard.TargetProperty="Y"
+                                             From="-6" To="0" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.EnterActions>
+            </Trigger>
             <Trigger Property="Role" Value="TopLevelHeader">
                 <Setter TargetName="PART_Popup" Property="Placement" Value="Bottom" />
             </Trigger>
@@ -1036,6 +1165,8 @@
             </Trigger>
             <Trigger Property="Role" Value="SubmenuHeader">
                 <Setter TargetName="PART_Popup" Property="Placement" Value="Right" />
+                <Setter TargetName="PART_Popup" Property="HorizontalOffset" Value="-12" />
+                <Setter TargetName="PART_Popup" Property="VerticalOffset" Value="-10" />
                 <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="Role" Value="SubmenuItem">
@@ -1060,7 +1191,7 @@
         <Setter Property="Background" Value="{DynamicResource MenuBarBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
         <Setter Property="Padding" Value="4,2" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
         <Setter Property="FontSize" Value="13" />
@@ -1094,25 +1225,73 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource MenuPopupBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource MenuBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="Padding" Value="4" />
+        <Setter Property="HorizontalOffset" Value="-16" />
+        <Setter Property="VerticalOffset" Value="-6" />
         <Setter Property="HasDropShadow" Value="False" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="6"
-                            Padding="{TemplateBinding Padding}"
-                            SnapsToDevicePixels="True">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                      MaxHeight="480" Background="Transparent" Focusable="False">
-                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"
-                                            Grid.IsSharedSizeScope="True" />
-                        </ScrollViewer>
-                    </Border>
+                    <Grid Margin="16,6,16,22">
+                        <Grid x:Name="ContextPopupHost"
+                              HorizontalAlignment="Left"
+                              RenderTransformOrigin="0.5,0"
+                              Opacity="1">
+                            <Grid.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="ContextPopupScale" ScaleX="1" ScaleY="1" />
+                                    <TranslateTransform x:Name="ContextPopupTranslate" Y="0" />
+                                </TransformGroup>
+                            </Grid.RenderTransform>
+                            <Border Background="{TemplateBinding Background}"
+                                    CornerRadius="6"
+                                    IsHitTestVisible="False"
+                                    Effect="{DynamicResource MenuShadowEffect}" />
+                            <Border Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              MaxHeight="480" Background="Transparent" Focusable="False">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"
+                                                    Grid.IsSharedSizeScope="True" />
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <EventTrigger RoutedEvent="ContextMenu.Opened">
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetName="ContextPopupHost"
+                                                     Storyboard.TargetProperty="Opacity"
+                                                     From="0" To="1" Duration="0:0:0.13">
+                                        <DoubleAnimation.EasingFunction>
+                                            <CubicEase EasingMode="EaseOut" />
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                    <DoubleAnimation Storyboard.TargetName="ContextPopupScale"
+                                                     Storyboard.TargetProperty="ScaleY"
+                                                     From="0.92" To="1" Duration="0:0:0.15">
+                                        <DoubleAnimation.EasingFunction>
+                                            <CubicEase EasingMode="EaseOut" />
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                    <DoubleAnimation Storyboard.TargetName="ContextPopupTranslate"
+                                                     Storyboard.TargetProperty="Y"
+                                                     From="-6" To="0" Duration="0:0:0.15">
+                                        <DoubleAnimation.EasingFunction>
+                                            <CubicEase EasingMode="EaseOut" />
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -1122,6 +1301,7 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Padding" Value="12,5" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -1136,10 +1316,17 @@
     </Style>
 
     <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="UseLayoutRounding" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Separator">
-                    <Border Height="1" Margin="8,4" Background="{DynamicResource BorderStrongBrush}" />
+                    <Border Height="{DynamicResource HairlineThickness}"
+                            Margin="8,4"
+                            HorizontalAlignment="Stretch"
+                            SnapsToDevicePixels="True"
+                            Background="{DynamicResource BorderStrongBrush}" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -1153,21 +1340,28 @@
         <Setter Property="Background" Value="{DynamicResource ToolTipBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource ToolTipBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="Padding" Value="6,4" />
+        <Setter Property="HasDropShadow" Value="False" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToolTip">
-                    <Border Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            Padding="{TemplateBinding Padding}"
-                            CornerRadius="4"
-                            SnapsToDevicePixels="True">
-                        <ContentPresenter />
-                    </Border>
+                    <Grid Margin="14,6,14,18">
+                        <Border Background="{TemplateBinding Background}"
+                                CornerRadius="4"
+                                IsHitTestVisible="False"
+                                Effect="{DynamicResource MenuShadowEffect}" />
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="4"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter />
+                        </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -1260,7 +1454,7 @@
     <Style x:Key="CardStyle" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="CornerRadius" Value="{DynamicResource PanelCornerRadius}" />
         <Setter Property="Padding" Value="{DynamicResource PanelPadding}" />
         <Setter Property="SnapsToDevicePixels" Value="True" />

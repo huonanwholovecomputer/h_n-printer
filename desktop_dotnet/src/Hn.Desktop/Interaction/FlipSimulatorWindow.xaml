@@ -46,7 +46,7 @@
                             Style="{StaticResource PrimaryButtonStyle}"
                             IsDefault="False" IsCancel="False"
                             Padding="18,8" />
-                    <Button x:Name="SkipButton" Content="⏭ 跳过本任务"
+                    <Button x:Name="SkipButton" Content="跳过本任务"
                             Click="OnSkipClick" Padding="14,6" Margin="0,0,10,0"
                             IsDefault="False" IsCancel="False" />
                     <Button Content="重新开始预演" Click="OnRestartClick" Padding="14,6"

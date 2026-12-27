@@ -1,76 +1,82 @@
 <Window x:Class="Hn.Desktop.Interaction.TabManagerDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="标签页管理" Width="780" Height="520" MinWidth="640" MinHeight="420"
+        Title="标签页管理" Width="720" Height="380"
+        ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
-    <Grid Margin="{DynamicResource WindowPadding}">
+    <Grid Margin="16,14,16,14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="标签页管理" FontSize="18" FontWeight="SemiBold" />
-            <TextBlock Text="列出当前全部订单标签页；双击一行或点「切换」进入编辑。完成后冻结的标签页显示 🔒。"
-                       Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
-        </StackPanel>
+        <!-- 说明（对齐 Python _show_tab_manager） -->
+        <TextBlock Grid.Row="0" Margin="0,0,0,10">
+            <Run Text="所有标签页" FontWeight="Bold" /><Run Text=" · 点击数字可切换，选择后可删除" />
+        </TextBlock>
 
+        <!-- 6 列表格：标签 | 文件数 | 总页数 | 合计费用（Stretch） | 来源 | 订单号 -->
         <Border Grid.Row="1" Background="{DynamicResource TableBackgroundBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                CornerRadius="{DynamicResource ControlCornerRadius}">
-            <DataGrid x:Name="TabsGrid" AutoGenerateColumns="False" IsReadOnly="True"
-                      SelectionMode="Single" SelectionUnit="FullRow" RowHeight="32"
-                      SelectionChanged="OnSelectionChanged" MouseDoubleClick="OnTabsGridDoubleClick">
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="{DynamicResource HairlineBorder}"
+                CornerRadius="{DynamicResource ControlCornerRadius}"
+                SnapsToDevicePixels="True">
+            <DataGrid x:Name="TabsGrid"
+                      BorderThickness="0"
+                      AutoGenerateColumns="False"
+                      IsReadOnly="True"
+                      CanUserResizeColumns="False"
+                      CanUserReorderColumns="False"
+                      CanUserSortColumns="False"
+                      SelectionMode="Single"
+                      SelectionUnit="FullRow"
+                      RowHeight="32"
+                      MouseDoubleClick="OnTabsGridDoubleClick"
+                      PreviewMouseRightButtonDown="OnTabsGridPreviewMouseRightButtonDown">
+                <DataGrid.ContextMenu>
+                    <ContextMenu x:Name="TabContextMenu">
+                        <MenuItem x:Name="CtxDeleteTab" Header="删除标签页" Click="OnCtxDeleteTabClick" />
+                    </ContextMenu>
+                </DataGrid.ContextMenu>
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="编号" Binding="{Binding TabId}" Width="58"
+                    <DataGridTextColumn Header="标签" Binding="{Binding LabelText}" Width="Auto" MinWidth="76" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="标签页" Binding="{Binding DisplayTitle}" Width="1.1*"
+                    <DataGridTextColumn Header="文件数" Binding="{Binding FileCount}" Width="Auto" MinWidth="64" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="订单号" Binding="{Binding OrderNumberText}" Width="1.2*"
+                    <DataGridTextColumn Header="总页数" Binding="{Binding TotalPages}" Width="Auto" MinWidth="64" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="116"
+                    <DataGridTextColumn Header="合计费用" Binding="{Binding AmountText}" Width="*" MinWidth="120" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="文件数" Binding="{Binding FileCount}" Width="66"
+                    <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" Width="Auto" MinWidth="56" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="金额" Binding="{Binding AmountText}" Width="92"
-                                        ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="1.6*" MinWidth="150"
+                    <DataGridTextColumn Header="订单号" Binding="{Binding OrderNumberText}" Width="Auto" MinWidth="68" CanUserResize="False"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
 
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
-            <TextBlock Text="重命名选中标签页：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-            <TextBox x:Name="RenameBox" Width="240" Margin="6,0,6,0" MaxLength="30"
-                     ToolTip="标签页显示名称（最多 30 字，留空恢复「标签页 N」）" TextChanged="OnRenameTextChanged" />
-            <Button x:Name="RenameButton" Content="重命名" Click="OnRenameClick" Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,4" />
-        </StackPanel>
-
-        <Grid Grid.Row="3" Margin="0,10,0,0">
+        <!-- 底部 5 按钮栏（对齐 Python：+ 新建 / 删除空 / 删除已完成 / 清空全部 / 关闭） -->
+        <Grid Grid.Row="2" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button x:Name="SwitchButton" Grid.Column="0" Content="切换到该标签页" Click="OnSwitchClick"
-                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="140" Padding="14,6" Margin="0,0,8,0" />
-            <Button x:Name="CleanEmptyButton" Grid.Column="1" Content="清理空标签页" Click="OnCleanEmptyClick"
-                    MinWidth="0" Padding="12,6" Margin="0,0,8,0" ToolTip="关闭除当前保留页外全部没有文件的标签页" />
-            <Button x:Name="DeleteButton" Grid.Column="2" Content="🗑 删除标签页" Click="OnDeleteClick"
+            <Button x:Name="NewTabButton" Grid.Column="0" Content="+ 新建标签页" Click="OnNewTabClick"
+                    MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+            <Button x:Name="CleanEmptyButton" Grid.Column="1" Content="删除空标签页" Click="OnCleanEmptyClick"
+                    MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+            <Button x:Name="DeleteFrozenButton" Grid.Column="2" Content="删除所有已完成订单" Click="OnDeleteFrozenClick"
                     Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
-            <Button Grid.Column="4" Content="关闭" Click="OnCloseClick" MinWidth="92" />
+            <Button x:Name="ClearAllButton" Grid.Column="3" Content="✖ 清空全部标签页" Click="OnClearAllClick"
+                    Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
+            <Button Grid.Column="5" Content="关闭" Click="OnCloseClick" MinWidth="92" Padding="16,6" />
         </Grid>
-
-        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,8,0,0" TextWrapping="Wrap"
-                   Foreground="{DynamicResource SubtleForegroundBrush}" Text="选择一个标签页进行操作。" />
     </Grid>
 </Window>

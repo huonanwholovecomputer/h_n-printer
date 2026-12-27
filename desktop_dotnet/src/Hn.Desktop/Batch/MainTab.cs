@@ -6,7 +6,7 @@ namespace Hn.Desktop.Batch;
 
 /// <summary>
 /// 主窗口的一个订单标签页：独立持有文件列表、订单号、归属成员、派送/优先级/首页附加服务、备注与冻结态。
-/// 打印完成后冻结（IsFrozen=true，界面只读并显示 🔒）；新增标签页用新实例，互不串数据。
+/// 打印完成后冻结（IsFrozen=true，界面只读并显示 ）；新增标签页用新实例，互不串数据。
 /// </summary>
 public sealed class MainTab : INotifyPropertyChanged
 {
@@ -91,7 +91,7 @@ public sealed class MainTab : INotifyPropertyChanged
 
     public bool IsEditable => !IsFrozen;
 
-    public string StatusBadge => IsFrozen ? "🔒 已完成" : "✏ 编辑中";
+    public string StatusBadge => IsFrozen ? "已完成": "编辑中";
 
     public bool DeliveryEnabled
     {
@@ -143,7 +143,7 @@ public sealed class MainTab : INotifyPropertyChanged
         set { _printStartedAt = value; OnPropertyChanged(); OnPropertyChanged(nameof(TimeText)); }
     }
 
-    public string TimeText => $"首次添加：{(FirstAddedAt == default ? "—" : FirstAddedAt.ToString("yyyy-MM-dd HH:mm:ss"))}　打印发起：{(PrintStartedAt is DateTime t ? t.ToString("HH:mm:ss") : "—")}";
+    public string TimeText => $"首次添加：{(FirstAddedAt == default ? "—": FirstAddedAt.ToString("yyyy-MM-dd HH:mm:ss"))}　打印发起：{(PrintStartedAt is DateTime t ? t.ToString("HH:mm:ss") : "—")}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

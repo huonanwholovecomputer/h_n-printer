@@ -17,7 +17,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="🖋 字体缺失详情" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="字体缺失详情" FontSize="18" FontWeight="SemiBold" />
             <TextBlock x:Name="FileNameText" FontWeight="Bold" Margin="0,6,0,0" TextWrapping="Wrap" />
             <TextBlock x:Name="SummaryText" Margin="0,4,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" />
         </StackPanel>
@@ -43,13 +43,13 @@
                    Text="安装本地字体只会复制到当前用户（无需管理员）；Word 云字体/子集字体可能无法仅靠本机安装补齐，可到云端字体库查询。" />
 
         <WrapPanel Grid.Row="4" Margin="0,10,0,0">
-            <Button x:Name="CopyButton" Content="📋 复制字体名" Click="OnCopyClick"
+            <Button x:Name="CopyButton" Content="复制字体名" Click="OnCopyClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
-            <Button x:Name="CopyAllButton" Content="📋 复制全部字体名" Click="OnCopyAllClick"
+            <Button x:Name="CopyAllButton" Content="复制全部字体名" Click="OnCopyAllClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
-            <Button x:Name="InstallLocalButton" Content="📂 浏览安装本地字体（.ttf/.otf）…" Click="OnInstallLocalClick"
+            <Button x:Name="InstallLocalButton" Content="浏览安装本地字体（.ttf/.otf）…" Click="OnInstallLocalClick"
                     MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
-            <Button x:Name="CloudButton" Content="☁ 打开云端字体库" Click="OnCloudClick"
+            <Button x:Name="CloudButton" Content="打开云端字体库" Click="OnCloudClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" />
         </WrapPanel>
 

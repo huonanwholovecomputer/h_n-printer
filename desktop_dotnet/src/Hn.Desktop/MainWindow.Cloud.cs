@@ -64,11 +64,11 @@ public partial class MainWindow
             var runtime = new CloudDesktopRuntime(options, SprintDataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
             runtime.Http.MdEnginesReport = () => Hn.Documents.External.MarkdownEngineCatalog.AvailableCsv();
             runtime.TaskReceived += OnCloudRuntimeTaskReceived;
-            runtime.TakeOrdersMessage += (_, message) => DispatchLog("☁ " + message);
+            runtime.TakeOrdersMessage += (_, message) => DispatchLog(message);
             _ownedCloudRuntime = runtime;
             _cloudRuntime = runtime;
             runtime.Start();
-            DispatchLog($"☁ 云端运行时已启动（{options.ApiUrl}，设备 {options.ClientId}，协议 {options.RealtimeProtocol}，接单={options.TakeOrders}）");
+            DispatchLog($"云端运行时已启动（{options.ApiUrl}，设备 {options.ClientId}，协议 {options.RealtimeProtocol}，接单={options.TakeOrders}）");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
@@ -110,12 +110,12 @@ public partial class MainWindow
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (!string.Equals(task.ScheduleMode, "now", StringComparison.OrdinalIgnoreCase) && task.ScheduleMode.Length > 0)
         {
-            DispatchLog($"☁ 云端任务 #{task.TaskId} 为预约单（{task.ScheduleMode}），暂不自动打印。");
+            DispatchLog($"云端任务 #{task.TaskId} 为预约单（{task.ScheduleMode}），暂不自动打印。");
             return;
         }
         if (task.ScheduledTs > now + 5)
         {
-            DispatchLog($"☁ 云端任务 #{task.TaskId} 预约时间未到，暂不自动打印。");
+            DispatchLog($"云端任务 #{task.TaskId} 预约时间未到，暂不自动打印。");
             return;
         }
 
@@ -160,7 +160,7 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            DispatchLog("⚡ 自动打印队列异常：" + exception.Message);
+            DispatchLog("自动打印队列异常：" + exception.Message);
         }
         finally
         {
@@ -180,12 +180,12 @@ public partial class MainWindow
         var downloaded = new List<(CloudPrintTask Task, string LocalPath)>();
         foreach (var task in tasks)
         {
-            DispatchLog($"⚡ 自动打印：云端任务 #{task.TaskId}（{task.FileName}）开始下载");
+            DispatchLog($"自动打印：云端任务 #{task.TaskId}（{task.FileName}）开始下载");
             var download = await runtime.DownloadTaskAsync(task.TaskId).ConfigureAwait(true);
             if (!download.Success || string.IsNullOrWhiteSpace(download.LocalPath))
             {
                 var error = "下载失败: " + (download.Error ?? "未知错误");
-                DispatchLog($"⚡ 自动打印：任务 #{task.TaskId} {error}");
+                DispatchLog($"自动打印：任务 #{task.TaskId} {error}");
                 await runtime.FailTaskAsync(task.TaskId, error).ConfigureAwait(true);
                 continue;
             }
@@ -200,13 +200,13 @@ public partial class MainWindow
             var outcome = await runtime.Http.PostAcceptOrderAsync(orderId.Value).ConfigureAwait(true);
             if (outcome == CloudStatusSendOutcome.Rejected)
             {
-                DispatchLog($"⚡ 自动打印：订单 #{orderId} 被后端拒绝接受（可能已取消），跳过打印。");
+                DispatchLog($"自动打印：订单 #{orderId} 被后端拒绝接受（可能已取消），跳过打印。");
                 return;
             }
 
             if (outcome != CloudStatusSendOutcome.Delivered)
             {
-                DispatchLog($"⚡ 自动打印：订单 #{orderId} accept_order 未送达（{outcome}），继续按任务尝试打印。");
+                DispatchLog($"自动打印：订单 #{orderId} accept_order 未送达（{outcome}），继续按任务尝试打印。");
             }
         }
 
@@ -225,7 +225,7 @@ public partial class MainWindow
                 if (job is null)
                 {
                     var error = "自动打印：无法构造打印任务（文件类型/页数未就绪）";
-                    DispatchLog($"⚡ {error}：任务 #{item.Task.TaskId}");
+                    DispatchLog($"{error}：任务 #{item.Task.TaskId}");
                     await runtime.FailTaskAsync(item.Task.TaskId, error).ConfigureAwait(true);
                     continue;
                 }
@@ -234,10 +234,10 @@ public partial class MainWindow
             }
 
             if (jobs.Count == 0) return;
-            DispatchLog($"⚡ 自动打印：订单 {downloaded[0].Task.OrderNumber} 共 {jobs.Count} 个文件，backend={(gate.IsPhysical ? "win-gdi" : "record-only")}");
+            DispatchLog($"自动打印：订单 {downloaded[0].Task.OrderNumber} 共 {jobs.Count} 个文件，backend={(gate.IsPhysical ? "win-gdi": "record-only")}");
             var snapshot = await RunPrintJobsAsync(jobs, gate, CancellationToken.None, interactive: false).ConfigureAwait(true);
-            DispatchLog($"⚡ 自动打印：订单 {downloaded[0].Task.OrderNumber} phase={snapshot.Phase} pages={snapshot.PagesSent}"
-                + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+            DispatchLog($"自动打印：订单 {downloaded[0].Task.OrderNumber} phase={snapshot.Phase} pages={snapshot.PagesSent}"
+                + (snapshot.Error is null ? "": " error=" + snapshot.Error));
         }
         finally
         {

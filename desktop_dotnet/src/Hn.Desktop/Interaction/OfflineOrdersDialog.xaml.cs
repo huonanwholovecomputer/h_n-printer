@@ -11,9 +11,9 @@ public sealed record OfflineOrderRow(CloudStatusItem Item)
     public string OrderIdText => Item.OrderId > 0 ? Item.OrderId.ToString() : "—";
     public string StatusText => Item.Status switch
     {
-        "accepted" => "✅ 已接单",
-        "sent" => "✅ 已发送（回执）",
-        "failed" => "❌ 失败回执",
+        "accepted" => "已接单",
+        "sent" => "已发送（回执）",
+        "failed" => "失败回执",
         "abandoned" => "↩ 已放弃",
         _ => Item.Status,
     };
@@ -41,7 +41,7 @@ public sealed record OfflineOrderRow(CloudStatusItem Item)
             if (parts.Count == 0)
             {
                 var raw = payload.ToJsonString();
-                return raw.Length > 90 ? raw[..90] + "…" : raw;
+                return raw.Length > 90 ? raw[..90] + "…": raw;
             }
 
             return string.Join(" · ", parts);

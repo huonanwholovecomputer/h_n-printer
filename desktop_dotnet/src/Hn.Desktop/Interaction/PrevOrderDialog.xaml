@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="⏳ 上一单还在出纸" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="上一单还在出纸" FontSize="18" FontWeight="SemiBold" />
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubtleForegroundBrush}" Margin="0,4,0,0"
                        Text="自动双面/手动双面把上一单送进打印后台后，「提交完成」不等于纸已出完。现在发下一单，驱动可能当成同一个作业接着打，导致串页、两份内容混成一摞、出纸槽计数和订单归属错乱。" />
         </StackPanel>
@@ -42,7 +42,7 @@
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
             <Button x:Name="ConfirmButton" Content="✔ 确定上一单已完成" Click="OnConfirmClick"
                     Style="{StaticResource PrimaryButtonStyle}" MinWidth="0" Padding="16,7" Margin="0,0,10,0" />
-            <Button x:Name="SkipButton" Content="⏭ 跳过本批" Click="OnSkipClick"
+            <Button x:Name="SkipButton" Content="跳过本批" Click="OnSkipClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="16,7" />
         </StackPanel>
 

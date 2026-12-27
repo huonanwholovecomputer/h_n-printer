@@ -1,33 +1,46 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Hn.Desktop.Batch;
 
 namespace Hn.Desktop.Interaction;
 
-/// <summary>标签页管理窗的一行（只读展示）。</summary>
+/// <summary>标签页管理窗的一行（对齐 Python _show_tab_manager 6 列）。</summary>
 public sealed class TabManagerRow
 {
-    public TabManagerRow(MainTab tab, decimal amount)
+    public TabManagerRow(MainTab tab, decimal amount, bool isActive, bool hasCloud)
     {
         Tab = tab;
         Amount = amount;
+        IsActive = isActive;
+        HasCloud = hasCloud;
     }
 
     public MainTab Tab { get; }
     public decimal Amount { get; }
+    public bool IsActive { get; }
+    public bool HasCloud { get; }
     public int TabId => Tab.TabId;
-    public string DisplayTitle => Tab.Title.Length > 0 ? Tab.Title : $"标签页 {Tab.TabId}";
-    public string OrderNumberText => Tab.OrderNumber.Length > 0 ? Tab.OrderNumber : "—";
-    public string StatusText => Tab.IsFrozen ? "🔒 已完成（只读）" : Tab.Files.Count == 0 ? "✏ 编辑中（空）" : "✏ 编辑中";
+    public string LabelText
+    {
+        get
+        {
+            var marker = IsActive ? " ★": string.Empty;
+            if (Tab.IsFrozen) marker += "";
+            return $"标签 {Tab.TabId}{marker}";
+        }
+    }
     public int FileCount => Tab.Files.Count;
+    public int TotalPages => Tab.Files.Sum(f => (f.PageCount ?? 0) * (f.Copies ?? 1));
     public string AmountText => $"¥{Amount:0.00}";
-    public string TimeText => $"建 {(Tab.FirstAddedAt == default ? "—" : Tab.FirstAddedAt.ToString("MM-dd HH:mm"))} · 打 {(Tab.PrintStartedAt is DateTime t ? t.ToString("MM-dd HH:mm") : "—")}";
+    public string SourceText => HasCloud ? "云端": (FileCount > 0 ? "本地": "空");
+    public string OrderNumberText => FileCount == 0 ? "--": (Tab.OrderNumber.Length > 0 ? Tab.OrderNumber : "未分配");
 }
 
 /// <summary>
-/// D-9 标签页管理窗（点标签页数字或 Ctrl+Shift+T 打开）：列出全部标签页（编号/名称/订单号/状态/文件数/金额/时间），
-/// 支持切换、重命名、清理空页、删除标签页；所有修改直接作用于主窗口的同一个 MainTab 集合。
+/// 标签页管理窗（对齐 Python _show_tab_manager）：列出全部标签页（标签/文件数/总页数/合计费用/来源/订单号），
+/// 支持双击切换、右键删除、新建、删除空标签页、删除所有已完成订单、清空全部标签页。
 /// </summary>
 public partial class TabManagerDialog : Window
 {
@@ -37,93 +50,123 @@ public partial class TabManagerDialog : Window
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         InitializeComponent();
-        RefreshRows(window.ActiveTab);
+        RefreshRows();
     }
 
-    private void RefreshRows(MainTab? select = null)
+    private void RefreshRows()
     {
-        var rows = _window.Tabs.Select(tab => new TabManagerRow(tab, _window.TotalForTab(tab))).ToList();
+        var active = _window.ActiveTab;
+        var rows = _window.Tabs
+            .Select(tab => new TabManagerRow(
+                tab,
+                _window.TotalForTab(tab),
+                ReferenceEquals(tab, active),
+                _window.IsTabFromCloud(tab)))
+            .ToList();
         TabsGrid.ItemsSource = rows;
-        var target = rows.FirstOrDefault(r => ReferenceEquals(r.Tab, select ?? _window.ActiveTab)) ?? rows.FirstOrDefault();
-        TabsGrid.SelectedItem = target;
-        RenameBox.Text = target?.Tab.Title ?? string.Empty;
-        if (target is not null)
-        {
-            StatusText.Text = $"已选择标签页 {target.TabId}「{target.DisplayTitle}」；双击或点「切换到该标签页」进入编辑。";
-        }
+        TabsGrid.SelectedItem = null;
+        DeleteFrozenButton.IsEnabled = _window.Tabs.Any(t => t.IsFrozen);
     }
 
     private TabManagerRow? Selected => TabsGrid.SelectedItem as TabManagerRow;
 
-    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnTabsGridDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (Selected is { } row)
+        if (Selected is not { } row) return;
+        if (!ReferenceEquals(row.Tab, _window.ActiveTab))
         {
-            RenameBox.Text = row.Tab.Title;
-            RenameBox.SelectionLength = 0;
+            _window.ActivateTab(row.Tab);
         }
-    }
-
-    private void OnRenameTextChanged(object sender, TextChangedEventArgs e)
-    {
-        // 仅作输入框；重命名在点按钮 / 回车时提交，避免每敲一个字就改模型。
-    }
-
-    private void OnRenameClick(object sender, RoutedEventArgs e) => ApplyRename();
-
-    private void ApplyRename()
-    {
-        if (Selected is not { } row) return;
-        _window.RenameTabForManager(row.Tab, RenameBox.Text);
-        var tab = row.Tab;
-        RefreshRows(tab);
-        StatusText.Text = $"已重命名为「{tab.DisplayTitle}」。";
-    }
-
-    private void OnSwitchClick(object sender, RoutedEventArgs e)
-    {
-        if (Selected is not { } row) return;
-        _window.ActivateTab(row.Tab);
         Close();
     }
 
-    private void OnTabsGridDoubleClick(object sender, MouseButtonEventArgs e)
+    private void OnTabsGridPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (Selected is { } row)
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep is not null && dep is not DataGridRow)
         {
-            _window.ActivateTab(row.Tab);
-            Close();
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        if (dep is DataGridRow gridRow && gridRow.Item is TabManagerRow row)
+        {
+            TabsGrid.SelectedItem = row;
+            CtxDeleteTab.Header = $"删除标签页 {row.TabId}";
+            CtxDeleteTab.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            e.Handled = true;
         }
     }
 
-    private void OnCleanEmptyClick(object sender, RoutedEventArgs e)
-    {
-        var removed = _window.CleanEmptyTabsForManager();
-        RefreshRows();
-        StatusText.Text = removed == 0 ? "没有可清理的空标签页（至少保留一个标签页）。" : $"已清理 {removed} 个空标签页。";
-    }
-
-    private void OnDeleteClick(object sender, RoutedEventArgs e)
+    private void OnCtxDeleteTabClick(object sender, RoutedEventArgs e)
     {
         if (Selected is not { } row) return;
         if (_window.Tabs.Count <= 1)
         {
-            StatusText.Text = "至少保留一个标签页；请先点「+」新建。";
+            MessageBox.Show(this, "至少保留一个标签页。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-
         if (row.Tab.Files.Count > 0)
         {
-            var answer = MessageBox.Show(this, $"标签页「{row.DisplayTitle}」还有 {row.Tab.Files.Count} 个文件，删除将丢弃它们。确定吗？", "删除标签页", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            var answer = MessageBox.Show(
+                this,
+                $"标签页 {row.TabId} 中有 {row.Tab.Files.Count} 个文件，删除后无法恢复。\n确定删除吗？",
+                "确认删除",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
             if (answer != MessageBoxResult.Yes) return;
         }
+        _window.CloseTabForManager(row.Tab);
+        RefreshRows();
+    }
 
-        var removedTitle = row.DisplayTitle;
-        if (_window.CloseTabForManager(row.Tab))
+    private void OnNewTabClick(object sender, RoutedEventArgs e)
+    {
+        _window.CreateAndActivateTab();
+        RefreshRows();
+    }
+
+    private void OnCleanEmptyClick(object sender, RoutedEventArgs e)
+    {
+        _window.CleanEmptyTabsForManager();
+        RefreshRows();
+    }
+
+    private void OnDeleteFrozenClick(object sender, RoutedEventArgs e)
+    {
+        var frozenCount = _window.Tabs.Count(t => t.IsFrozen);
+        if (frozenCount == 0)
         {
-            RefreshRows();
-            StatusText.Text = $"已删除标签页「{removedTitle}」。";
+            MessageBox.Show(this, "没有已完成的订单。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
+        var answer = MessageBox.Show(
+            this,
+            $"将删除 {frozenCount} 个已完成订单的标签页，删除后无法恢复。\n确定删除吗？",
+            "确认删除",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        _window.DeleteFrozenTabsForManager();
+        RefreshRows();
+    }
+
+    private void OnClearAllClick(object sender, RoutedEventArgs e)
+    {
+        var totalFiles = _window.Tabs.Sum(t => t.Files.Count);
+        if (totalFiles > 0)
+        {
+            var answer = MessageBox.Show(
+                this,
+                $"将删除全部 {_window.Tabs.Count} 个标签页（共 {totalFiles} 个文件），重置为单个空标签页。\n\n确定清空吗？",
+                "确认清空全部",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+        _window.ClearAllTabsForManager();
+        RefreshRows();
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();

@@ -348,7 +348,7 @@ public partial class MainWindow : Window
             var server = await EnsureSettlementServerAsync().ConfigureAwait(true);
             var launcher = SettlementUrlLauncher ?? ControlledProcessLauncher.TryOpenUrl;
             var opened = launcher(server.LaunchUrl);
-            PushLog(opened ? "收支结算页：已通过受控启动器打开本机回环 URL。" : "收支结算页：受控启动器未能打开浏览器（本地服务仍在运行）。");
+            PushLog(opened ? "收支结算页：已通过受控启动器打开本机回环 URL。": "收支结算页：受控启动器未能打开浏览器（本地服务仍在运行）。");
             return opened;
         }
         finally
@@ -476,8 +476,8 @@ public partial class MainWindow : Window
         {
             RecordFileAddUndo(_activeTab, startIndex, addedRows);
             FileList.SelectedIndex = Files.Count - 1;
-            PushLog($"已添加 {added} 个文件" + (stagedCount > 0 ? $"（其中 {stagedCount} 个已暂存到 file_cache）" : string.Empty)
-                    + (skipped > 0 ? $"（跳过 {skipped} 个目录/重复项）" : string.Empty));
+            PushLog($"已添加 {added} 个文件" + (stagedCount > 0 ? $"（其中 {stagedCount} 个已暂存到 file_cache）": string.Empty)
+                    + (skipped > 0 ? $"（跳过 {skipped} 个目录/重复项）": string.Empty));
             ClearPreview("列表已变化：请重新预演。");
         }
         else if (skipped > 0)
@@ -636,7 +636,7 @@ public partial class MainWindow : Window
             {
                 var result = PdfFontInspector.Inspect(InspectPath(row), IsInstalled);
                 if (!result.Ok) { failed++; continue; }
-                // 逐文件记录缺失/未嵌入字体（表格 ⚠ 徽标 + 右键「字体缺失详情」）。
+                // 逐文件记录缺失/未嵌入字体（表格 徽标 + 右键「字体缺失详情」）。
                 row.SetMissingFonts(result.MissingFontNames);
                 foreach (var name in result.MissingFontNames)
                 {
@@ -747,8 +747,8 @@ public partial class MainWindow : Window
 
             var cacheHits = _gateway.InspectCacheHits - cacheHitsBefore;
             var summary = $"页数：引擎 pdf.inspect 读取 {inspected} 份成功"
-                          + (cacheHits > 0 ? $"（其中缓存命中 {cacheHits} 份，未重复解析）" : string.Empty)
-                          + (failed > 0 ? $"，{failed} 份失败（行内已标中文原因）" : string.Empty)
+                          + (cacheHits > 0 ? $"（其中缓存命中 {cacheHits} 份，未重复解析）": string.Empty)
+                          + (failed > 0 ? $"，{failed} 份失败（行内已标中文原因）": string.Empty)
                           + "。";
             PushLog(summary);
             StatusBlock.Text = summary;
@@ -932,7 +932,7 @@ public partial class MainWindow : Window
         summary.AppendLine(
             $"张数：{result.SheetCount} ｜ 第 1 趟空白占位：{result.BlankSlotsFirst} ｜ 第 2 趟空白占位：{result.BlankSlotsSecond}");
         summary.AppendLine(
-            $"份数：{result.Copies} ｜ 首页约定：{result.First} ｜ 第 2 趟逆序：{(result.ReverseSecond ? "是" : "否")}");
+            $"份数：{result.Copies} ｜ 首页约定：{result.First} ｜ 第 2 趟逆序：{(result.ReverseSecond ? "是": "否")}");
         summary.Append("数据来源：引擎 plan.duplex 返回值（前端未参与页序计算）");
         if (LastFromPagesResult?.FilePlans is { } filePlans)
         {
@@ -959,8 +959,8 @@ public partial class MainWindow : Window
         for (var i = 0; i < slots.Count; i++)
         {
             var slot = slots[i];
-            var page = slot.Page is int value ? $"第 {value} 页" : "空白占位";
-            var rotate = slot.Rot ? "｜第 2 面旋转 180°" : string.Empty;
+            var page = slot.Page is int value ? $"第 {value} 页": "空白占位";
+            var rotate = slot.Rot ? "｜第 2 面旋转 180°": string.Empty;
             text.AppendLine($"槽 {i + 1}：{page}｜纸 {slot.Sheet + 1}{rotate}｜{slot.Label}");
         }
 
@@ -1301,9 +1301,9 @@ public partial class MainWindow : Window
         {
             LastPrintSnapshot = await coordinator.RunAsync(job, gate, token).ConfigureAwait(true);
             var snapshot = LastPrintSnapshot;
-            DispatchLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi" : "record-only")}"
-                    + (snapshot.Phase == PrintJobPhase.Queued ? $" queueId={snapshot.QueueId}（等待显式续打）" : "")
-                    + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+            DispatchLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi": "record-only")}"
+                    + (snapshot.Phase == PrintJobPhase.Queued ? $" queueId={snapshot.QueueId}（等待显式续打）": "")
+                    + (snapshot.Error is null ? "": " error=" + snapshot.Error));
             if (snapshot.Phase == PrintJobPhase.AwaitingOperator)
             {
                 await ShowManualFlipAsync(coordinator).ConfigureAwait(true);
@@ -1316,7 +1316,7 @@ public partial class MainWindow : Window
         {
             if (BlankSplitPromptHandler is not null) return await BlankSplitPromptHandler(prompt).ConfigureAwait(true);
             if (!IsVisible) return false;
-            var result = MessageBox.Show(this, prompt.Message, prompt.Kind == "pickup" ? "空白率拆单 · 确认取走单面纸" : "空白率拆单", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var result = MessageBox.Show(this, prompt.Message, prompt.Kind == "pickup"? "空白率拆单 · 确认取走单面纸": "空白率拆单", MessageBoxButton.YesNo, MessageBoxImage.Question);
             return result == MessageBoxResult.Yes;
         }
 
@@ -1363,7 +1363,7 @@ public partial class MainWindow : Window
 
             var result = await _printCoordinator.ResumeQueueAsync(gate, cancellationToken).ConfigureAwait(true);
             LastPrintSnapshot = result ?? LastPrintSnapshot;
-            PushLog(result is null ? "继续队列：当前有打印任务进行中，未自动续打。" : $"继续队列：{result.Label ?? "队列"} phase={result.Phase} pages={result.PagesSent}");
+            PushLog(result is null ? "继续队列：当前有打印任务进行中，未自动续打。": $"继续队列：{result.Label ?? "队列"} phase={result.Phase} pages={result.PagesSent}");
             if (result?.Phase == PrintJobPhase.AwaitingOperator)
             {
                 await ShowManualFlipAsync(_printCoordinator).ConfigureAwait(true);
@@ -1601,7 +1601,7 @@ public partial class MainWindow : Window
     /// <summary>任务级 Markdown 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options.md_engine（缺省 auto）。</summary>
     internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask) => new()
     {
-        ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto" : row.AgentImageOrientation,
+        ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto": row.AgentImageOrientation,
         FromCloud = cloudTask is not null,
         AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
         MarkdownEngine = EffectiveMdEngine(row, cloudTask),
@@ -1639,7 +1639,7 @@ public partial class MainWindow : Window
 
     internal string EffectiveMdEngine(FileRow row, CloudPrintTask? cloudTask, string? taskOptionsMdEngine = null)
     {
-        static string Normalize(string? raw) => (raw ?? "").Trim().ToLowerInvariant() is var e && e is "auto" or "wkhtmltopdf" or "browser" or "pandoc" ? e : "";
+        static string Normalize(string? raw) => (raw ?? "").Trim().ToLowerInvariant() is var e && e is "auto" or "wkhtmltopdf" or "browser" or "pandoc"? e : "";
         var own = Normalize(cloudTask?.MdEngine);
         if (own.Length == 0) own = Normalize(row.AgentMdEngine);
         if (own.Length > 0) return own;
@@ -1866,7 +1866,7 @@ public partial class MainWindow : Window
             ThemeSettingsStore.ModeDark => "深色",
             _ => "跟随系统",
         };
-        PushLog($"主题：{label}（当前{(dark ? "深色" : "浅色")}；{(saved ? "已保存到 theme_settings.json" : "未保存")}）");
+        PushLog($"主题：{label}（当前{(dark ? "深色": "浅色")}；{(saved ? "已保存到 theme_settings.json": "未保存")}）");
     }
 
     private void OnClearListClick(object sender, RoutedEventArgs e)
@@ -1961,11 +1961,53 @@ public partial class MainWindow : Window
         RefreshTotals();
     }
 
-    private void OnAgentWindowClick(object sender, RoutedEventArgs e)
+    private void RefreshAgentApiMenuItem()
     {
-        var agentWindow = new Agent.AgentWindow(new Hn.Agent.Client.AgentClient()) { Owner = this };
-        agentWindow.ShowDialog();
-        PushLog("操作端：已关闭（写动作均经人工确认；未打印）。");
+        if (AgentApiMenuItem is null) return;
+        var server = _agentApiServer;
+        var running = server is not null;
+        var port = 0;
+        if (running && Uri.TryCreate(server!.BaseUrl, UriKind.Absolute, out var uri)) port = uri.Port;
+        AgentApiMenuItem.IsChecked = running;
+        AgentApiMenuItem.Header = running && port > 0
+            ? $"智能助手接口（运行中 · 端口 {port}）"
+            : "智能助手接口";
+    }
+
+    private async void OnAgentApiMenuToggle(object sender, RoutedEventArgs e)
+    {
+        if (AgentApiMenuItem is null) return;
+        var enable = AgentApiMenuItem.IsChecked;
+        if (enable)
+        {
+            AgentApiEnabled = true;
+            try
+            {
+                await EnsureAgentApiAsync().ConfigureAwait(true);
+                if (_agentApiServer is null)
+                {
+                    AgentApiEnabled = false;
+                    DispatchLog("智能助手接口启动失败，已在本次运行内关闭");
+                }
+                else
+                {
+                    DispatchLog("已启用智能助手接口（本机回环，需令牌）");
+                }
+            }
+            catch (Exception exception)
+            {
+                AgentApiEnabled = false;
+                DispatchLog($"智能助手接口启动失败：{exception.Message}");
+            }
+        }
+        else
+        {
+            AgentApiEnabled = false;
+            var wasRunning = _agentApiServer is not null;
+            DisposeAgentApi();
+            if (wasRunning) DispatchLog("已关闭智能助手接口");
+        }
+        RefreshAgentApiMenuItem();
     }
 
     private void OnFlipSimulatorClick(object sender, RoutedEventArgs e)
@@ -2004,7 +2046,7 @@ public partial class MainWindow : Window
             try
             {
                 var started = await RunStackBatchAsync(CreateSelectedPrinterGate()).ConfigureAwait(true);
-                PushLog($"攒批启动：phase={started.Phase} 单数={started.EntryCount} 张数={started.TotalSheets}/{started.Capacity} 第1趟面数={started.LastPass1Sides}" + (started.Error is null ? "" : " error=" + started.Error));
+                PushLog($"攒批启动：phase={started.Phase} 单数={started.EntryCount} 张数={started.TotalSheets}/{started.Capacity} 第1趟面数={started.LastPass1Sides}" + (started.Error is null ? "": " error=" + started.Error));
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -2100,7 +2142,7 @@ public partial class MainWindow : Window
 
         var snapshot = await _stackCoordinator.ContinuePass2Async(gate, cancellationToken).ConfigureAwait(true);
         LastStackSnapshot = snapshot;
-        PushLog($"攒批第 2 趟（显式）：phase={snapshot.Phase} 面数={snapshot.LastPass2Sides}" + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+        PushLog($"攒批第 2 趟（显式）：phase={snapshot.Phase} 面数={snapshot.LastPass2Sides}" + (snapshot.Error is null ? "": " error=" + snapshot.Error));
         return snapshot;
     }
 
@@ -2116,7 +2158,7 @@ public partial class MainWindow : Window
 
         var snapshot = await _stackCoordinator.CollectAndReconcileAsync(cancellationToken).ConfigureAwait(true);
         LastStackSnapshot = snapshot;
-        DispatchLog($"攒批取走对账：phase={snapshot.Phase} {snapshot.Message}" + (snapshot.Error is null ? "" : " error=" + snapshot.Error));
+        DispatchLog($"攒批取走对账：phase={snapshot.Phase} {snapshot.Message}" + (snapshot.Error is null ? "": " error=" + snapshot.Error));
         if (snapshot.Phase == StackRunPhase.Completed)
         {
             _stackCoordinator.Dispose();
@@ -2160,8 +2202,30 @@ public partial class MainWindow : Window
     // 释放（--selftest 无头路径也复用）
     // ============================================================
 
+    private void ApplyHairlineBorders(double pixelsPerDip)
+    {
+        if (!(pixelsPerDip > 0)) pixelsPerDip = 1.0;
+        var res = Application.Current?.Resources;
+        if (res is null) return;
+        // 高分屏（如 150% DPI）下 BorderThickness="1" 会被 UseLayoutRounding 取整为 2 物理像素；
+        // 按 1 / PixelsPerDip 刷新 token，让全部边框保持锐利的 1 物理像素（对齐 Qt/Python）。
+        var px = 1.0 / pixelsPerDip;
+        res["HairlineThickness"] = px;
+        res["HairlineBorder"] = new Thickness(px);
+        res["HairlineBottomBorder"] = new Thickness(0, 0, 0, px);
+        res["HairlineTopBorder"] = new Thickness(0, px, 0, 0);
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        ApplyHairlineBorders(newDpi.PixelsPerDip);
+    }
+
     private void OnMainWindowLoaded(object sender, RoutedEventArgs e)
     {
+        ApplyHairlineBorders(System.Windows.Media.VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        RefreshAgentApiMenuItem();
         if (SuppressLoadedSideEffects) return;
         TryEnsureTray();
         if (_preferencesLoaded && AgentApiEnabled) _ = EnsureAgentApiAsync();
@@ -2232,12 +2296,13 @@ public partial class MainWindow : Window
             App = "HN 打印工具",
             AppVersion = opsOptions.AppVersion,
         }, _agentOpsService.Handlers()).ConfigureAwait(true);
-        DispatchLog($"🤖 智能助手控制口已启动：{_agentApiServer.BaseUrl}（仅本机回环，令牌不写日志）");
+        DispatchLog($"智能助手控制口已启动：{_agentApiServer.BaseUrl}（仅本机回环，令牌不写日志）");
+        RefreshAgentApiMenuItem();
     }
 
     private static JsonObject ParseAgentXlsx(string json)
     {
-        try { return JsonNode.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json) as JsonObject ?? new JsonObject(); }
+        try { return JsonNode.Parse(string.IsNullOrWhiteSpace(json) ? "{}": json) as JsonObject ?? new JsonObject(); }
         catch (System.Text.Json.JsonException) { return new JsonObject(); }
     }
 
@@ -2580,7 +2645,7 @@ public partial class MainWindow : Window
             {
                 var totalFiles = unfinished.Sum(t => t.Files.Count);
                 var names = string.Join("、", unfinished.Take(4).Select(t => t.DisplayTitle + $"（{t.Files.Count} 个文件）"))
-                            + (unfinished.Count > 4 ? $" 等 {unfinished.Count} 个标签页" : "");
+                            + (unfinished.Count > 4 ? $" 等 {unfinished.Count} 个标签页": "");
                 var answer = MessageBox.Show(
                     this,
                     $"还有 {unfinished.Count} 个未完成标签页（共 {totalFiles} 个文件，尚未开始打印/未完成）：\n{names}\n\n退出后这些待打印列表不会自动恢复。确定退出吗？",

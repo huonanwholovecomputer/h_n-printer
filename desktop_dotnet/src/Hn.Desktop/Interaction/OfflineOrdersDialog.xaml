@@ -15,7 +15,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="📴 离线未同步订单" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="离线未同步订单" FontSize="18" FontWeight="SemiBold" />
             <TextBlock Text="断线/离线期间产生的接单与打印回执先落在本机 status_queue.json；联网后重放，确认或业务拒绝才移出队列。"
                        Foreground="{DynamicResource SubtleForegroundBrush}" TextWrapping="Wrap" Margin="0,4,0,4" />
             <TextBlock x:Name="SummaryText" FontWeight="Bold" TextWrapping="Wrap" />
@@ -48,9 +48,9 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button x:Name="RefreshButton" Grid.Column="0" Content="🔄 刷新" Click="OnRefreshClick"
+            <Button x:Name="RefreshButton" Grid.Column="0" Content="刷新" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,6" Margin="0,0,8,0" />
-            <Button x:Name="RetryButton" Grid.Column="1" Content="⬆ 一键重试上传" Click="OnRetryClick"
+            <Button x:Name="RetryButton" Grid.Column="1" Content="一键重试上传" Click="OnRetryClick"
                     Style="{StaticResource PrimaryButtonStyle}" MinWidth="140" Padding="14,6" Margin="0,0,8,0" />
             <Button Grid.Column="3" Content="关闭" Click="OnCloseClick" MinWidth="92" />
         </Grid>

@@ -54,7 +54,7 @@ public sealed class FileRow : INotifyPropertyChanged
     {
         Path = path ?? string.Empty;
         StagedPath = string.IsNullOrWhiteSpace(stagedPath) ? Path : stagedPath;
-        Label = string.IsNullOrWhiteSpace(Path) ? "(未命名)" : System.IO.Path.GetFileName(Path);
+        Label = string.IsNullOrWhiteSpace(Path) ? "(未命名)": System.IO.Path.GetFileName(Path);
         Revalidate();
     }
 
@@ -186,20 +186,20 @@ public sealed class FileRow : INotifyPropertyChanged
         }
     }
 
-    public string BundleDisplay => BundleId.Length > 0 ? "🧷" : "";
+    public string BundleDisplay => BundleId.Length > 0 ? "[合]": "";
 
     /// <summary>该文件检查出的缺失/未嵌入字体名（来自 PdfFontInspector，不含系统常见内置字体）。</summary>
     public IReadOnlyList<string> MissingFonts => _missingFonts;
 
     public bool HasMissingFonts => _missingFonts.Count > 0;
 
-    public string MissingFontBadge => _missingFonts.Count > 0 ? "⚠" : "";
+    public string MissingFontBadge => _missingFonts.Count > 0 ? "[缺字]": "";
 
     public string MissingFontTooltip => _missingFonts.Count > 0
-        ? $"缺少 {_missingFonts.Count} 个字体：{string.Join("、", _missingFonts.Take(6))}" + (_missingFonts.Count > 6 ? "…" : "")
+        ? $"缺少 {_missingFonts.Count} 个字体：{string.Join("、", _missingFonts.Take(6))}" + (_missingFonts.Count > 6 ? "…": "")
         : "";
 
-    /// <summary>写入/刷新该文件的缺失字体检查结果（通知界面 ⚠ 徽标与右键详情窗）。</summary>
+    /// <summary>写入/刷新该文件的缺失字体检查结果（通知界面 徽标与右键详情窗）。</summary>
     public void SetMissingFonts(IEnumerable<string>? names)
     {
         var next = (names ?? Array.Empty<string>())
@@ -222,23 +222,23 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public bool IsPdf => Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
-    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）" : "非 PDF（暂未读取页数）";
+    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）": "非 PDF（暂未读取页数）";
 
     // ============================================================
     // 主窗口营业表格与参数面板用的派生显示（中文人话；不参与页序计算）
     // ============================================================
 
     /// <summary>实际生效的单/双面：1 页文件请求双面一律降为单面（单页硬闸门）。</summary>
-    public string EffectiveDuplex => AgentDuplex == "on" && PageCount != 1 ? "on" : "off";
+    public string EffectiveDuplex => AgentDuplex == "on" && PageCount != 1 ? "on": "off";
 
     /// <summary>表格「单/双面」列：单面 / 双面(长边) / 双面(短边)。</summary>
     public string DuplexDisplay => EffectiveDuplex != "on"
         ? "单面"
-        : AgentDuplexMode == "short-edge" ? "双面(短边)" : "双面(长边)";
+        : AgentDuplexMode == "short-edge"? "双面(短边)": "双面(长边)";
 
-    public string RangeDisplay => string.IsNullOrWhiteSpace(PageRange) ? "全部" : PageRange.Trim();
+    public string RangeDisplay => string.IsNullOrWhiteSpace(PageRange) ? "全部": PageRange.Trim();
 
-    public string PageCountDisplay => string.IsNullOrWhiteSpace(PageCountText) ? "—" : PageCountText.Trim();
+    public string PageCountDisplay => string.IsNullOrWhiteSpace(PageCountText) ? "—": PageCountText.Trim();
 
     public string DpiText
     {
@@ -258,7 +258,7 @@ public sealed class FileRow : INotifyPropertyChanged
         {
             if (PageCount is not int total || total <= 0) return "—";
             if (_landscapePages.Count == 0) return "竖";
-            return _landscapePages.Count >= total ? "横" : "混";
+            return _landscapePages.Count >= total ? "横": "混";
         }
     }
 
@@ -271,10 +271,10 @@ public sealed class FileRow : INotifyPropertyChanged
             return ext switch
             {
                 ".pdf" => "PDF",
-                ".doc" or ".docx" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? "Word" : AgentEngine,
+                ".doc" or ".docx" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? "Word": AgentEngine,
                 ".xls" or ".xlsx" => "表格",
                 ".ppt" or ".pptx" => "PPT",
-                ".md" or ".markdown" => string.IsNullOrWhiteSpace(AgentMdEngine) || AgentMdEngine == "auto" ? "Markdown" : AgentMdEngine,
+                ".md" or ".markdown" => string.IsNullOrWhiteSpace(AgentMdEngine) || AgentMdEngine == "auto"? "Markdown": AgentMdEngine,
                 ".txt" or ".csv" => "文本",
                 ".html" or ".htm" => "HTML",
                 ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".webp" => "图片",
@@ -315,7 +315,7 @@ public sealed class FileRow : INotifyPropertyChanged
         {
             var (cost, formula) = ComputeCost();
             if (PageCount is not int pages || pages <= 0) return "—";
-            return formula.Length == 0 ? $"¥{cost:0.00}" : $"{formula}=¥{cost:0.00}";
+            return formula.Length == 0 ? $"¥{cost:0.00}": $"{formula}=¥{cost:0.00}";
         }
     }
 
@@ -378,7 +378,7 @@ public sealed class FileRow : INotifyPropertyChanged
         get => _firstPageSimplex;
         set
         {
-            var normalized = value ? "1" : "";
+            var normalized = value ? "1": "";
             var changed = _firstPageSimplex != value;
             _firstPageSimplex = value;
             if (SetField(ref _simplexPages, normalized)) OnPropertyChanged(nameof(SimplexPages));
@@ -414,7 +414,7 @@ public sealed class FileRow : INotifyPropertyChanged
         }
     }
 
-    public string FirstPageSimplexHint => _simplexPages.Length > 0 ? $"单面页：{_simplexPages}（走 fromPages / 单独单面打印）" : string.Empty;
+    public string FirstPageSimplexHint => _simplexPages.Length > 0 ? $"单面页：{_simplexPages}（走 fromPages / 单独单面打印）": string.Empty;
 
     /// <summary>引擎 pdf.inspect 读到的页数（null = 未读取/失败/非 PDF）；与显示值分开保存。</summary>
     public int? PagesFromInspect => _pagesFromInspect;
@@ -450,7 +450,7 @@ public sealed class FileRow : INotifyPropertyChanged
                 return "引擎 pdf.inspect";
             }
 
-            return HasInspectError ? "读取失败（见备注）" : "未读取";
+            return HasInspectError ? "读取失败（见备注）": "未读取";
         }
     }
 
@@ -500,7 +500,7 @@ public sealed class FileRow : INotifyPropertyChanged
     /// <summary>把 pdf.inspect 的 item 级错误写进本行（中文人话 + 原始 code）。</summary>
     public void ApplyInspectError(string code, string? message)
     {
-        _inspectErrorCode = string.IsNullOrWhiteSpace(code) ? "ERROR" : code.Trim();
+        _inspectErrorCode = string.IsNullOrWhiteSpace(code) ? "ERROR": code.Trim();
         _inspectErrorMessage = message;
         InspectErrorText = UiErrorText.DescribePdfInspect(_inspectErrorCode, message);
         _pagesFromInspect = null;
@@ -520,7 +520,7 @@ public sealed class FileRow : INotifyPropertyChanged
     {
         _inspectErrorCode = null;
         _inspectErrorMessage = null;
-        InspectErrorText = string.IsNullOrWhiteSpace(text) ? "[ERROR] 页数读取失败" : text;
+        InspectErrorText = string.IsNullOrWhiteSpace(text) ? "[ERROR] 页数读取失败": text;
         _pagesFromInspect = null;
         _landscapePages = Array.Empty<int>();
 

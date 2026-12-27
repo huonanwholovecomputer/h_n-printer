@@ -76,14 +76,14 @@ public sealed class CloudFontRow : INotifyPropertyChanged
 
     public string StatusBadge => Status switch
     {
-        "available" or "ok" => Installed ? "✅ 本机已装" : "⬇ 可一键装",
-        "installed" => "✅ 本机已装",
+        "available" or "ok" => Installed ? "本机已装": "可一键装",
+        "installed" => "本机已装",
         "subset" => "◐ 只有子集字体",
-        "mismatch" => "⚠ 名称与内容不符",
-        "missing" => "⌛ 云端还没有",
-        "exempt" => "☁ Word 云字体",
+        "mismatch" => "名称与内容不符",
+        "missing" => "云端还没有",
+        "exempt" => "Word 云字体",
         "unfixable" => "✗ 无法修复",
-        _ => Installed ? "✅ 本机已装" : Status,
+        _ => Installed ? "本机已装": Status,
     };
 
     public string SizeText
@@ -237,14 +237,14 @@ public partial class CloudFontsWindow : Window
                 {
                     "subset" => "只有子集字体，仅含 " + (glyphs > 0 ? glyphs.ToString() : "少量") + " 个字形（不可安装）",
                     "mismatch" => "名称与内容不符（不可安装）",
-                    "available" or "ok" => installed ? "本机已经装了这个字体，不用再下" : "名字对得上，可一键安装",
+                    "available" or "ok" => installed ? "本机已经装了这个字体，不用再下": "名字对得上，可一键安装",
                     "exempt" => "Word 云字体，不需要安装",
                     _ => status,
                 };
                 rows.Add(new CloudFontRow(
                     id,
                     family,
-                    status == "available" && installed ? "installed" : status,
+                    status == "available" && installed ? "installed": status,
                     detail,
                     TextOf(font["sha256"]),
                     TextOf(font["ext"]),
@@ -271,7 +271,7 @@ public partial class CloudFontsWindow : Window
             var sourceLabel = catalog.Source switch { "network" => "网络", "cache" => "缓存", "stale" => "离线缓存", _ => catalog.Source };
             var installable = Rows.Count(r => r.CanInstall);
             ConnectionText.Text = $"清单来源：{sourceLabel}，共 {Rows.Count} 个字体（{installable} 个可一键装）；本机已装 {installedCount} 个字体。";
-            StatusText.Text = string.IsNullOrEmpty(catalog.Message) ? "就绪。" : catalog.Message;
+            StatusText.Text = string.IsNullOrEmpty(catalog.Message) ? "就绪。": catalog.Message;
         }
         catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException or ArgumentException)
         {
@@ -447,7 +447,7 @@ public partial class CloudFontsWindow : Window
                 parts.Add($"失败 {failed.Count} 个：" + string.Join("；", failed));
             }
 
-            StatusText.Text = parts.Count == 0 ? "安装未产生结果。" : string.Join(" | ", parts);
+            StatusText.Text = parts.Count == 0 ? "安装未产生结果。": string.Join(" | ", parts);
             foreach (var name in installed)
             {
                 var row = Rows.FirstOrDefault(r => r.Family == name);

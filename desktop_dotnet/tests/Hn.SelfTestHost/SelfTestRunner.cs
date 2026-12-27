@@ -623,7 +623,7 @@ internal static class SelfTestRunner
                 flipWindowName,
                 $"第 1 趟状态文案不对：{flipWindow.StatusBlock.Text}");
             Assert(
-                flipWindow.SkipButton.Content?.ToString() == "⏭ 跳过本任务",
+                flipWindow.SkipButton.Content?.ToString() == "跳过本任务",
                 flipWindowName,
                 $"第 1 趟跳过按钮文案不对：{flipWindow.SkipButton.Content}");
 
