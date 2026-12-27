@@ -1627,7 +1627,11 @@ window.hnHandleBack = function () {
     return true;
   }
   if (typeof closePageSizePicker === 'function') closePageSizePicker();
-  // 价格气泡 / 异常原因气泡是自绘的 fixed 层（不是 .modal-mask），返回键要先收掉它们
+  // 价格气泡 / 异常原因气泡 / 全站订单底部弹层是自绘的 fixed 层，返回键要先收掉它们
+  if (document.querySelector('.ro-sheet-mask')) {
+    if (typeof closeRoSheetsIfOpen === 'function') closeRoSheetsIfOpen();
+    return true;
+  }
   if (document.querySelector('.status-pop-mask')) {
     if (typeof closeStatusReasonPop === 'function') closeStatusReasonPop();
     return true;

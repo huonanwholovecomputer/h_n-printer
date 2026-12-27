@@ -1,12 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""T3 站点骨架最小 CLI（便于 e2e；不做面板、不做取件码）。
+"""站点 agent CLI（方案 S 单面自动；dry-run / 真机打印，不做面板、不做取件码）。
 
 用法（仓库根目录）::
 
     python -m local_print_tool.station --init-config
     python -m local_print_tool.station --dry-run --once
-    python -m local_print_tool.station --dry-run            # 常驻轮询
+    python -m local_print_tool.station --once               # 真机打印一轮（配置 dry_run=false）
+    python -m local_print_tool.station                      # 常驻轮询
 
 ``--once`` 只跑一轮：启动补发 → 恢复遗留批次 → 拉单 → dry-run → 回报；
 打印结果以 JSON 打到 stdout，进程退出码 0（网络失败也只是一轮失败，由下一轮重试）。
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import logging.handlers
 import os
 import sys
 from pathlib import Path
@@ -65,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--once", action="store_true", help="只跑一轮（拉单/出 PDF/回报）后退出"
     )
     parser.add_argument(
+        "--check",
+        action="store_true",
+        help="只校验配置/依赖/打印队列后退出（不联网、不领单、不打印）",
+    )
+    parser.add_argument(
         "--init-config",
         action="store_true",
         help="生成默认配置后退出（已存在时需配 --force）",
@@ -82,12 +89,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _configure_logging(level: str) -> None:
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        force=True,
-    )
+def _configure_logging(level: str, logs_dir: Path | None = None) -> None:
+    level_no = getattr(logging, level.upper(), logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    if logs_dir is not None:
+        try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            fh = logging.handlers.TimedRotatingFileHandler(
+                str(logs_dir / "station.log"),
+                when="midnight",
+                interval=1,
+                backupCount=7,
+                encoding="utf-8",
+                delay=True,
+            )
+            fh.setFormatter(fmt)
+            handlers.append(fh)
+        except OSError as exc:
+            # 日志落盘失败不能反过来把站点主流程打断；stderr 仍有一条
+            print("站点文件日志不可用（仅 stderr）：%s" % exc, file=sys.stderr)
+    for handler in handlers:
+        handler.setFormatter(fmt)
+    logging.basicConfig(level=level_no, handlers=handlers, force=True)
 
 
 class _SingleInstanceLock:
@@ -147,6 +171,12 @@ class _SingleInstanceLock:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # pythonw 下 sys.stdout/sys.stderr 是 None；pdf_printer / converter 里有 print，
+    # 直接写会把真实打印打死。任务计划用 pythonw，必须先把标准流兜住。
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     args = build_parser().parse_args(argv)
     path = Path(args.config) if args.config else default_config_path()
 
@@ -187,12 +217,37 @@ def main(argv: list[str] | None = None) -> int:
         config.dry_run = True
     if args.log_level:
         config.log_level = args.log_level.upper()
-    if not config.dry_run:
-        print("T3 站点骨架只支持 dry_run=true；拒绝接真机", file=sys.stderr)
+
+    try:
+        config.ensure_dirs()
+    except OSError as exc:
+        print("数据目录不可用：%s" % exc, file=sys.stderr)
         return 2
 
-    _configure_logging(config.log_level)
-    config.ensure_dirs()
+    if args.check:
+        result: dict[str, object] = {
+            "ok": True,
+            "dry_run": bool(config.dry_run),
+            "printer_name": config.printer_name,
+            "paper": config.paper,
+            "data_dir": str(config.data_dir_path),
+        }
+        if not config.dry_run:
+            try:
+                try:
+                    from .printer_real import RealPrinter
+                except ImportError:  # 脚本直跑部署形态
+                    from printer_real import RealPrinter  # type: ignore[no-redef]
+
+                ok, detail = RealPrinter(config.printer_name, config.paper).check_ready()
+            except Exception as exc:  # noqa: BLE001
+                ok, detail = False, "%s: %s" % (type(exc).__name__, exc)
+            result["ok"] = bool(ok)
+            result["detail"] = detail
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+
+    _configure_logging(config.log_level, config.logs_dir)
     lock = _SingleInstanceLock(config.data_dir_path / "station.lock")
     if not lock.acquire():
         print("已有站点实例在运行：%s" % lock.path, file=sys.stderr)

@@ -705,43 +705,32 @@
 
           <view class="orders-section" id="roSection">
 
-            <!-- 汇总：共 N 条 · 第 x/y 页 + 刷新 -->
-            <view class="orders-summary" id="roSummary" style="display:none">
-              <text class="summary-text" id="roSummaryText"></text>
-              <view class="ro-refresh" id="roRefresh">↻ 刷新</view>
+            <!-- 顶部紧凑速览条 -->
+            <view class="ro-kpi-bar" id="roSummary" style="display:none">
+              <view class="ro-kpi-items" id="roSummaryText"></view>
+              <view class="ro-refresh" id="roRefresh">↻</view>
             </view>
 
-            <!-- 顶部：每页条数 + 页码（结构与「我的打印任务」一致） -->
-            <view class="orders-pagination-bar" id="roPager" style="display:none">
-              <view class="page-size-selector" id="roPageSizeSelector">
-                <text class="page-size-text" id="roPageSizeText">20条/页</text>
-                <text class="page-size-arrow" id="roPageSizeArrow">▼</text>
-                <view class="page-size-dropdown" id="roPageSizeDropdown">
-                  <view class="page-size-option" data-size="10">10 条/页</view>
-                  <view class="page-size-option option-active" data-size="20">20 条/页</view>
-                  <view class="page-size-option" data-size="50">50 条/页</view>
-                  <view class="page-size-option" data-size="100">100 条/页</view>
-                </view>
-              </view>
-              <view class="page-nav">
-                <view class="page-btn" id="roPrev">‹</view>
-                <view class="page-numbers" id="roPageNumbers"></view>
-                <view class="page-btn" id="roNext">›</view>
-              </view>
+            <!-- 搜索框 -->
+            <view class="ro-search-wrap">
+              <text class="ro-search-ico">🔍</text>
+              <input class="ro-search-input" id="roSearchInput" type="search"
+                     placeholder="搜订单号 / 文件名 / 归属人 / 备注" autocomplete="off" />
+              <view class="ro-search-clr" id="roSearchClear" style="display:none">✕</view>
             </view>
 
+            <!-- 筛选胶囊 -->
+            <view class="ro-filters" id="roFilters"></view>
+
+            <!-- 按日分组订单列表 -->
             <view id="roList"></view>
 
-            <!-- 底部：页码 + 没有更多 -->
-            <view class="orders-pagination-bar pagination-bottom" id="roPagerBottom" style="display:none">
-              <view class="page-nav">
-                <view class="page-btn" id="roPrevBottom">‹</view>
-                <view class="page-numbers" id="roPageNumbersBottom"></view>
-                <view class="page-btn" id="roNextBottom">›</view>
-              </view>
+            <!-- 加载更多 / 底部提示 -->
+            <view class="ro-loadmore-wrap" id="roLoadMoreWrap" style="display:none">
+              <view class="ro-loadmore-btn" id="roLoadMoreBtn">加载更多</view>
             </view>
             <view class="end-hint" id="roEndHint" style="display:none">
-              <text class="end-hint-text">-- 没有更多内容啦 --</text>
+              <text class="end-hint-text" id="roEndHintText">-- 已显示全部订单 --</text>
             </view>
           </view>
         </div>

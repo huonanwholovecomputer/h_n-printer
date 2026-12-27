@@ -433,11 +433,18 @@ def run(tag=""):
         check("c4 take_orders=false", data.get("take_orders") is False)
 
         # station_state 事件（站点自己上报暂停/恢复）
+        # 先清掉内存心跳：事件通道收到鉴权站点事件时必须顺手续在线，否则打印期间
+        # 只发 print_keepalive 不发 pull，90s 后会被判离线 → 孤儿回收把在飞任务回退。
+        backend.printer_clients.pop(STATION_NONE, None)
+        check("c5-0 心跳基线已清除", STATION_NONE not in backend.get_active_clients())
         msg = probe.PT.build_push(probe.PT.Event.STATION_STATE, data={
             "paused": True, "reason": "面板维修"}, batch_id="", station_id=STATION_NONE)
         r = probe.post_event(msg)
         data = expect("c5 station_state 事件暂停", r, 200)
         check("c5 事件 applied=true", data.get("applied") is True, repr(data))
+        check("c5 站点事件刷新设备在线心跳",
+              STATION_NONE in backend.get_active_clients(),
+              repr(sorted(backend.get_active_clients())))
         row = probe.station_row(STATION_NONE)
         check("c5 stations.status=paused", row["status"] == "paused", repr(row["status"]))
         check("c5 stations.pause_reason=面板维修", row["pause_reason"] == "面板维修")

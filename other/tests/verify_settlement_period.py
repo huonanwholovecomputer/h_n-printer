@@ -47,8 +47,8 @@ js = "\n;\n".join(scripts)
 # ══════════════════════════════════════════════════════════════
 print("── A. 静态接线 ──")
 
-check("版本号已前进到 v7.44 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率 / 删除月份 / 覆盖率筛选",
-      "var APP_VER = 'v7.44'" in src
+check("版本号已前进到 v7.48 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率 / 删除月份 / 覆盖率筛选 / 分项拆分 / 图表模式 / 冻结误报修复 / 全站翻新",
+      "var APP_VER = 'v7.48'" in src
       # 只钉「关于页多了这些条目」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
       and "v7.38：" in src
       and "v7.39：" in src
@@ -56,7 +56,11 @@ check("版本号已前进到 v7.44 且版本说明补了独立标签页 / 区间
       and "v7.41：" in src
       and "v7.42：" in src
       and "v7.43：" in src
-      and "v7.44：" in src,
+      and "v7.44：" in src
+      and "v7.45：" in src
+      and "v7.46：" in src
+      and "v7.47：" in src
+      and "v7.48：" in src,
       "APP_VER 或 about 条目缺失")
 
 check("区间工具齐备：_periodsRaw / periodEntryOf / periodEntries / periodOf / addDaysStr / "
@@ -111,7 +115,8 @@ check("建档净化 + 云端合并都保留 periods（否则多端一合并区�
 check("月结冻结：快照读取 / 结清 / 重开 / 漂移检测齐备",
       all(("function %s(" % n) in js for n in
           ["settledRecordOf", "isMonthSettled", "settledSnapshotOf", "monthInputsFingerprint",
-           "frozenDriftOf", "_usageSummaryForSnapshot", "settleMonth", "reopenMonth", "_frozenBlock"]))
+           "frozenDriftOf", "_usageDriftKey", "_fmtLocalMinute", "_usageSummaryForSnapshot",
+           "settleMonth", "reopenMonth", "_frozenBlock"]))
 
 check("calcMonth / calcMonthWithUsage 在冻结月直接返回快照（先于任何重算）",
       "if (!opts.ignoreSettled) {" in js
@@ -129,11 +134,16 @@ check("快照留痕：区间 / 输入指纹 / 用量摘要 / 摊销 / 结果",
       and "usage: _usageSummaryForSnapshot(u)," in js
       and "snapshot: snap" in js)
 
-check("冻结后改数据能被认出来（指纹 + 区间 + 用量 fetchedAt 三条都对）",
+check("冻结后改数据能被认出来（指纹 + 区间 + 用量实际汇总三条都对；不再拿 fetchedAt 当改动）",
       "if (snap.inputs && snap.inputs !== monthInputsFingerprint(key)) {" in js
       and "(snap.period.start !== _p.start || snap.period.end !== _p.end)" in js
       and "out.period = 1;" in js
-      and "u.fetchedAt !== snap.usage.fetchedAt" in js)
+      and "_usageDriftKey(u) !== _usageDriftKey(snap.usage)" in js
+      and "u.fetchedAt !== snap.usage.fetchedAt" not in js)
+
+check("冻结时间按本地时区显示（不直接截断 UTC 字符串）",
+      "var when = at ? esc(_fmtLocalMinute(at)) : '';" in js
+      and "at.replace('T', ' ').slice(0, 16)" not in js)
 
 check("云端合并保留 records.settled（否则另一台设备一保存，月结就丢了）",
       "settled: (function () {" in src

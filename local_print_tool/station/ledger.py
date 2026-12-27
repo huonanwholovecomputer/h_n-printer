@@ -239,6 +239,42 @@ class Ledger:
             )
         return self.get_batch(batch_id)  # type: ignore[return-value]
 
+    def set_plan(
+        self,
+        batch_id: str,
+        *,
+        expected_sheets: int,
+        page_count: int,
+        note: str | None = None,
+    ) -> BatchRecord:
+        """转换完成后、出纸前补齐「预期张数 / 单份页数」。
+
+        T4 必须等真正看到 PDF 才知道页数（拉单响应没有 page_count）；
+        终态批次拒绝改动，保持账本只能向前。
+        """
+        record = self.get_batch(batch_id)
+        if record is None:
+            raise LedgerError("批次不存在：%s" % batch_id)
+        if record.stage in P.BATCH_TERMINAL_STAGES:
+            raise LedgerError("终态批次不可再改计划：%s %s" % (batch_id, record.stage))
+        sheets = max(0, int(expected_sheets))
+        pages = max(0, int(page_count))
+        if sheets <= 0 or pages <= 0:
+            raise LedgerError("计划张数/页数必须 > 0：%s" % batch_id)
+        with self._db():
+            self._db().execute(
+                "UPDATE batches SET expected_sheets = ?, page_count = ?, updated_at = ?,"
+                " note = ? WHERE batch_id = ?",
+                (
+                    sheets,
+                    pages,
+                    time.time(),
+                    record.note if note is None else note,
+                    batch_id,
+                ),
+            )
+        return self.get_batch(batch_id)  # type: ignore[return-value]
+
     def is_printed(self, batch_id: str) -> bool:
         """该 batch_id 是否已经出过纸（DONE）。
 

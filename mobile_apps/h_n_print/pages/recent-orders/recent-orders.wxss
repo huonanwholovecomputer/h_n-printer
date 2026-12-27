@@ -1,8 +1,6 @@
 /* pages/recent-orders/recent-orders.wxss */
-/* 「最近订单」独立页（#3）：列表 + 分页 + 异常原因气泡（#9）+ 复制价格（#5）。
-   样式刻意与「我」页同族（同一套卡片/状态色/气泡），只是这里是独立页面。 */
+/* 全站订单台账（管理员）：紧凑速览 + 搜索筛选 + 按日分组 + 可展开明细 + 快捷操作 */
 
-/* ── 滚动引擎三件套（与 user-orders 一致；scroll-content 不加 will-change） ── */
 .scroller {
   flex: 1;
   height: 100vh;
@@ -12,198 +10,239 @@
   background-color: var(--bg-primary);
 }
 
-.scroll-content {
-}
+.scroll-content {}
 
 .container {
-  padding: 20rpx 32rpx;
-  padding-bottom: calc(60rpx + env(safe-area-inset-bottom));
+  padding: 16rpx 28rpx;
+  padding-bottom: calc(64rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
 }
 
-.tap-active {
-  opacity: 0.62;
-}
+.tap-active { opacity: 0.65; }
 
-/* ── 顶部汇总 ── */
-.ro-summary {
+/* ── 顶部紧凑速览条 ── */
+.ro-kpi-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 20rpx;
+  gap: 12rpx;
+  padding: 14rpx 18rpx;
+  margin-bottom: 14rpx;
+  border-radius: 18rpx;
+  background-color: var(--bg-card);
+  box-shadow: var(--shadow-sm, 0 2rpx 10rpx rgba(0, 0, 0, 0.04));
 }
 
-.ro-summary-main {
+.ro-kpi-items {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12rpx;
   min-width: 0;
+  flex: 1;
 }
 
-.ro-summary-title {
-  font-size: 34rpx;
+.ro-kpi-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4rpx;
+}
+
+.ro-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 28rpx;
   font-weight: 700;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
 }
 
-.ro-summary-meta {
-  font-size: 22rpx;
+.ro-kpi-money { color: #16a34a; }
+
+.ro-kpi-lbl {
+  font-size: 20rpx;
   color: var(--text-tertiary);
-  margin-top: 6rpx;
+}
+
+.ro-kpi-sep {
+  width: 2rpx;
+  height: 22rpx;
+  background-color: var(--separator);
+}
+
+.ro-kpi-badge {
+  font-size: 20rpx;
+  font-weight: 600;
+  padding: 4rpx 12rpx;
+  border-radius: 999rpx;
+}
+
+.ro-kpi-active {
+  background-color: rgba(0, 122, 255, 0.10);
+  color: var(--blue);
+}
+
+.ro-kpi-abnormal {
+  background-color: rgba(239, 68, 68, 0.10);
+  color: #dc2626;
+}
+
+.ro-kpi-badge.is-on {
+  background-color: var(--blue);
+  color: #fff;
+}
+
+.ro-kpi-abnormal.is-on {
+  background-color: #dc2626;
+  color: #fff;
 }
 
 .ro-refresh {
   flex-shrink: 0;
-  font-size: 24rpx;
+  width: 56rpx;
+  height: 56rpx;
+  line-height: 56rpx;
+  text-align: center;
+  font-size: 28rpx;
   color: var(--blue);
-  padding: 10rpx 20rpx;
-  border-radius: 999rpx;
+  border-radius: 50%;
   background-color: rgba(0, 122, 255, 0.08);
 }
 
-/* ── 分页条 ── */
-.ro-pagebar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16rpx;
-  margin-bottom: 18rpx;
-}
-
-.ro-pagebar-bottom {
-  margin-top: 24rpx;
-  margin-bottom: 0;
-  padding-top: 18rpx;
-  border-top: 1rpx solid var(--separator);
-}
-
-.ro-pagesize {
-  position: relative;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 6rpx;
-  font-size: 22rpx;
-  color: var(--text-secondary);
-  background-color: var(--bg-card);
-  border: 1rpx solid var(--separator);
-  border-radius: 14rpx;
-  padding: 10rpx 16rpx;
-}
-
-.ro-pagesize-caret {
-  font-size: 18rpx;
-  color: var(--text-tertiary);
-}
-
-/* 下拉挂在 .ro-pagesize 上：分页条在页面顶部，向下展开不会被 .scroller 的 overflow 裁到 */
-.ro-pagesize-menu {
-  position: absolute;
-  top: calc(100% + 8rpx);
-  left: 0;
-  z-index: 20;
-  min-width: 100%;
-  padding: 8rpx 0;
-  border-radius: 16rpx;
-  background-color: var(--bg-card);
-  border: 1rpx solid var(--separator);
-  box-shadow: 0 12rpx 32rpx rgba(0, 0, 0, 0.14);
-}
-
-.ro-pagesize-item {
-  padding: 14rpx 24rpx;
-  font-size: 24rpx;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.ro-pagesize-item.is-active {
-  color: var(--blue);
-  font-weight: 600;
-  background-color: rgba(0, 122, 255, 0.08);
-}
-
-.ro-page-nav {
+/* ── 搜索框 ── */
+.ro-search-wrap {
   display: flex;
   align-items: center;
   gap: 10rpx;
-  min-width: 0;
+  padding: 0 18rpx;
+  height: 70rpx;
+  border-radius: 16rpx;
+  background-color: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  margin-bottom: 14rpx;
 }
 
-.ro-page-btn {
+.ro-search-ico {
+  font-size: 24rpx;
+  opacity: 0.65;
   flex-shrink: 0;
-  font-size: 22rpx;
+}
+
+.ro-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  font-size: 24rpx;
+  color: var(--text-primary);
+}
+
+.ro-search-clr {
+  width: 40rpx;
+  height: 40rpx;
+  line-height: 40rpx;
+  text-align: center;
+  border-radius: 50%;
+  font-size: 20rpx;
+  color: var(--text-tertiary);
+  background-color: rgba(0, 0, 0, 0.06);
+  flex-shrink: 0;
+}
+
+/* ── 筛选胶囊 ── */
+.ro-filters {
+  margin-bottom: 16rpx;
+}
+
+.ro-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10rpx;
+}
+
+.ro-pill {
+  font-size: 21rpx;
+  font-weight: 500;
   color: var(--text-secondary);
   background-color: var(--bg-card);
   border: 1rpx solid var(--separator);
-  border-radius: 14rpx;
-  padding: 10rpx 16rpx;
+  padding: 8rpx 16rpx;
+  border-radius: 999rpx;
+  white-space: nowrap;
 }
 
-.ro-page-btn.is-disabled {
-  opacity: 0.38;
-}
-
-.ro-page-numbers {
-  display: flex;
-  align-items: center;
-  gap: 6rpx;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.ro-page-num {
-  min-width: 46rpx;
-  height: 46rpx;
-  line-height: 46rpx;
-  text-align: center;
-  font-size: 22rpx;
-  border-radius: 12rpx;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-}
-
-.ro-page-num.is-active {
-  background-color: var(--blue);
+.ro-pill.is-on {
   color: #fff;
+  background-color: var(--blue);
+  border-color: var(--blue);
   font-weight: 600;
 }
 
-.ro-page-num.is-gap {
-  color: var(--text-quaternary);
+.ro-pill-reset {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.25);
+  background-color: rgba(220, 38, 38, 0.06);
 }
 
-.ro-page-indicator {
+.ro-pill-divider {
+  width: 2rpx;
+  height: 22rpx;
+  background-color: var(--separator);
+  margin: 0 2rpx;
+}
+
+/* ── 按日分组 ── */
+.ro-date-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12rpx 6rpx 8rpx;
+}
+
+.ro-date-label {
   font-size: 22rpx;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.ro-date-count {
+  font-size: 20rpx;
   color: var(--text-tertiary);
   font-family: var(--font-mono);
 }
 
-/* ── 列表 ── */
+/* ── 列表与卡片 ── */
 .ro-list {
   display: flex;
   flex-direction: column;
-  gap: 14rpx;
+  gap: 12rpx;
+  margin-bottom: 10rpx;
 }
 
 .ro-row {
   background-color: var(--bg-card);
   border-radius: 20rpx;
-  padding: 22rpx 24rpx;
-  box-shadow: var(--shadow-sm, 0 2rpx 10rpx rgba(0, 0, 0, 0.05));
+  padding: 20rpx 22rpx;
+  border: 1rpx solid transparent;
+  box-shadow: var(--shadow-sm, 0 2rpx 10rpx rgba(0, 0, 0, 0.045));
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.ro-row.is-expanded {
+  border-color: rgba(0, 122, 255, 0.28);
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.08);
 }
 
 .ro-row-line1 {
   display: flex;
   align-items: center;
-  gap: 10rpx;
+  gap: 8rpx;
   min-width: 0;
 }
 
 .ro-order-no {
   font-family: var(--font-mono);
   font-size: 23rpx;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--blue);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -212,31 +251,69 @@
   min-width: 0;
 }
 
+.ro-src-badge {
+  flex-shrink: 0;
+  font-size: 18rpx;
+  font-weight: 600;
+  padding: 2rpx 10rpx;
+  border-radius: 10rpx;
+}
+
+.ro-src-badge.is-cloud {
+  background-color: rgba(14, 165, 233, 0.12);
+  color: #0284c7;
+}
+
+.ro-src-badge.is-local {
+  background-color: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
 .ro-self-badge {
   flex-shrink: 0;
-  font-size: 19rpx;
+  font-size: 18rpx;
   font-weight: 600;
-  padding: 3rpx 12rpx;
-  border-radius: 18rpx;
-  background-color: rgba(30, 102, 245, 0.10);
-  color: #1e66f5;
+  padding: 2rpx 10rpx;
+  border-radius: 10rpx;
+  background-color: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
 }
 
 .ro-row-line2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12rpx;
+  gap: 10rpx;
   margin-top: 10rpx;
   font-size: 22rpx;
   color: var(--text-secondary);
 }
 
+.ro-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
 .ro-owner {
+  flex-shrink: 0;
+  max-width: 220rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ro-device {
+  font-size: 20rpx;
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  flex: 1;
 }
 
 .ro-time {
@@ -254,26 +331,217 @@
   margin-top: 10rpx;
 }
 
-.ro-stat {
-  font-size: 21rpx;
-  color: var(--text-tertiary);
+.ro-stat-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2rpx;
+  min-width: 0;
+  flex: 1;
+}
+
+.ro-file-lead {
+  font-size: 22rpx;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
+}
+
+.ro-stat {
+  font-size: 20rpx;
+  color: var(--text-tertiary);
+}
+
+.ro-right-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  flex-shrink: 0;
 }
 
 .ro-price-tap {
-  flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 26rpx;
+  font-size: 27rpx;
   font-weight: 700;
   color: var(--text-primary);
-  padding: 2rpx 8rpx;
-  border-radius: 8rpx;
+  padding: 4rpx 10rpx;
+  border-radius: 10rpx;
+  background-color: rgba(0, 0, 0, 0.03);
 }
 
-/* ── 状态标签（页面级 wxss，必须自己带一份，「我」页的样式不外溢） ── */
+.ro-price-pending {
+  font-size: 22rpx;
+  color: var(--text-tertiary);
+  padding: 4rpx 8rpx;
+}
+
+.ro-chevron {
+  font-size: 26rpx;
+  color: var(--text-tertiary);
+  transition: transform 0.24s ease;
+  display: inline-block;
+  line-height: 1;
+}
+
+.ro-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--blue);
+}
+
+/* ── 展开明细区 ── */
+.ro-detail {
+  overflow: hidden;
+}
+
+.ro-detail-inner {
+  animation: roDetailIn 0.22s ease;
+}
+
+@keyframes roDetailIn {
+  from { opacity: 0; transform: translateY(-6rpx); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ro-detail-divider {
+  height: 1rpx;
+  background-color: var(--separator);
+  margin: 16rpx 0 14rpx;
+}
+
+.ro-detail-sec-title {
+  font-size: 21rpx;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 10rpx;
+}
+
+.ro-files {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+  margin-bottom: 14rpx;
+}
+
+.ro-file-item {
+  padding: 12rpx 14rpx;
+  border-radius: 14rpx;
+  background-color: var(--bg-primary);
+}
+
+.ro-file-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10rpx;
+}
+
+.ro-file-name {
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+  flex: 1;
+  min-width: 0;
+}
+
+.ro-file-st {
+  font-size: 18rpx;
+  font-weight: 600;
+  padding: 2rpx 10rpx;
+  border-radius: 12rpx;
+  flex-shrink: 0;
+}
+
+.ro-file-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10rpx;
+  margin-top: 6rpx;
+}
+
+.ro-file-meta {
+  font-size: 20rpx;
+  color: var(--text-tertiary);
+}
+
+.ro-file-price {
+  font-family: var(--font-mono);
+  font-size: 21rpx;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.ro-file-reason {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 20rpx;
+  color: #dc2626;
+}
+
+.ro-info-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  padding: 12rpx 14rpx;
+  border-radius: 14rpx;
+  background-color: var(--bg-primary);
+  margin-bottom: 14rpx;
+}
+
+.ro-info-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+  font-size: 21rpx;
+}
+
+.ro-info-k {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.ro-info-v {
+  color: var(--text-secondary);
+  text-align: right;
+  word-break: break-all;
+  flex: 1;
+}
+
+.ro-actions {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  flex-wrap: wrap;
+}
+
+.ro-act-btn {
+  flex: 1;
+  min-width: 150rpx;
+  text-align: center;
+  font-size: 22rpx;
+  font-weight: 600;
+  padding: 12rpx 14rpx;
+  border-radius: 14rpx;
+  color: var(--text-primary);
+  background-color: var(--bg-primary);
+  border: 1rpx solid var(--separator);
+}
+
+.ro-act-btn.is-pri {
+  color: #fff;
+  background-color: var(--blue);
+  border-color: var(--blue);
+}
+
+.ro-act-btn.is-disabled {
+  color: var(--text-quaternary);
+  opacity: 0.7;
+}
+
+/* ── 状态标签 ── */
 .order-status {
   font-size: 20rpx;
   font-weight: 600;
@@ -289,7 +557,6 @@
 .status-offline_unknown { background-color: #FFF8E1; color: #F57F17; }
 .status-sent      { background-color: #E8F5E9; color: #2E7D32; }
 .status-failed    { background-color: #FFEBEE; color: #C62828; }
-/* 超时：橙/琥珀，与 failed 的红区分（超时可重试，失败是已定结果） */
 .status-timeout   { background-color: #FFF3E0; color: #EF6C00; }
 .status-abandoned { background-color: #F3E5F5; color: #7B1FA2; }
 .status-reserved  { background-color: #FFF8E1; color: #F57F17; }
@@ -300,13 +567,40 @@
 .status-waiting   { background-color: #FFF3E0; color: #E65100; }
 .status-delivered { background-color: #E8F5E9; color: #2E7D32; }
 
-/* 可点的异常状态：虚下划线告诉用户「这里能点」 */
 .status-reason-tap {
   text-decoration: underline dashed;
   text-underline-offset: 4rpx;
 }
 
-/* ── 空态 / 加载 ── */
+/* ── 加载更多 / 空态 ── */
+.ro-loadmore-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 24rpx 0 12rpx;
+}
+
+.ro-loadmore-btn {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--blue);
+  background-color: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  border-radius: 999rpx;
+  padding: 14rpx 36rpx;
+}
+
+.ro-loadmore-loading {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.ro-loadmore-txt,
+.ro-end-hint {
+  font-size: 21rpx;
+  color: var(--text-quaternary);
+}
+
 .ro-empty {
   display: flex;
   flex-direction: column;
@@ -317,24 +611,9 @@
   border-radius: 20rpx;
 }
 
-.ro-empty-icon {
-  font-size: 56rpx;
-  margin-bottom: 16rpx;
-}
-
-.ro-empty-title {
-  font-size: 27rpx;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ro-empty-desc {
-  font-size: 22rpx;
-  line-height: 1.6;
-  color: var(--text-tertiary);
-  margin-top: 10rpx;
-}
-
+.ro-empty-icon { font-size: 56rpx; margin-bottom: 16rpx; }
+.ro-empty-title { font-size: 27rpx; font-weight: 600; color: var(--text-primary); }
+.ro-empty-desc { font-size: 22rpx; line-height: 1.6; color: var(--text-tertiary); margin-top: 10rpx; }
 .ro-empty-btn {
   margin-top: 22rpx;
   font-size: 24rpx;
@@ -360,20 +639,20 @@
   animation: roSpin 0.8s linear infinite;
 }
 
+.ro-spinner-sm {
+  width: 28rpx;
+  height: 28rpx;
+  border-width: 3rpx;
+}
+
 @keyframes roSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
-.ro-loading-text {
-  margin-top: 16rpx;
-  font-size: 22rpx;
-  color: var(--text-tertiary);
-}
+.ro-loading-text { margin-top: 16rpx; font-size: 22rpx; color: var(--text-tertiary); }
 
-/* ══════════ #9 异常原因气泡 ══════════
-   fixed + z-index 10000（高于 tabBar 9999）：气泡挂在 page-root 外，
-   不受 .page-root/overflow:hidden 裁剪，也不吃 .scroll-content 的 translateY。 */
+/* ══════════ 异常原因气泡 ══════════ */
 .ro-pop-mask {
   position: fixed;
   inset: 0;
@@ -406,50 +685,14 @@
   border-right: 10rpx solid transparent;
 }
 
-.ro-pop-above .ro-pop-caret {
-  bottom: -8rpx;
-  border-top: 10rpx solid var(--bg-card);
-}
-
-.ro-pop-below .ro-pop-caret {
-  top: -8rpx;
-  border-bottom: 10rpx solid var(--bg-card);
-}
-
-.ro-pop-head {
-  display: flex;
-  align-items: center;
-  gap: 8rpx;
-  margin-bottom: 12rpx;
-}
-
-.ro-pop-icon {
-  font-size: 24rpx;
-}
-
-.ro-pop-title {
-  font-size: 24rpx;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ro-pop-text-wrap {
-  max-height: 40vh;
-  margin-bottom: 16rpx;
-}
-
-.ro-pop-text {
-  font-size: 24rpx;
-  line-height: 1.6;
-  color: var(--text-primary);
-  word-break: break-all;
-}
-
-.ro-pop-acts {
-  display: flex;
-  gap: 12rpx;
-}
-
+.ro-pop-above .ro-pop-caret { bottom: -8rpx; border-top: 10rpx solid var(--bg-card); }
+.ro-pop-below .ro-pop-caret { top: -8rpx; border-bottom: 10rpx solid var(--bg-card); }
+.ro-pop-head { display: flex; align-items: center; gap: 8rpx; margin-bottom: 12rpx; }
+.ro-pop-icon { font-size: 24rpx; }
+.ro-pop-title { font-size: 24rpx; font-weight: 600; color: var(--text-primary); }
+.ro-pop-text-wrap { max-height: 40vh; margin-bottom: 16rpx; }
+.ro-pop-text { font-size: 24rpx; line-height: 1.6; color: var(--text-primary); word-break: break-all; }
+.ro-pop-acts { display: flex; gap: 12rpx; }
 .ro-pop-btn {
   flex: 1;
   text-align: center;
@@ -460,38 +703,174 @@
   color: var(--text-secondary);
   background-color: var(--bg-secondary, rgba(0, 0, 0, 0.05));
 }
+.ro-pop-btn.primary { color: #fff; background-color: var(--blue); }
+.ro-pop-btn-hover { opacity: 0.72; }
 
-.ro-pop-btn.primary {
-  color: #fff;
-  background-color: var(--blue);
+/* ══════════ 底部操作弹层（价格复制 / 终态订正） ══════════ */
+.ro-sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 10002;
+  background-color: rgba(0, 0, 0, 0.42);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
 }
 
-.ro-pop-btn-hover {
-  opacity: 0.72;
+.ro-sheet {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 28rpx 28rpx calc(28rpx + env(safe-area-inset-bottom));
+  background-color: var(--bg-card);
+  border-radius: 28rpx 28rpx 0 0;
+  animation: roSheetUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes roSheetUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+.ro-sheet-head {
+  margin-bottom: 18rpx;
+}
+
+.ro-sheet-title {
+  display: block;
+  font-size: 28rpx;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ro-sheet-sub {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 21rpx;
+  color: var(--text-tertiary);
+}
+
+.ro-sheet-opt {
+  padding: 18rpx 20rpx;
+  border-radius: 16rpx;
+  background-color: var(--bg-primary);
+  margin-bottom: 12rpx;
+}
+
+.ro-sheet-opt-title {
+  display: block;
+  font-size: 25rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ro-sheet-opt-desc {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 21rpx;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+}
+
+.ro-fix-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-bottom: 16rpx;
+}
+
+.ro-fix-item {
+  width: calc(50% - 6rpx);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 18rpx;
+  border-radius: 16rpx;
+  background-color: var(--bg-primary);
+  border: 2rpx solid transparent;
+}
+
+.ro-fix-item.is-current {
+  border-color: var(--blue);
+}
+
+.ro-fix-item.is-busy {
+  opacity: 0.5;
+}
+
+.ro-fix-cur {
+  font-size: 19rpx;
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.ro-sheet-cancel {
+  margin-top: 8rpx;
+  text-align: center;
+  padding: 18rpx 0;
+  border-radius: 16rpx;
+  font-size: 25rpx;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background-color: var(--bg-primary);
 }
 
 /* ── 深色模式 ── */
+.theme-dark .ro-kpi-bar,
+.theme-dark .ro-search-wrap,
+.theme-dark .ro-pill,
 .theme-dark .ro-row,
 .theme-dark .ro-empty,
-.theme-dark .ro-pagesize,
-.theme-dark .ro-page-btn,
-.theme-dark .ro-pop {
+.theme-dark .ro-loadmore-btn {
   background-color: rgba(255, 255, 255, 0.06);
   border-color: rgba(255, 255, 255, 0.10);
   box-shadow: none;
 }
 
-.theme-dark .ro-pagesize-menu {
-  background-color: #2a2a2e;
-  border-color: rgba(255, 255, 255, 0.12);
+.theme-dark .ro-row.is-expanded {
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+.theme-dark .ro-pill.is-on {
+  background-color: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.theme-dark .ro-file-item,
+.theme-dark .ro-info-grid,
+.theme-dark .ro-act-btn,
+.theme-dark .ro-sheet-opt,
+.theme-dark .ro-fix-item,
+.theme-dark .ro-sheet-cancel {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.theme-dark .ro-act-btn.is-pri {
+  background-color: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.theme-dark .ro-price-tap {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.theme-dark .ro-search-clr {
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .theme-dark .ro-pop-above .ro-pop-caret { border-top-color: #2a2a2e; }
 .theme-dark .ro-pop-below .ro-pop-caret { border-bottom-color: #2a2a2e; }
-.theme-dark .ro-pop { background-color: #2a2a2e; }
+.theme-dark .ro-pop,
+.theme-dark .ro-sheet { background-color: #2a2a2e; }
 .theme-dark .ro-pop-btn { background-color: rgba(255, 255, 255, 0.10); }
 .theme-dark .ro-pop-btn.primary { background-color: var(--blue); }
 .theme-dark .ro-refresh { background-color: rgba(0, 122, 255, 0.16); }
+.theme-dark .ro-kpi-money { color: #34d399; }
+.theme-dark .ro-src-badge.is-cloud { background-color: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.theme-dark .ro-src-badge.is-local { background-color: rgba(251, 191, 36, 0.18); color: #fcd34d; }
+.theme-dark .ro-self-badge { background-color: rgba(129, 140, 248, 0.20); color: #a5b4fc; }
 .theme-dark .status-queued,
 .theme-dark .status-rejected,
 .theme-dark .status-waiting,

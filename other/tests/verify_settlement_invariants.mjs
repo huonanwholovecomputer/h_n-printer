@@ -933,13 +933,10 @@ try {
       && sliceFn(src, '_refreshDashSummary').indexOf('_syncFoldCount()') >= 0
       && src.indexOf('keepOpen') < 0);
 
-  /* ══ 16. v7.35：「🧮 计算过程和结果」—— 逐人累加 + 配对回放，讲清「① 结算转账」每笔钱哪来的 ══
-     用户口径（三次修正后定稿）：① 是「团队总额」❌ ② 是「配对过程」❌ —— 要的是把
-     「分红 / 服务评分 − A4纸 / 硒鼓 / 其它采购 + 垫付 − 代收 = 该转出/该收」**一个人一个人地加出来**，
-     再把这些人加到头的净额怎么配成那几笔转账回放一遍。
-     判据不是"写得多"，而是五件事：位置对（公式之后、重分配之前）、每人七项都在且累计列加到头、
-     ② 的回放与 r.transfers 同源、③ 的自检与 KPI 同源、以及**块里不许有第二份口径**
-     （不许 Math.round / parseCents / apportionCents / r.perPerson，只读 view.stack.byMember）。 */
+  /* ══ 16. v7.35 / v7.45：「🧮 计算过程和结果」—— 「分项拆分 / 逐人合计」双模式切换 ══
+     默认「分项拆分」模式：把转账拆成「耗材摊销转账」和「服务贡献评分转账」两条独立零和通道；
+     切到「逐人合计」模式：保留 v7.35 逐人 7 项累加 + 配对回放 + 三项自检。
+     判据同时验证两种模式的 DOM、守恒关系，以及**块里不许有第二份口径**。 */
   const calc = await page.evaluate(async () => {
     window.foldAllDash(0);
     await new Promise((r) => setTimeout(r, 320));
@@ -947,76 +944,201 @@ try {
     if (!sec) return { ok: false };
     const inner = sec.querySelector('.cs-inner');
     const body = sec.querySelector('.cs-body');
-    const txt = inner.textContent.replace(/\s+/g, ' ');
-    const out = {
+    const snap = () => {
+      const t0 = sec.querySelector('.calc-body .calc-person table');
+      return {
+        txt: inner.textContent.replace(/\s+/g, ' '),
+        activeMode: (sec.querySelector('.calc-mode-seg button.on') || {}).getAttribute
+          ? sec.querySelector('.calc-mode-seg button.on').getAttribute('data-calc-mode') : '',
+        modeBtns: Array.prototype.map.call(sec.querySelectorAll('.calc-mode-seg button'),
+          (b) => ({ mode: b.getAttribute('data-calc-mode'), sel: b.getAttribute('aria-selected'), text: b.textContent.trim() })),
+        persons: sec.querySelectorAll('.calc-body .calc-person').length,
+        rowsPerPerson: t0 ? t0.querySelectorAll('tbody tr').length : 0,
+        heads: t0 ? Array.prototype.map.call(t0.querySelectorAll('thead th'), (x) => (x.textContent || '').trim()) : [],
+        overflow: sec.scrollWidth - sec.clientWidth,
+      };
+    };
+    const rData = window.calcMonthWithUsage(window.currentKey);
+    const stk = (rData && rData.view && rData.view.stack) || {};
+    const byM = stk.byMember || [];
+    const consSum = byM.reduce((a, p) => a + (p.consumableNet || 0), 0);
+    const svcSum = byM.reduce((a, p) => a + (p.serviceNet || 0), 0);
+    const badAdd = byM.filter((p) => (p.consumableNet || 0) + (p.serviceNet || 0) !== (p.settleNet || 0)).length;
+    const consBal = {}; const svcBal = {};
+    byM.forEach((p) => { consBal[p.id] = 0; svcBal[p.id] = 0; });
+    (stk.consumableTransfers || []).forEach((t) => { consBal[t.from] -= t.amount; consBal[t.to] += t.amount; });
+    (stk.serviceTransfers || []).forEach((t) => { svcBal[t.from] -= t.amount; svcBal[t.to] += t.amount; });
+    const badConsTr = byM.filter((p) => consBal[p.id] !== (p.consumableNet || 0)).length;
+    const badSvcTr = byM.filter((p) => svcBal[p.id] !== (p.serviceNet || 0)).length;
+
+    const split = snap();
+    sec.querySelector('.cs-head').click();
+    await new Promise((r) => setTimeout(r, 340));
+    const open = sec.getAttribute('data-open');
+    const aria = sec.querySelector('.cs-head').getAttribute('aria-expanded');
+    const h = Math.round(body.getBoundingClientRect().height);
+    const innerH = inner.scrollHeight;
+    const splitOverflow = sec.scrollWidth - sec.clientWidth;
+
+    sec.querySelector('.calc-mode-seg button[data-calc-mode="total"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    const total = snap();
+    const savedTotal = localStorage.getItem('finance.calcMode.v1');
+
+    sec.querySelector('.calc-mode-seg button[data-calc-mode="split"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    const backMode = sec.querySelector('.calc-mode-seg button.on').getAttribute('data-calc-mode');
+    const savedSplit = localStorage.getItem('finance.calcMode.v1');
+
+    sec.querySelector('.cs-head').click();
+    await new Promise((r) => setTimeout(r, 320));
+    const reclosed = Math.round(body.getBoundingClientRect().height);
+    return {
       ok: true,
       sum: ((sec.querySelector('.cs-sum') || {}).textContent || '').replace(/\s+/g, ' ').trim(),
-      txt: txt,
       prev: (sec.parentElement.previousElementSibling || {}).id,
       next: (sec.parentElement.nextElementSibling || {}).id,
       wrap: (sec.parentElement || {}).id,
-      persons: sec.querySelectorAll('.calc-body .calc-person').length,
-      tables: sec.querySelectorAll('.calc-body table').length,
-      rowsPerPerson: (function () {
-        const t = sec.querySelector('.calc-body .calc-person table');
-        return t ? t.querySelectorAll('tbody tr').length : 0;
-      })(),
-      heads: (function () {
-        const t = sec.querySelector('.calc-body .calc-person table');
-        return t ? Array.prototype.map.call(t.querySelectorAll('thead th'), (x) => (x.textContent || '').trim()) : [];
-      })(),
-      nets: sec.querySelectorAll('.calc-body .calc-person .calc-who b').length,
-      overflow: sec.scrollWidth - sec.clientWidth,
+      split, total, open, aria, h, innerH, splitOverflow, reclosed,
+      savedTotal, savedSplit, backMode,
+      invariants: { count: byM.length, consSum, svcSum, badAdd, badConsTr, badSvcTr },
     };
-    sec.querySelector('.cs-head').click();
-    await new Promise((r) => setTimeout(r, 340));
-    out.open = sec.getAttribute('data-open');
-    out.aria = sec.querySelector('.cs-head').getAttribute('aria-expanded');
-    out.h = Math.round(body.getBoundingClientRect().height);
-    out.innerH = inner.scrollHeight;
-    sec.querySelector('.cs-head').click();
-    await new Promise((r) => setTimeout(r, 320));
-    out.reclosed = Math.round(body.getBoundingClientRect().height);
-    return out;
   });
-  const cTxt = calc.txt || '';
+  const sTxt = (calc.split && calc.split.txt) || '';
+  const cTxt = (calc.total && calc.total.txt) || '';
   chk('v7.35「🧮 计算过程和结果」是标准折叠块，且夹在「📐 结算公式」与「🔄 资金重分配」之间',
       calc.ok && calc.wrap === 'dashCalc' && calc.prev === 'dashFormula' && calc.next === 'cs-redist',
       { wrap: calc.wrap, prev: calc.prev, next: calc.next });
   chk('v7.35 摘要行写的是「N 人逐项 · M 笔 ¥X」（无转账时是 ✅ 无需转账）',
       calc.ok && (/^\d+ 人逐项 · (\d+ 笔 ¥|✅ 无需转账)/.test(calc.sum)), calc.sum);
-  chk('v7.35 三小节齐全（① 逐人累加 ② 配成转账 ③ 结果与核对）',
+  chk('v7.45 顶部有同款胶囊切换按钮（📊 分项拆分 / 📋 逐人合计），默认选中「分项拆分」并支持双向切换与持久化',
+      calc.ok && calc.split.activeMode === 'split' && calc.total.activeMode === 'total'
+      && calc.backMode === 'split' && calc.savedTotal === 'total' && calc.savedSplit === 'split'
+      && calc.split.modeBtns.length === 2,
+      { split: calc.split && calc.split.modeBtns, total: calc.total && calc.total.activeMode, savedTotal: calc.savedTotal, savedSplit: calc.savedSplit });
+  chk('v7.45「分项拆分」三小节齐全，展示耗材摊销转账净额与服务贡献评分转账净额',
+      calc.ok && ['① 每个人这个月的转账', '耗材摊销转账净额', '服务贡献评分转账净额',
+                  'A. 耗材摊销转账', 'B. 服务贡献评分转账', '= 总净额（A + B）',
+                  '②-1 耗材摊销转账', '②-2 服务贡献评分转账', '②-3 与「① 结算转账」合并笔数的对照',
+                  '③ 结果与核对', '✅ 全部对得上'].every((t) => sTxt.indexOf(t) >= 0)
+      && sTxt.indexOf('若均分应得') < 0 && sTxt.indexOf('因打分差额') < 0
+      && sTxt.indexOf('−¥0.00') < 0 && sTxt.indexOf('+¥0.00') < 0, sTxt.slice(0, 260));
+  chk('v7.45 两条零和通道守恒：Σ耗材净额=0、Σ服务净额=0、逐人A+B=settleNet、配对净额逐人精确',
+      calc.ok && calc.invariants.count === 3 && calc.invariants.consSum === 0 && calc.invariants.svcSum === 0
+      && calc.invariants.badAdd === 0
+      && calc.invariants.badConsTr === 0 && calc.invariants.badSvcTr === 0, calc.invariants);
+  chk('v7.35「逐人合计」三小节齐全（① 逐人累加 ② 配成转账 ③ 结果与核对）',
       calc.ok && ['① 每个人这个月的数', '② 这些净额', '③ 结果与核对'].every((t) => cTxt.indexOf(t) >= 0),
       cTxt.slice(0, 120));
-  chk('v7.35 每个成员一段、每段 8 行（七项 + 末行合计），且四列表头是「项目/金额/累计/怎么来的」',
-      calc.ok && calc.persons === 3 && calc.rowsPerPerson === 8
-      && ['项目', '金额', '累计', '怎么来的'].every((t, i) => calc.heads[i] === t),
-      { persons: calc.persons, rows: calc.rowsPerPerson, heads: calc.heads });
-  chk('v7.35 七项齐全：分红 / 服务评分 / A4纸 / 硒鼓 / 其它采购 / 垫付 / 代收，末行「= 该转出 / 该收」',
+  chk('v7.35「逐人合计」每个成员一段、每段 8 行（七项 + 末行合计），且四列表头是「项目/金额/累计/怎么来的」',
+      calc.ok && calc.total.persons === 3 && calc.total.rowsPerPerson === 8
+      && ['项目', '金额', '累计', '怎么来的'].every((t, i) => calc.total.heads[i] === t),
+      { persons: calc.total && calc.total.persons, rows: calc.total && calc.total.rowsPerPerson, heads: calc.total && calc.total.heads });
+  chk('v7.35「逐人合计」七项齐全：分红 / 服务评分 / A4纸 / 硒鼓 / 其它采购 / 垫付 / 代收，末行「= 该转出 / 该收」',
       calc.ok && ['＋ 投资者分红', '＋ 服务评分分配', '− A4 纸应摊', '− 硒鼓应摊',
                   '− 其它采购应摊', '＋ 垫付', '− 代收', '= 该转出 / 该收']
         .every((t) => cTxt.indexOf(t) >= 0), cTxt.slice(0, 240));
-  chk('v7.35 ② 把净额配成转账：写明「取较小」「结清」并回放每一笔',
+  chk('v7.35「逐人合计」② 把净额配成转账：写明「取较小」「结清」并回放每一笔',
       calc.ok && /取较小/.test(cTxt) && /结清/.test(cTxt)
       && /付之前/.test(cTxt) && /对方还应收/.test(cTxt), cTxt.slice(-520));
-  chk('v7.35 ③ 有现场核对徽标 ✅（Σ净额 = 0、付款侧 = 收款侧、逐人累加对得上）',
+  chk('v7.35「逐人合计」③ 有现场核对徽标 ✅（Σ净额 = 0、付款侧 = 收款侧、逐人累加对得上）',
       calc.ok && /✅ 三项都对得上/.test(cTxt) && /Σ每个人的净额/.test(cTxt), cTxt.slice(-420));
   chk('v7.35 零值不带符号（块内无 −¥0.00 / +¥0.00）',
       calc.ok && cTxt.indexOf('−¥0.00') < 0 && cTxt.indexOf('+¥0.00') < 0);
   chk('v7.35 与其它块同一套开关（点开高度=内容高度、再点收起归 0、不横向溢出）',
       calc.ok && calc.open === '1' && calc.aria === 'true' && Math.abs(calc.h - calc.innerH) < 2
-      && calc.reclosed < 1 && calc.overflow <= 0, calc);
+      && calc.reclosed < 1 && calc.splitOverflow <= 0 && calc.total.overflow <= 0,
+      { open: calc.open, aria: calc.aria, h: calc.h, innerH: calc.innerH, reclosed: calc.reclosed, splitOverflow: calc.splitOverflow });
   const cBody = sliceFn(src, 'dashCalcTraceHTML');
   chk('v7.35 块函数只读 view.stack.byMember 的已算量：不重算（无 r.perPerson / Math.round / parseCents / apportionCents）',
       cBody.length > 800 && cBody.indexOf('r.perPerson') < 0 && cBody.indexOf('Math.round') < 0
       && cBody.indexOf('parseCents(') < 0 && cBody.indexOf('apportionCents(') < 0
       && cBody.indexOf('view.stack') >= 0 && cBody.indexOf('byMember') >= 0
       && cBody.indexOf('settleNet') >= 0, { len: cBody.length });
-  chk('v7.35 数据源在 calcMonth 里就绪（_kindShare 分类份额 + view.stack.byMember + 均摊分支兜底）',
+  chk('v7.35/v7.45 数据源在 calcMonth 里就绪（_kindShare / _pairTransfers / consumableTransfers / serviceTransfers）',
       /view\.stack\.byMember = /.test(src) && sliceFn(src, 'calcMonth').indexOf('_kindShare') >= 0
       && sliceFn(src, 'calcMonth').indexOf('_poolEq') >= 0
+      && sliceFn(src, 'calcMonth').indexOf('_pairTransfers') >= 0
+      && sliceFn(src, 'calcMonth').indexOf('consumableTransfers') >= 0
+      && sliceFn(src, 'calcMonth').indexOf('serviceTransfers') >= 0
       && src.indexOf("secFold('calc'") >= 0 && /cc\.innerHTML = secFold\('calc'/.test(src)
       && sliceFn(src, '_foldSums').indexOf('calc:') >= 0);
+
+  /* ══ 17. v7.46：📊 收支清算「图表模式」（纯可视化，零表格，Chart.js + SVG 转账流向图） ══ */
+  const chartMode = await page.evaluate(async () => {
+    const btn = document.querySelector('.dash-mode-seg button[data-dash-mode="charts"]');
+    if (!btn) return { ok: false, reason: 'missing toggle' };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 200));
+    const wrap = document.querySelector('#dashChartsWrap');
+    if (!wrap) return { ok: false, reason: 'missing #dashChartsWrap' };
+    const canvases = Array.from(wrap.querySelectorAll('canvas'));
+    const sized = canvases.filter((c) => {
+      const rect = c.getBoundingClientRect();
+      return rect.width > 100 && rect.height > 100;
+    }).length;
+    const body = document.getElementById('dashChartFlowBody');
+    const flowText = body ? body.textContent.replace(/\s+/g, ' ').trim() : '';
+    const flowInfo = {
+      hasSvg: !!(body && body.querySelector('svg')),
+      bands: body ? body.querySelectorAll('svg .sf-band').length : 0,
+      hasEmpty: !!(body && body.querySelector('.dash-flow-empty')),
+      hasMerged: !!(body && body.querySelector('.dash-flow-merged')),
+      hasTabsLeft: wrap.querySelectorAll('.dash-flow-seg button').length,
+      text: flowText,
+    };
+    /* 主题刷新不抛错 */
+    const prevTheme = document.documentElement.getAttribute('data-theme');
+    document.documentElement.setAttribute('data-theme', 'dark');
+    let themeErr = null;
+    try { window._refreshDashChartTheme(); } catch (e) { themeErr = e.message; }
+    if (prevTheme === null) document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', prevTheme);
+    try { window._refreshDashChartTheme(); } catch (e) { themeErr = e.message; }
+
+    const out = {
+      ok: true,
+      savedMode: localStorage.getItem('finance.dashMode.v1'),
+      tables: wrap.querySelectorAll('table').length,
+      folds: document.querySelectorAll('#tab-dash .cs').length,
+      cards: wrap.querySelectorAll('.dash-chart-card').length,
+      canvasCount: canvases.length,
+      sizedCount: sized,
+      chartLib: typeof window.Chart !== 'undefined',
+      chartKeys: Object.keys(window._dashCharts || {}),
+      flowInfo,
+      themeErr,
+      overflow: wrap.scrollWidth - wrap.clientWidth,
+    };
+    /* 切回明细模式：销毁实例、恢复 12 个折叠块 */
+    const backBtn = document.querySelector('.dash-mode-seg button[data-dash-mode="detail"]');
+    if (backBtn) backBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    out.backKeys = Object.keys(window._dashCharts || {}).length;
+    out.backFolds = document.querySelectorAll('#tab-dash .cs').length;
+    out.backSaved = localStorage.getItem('finance.dashMode.v1');
+    return out;
+  });
+  chk('v7.46 顶部有「明细模式 / 图表模式」胶囊切换，点击切换并写入 localStorage',
+      chartMode.ok && chartMode.savedMode === 'charts' && chartMode.backSaved === 'detail',
+      { savedMode: chartMode.savedMode, backSaved: chartMode.backSaved, reason: chartMode.reason });
+  chk('v7.46 图表模式纯可视化（0 张表格、0 个折叠块、7 张图表卡含瀑布/趋势/构成条）',
+      chartMode.ok && chartMode.tables === 0 && chartMode.folds === 0 && chartMode.cards === 7,
+      { tables: chartMode.tables, folds: chartMode.folds, cards: chartMode.cards });
+  chk('v7.46 所有 Chart.js 画布已实例化且渲染尺寸正常（宽高均 > 100px）',
+      chartMode.ok && chartMode.chartLib && chartMode.canvasCount === 5
+      && chartMode.sizedCount === chartMode.canvasCount
+      && chartMode.chartKeys.length === 5,
+      { chartLib: chartMode.chartLib, canvasCount: chartMode.canvasCount, sizedCount: chartMode.sizedCount, chartKeys: chartMode.chartKeys });
+  chk('v7.46 统一 3 列桑基流向图同时展示总转账与组成结构（无切换 tab、含连线色带与底部合并结果）',
+      chartMode.ok && chartMode.flowInfo.hasTabsLeft === 0
+      && (chartMode.flowInfo.hasEmpty || (chartMode.flowInfo.hasSvg && chartMode.flowInfo.bands >= 2 && chartMode.flowInfo.hasMerged))
+      && chartMode.flowInfo.text.indexOf('因打分') < 0,
+      chartMode.flowInfo);
+  chk('v7.46 主题切换刷新不报错、无横向溢出、切回明细模式释放全部图表实例并恢复 12 块',
+      chartMode.ok && chartMode.themeErr === null && chartMode.overflow <= 0
+      && chartMode.backKeys === 0 && chartMode.backFolds === 12,
+      { themeErr: chartMode.themeErr, overflow: chartMode.overflow, backKeys: chartMode.backKeys, backFolds: chartMode.backFolds });
 
   /* ══ 11. 页面干净：没有 JS 报错、没有外网请求 ══ */
   chk('无 JS 运行时错误（pageerror）', pageErrors.length === 0, pageErrors.slice(0, 3));

@@ -183,7 +183,7 @@ class SubmitWorker(QThread):
                 "bundle_id": str(fo.get("bundle_id") or ""),
                 "bundle_label": str(fo.get("bundle_label") or ""),
             })
-        return {
+        payload = {
             "client_request_id": sub["client_request_id"],
             "target_client_id": sub.get("target_client_id") or "",
             "schedule_mode": sub.get("mode") or "now",
@@ -195,6 +195,21 @@ class SubmitWorker(QThread):
             "remark": str(opts.get("remark") or ""),
             "retention_mode": str(opts.get("retention_mode") or "server"),
         }
+        if "is_admin_print" in opts and opts.get("is_admin_print") is not None:
+            payload["is_admin_print"] = 1 if int(opts.get("is_admin_print")) else 0
+        if opts.get("delivery_enabled"):
+            payload["delivery_enabled"] = 1
+            payload["delivery_location"] = str(opts.get("delivery_location") or "")
+            payload["delivery_percentage"] = float(opts.get("delivery_percentage") or 0.0)
+        if opts.get("urgency"):
+            payload["urgency"] = str(opts.get("urgency") or "低")
+            payload["urgency_price"] = float(opts.get("urgency_price") or 0.0)
+        if opts.get("cover_page"):
+            payload["cover_page"] = 1
+            payload["cover_page_price"] = float(opts.get("cover_page_price") or 0.10)
+        if opts.get("pickup_address"):
+            payload["pickup_address"] = str(opts.get("pickup_address") or "")
+        return payload
 
 
 class PollWorker(QThread):
@@ -223,23 +238,18 @@ class PollWorker(QThread):
         while not self._stop:
             interval = 10
             try:
-                subs = self.store.list_tracking()
-                ids = [int(s["order_id"]) for s in subs if s.get("order_id")]
-                if not ids:
-                    interval = 30
-                else:
-                    data = self.client.list_orders(ids=ids)
-                    orders = data.get("orders") or []
-                    for o in orders:
-                        try:
-                            self.store.update_status(o.get("order_id"), o.get("status") or "",
-                                                     o.get("scheduled_ts"))
-                        except Exception:
-                            pass
-                    self.orders_ready.emit(orders)
-                    active = {"scheduled", "downloading", "waiting", "queued",
-                              "accepted", "printing"}
-                    interval = 2 if any(o.get("status") in active for o in orders) else 10
+                data = self.client.list_orders()
+                orders = data.get("orders") or []
+                for o in orders:
+                    try:
+                        self.store.update_status(o.get("order_id"), o.get("status") or "",
+                                                 o.get("scheduled_ts"))
+                    except Exception:
+                        pass
+                self.orders_ready.emit(orders)
+                active = {"scheduled", "downloading", "waiting", "queued",
+                          "accepted", "printing"}
+                interval = 2 if any(o.get("status") in active for o in orders) else 12
             except PublisherError as e:
                 self.error.emit(e.message)
                 interval = 15
@@ -282,5 +292,13 @@ class DeviceLoadWorker(QThread):
                     break
         except PublisherError:
             me = None
+        pricing = None
+        try:
+            pr = self.client.pricing()
+            pricing = pr.get("pricing") if isinstance(pr, dict) else None
+            if pricing is None and isinstance(pr, dict) and "simplex_price" in pr:
+                pricing = pr
+        except PublisherError:
+            pricing = None
         self.loaded.emit({"server": server, "devices": devices.get("devices") or [],
-                          "me": me})
+                          "me": me, "pricing": pricing})

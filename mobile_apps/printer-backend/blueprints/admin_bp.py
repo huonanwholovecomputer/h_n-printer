@@ -193,7 +193,7 @@ def publisher_list_orders():
         rows = conn.execute(
             "SELECT id, order_number, status, source, is_admin_print, owner_name,"
             " target_client, received_client, schedule_mode, scheduled_at,"
-            " created_at, total_price FROM orders"
+            " auto_print, remark, created_at, total_price FROM orders"
             " WHERE " + " AND ".join(where) + " ORDER BY id DESC LIMIT 50",
             args,
         ).fetchall()
@@ -222,19 +222,25 @@ def publisher_list_orders():
                     "stage": "",
                 })
             target = r["target_client"] or ""
+            recv = r["received_client"] or ""
             at = r["scheduled_at"] or ""
+            agg_st = _APP.aggregate_order_status(conn, r["id"]) or (r["status"] or "")
             out.append({
                 "order_id": r["id"],
                 "order_number": r["order_number"] or "",
-                "status": r["status"],
+                "status": agg_st,
                 "status_reason": status_reason,
                 "source": r["source"] or "",
                 "is_admin_print": bool(r["is_admin_print"]),
                 "owner_name": r["owner_name"] or "",
                 "target_client_id": target,
+                "target_label": _APP.device_display_label(target) if target else "",
                 "target_online": bool(target) and target in online,
                 "target_claiming": bool(target) and target in claiming,
-                "received_client": r["received_client"] or "",
+                "received_client": recv,
+                "received_label": _APP.device_display_label(recv) if recv else "",
+                "auto_print": int(r["auto_print"] or 0),
+                "remark": (r["remark"] or "").strip(),
                 "schedule_mode": r["schedule_mode"] or "now",
                 "scheduled_at": at,
                 "scheduled_ts": _APP._iso_to_ts(at) if at else 0,
@@ -1569,32 +1575,127 @@ def admin_recent_orders():
         # 越界页不报错：返回空列表 + 真实 total_pages，前端自己收敛页码
         offset = (page - 1) * per_page
 
+    # ── 可选筛选与搜索（2026-12 全站订单台账；不传时与旧行为完全一致）──
+    q_kw = (request.args.get("q") or "").strip()[:64]
+    status_filter = (request.args.get("status") or "").strip().lower()
+    source_filter = (request.args.get("source") or "").strip().lower()
+    date_filter = (request.args.get("date") or "").strip().lower()
+
+    where_parts = []
+    where_params = []
+
+    if source_filter == "local":
+        where_parts.append("(source = 'local' OR openid = 'local')")
+    elif source_filter == "cloud":
+        where_parts.append("(COALESCE(source, '') != 'local' AND COALESCE(openid, '') != 'local')")
+    elif source_filter in ("wechat", "app"):
+        where_parts.append("source = ?")
+        where_params.append(source_filter)
+
+    if date_filter in ("today", "7d", "30d", "month"):
+        now_dt = datetime.now()
+        if date_filter == "today":
+            where_parts.append("substr(created_at, 1, 10) = ?")
+            where_params.append(now_dt.strftime("%Y-%m-%d"))
+        elif date_filter == "7d":
+            where_parts.append("substr(created_at, 1, 10) >= ?")
+            where_params.append((now_dt - timedelta(days=6)).strftime("%Y-%m-%d"))
+        elif date_filter == "30d":
+            where_parts.append("substr(created_at, 1, 10) >= ?")
+            where_params.append((now_dt - timedelta(days=29)).strftime("%Y-%m-%d"))
+        elif date_filter == "month":
+            where_parts.append("substr(created_at, 1, 7) = ?")
+            where_params.append(now_dt.strftime("%Y-%m"))
+
+    _ABNORMAL_STS = ("failed", "timeout", "canceled", "rejected", "abandoned", "offline_unknown")
+    _TERMINAL_STS = ("sent", "failed", "timeout", "canceled", "rejected", "abandoned")
+    if status_filter == "active":
+        ph_t = ",".join("?" * len(_TERMINAL_STS))
+        where_parts.append(f"COALESCE(status, '') NOT IN ({ph_t})")
+        where_params.extend(_TERMINAL_STS)
+    elif status_filter == "abnormal":
+        ph_a = ",".join("?" * len(_ABNORMAL_STS))
+        where_parts.append(f"COALESCE(status, '') IN ({ph_a})")
+        where_params.extend(_ABNORMAL_STS)
+    elif status_filter in ("sent", "completed"):
+        where_parts.append("status = 'sent'")
+    elif status_filter and status_filter != "all":
+        where_parts.append("status = ?")
+        where_params.append(status_filter)
+
+    if q_kw:
+        like_pat = f"%{q_kw.lower()}%"
+        matched_openids = []
+        uconn_q = _APP.get_user_db()
+        try:
+            for ur in uconn_q.execute(
+                "SELECT openid FROM users WHERE LOWER(COALESCE(nickname, '')) LIKE ? LIMIT 50",
+                (like_pat,),
+            ).fetchall():
+                if ur["openid"]:
+                    matched_openids.append(ur["openid"])
+        finally:
+            uconn_q.close()
+        kw_clauses = [
+            "LOWER(COALESCE(order_number, '')) LIKE ?",
+            "LOWER(COALESCE(remark, '')) LIKE ?",
+            "LOWER(COALESCE(owner_name, '')) LIKE ?",
+            "EXISTS (SELECT 1 FROM order_files of_q WHERE of_q.order_id = orders.id AND LOWER(COALESCE(of_q.file_name, '')) LIKE ?)",
+        ]
+        where_params.extend([like_pat, like_pat, like_pat, like_pat])
+        if matched_openids:
+            ph_o = ",".join("?" * len(matched_openids))
+            kw_clauses.append(f"openid IN ({ph_o})")
+            where_params.extend(matched_openids)
+        where_parts.append("(" + " OR ".join(kw_clauses) + ")")
+
+    where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
+    _SEL_COLS = (
+        "SELECT id, order_number, openid, owner_name, source, created_at, "
+        "copies, page_count, duplex, total_price, status, is_admin_print, "
+        "manual_status_by, manual_status_at, received_client, remark, print_started_at, "
+        "delivery_enabled, delivery_location, urgency, urgency_price, "
+        "cover_page, cover_page_price, pickup_address "
+        "FROM orders"
+    )
+
     conn = _APP.get_db()
+    summary = None
+    all_total = 0
     try:
-        total = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        all_total = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM orders{where_sql}", where_params).fetchone()[0] if where_parts else all_total
         if paging:
+            srow = conn.execute(
+                f"SELECT COALESCE(SUM(CASE WHEN COALESCE(is_admin_print,0)=0 AND COALESCE(status,'')='sent' THEN total_price ELSE 0 END), 0) AS rev_sum, "
+                f"SUM(CASE WHEN COALESCE(status,'') IN ('failed','timeout','canceled','rejected','abandoned','offline_unknown') THEN 1 ELSE 0 END) AS abn_cnt, "
+                f"SUM(CASE WHEN COALESCE(status,'') NOT IN ('sent','failed','timeout','canceled','rejected','abandoned') THEN 1 ELSE 0 END) AS act_cnt "
+                f"FROM orders{where_sql}",
+                where_params,
+            ).fetchone()
+            summary = {
+                "total_orders": total,
+                "revenue_sum": round(float(srow["rev_sum"] or 0.0), 2),
+                "abnormal_count": int(srow["abn_cnt"] or 0),
+                "active_count": int(srow["act_cnt"] or 0),
+            }
             rows = conn.execute(
-                "SELECT id, order_number, openid, owner_name, source, created_at, "
-                "copies, page_count, duplex, total_price, status, is_admin_print, "
-                "manual_status_by, manual_status_at "
-                "FROM orders ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-                (per_page, offset)
+                f"{_SEL_COLS}{where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                where_params + [per_page, offset],
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, order_number, openid, owner_name, source, created_at, "
-                "copies, page_count, duplex, total_price, status, is_admin_print, "
-                "manual_status_by, manual_status_at "
-                "FROM orders ORDER BY created_at DESC, id DESC LIMIT ?",
-                (limit,)
+                f"{_SEL_COLS}{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?",
+                where_params + [limit],
             ).fetchall()
         files_by_order = {r["id"]: [] for r in rows}
         if files_by_order:
             ids = list(files_by_order.keys())
             ph = ",".join("?" * len(ids))
             for f in conn.execute(
-                f"SELECT order_id, page_count, copies, duplex, page_range, simplex_pages, "
-                f"reject_reason, file_name, file_id "
+                f"SELECT id, order_id, page_count, copies, duplex, page_range, simplex_pages, "
+                f"reject_reason, file_name, file_id, status, total_price, is_free, "
+                f"page_count_verified, md_engine "
                 f"FROM order_files WHERE order_id IN ({ph}) ORDER BY order_id, id",
                 ids
             ).fetchall():
@@ -1621,13 +1722,47 @@ def admin_recent_orders():
     if paging:
         total_pages = (total + per_page - 1) // per_page if per_page > 0 else 0
         print(f"[recent_orders] {getattr(g, 'openid', '')} 读取第 {page}/{total_pages} 页"
-              f"（per_page={per_page}，返回 {len(orders)} 条 / 全站 {total} 条）")
-        return jsonify({"success": True, "orders": orders, "total": total, "page": page,
-                        "per_page": per_page, "total_pages": total_pages,
+              f"（per_page={per_page}，返回 {len(orders)} 条 / 命中 {total} / 全站 {all_total} 条）")
+        return jsonify({"success": True, "orders": orders, "total": total, "all_total": all_total,
+                        "page": page, "per_page": per_page, "total_pages": total_pages,
+                        "has_more": page < total_pages, "summary": summary,
                         "limit": per_page})
     print(f"[recent_orders] {getattr(g, 'openid', '')} 读取最近 {limit} 条订单"
           f"（返回 {len(orders)} 条）")
     return jsonify({"success": True, "limit": limit, "total": total, "orders": orders})
+
+
+def admin_mobile_order_status():
+    """移动端管理员人工订正终态订单状态（JWT @login_required + role=='admin'）。
+
+    与桌面结算页 `/api/admin/order_status` 共用同一份 `_apply_manual_order_status` 核心
+    （硬规矩 6：只允许终态、子任务同事务写、非可打印终态通知设备端清队列）。
+    操作人 `by` 优先读请求体，缺省自动从 users.db 补当前管理员昵称，确保审计留痕完整。
+    """
+    role = _APP.compute_role(getattr(g, "openid", "") or "")
+    if role != "admin":
+        return jsonify({"success": False, "message": "需要管理员权限"}), 403
+    if not _APP._rate_limit_ok(f"mobile_order_status:{g.openid}", 30, 60):
+        return jsonify({"success": False, "message": "操作过于频繁，请稍后再试"}), 429
+    try:
+        data = request.get_json(silent=True)
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        data = {}
+    by = str(data.get("by") or "").strip()[:32]
+    if not by and getattr(g, "openid", ""):
+        uconn = _APP.get_user_db()
+        try:
+            ur = uconn.execute("SELECT nickname FROM users WHERE openid = ?", (g.openid,)).fetchone()
+            if ur and ur["nickname"]:
+                by = str(ur["nickname"]).strip()[:32]
+        finally:
+            uconn.close()
+    if not by:
+        by = "管理员"
+    payload, code = _APP._apply_manual_order_status(data.get("order_id"), data.get("status"), by)
+    return jsonify(payload), code
 
 
 def admin_recent_orders_limit():
@@ -1758,6 +1893,7 @@ _EXPORT_NAMES = (
     "admin_device_pin_order",
     "admin_file_audit",
     "admin_file_preview",
+    "admin_mobile_order_status",
     "admin_recent_orders",
     "admin_recent_orders_limit",
     "admin_remove_admin",
@@ -1820,6 +1956,7 @@ _ROUTES = (
     ('/api/admin/remove_admin', 'admin_remove_admin', ('POST',), ('_APP.login_required',)),
     ('/api/admin/storage', 'admin_storage', ('GET', 'POST', 'DELETE'), ('_APP.login_required',)),
     ('/api/admin/security', 'admin_security', ('GET', 'POST'), ('_APP.login_required',)),
+    ('/api/admin/mobile_order_status', 'admin_mobile_order_status', ('POST',), ('_APP.login_required',)),
     ('/api/admin/recent_orders', 'admin_recent_orders', ('GET',), ('_APP.login_required',)),
     ('/api/admin/recent_orders_limit', 'admin_recent_orders_limit', ('GET', 'POST'), ('_APP.login_required',)),
 )

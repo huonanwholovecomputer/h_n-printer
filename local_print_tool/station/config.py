@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""T3 站点骨架：配置加载 / 保存。
+"""站点配置加载 / 保存。
 
 设计来源：docs/常驻打印终端_设计方案_2026-12-04.md §6.2 / §10.4。
 本模块只依赖标准库与 ``protocol``，不联网、不碰打印机、不依赖 PySide6。
@@ -20,7 +20,9 @@
       "pull_path": "/api/pull_queued_orders",
       "event_path": "/api/station/event",
       "allow_remote": false,
-      "log_level": "INFO"
+      "log_level": "INFO",
+      "printer_name": "",
+      "paper": "A4"
     }
 
 路径约定：
@@ -51,6 +53,7 @@ DEFAULT_TOKEN = "CHANGE-ME-LOCAL-TOKEN"
 DEFAULT_API_URL = "http://127.0.0.1:5000"
 
 _LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+_PAPERS = frozenset({"", "A4", "A3", "A5", "LETTER", "LEGAL", "B5"})
 
 
 def default_config_path() -> Path:
@@ -117,6 +120,11 @@ class StationConfig:
     event_path: str = "/api/station/event"
     allow_remote: bool = False
     log_level: str = "INFO"
+    # 真机打印（dry_run=False）必填：Windows 打印队列名（Get-Printer 的 Name）。
+    # 名字错/被删时 print_pdf 会明确失败，绝不猜默认打印机。
+    printer_name: str = ""
+    # 纸张大小；空串 = 沿用驱动默认。方案 S 默认 A4。
+    paper: str = "A4"
     # 运行时由 load()/save() 填充；不写进 JSON（避免机器相关的绝对路径扩散）。
     config_path: str = field(default="", repr=False, compare=False)
 
@@ -165,6 +173,8 @@ class StationConfig:
             "event_path": self.event_path,
             "allow_remote": self.allow_remote,
             "log_level": self.log_level,
+            "printer_name": self.printer_name,
+            "paper": self.paper,
         }
 
     @classmethod
@@ -185,6 +195,8 @@ class StationConfig:
             event_path=_as_str(obj, "event_path", "/api/station/event"),
             allow_remote=_as_bool(obj, "allow_remote", False),
             log_level=_as_str(obj, "log_level", "INFO"),
+            printer_name=_as_str(obj, "printer_name", ""),
+            paper=_as_str(obj, "paper", "A4"),
         )
         cfg.config_path = str(Path(config_path).resolve()) if config_path else ""
         return cfg
@@ -255,6 +267,15 @@ class StationConfig:
         if level not in _LOG_LEVELS:
             raise ValueError("log_level 必须是 %s 之一" % "/".join(sorted(_LOG_LEVELS)))
         self.log_level = level
+        self.printer_name = self.printer_name.strip()
+        self.paper = self.paper.strip().upper()
+        if self.paper not in _PAPERS:
+            raise ValueError("paper 必须是 %s 之一" % "/".join(sorted(x for x in _PAPERS if x)))
+        if not self.dry_run and not self.printer_name:
+            raise ValueError(
+                "dry_run=false（真机打印）必须配置 printer_name（Windows 打印队列名）；"
+                "先在主机上确认 Get-Printer 的 Name，不要留空赌默认打印机"
+            )
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> StationConfig:

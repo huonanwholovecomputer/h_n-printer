@@ -393,14 +393,24 @@ QScrollArea {
 }
 
 /* ---------- 滚动条 ---------- */
-/* 深色模式：滑块（handle）比滑轨（track）亮一档，差别小而可辨 */
+/* 深色模式：纯色暗滑轨 + 圆角滑块（handle 比 track 亮一档，差别小而可辨）。
+   必须显式把 add-page / sub-page 置为 none，否则 Windows 原生样式会在滑轨上下
+   绘制黑白棋盘格底纹；width/height 必须 >= 2 * border-radius（6px >= 2*3px），
+   否则 Qt 会退回直角滑块。 */
+QAbstractScrollArea::corner {
+    background: #181818;
+    border: none;
+}
 QScrollBar:vertical {
     background: #181818;
-    width: 5px;
+    width: 6px;
+    border: none;
     border-radius: 3px;
+    margin: 0px;
 }
 QScrollBar::handle:vertical {
     background: #4e4e4e;
+    border: none;
     border-radius: 3px;
     min-height: 30px;
 }
@@ -409,15 +419,24 @@ QScrollBar::handle:vertical:hover {
 }
 QScrollBar::add-line:vertical,
 QScrollBar::sub-line:vertical {
-    height: 0;
+    background: none;
+    border: none;
+    height: 0px;
+}
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {
+    background: none;
 }
 QScrollBar:horizontal {
     background: #181818;
-    height: 5px;
+    height: 6px;
+    border: none;
     border-radius: 3px;
+    margin: 0px;
 }
 QScrollBar::handle:horizontal {
     background: #4e4e4e;
+    border: none;
     border-radius: 3px;
     min-width: 30px;
 }
@@ -426,7 +445,13 @@ QScrollBar::handle:horizontal:hover {
 }
 QScrollBar::add-line:horizontal,
 QScrollBar::sub-line:horizontal {
-    width: 0;
+    background: none;
+    border: none;
+    width: 0px;
+}
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
+    background: none;
 }
 
 /* ---------- 标签页 / 标签 ---------- */

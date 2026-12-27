@@ -808,28 +808,41 @@ def _create_order_core(data, ident):
 
     user_is_admin = ident.user_is_admin
     # v24.1：管理员自行打印标记（仅管理员可设置；非管理员一律强制 0，防止伪造）。
-    # publisher 路径 default_is_admin_print=1：本地工具下的单恒为内部单（不计营收）。
-    admin_print = 1 if (user_is_admin and (ident.default_is_admin_print
-                                           or data.get("is_admin_print"))) else 0
-    owner_name = ""
-    if admin_print:
-        if ident.owner_locked:
-            # publisher：归属只认设备绑定所有者，不接受请求体覆盖
-            owner_name = ident.owner_name
+    # publisher 路径 default_is_admin_print=1（不传时向后兼容为内部单）；
+    # 若显式传入 is_admin_print=0/False，则按「标准接单（计入营收）」建单。
+    if user_is_admin:
+        if "is_admin_print" in data and data.get("is_admin_print") is not None:
+            _raw_ap = data.get("is_admin_print")
+            if isinstance(_raw_ap, bool):
+                admin_print = 1 if _raw_ap else 0
+            elif isinstance(_raw_ap, (int, float)):
+                admin_print = 1 if int(_raw_ap) else 0
+            elif isinstance(_raw_ap, str) and _raw_ap.strip().lower() in ("0", "false", "no", "off"):
+                admin_print = 0
+            else:
+                admin_print = 1 if _raw_ap else 0
         else:
-            owner_name = (data.get("owner_name") or "").strip()
-            if not owner_name:
-                # 默认归属 = 提交者昵称（users.nickname），与收支清算成员名单对齐
-                try:
-                    _uconn = _APP.get_user_db()
-                    _urow = _uconn.execute(
-                        "SELECT nickname FROM users WHERE openid = ?", (ident.openid,)
-                    ).fetchone()
-                    _uconn.close()
-                    if _urow and _urow["nickname"]:
-                        owner_name = str(_urow["nickname"]).strip()
-                except Exception:
-                    pass
+            admin_print = 1 if ident.default_is_admin_print else 0
+    else:
+        admin_print = 0
+    owner_name = ""
+    if ident.owner_locked:
+        # publisher：无论接单还是内部自打，归属人只认设备绑定所有者，不接受请求体覆盖
+        owner_name = ident.owner_name
+    elif admin_print:
+        owner_name = (data.get("owner_name") or "").strip()
+        if not owner_name:
+            # 默认归属 = 提交者昵称（users.nickname），与收支清算成员名单对齐
+            try:
+                _uconn = _APP.get_user_db()
+                _urow = _uconn.execute(
+                    "SELECT nickname FROM users WHERE openid = ?", (ident.openid,)
+                ).fetchone()
+                _uconn.close()
+                if _urow and _urow["nickname"]:
+                    owner_name = str(_urow["nickname"]).strip()
+            except Exception:
+                pass
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # ---- 幂等去重（P0-2）：同用户同 client_request_id 的订单 10 分钟内返回原单 ----
@@ -1299,13 +1312,17 @@ def _cancel_order_core(order_id, *, openid=None, publisher_client=""):
 
 
 def _order_view_dict(conn, r, files, profiles):
-    """把一行 orders + 它的子任务行组装成一张「订单卡」（最近订单 / 小印查看接口共用）。
+    """把一行 orders + 它的子任务行组装成一张「订单卡」（全站订单台账 / 最近订单 / 小印查看共用）。
 
     口径唯一（硬规矩 7）：页数/张数走 `_file_range_stats`（v7.2 唯一口径），
     金额读库值不重算（重算会把人工改价/免单的历史单算歪），
     状态用 `aggregate_order_status` 聚合子任务，取不到才退回 orders.status。
     """
     oid = r["id"]
+    _rkeys = set(r.keys()) if hasattr(r, "keys") else set()
+    def _rg(k, default=None):
+        return r[k] if k in _rkeys else default
+
     file_rows = []
     if files:
         page_count = 0
@@ -1320,13 +1337,29 @@ def _order_view_dict(conn, r, files, profiles):
             sheet_count += st["total_sheets"]
             _name = str(f.get("file_name") or "").strip() or "未命名文件"
             _dup = str(f.get("duplex") or "off").strip().lower()
+            _fid = f.get("file_id")
             file_rows.append({
+                "id": f.get("id"),
+                "file_id": _fid,
                 "file_name": _name,
                 "copies": int(f.get("copies") or 1),
                 "page_count": st["total_pages"],
                 "sheet_count": st["total_sheets"],
+                "raw_page_count": int(f.get("page_count") or 0),
+                "effective_pages": st["effective_pages"],
+                "sheets": st["sheets"],
+                "total_pages": st["total_pages"],
+                "total_sheets": st["total_sheets"],
+                "page_range": str(f.get("page_range") or ""),
+                "simplex_pages": str(f.get("simplex_pages") or ""),
                 "duplex": "on" if _dup not in ("", "off", "0", "false", "none") else "off",
                 "duplex_label": "单面" if _dup in ("", "off", "0", "false", "none") else "双面",
+                "status": str(f.get("status") or ""),
+                "total_price": round(float(f.get("total_price") or 0.0), 2),
+                "is_free": int(f.get("is_free") or 0),
+                "reject_reason": str(f.get("reject_reason") or "").strip(),
+                "md_engine": str(f.get("md_engine") or ""),
+                "has_preview": bool(_fid and _APP._has_preview_for(_name)),
             })
     else:
         # 老单 / 子任务被自动清理过的兜底：按订单自身字段算 1 个文件，口径同上
@@ -1336,35 +1369,174 @@ def _order_view_dict(conn, r, files, profiles):
         sheet_count = st["total_sheets"]
         _dup0 = str(r["duplex"] or "off").strip().lower()
         file_rows = [{
+            "id": None,
+            "file_id": None,
             "file_name": "订单文件",
             "copies": int(r["copies"] or 1),
             "page_count": st["total_pages"],
             "sheet_count": st["total_sheets"],
+            "raw_page_count": int(r["page_count"] or 0),
+            "effective_pages": st["effective_pages"],
+            "sheets": st["sheets"],
+            "total_pages": st["total_pages"],
+            "total_sheets": st["total_sheets"],
+            "page_range": "",
+            "simplex_pages": "",
             "duplex": "on" if _dup0 not in ("", "off", "0", "false", "none") else "off",
             "duplex_label": "单面" if _dup0 in ("", "off", "0", "false", "none") else "双面",
+            "status": str(r["status"] or ""),
+            "total_price": round(float(r["total_price"] or 0.0), 2),
+            "is_free": 0,
+            "reject_reason": "",
+            "md_engine": "",
+            "has_preview": False,
         }]
     owner = _APP._recent_orders_owner(r, profiles)
+    agg_status = _APP.aggregate_order_status(conn, oid) or (r["status"] or "")
+    _fix_set = _APP.MANUAL_FIX_STATUSES
+    _fixable = (agg_status.strip() in _fix_set) and all(
+        ((str(f.get("status") or "").strip() or agg_status.strip()) in _fix_set) for f in files
+    )
+    _recv_cid = str(_rg("received_client") or "").strip()
+    _recv_lbl = _APP.device_display_label(_recv_cid) if _recv_cid else ""
+    _reason = next(
+        (str(f.get("reject_reason") or "").strip()
+         for f in files if str(f.get("reject_reason") or "").strip()), "")
+    if not _reason and agg_status == "canceled":
+        _reason = getattr(_APP, "CANCELED_BY_USER_REASON", "") or ""
     return {
         "order_id": oid,
         "order_number": r["order_number"] or "",
         "owner": owner,
         "owner_masked": _APP._mask_person_name(owner) if owner else "",
         "created_at": r["created_at"] or "",
+        "print_started_at": str(_rg("print_started_at") or ""),
         "file_count": len(files) or 1,
         "page_count": page_count,
         "sheet_count": sheet_count,
         "files": file_rows,
         "total_price": round(r["total_price"] or 0.0, 2),
-        "status": _APP.aggregate_order_status(conn, oid) or (r["status"] or ""),
+        "price_pending": bool(_APP._order_price_pending(files)) if files else False,
+        "status": agg_status,
+        "fixable": _fixable,
         "source": r["source"] or "wechat",
         "is_admin_print": bool(r["is_admin_print"]),
+        "received_client": _recv_cid,
+        "received_label": _recv_lbl,
+        "remark": str(_rg("remark") or "").strip(),
+        "delivery_enabled": int(_rg("delivery_enabled") or 0),
+        "delivery_location": str(_rg("delivery_location") or "").strip(),
+        "urgency": str(_rg("urgency") or "").strip(),
+        "urgency_price": round(float(_rg("urgency_price") or 0.0), 2),
+        "cover_page": int(_rg("cover_page") or 0),
+        "cover_page_price": round(float(_rg("cover_page_price") or 0.0), 2),
+        "pickup_address": str(_rg("pickup_address") or "").strip(),
         # 2026-11：订单级原因 + 人工订正留痕（与订单详情/结算明细同口径）
-        "status_reason": next(
-            (str(f.get("reject_reason") or "").strip()
-             for f in files if str(f.get("reject_reason") or "").strip()), ""),
+        "status_reason": _reason,
         "manual_status_by": r["manual_status_by"] or "",
         "manual_status_at": r["manual_status_at"] or "",
     }
+
+
+def _apply_manual_order_status(raw_id, raw_status, raw_by=""):
+    """人工订正终态订单的核心事务与设备通知（桌面结算页 + 移动端管理接口唯一实现，硬规矩 6）。
+
+    返回 `(payload_dict, http_status)`，调用方完成各自鉴权后直接 `jsonify(payload), code`。
+    """
+    if raw_id is None or raw_id == "":
+        return {"success": False, "message": "缺少 order_id"}, 400
+    if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+        return {"success": False, "message": "order_id 不合法"}, 400
+    s_id = raw_id if isinstance(raw_id, str) else str(raw_id)
+    if not re.fullmatch(r"[0-9]+", s_id) or (len(s_id) > 1 and s_id[0] == "0"):
+        return {"success": False, "message": "order_id 不合法"}, 400
+    order_id = s_id
+    new_status = raw_status.strip() if isinstance(raw_status, str) else ""
+    if new_status not in _APP.MANUAL_FIX_STATUSES:
+        return {"success": False, "message": "不允许改为该状态"}, 400
+    by = raw_by.strip()[:32] if isinstance(raw_by, str) else ""
+    fixed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    files_updated = 0
+    old_status = ""
+    task_ids = []
+    owner_clients = set()
+    target_client = ""
+    with _APP.db_lock:
+        conn = _APP.get_db_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status, target_client FROM orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if not row:
+                return {"success": False, "message": "订单不存在"}, 404
+            old_status = row["status"]
+            target_client = (row["target_client"] or "").strip()
+            if (old_status or "").strip() not in _APP.MANUAL_FIX_STATUSES:
+                conn.rollback()
+                reason = _APP._manual_fix_reject_reason(old_status)
+                return {
+                    "success": False,
+                    "error": reason,
+                    "message": reason,
+                    "current_status": old_status or "",
+                }, 409
+            _active_files = []
+            for r in conn.execute(
+                "SELECT id, operator_client, last_operator_client, status FROM order_files"
+                " WHERE order_id = ?",
+                (order_id,),
+            ).fetchall():
+                task_ids.append(r["id"])
+                if (r["status"] or "").strip() not in _APP.MANUAL_FIX_STATUSES:
+                    _active_files.append(((r["status"] or "").strip(), r["id"]))
+                for cid in (r["operator_client"], r["last_operator_client"]):
+                    cid = (cid or "").strip()
+                    if cid:
+                        owner_clients.add(cid)
+            if _active_files:
+                conn.rollback()
+                reason = _APP._manual_fix_reject_reason(old_status, _active_files)
+                return {
+                    "success": False,
+                    "error": reason,
+                    "message": reason,
+                    "current_status": old_status or "",
+                    "active_task_ids": [str(t) for _s, t in _active_files],
+                }, 409
+            cur = conn.execute(
+                "UPDATE order_files SET status = ?, locked_at = '' WHERE order_id = ?",
+                (new_status, order_id),
+            )
+            files_updated = cur.rowcount or 0
+            conn.execute(
+                "UPDATE orders SET status = ?, manual_status_by = ?, manual_status_at = ?"
+                " WHERE id = ?",
+                (new_status, by, fixed_at, order_id),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    print(f"  [FIX] 订单 #{order_id} 状态人工订正: {old_status} → {new_status}"
+          f"（子任务 {files_updated} 个，操作者：{by or '未记录'}）")
+    if new_status in _APP.NO_LONGER_PRINTABLE_STATUSES:
+        _APP._notify_order_no_longer_printable(order_id, new_status, task_ids,
+                                          owner_clients, target_client)
+    return {
+        "success": True,
+        "message": "订单状态已订正",
+        "order_id": order_id,
+        "status": new_status,
+        "previous_status": old_status,
+        "files_updated": files_updated,
+        "manual_status_by": by,
+        "manual_status_at": fixed_at,
+    }, 200
 
 
 def _manual_fix_reject_reason(cur_status, active_files=()):
@@ -1452,6 +1624,7 @@ def _notify_order_no_longer_printable(order_id, status, task_ids, owner_clients,
 
 _EXPORT_NAMES = (
     "OrderIdentity",
+    "_apply_manual_order_status",
     "_cancel_order_core",
     "_create_order_core",
     "_duplicate_order_response",

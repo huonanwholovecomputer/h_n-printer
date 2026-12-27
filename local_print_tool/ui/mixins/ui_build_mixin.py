@@ -137,9 +137,8 @@ class UiBuildMixin:
 
         # 提交云端订单（2026-12）：本地工具也能像移动端一样向任意接单设备下单。
         # 内部单不计营收；需要设备 token + 已绑定所有者（服务端校验）。
-        self._publish_action = QAction("☁ 提交到云端设备…(&P)", self)
-        self._publish_action.setToolTip("把文件提交到云端，由目标接单设备打印"
-                                        "（支持立即 / 指定时间 / 倒计时；内部单不计营收）")
+        self._publish_action = QAction("☁ 云端下单工作台…(&P)", self)
+        self._publish_action.setToolTip("打开云端下单工作台：直发到小型打印主机或提交标准云端订单")
         self._publish_action.triggered.connect(self._open_publisher_dialog)
         file_menu.addAction(self._publish_action)
 
@@ -501,6 +500,7 @@ class UiBuildMixin:
         # 优先级价格（只读）
         self._urgency_price_label = QLabel("0.00 元")
         self._urgency_price_label.setObjectName("readonlyPrice")
+        self._urgency_price_label.setEnabled(False)
 
         # 首页开关
         self._cover_page_onoff_combo = QComboBox()
@@ -508,9 +508,10 @@ class UiBuildMixin:
         _GUI._disable_combo_wheel(self._cover_page_onoff_combo)
         self._cover_page_onoff_combo.currentIndexChanged.connect(self._on_cover_page_toggled)
 
-        # 首页价格（只读）
-        self._cover_page_price_label = QLabel(f"{self._config.cover_page_price:.2f} 元")
+        # 首页价格（只读；未勾选“是”时显示 0.00 元并置灰）
+        self._cover_page_price_label = QLabel("0.00 元")
         self._cover_page_price_label.setObjectName("readonlyPrice")
+        self._cover_page_price_label.setEnabled(False)
 
         # —— 派送/地点居左 + 优先级居右 + 首页居右 ——
 
@@ -526,7 +527,8 @@ class UiBuildMixin:
         # Group 2: 地点（居左，平分剩余空间）
         g2 = QHBoxLayout()
         g2.setSpacing(2)
-        g2.addWidget(QLabel("地点："))
+        self._delivery_location_label = QLabel("地点：")
+        g2.addWidget(self._delivery_location_label)
         g2.addWidget(self._delivery_location_combo)
         g2.addSpacing(8)   # 数字与下拉框隔开一个字符
         g2.addWidget(self._delivery_percent_label)
@@ -555,8 +557,8 @@ class UiBuildMixin:
         g4.addWidget(self._cover_page_price_label)
         row2.addLayout(g4)
 
-        # 初始状态：派送=否时禁用地点
-        self._delivery_location_combo.setEnabled(False)
+        # 初始状态：派送=否时整体禁用地点（标签 + 下拉 + 百分比）
+        self._set_delivery_detail_enabled(False)
 
         root.addLayout(row2)
 
@@ -670,10 +672,14 @@ class UiBuildMixin:
         # 基本同时，看不出信息量（2026-11 用户反馈）；created_at 本身仍照旧记录并上报。
         self._tab_created_label = _GUI._TimeVariantsLabel()
         self._tab_created_label.setObjectName("tabTimeLabel")
+        self._tab_created_label.setAttribute(Qt.WA_AlwaysShowToolTips, True)
+        self._tab_created_label.setEnabled(False)
         self._tab_created_label.setToolTip(
             "本标签页第一次添加文件的时刻（固定不变，加过就一直显示这个时间）")
         self._tab_started_label = _GUI._TimeVariantsLabel()
         self._tab_started_label.setObjectName("tabTimeLabel")
+        self._tab_started_label.setAttribute(Qt.WA_AlwaysShowToolTips, True)
+        self._tab_started_label.setEnabled(False)
         self._tab_started_label.setToolTip(
             "本标签页订单第一次真正开始打印的时刻（重打/续打不再刷新）")
         _time_font = QFont()
@@ -1529,6 +1535,14 @@ class UiBuildMixin:
         layout.addWidget(self._btnbar_sep)
         layout.addSpacing(12)
 
+        self._btn_cloud_publish = QPushButton("☁ 发到云端/主机")
+        self._btn_cloud_publish.setToolTip(
+            "打开云端下单工作台：将当前选中文件（未选则全部）直发到小型 Windows 主机，"
+            "或像移动端一样提交标准云端订单"
+        )
+        self._btn_cloud_publish.clicked.connect(self._open_publisher_dialog)
+        layout.addWidget(self._btn_cloud_publish)
+
         self._btn_start = QPushButton("▶ 开始打印")
         self._btn_start.setObjectName("btnStartPrint")
         self._btn_start.setToolTip("开始打印当前标签页（快捷键 Ctrl+Enter）")
@@ -1582,8 +1596,8 @@ class UiBuildMixin:
             self._delivery_location_combo.setCurrentIndex(idx)
         self._delivery_location_combo.blockSignals(False)
 
-        delivery_on = self._config.delivery_enabled
-        self._delivery_location_combo.setEnabled(delivery_on)
+        delivery_on = bool(self._config.delivery_enabled)
+        self._set_delivery_detail_enabled(delivery_on)
         self._delivery_percent_label.setText(
             f"{self._config.delivery_percentages.get(self._config.delivery_location, 0.0):.0f}%")
 
@@ -1593,12 +1607,16 @@ class UiBuildMixin:
 
         urgency_price = 0.0 if self._config.urgency == "低" else self._config.urgency_prices.get(self._config.urgency, 0.0)
         self._urgency_price_label.setText(f"{urgency_price:.2f} 元")
+        self._urgency_price_label.setEnabled((self._config.urgency != "低") and urgency_price > 0)
 
+        cover_on = bool(self._config.cover_page)
         self._cover_page_onoff_combo.blockSignals(True)
-        self._cover_page_onoff_combo.setCurrentIndex(1 if self._config.cover_page else 0)
+        self._cover_page_onoff_combo.setCurrentIndex(1 if cover_on else 0)
         self._cover_page_onoff_combo.blockSignals(False)
 
-        self._cover_page_price_label.setText(f"{self._config.cover_page_price:.2f} 元")
+        cover_price = self._config.cover_page_price if cover_on else 0.0
+        self._cover_page_price_label.setText(f"{cover_price:.2f} 元")
+        self._cover_page_price_label.setEnabled(cover_on)
 
         self._rebuild_table()
         # 刷新订单号显示（初始加载时 _refresh_tab_display 中 hasattr 跳过了）
@@ -1702,8 +1720,18 @@ class UiBuildMixin:
             level = self._urgency_combo.currentText() if hasattr(self, '_urgency_combo') else self._config.urgency
             price = 0.0 if level == "低" else self._config.urgency_prices.get(level, 0.0)
             self._urgency_price_label.setText(f"{price:.2f} 元")
+            self._urgency_price_label.setEnabled((level != "低") and price > 0)
         if hasattr(self, '_cover_page_price_label') and self._cover_page_price_label:
-            self._cover_page_price_label.setText(f"{self._config.cover_page_price:.2f} 元")
+            cover_on = (
+                self._cover_page_onoff_combo.currentIndex() == 1
+                if hasattr(self, '_cover_page_onoff_combo')
+                else bool(self._config.cover_page)
+            )
+            tab = self._config.tabs.get(self._current_tab)
+            base_cover = tab.cover_page_price if tab is not None else self._config.cover_page_price
+            cover_price = base_cover if cover_on else 0.0
+            self._cover_page_price_label.setText(f"{cover_price:.2f} 元")
+            self._cover_page_price_label.setEnabled(cover_on)
 
     def _sync_pricing(self, from_thread: bool = False, cache_dir: str | None = None):
         """从价格权威源同步打印价格到 self._config（含本地标签页的首页价）。
@@ -1958,7 +1986,7 @@ class UiBuildMixin:
         cloud_locked = self._is_cloud_order_tab(tab)
         if tab.frozen or cloud_locked:
             self._delivery_onoff_combo.setEnabled(False)
-            self._delivery_location_combo.setEnabled(False)
+            self._set_delivery_detail_enabled(False)
             self._urgency_combo.setEnabled(False)
             self._cover_page_onoff_combo.setEnabled(False)
             if hasattr(self, '_owner_combo') and self._owner_combo:
@@ -1981,7 +2009,7 @@ class UiBuildMixin:
         self._delivery_onoff_combo.blockSignals(False)
         if editable:
             self._delivery_onoff_combo.setEnabled(True)
-        self._delivery_location_combo.setEnabled(bool(tab.delivery_enabled) and editable)
+        self._set_delivery_detail_enabled(bool(tab.delivery_enabled) and editable)
         if tab.delivery_location:
             idx = self._delivery_location_combo.findText(tab.delivery_location)
             if idx >= 0:
@@ -1994,14 +2022,18 @@ class UiBuildMixin:
         if editable:
             self._urgency_combo.setEnabled(True)
         is_low = (tab.urgency == "低")
-        self._urgency_price_label.setText(
-            f"{0.0 if is_low else self._config.urgency_prices.get(tab.urgency, 0.0):.2f} 元")
+        urgency_price = 0.0 if is_low else self._config.urgency_prices.get(tab.urgency, 0.0)
+        self._urgency_price_label.setText(f"{urgency_price:.2f} 元")
+        self._urgency_price_label.setEnabled((not is_low) and urgency_price > 0)
+        cover_on = bool(tab.cover_page)
         self._cover_page_onoff_combo.blockSignals(True)
-        self._cover_page_onoff_combo.setCurrentIndex(1 if tab.cover_page else 0)
+        self._cover_page_onoff_combo.setCurrentIndex(1 if cover_on else 0)
         self._cover_page_onoff_combo.blockSignals(False)
         if editable:
             self._cover_page_onoff_combo.setEnabled(True)
-        self._cover_page_price_label.setText(f"{tab.cover_page_price:.2f} 元")
+        cover_price = tab.cover_page_price if cover_on else 0.0
+        self._cover_page_price_label.setText(f"{cover_price:.2f} 元")
+        self._cover_page_price_label.setEnabled(cover_on)
         # 订单归属（v24）：归属管理员下拉 + 管理员自行打印勾选
         if hasattr(self, '_owner_combo') and self._owner_combo:
             if editable:
@@ -2031,6 +2063,16 @@ class UiBuildMixin:
             tab.is_admin_print = bool(checked)
         self._save_config()
 
+    def _set_delivery_detail_enabled(self, enabled: bool) -> None:
+        """同步「地点：+ 下拉框 + 百分比」整组的启用/置灰态。"""
+        en = bool(enabled)
+        if hasattr(self, '_delivery_location_label') and self._delivery_location_label:
+            self._delivery_location_label.setEnabled(en)
+        if hasattr(self, '_delivery_location_combo') and self._delivery_location_combo:
+            self._delivery_location_combo.setEnabled(en)
+        if hasattr(self, '_delivery_percent_label') and self._delivery_percent_label:
+            self._delivery_percent_label.setEnabled(en)
+
     def _on_delivery_toggled(self):
         """派送开关变更 → 写入当前标签页。"""
         if not self._is_tab_editable():
@@ -2039,7 +2081,7 @@ class UiBuildMixin:
         tab = self._config.tabs.get(self._current_tab)
         if tab:
             tab.delivery_enabled = enabled
-        self._delivery_location_combo.setEnabled(enabled)
+        self._set_delivery_detail_enabled(enabled)
         self._save_config()
         self._on_price_changed()
 
@@ -2078,6 +2120,7 @@ class UiBuildMixin:
         is_low = (level == "低")
         price = 0.0 if is_low else self._config.urgency_prices.get(level, 0.0)
         self._urgency_price_label.setText(f"{price:.2f} 元")
+        self._urgency_price_label.setEnabled((not is_low) and price > 0)
         self._save_config()
         self._on_price_changed()
 

@@ -8,7 +8,7 @@
  *   F2 返回的是深拷贝：调用方改返回值不会写脏已冻结的快照；
  *   F3 未冻结的相邻月份照常实时重算（冻结只锁那一个月）；
  *   F4 「冻结后被改动」检测：采购/代收/转账/成员/分摊口径变了 → inputs 标记 + 人话说明；
- *      区间变了 → period 标记；
+ *      区间变了 → period 标记；用量只是重取（fetchedAt 变了、数字没变）不报，数字真变了才报；
  *   F5 重新开启（删掉 settled）后回到实时口径，新数据立刻进账；
  *   F6 变异的自证：把 calcMonth 的冻结读取删掉 ⇒ F1 必须转红。
  *
@@ -60,6 +60,7 @@ function buildSandbox(src) {
   let snippet = src.slice(start, end);
   snippet += '\n' + defOf('monthInputsFingerprint');
   snippet += '\n' + defOf('frozenDriftOf');
+  snippet += '\n' + defOf('_usageDriftKey');
   snippet += "\nfunction getMembers() { return DEFAULT_MEMBERS.slice(); }";
   snippet += "\nfunction getPurchaseBasis() { return (STORE.config && STORE.config.purchaseBasis) || 'usage'; }";
   snippet += "\nfunction usageOfMonth(key) { return (STORE.config && STORE.config.__u && STORE.config.__u[key]) || null; }";
@@ -191,9 +192,16 @@ P('F4c 冻结后改结算区间 ⇒ period 标记（横幅要能说「区间被�
   drift2 && drift2.period === 1 && drift2.rows.some(function (x) { return x.indexOf('区间') >= 0; }),
   drift2 ? JSON.stringify(drift2.rows) : 'null');
 
-S("STORE.config.__u = { '2026-10': { fetchedAt: 'T2' } };");
-P('F4d 冻结后用量被重新取过（fetchedAt 变了）⇒ usage 标记',
-  S("frozenDriftOf('2026-10').usage") === 1,
+S("STORE.config.__u = { '2026-10': { fetchedAt: 'T2', pages: 10, sheets: 8, orders: 2 } };");
+const drift3 = S("frozenDriftOf('2026-10')");
+P('F4d 冻结后只重新取数（fetchedAt 变了、用量数字没变）⇒ 不算漂移',
+  drift3 && drift3.usage === 0
+  && !drift3.rows.some(function (x) { return x.indexOf('用量汇总') >= 0; }),
+  JSON.stringify(drift3));
+S("STORE.config.__u = { '2026-10': { fetchedAt: 'T3', pages: 11, sheets: 8, orders: 2 } };");
+P('F4e 冻结后用量汇总真变了（页数 10 → 11）⇒ usage 标记 + 说明',
+  S("frozenDriftOf('2026-10').usage") === 1
+  && S("frozenDriftOf('2026-10').rows.some(function (x) { return x.indexOf('用量汇总') >= 0; })"),
   JSON.stringify(S("frozenDriftOf('2026-10')")));
 
 /* F5 重新开启 */

@@ -89,7 +89,12 @@ mobile_apps/h_n_print/代码文件内容汇总.txt
 
 # 本地数据库
 *.db
+# SQLite WAL/SHM 临时文件（运行时生成，可能含订单页，绝不入库）
+*.db-shm
+*.db-wal
 *.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
 printer-local.db
 
 # 微信小程序本地配置覆盖（含真实服务器地址）

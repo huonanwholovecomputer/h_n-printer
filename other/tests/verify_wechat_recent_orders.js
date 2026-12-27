@@ -244,9 +244,9 @@ function runStaticChecks() {
         wxml.indexOf('近 {{recentOrdersLimit}} 条订单') >= 0);
   check('WXML：近 N 条改成入口卡（列表搬到独立页 recent-orders）',
         /recent-orders-entry[\s\S]{0,240}catchtap="onOpenRecentOrders"/.test(wxml));
-  check('WXML：入口卡标题「查看最近订单」', wxml.indexOf('recent-orders-entry-title">查看最近订单') >= 0);
-  check('WXML：入口卡说明带动态 N',
-        /recent-orders-entry-desc">全部管理员的最近 \{\{recentOrdersLimit\}\} 条/.test(wxml));
+  check('WXML：入口卡标题「查看全站订单」', wxml.indexOf('recent-orders-entry-title">查看全站订单') >= 0);
+  check('WXML：入口卡说明描述全量台账',
+        /recent-orders-entry-desc">全部历史订单/.test(wxml));
   check('js：入口卡 onOpenRecentOrders 走 _navigateWithAnimation（返回本页纯淡入，不播位移）',
         /onOpenRecentOrders\s*\([^)]*\)\s*\{[\s\S]{0,400}_navigateWithAnimation\(\s*'\/pages\/recent-orders\/recent-orders'\s*\)/.test(js));
   check('WXML：内嵌列表已移除（无 recent-order-row / price-tap-r-）',
@@ -257,28 +257,26 @@ function runStaticChecks() {
         appJson.indexOf('"pages/recent-orders/recent-orders"') >= 0);
   check('新页 json：navigationStyle custom + navigation-bar 组件',
         /"navigationStyle"\s*:\s*"custom"/.test(roJson) && /navigation-bar/.test(roJson));
-  check('新页 js：调 /api/admin/recent_orders 且带 page/per_page',
+  check('新页 js：调 /api/admin/recent_orders 且带 page/per_page（放开全量历史订单，不截断 N）',
         roJs.indexOf("'/api/admin/recent_orders'") >= 0
-        && /data:\s*\{\s*page:\s*[\s\S]{0,60}per_page:/.test(roJs));
-  check('新页 js：per_page 白名单 10/20/50/100', /\[10,\s*20,\s*50,\s*100\]/.test(roJs));
-  check('新页 js：先取 /api/admin/recent_orders_limit 再拉列表（#1：首屏不闪全站订单）',
-        roJs.indexOf('/api/admin/recent_orders_limit') >= 0
-        && roJs.indexOf('/api/admin/recent_orders_limit') < roJs.indexOf("'/api/admin/recent_orders'"));
-  check('新页 js：total 先按「最近 N 条」截断，再换算 totalPages',
-        /const cappedTotal = Math\.min\(totalSafe, cap\)/.test(roJs)
-        && /Math\.ceil\(\s*cappedTotal\s*\/\s*perPage\s*\)/.test(roJs));
-  check('新页 js：本页行按上限截断（slice(0, cappedTotal - offset)）',
-        /\.slice\(0, Math\.max\(0, cappedTotal - offset\)\)/.test(roJs));
-  check('新页 js：上一页/下一页/页码 + 页码算法',
-        /onPrevPage\s*\(/.test(roJs) && /onNextPage\s*\(/.test(roJs)
-        && /onPageChange\s*\(/.test(roJs) && /getPageNumbers\s*\(/.test(roJs));
+        && /page:\s*reqPage/.test(roJs) && /per_page:\s*this\.data\.perPage/.test(roJs));
+  check('新页 js：支持搜索与多维筛选（q / status / date / source）',
+        /params\.q\s*=/.test(roJs) && /params\.status\s*=/.test(roJs)
+        && /params\.date\s*=/.test(roJs) && /params\.source\s*=/.test(roJs));
+  check('新页 js：支持上拉加载更多（onLoadMore）与按日分组（_buildGroups）',
+        /onLoadMore\s*\(/.test(roJs) && /function _buildGroups\s*\(/.test(roJs));
+  check('新页 js：支持终态人工订正（/api/admin/mobile_order_status + MANUAL_FIX_STATUSES）',
+        roJs.indexOf("'/api/admin/mobile_order_status'") >= 0
+        && /MANUAL_FIX_STATUSES/.test(roJs));
   check('新页 js：非管理员直接空态（noPermission，不发请求）',
         /noPermission/.test(roJs) && /role !== 'admin'/.test(roJs));
   check('新页 js：statusMap 含 timeout=超时', /timeout\s*:\s*'超时'/.test(roJs));
-  check('新页 wxml：分页条 + 页码 + 条数下拉',
-        roWxml.indexOf('ro-pagebar') >= 0 && roWxml.indexOf('pageNumbers') >= 0
-        && roWxml.indexOf('onSelectPageSize') >= 0);
-  check('新页 wxml：金额行点击复制价格（onPriceCopy）', /onPriceCopy/.test(roWxml));
+  check('新页 wxml：搜索框 + 筛选胶囊 + 按日分组 + 展开明细 + 快捷操作',
+        roWxml.indexOf('ro-search-input') >= 0 && roWxml.indexOf('ro-pill') >= 0
+        && roWxml.indexOf('ro-date-head') >= 0 && roWxml.indexOf('onToggleOrderExpand') >= 0
+        && roWxml.indexOf('onOpenFixSheet') >= 0);
+  check('新页 wxml：金额点击开价格弹层 + 详细价格复制（onPriceTap / onDetailPriceCopy）',
+        /onPriceTap/.test(roWxml) && /onDetailPriceCopy/.test(roWxml));
   check('新页 wxml：异常状态可点（onStatusReasonTap）', /onStatusReasonTap/.test(roWxml));
   check('新页 wxml：#3 原因气泡是 .theme-dark 遮罩的子节点（深色变量才能作用到白底/文字）',
         /class="ro-pop-mask \{\{isDarkMode \? 'theme-dark' : ''\}\}"/.test(roWxml)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""T3 站点骨架：云端链路（HTTP 拉单 + 事件回报 + outbox）。
+"""站点云端链路（HTTP 拉单 + 文件下载 + 事件回报 + outbox）。
 
 设计来源：docs/常驻打印终端_设计方案_2026-12-04.md §7.1 / §7.5 / §8.5。
 T3 只连配置里的地址；默认配置拒绝非回环地址（``allow_remote=False``），
@@ -47,6 +47,15 @@ __all__ = [
     "ReportOutcome",
     "TransportError",
 ]
+
+# 服务端上传上限 50MB；下载端放宽到 100MiB，超限直接拒绝而不落盘。
+MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
+
+
+def _effective_port(parts: Any) -> int:
+    if parts.port is not None:
+        return int(parts.port)
+    return 443 if parts.scheme == "https" else 80
 
 
 class CloudError(RuntimeError):
@@ -218,6 +227,14 @@ class CloudLink:
             timeout=config.http_timeout_seconds
         )
         self._owns_transport = transport is None
+        # 下载可能是 50MB 的文件，http_timeout_seconds（默认 10s）只够控制面请求。
+        # 默认传输另建一条长超时连接；注入的测试传输仍共用同一对象。
+        if transport is None:
+            self._download_transport: Transport = HttpTransport(
+                timeout=max(float(config.http_timeout_seconds), 120.0)
+            )
+        else:
+            self._download_transport = transport
 
     # ------------------------------------------------------------------ URL
     @property
@@ -233,7 +250,9 @@ class CloudLink:
             "X-Station-API": "1",
             "X-Printer-Token": self.config.token,
             "X-Station-Id": self.config.station_id,
-            "User-Agent": "hn-station/0.1 (T3 dry-run)",
+            "User-Agent": "hn-station/0.2.0-t4 (%s)" % (
+                "dry-run" if self.config.dry_run else "single-sided"
+            ),
         }
         if json_body:
             headers["Content-Type"] = "application/json; charset=utf-8"
@@ -278,6 +297,57 @@ class CloudLink:
             raw=parsed,
         )
 
+    # ------------------------------------------------------------------ download
+    def resolve_download_url(self, url: str) -> str:
+        """把任务里的 download_url 归一为绝对地址，并限定在本云端主机。
+
+        ``make_download_url`` 生成的地址自带一小时内有效的签名 ``t=``；因此：
+        - 日志/错误里绝不回显完整 URL（可能带签名）；
+        - 只接受 http(s) 且 scheme+host+port 与 api_url 相同的地址，杜绝任务里
+          塞一个第三方地址让站点下载/访问内网。
+        """
+        raw = str(url or "").strip()
+        if not raw:
+            raise CloudError("任务缺少 download_url", retryable=False)
+        if raw.startswith("/") and not raw.startswith("//"):
+            raw = self.base_url + raw
+        parts = urllib.parse.urlsplit(raw)
+        base = urllib.parse.urlsplit(self.config.api_url)
+        try:
+            same_origin = (
+                parts.scheme in ("http", "https")
+                and bool(parts.hostname)
+                and parts.hostname.lower() == (base.hostname or "").lower()
+                and _effective_port(parts) == _effective_port(base)
+            )
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            raise CloudError("下载地址不是配置的云端主机，拒绝下载", retryable=False)
+        return raw
+
+    def download_bytes(self, url: str, *, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
+        """下载任务源文件（GET；签名已在 URL 里，不额外带设备 token）。"""
+        resolved = self.resolve_download_url(url)
+        headers = {
+            "Accept": "application/octet-stream, */*",
+            "User-Agent": self._headers(json_body=False)["User-Agent"],
+        }
+        response = self._download_transport.request(
+            "GET", resolved, headers=headers, body=None
+        )
+        if not 200 <= response.status < 300:
+            raise _error_from(response.status, response.body, context="下载文件")
+        body = response.body if response.body is not None else b""
+        if not body:
+            raise CloudError("下载文件为空", retryable=False)
+        if len(body) > int(max_bytes):
+            raise CloudError(
+                "下载文件超过上限（%d 字节 > %d）" % (len(body), int(max_bytes)),
+                retryable=False,
+            )
+        return body
+
     # ------------------------------------------------------------------ 回报
     def _post_event(self, message: P.Message) -> None:
         P.validate_message(message, require_station_id=True)
@@ -320,6 +390,14 @@ class CloudLink:
                     error="%s；入队失败：%s" % (exc, ledger_exc),
                 )
             return ReportOutcome(sent=False, queued=queued, error=str(exc))
+
+    def send_now(self, message: P.Message) -> None:
+        """直发一次、不落 outbox（用于 keepalive / 状态心跳这类周期短消息）。
+
+        失败由调用方决定是否只记日志；绝不能因为保活失败就阻断打印或污染 outbox
+        里的业务事件顺序。
+        """
+        self._post_event(message)
 
     # ------------------------------------------------------------------ outbox
     def flush_outbox(
@@ -377,3 +455,8 @@ class CloudLink:
                 self.transport.close()
             except Exception:
                 pass
+            if self._download_transport is not self.transport:
+                try:
+                    self._download_transport.close()
+                except Exception:
+                    pass

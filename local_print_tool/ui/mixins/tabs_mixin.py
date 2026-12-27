@@ -696,7 +696,9 @@ class TabsMixin:
             first = str(getattr(tab, "first_added_at", "") or "") if tab else ""
             started = str(getattr(tab, "started_at", "") or "") if tab else ""
             self._tab_created_label.set_variants(_GUI._order_time_variants("首次添加：", first))
+            self._tab_created_label.setEnabled(bool(first.strip()))
             self._tab_started_label.set_variants(_GUI._order_time_variants("打印发起：", started))
+            self._tab_started_label.setEnabled(bool(started.strip()))
             self._tab_created_label.setToolTip(
                 "首次添加：" + (first or " — ") +
                 "\n本标签页第一次添加文件的时刻。一经写入不可变：后面再拖文件、"

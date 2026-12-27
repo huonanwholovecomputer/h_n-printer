@@ -726,6 +726,7 @@ try:
         "refresh_order_status": refresh_order_status,
         "is_claiming": is_claiming,
         "get_active_clients": get_active_clients,
+        "touch_printer_heartbeat": touch_printer_heartbeat,
         "now": lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
 except Exception as _station_api_err:  # noqa: BLE001

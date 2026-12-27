@@ -99,6 +99,12 @@ class PublisherClient:
                                   timeout=self.timeout)
         return self._handle(resp)
 
+    def pricing(self):
+        """云端定价与附加服务配置（与移动端 /api/pricing 同源）。"""
+        resp = self._wrap_network(requests.get, self._url("/api/pricing"),
+                                  timeout=self.timeout)
+        return self._handle(resp)
+
     def devices(self):
         """管理视角的设备列表（含本机绑定所有者；publisher 对话框用它显示归属）。"""
         resp = self._wrap_network(requests.get, self._url("/api/printer/devices"),

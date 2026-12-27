@@ -349,6 +349,16 @@ def station_event():
     if station_id not in devices:
         return _error(P.ErrorCode.STATION_NOT_FOUND, "未知站点: %s" % station_id)
 
+    # 站点事件是活着的证据：刷一下设备在线心跳。否则长时间打印（HTTP 拉单阻塞，
+    # 没有新的 pull）90s 后设备被判离线，孤儿回收会在 5 分钟后把在飞任务回退 queued。
+    # 这是可选依赖：只注册事件通道的测试桩没有该函数也不影响。
+    _touch = _optional_dep("touch_printer_heartbeat")
+    if _touch is not None:
+        try:
+            _touch(station_id)
+        except Exception as _hb_err:  # noqa: BLE001 —— 心跳失败不能拖垮事件本身
+            print("  [STATION] 刷新心跳失败 station=%s: %s" % (station_id, _hb_err))
+
     try:
         ensure_schema()
         result = _run_transaction(payload, station_id)

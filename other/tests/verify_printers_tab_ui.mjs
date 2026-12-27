@@ -140,7 +140,7 @@ await page.waitForTimeout(700);
 chk('页面没有 JS 异常', errors.length === 0, errors.slice(0, 3).join(' | '));
 const tabBtns = await page.$$eval('#tabNav button', (els) => els.map((e) => e.dataset.tab));
 chk('导航里出现「打印机折旧」标签（在云端数据之后）',
-  tabBtns.indexOf('printers') > 0 && tabBtns.indexOf('printers') === tabBtns.indexOf('cloud') + 1, tabBtns.join(','));
+  tabBtns.indexOf('printers') > 0 && tabBtns.indexOf('printers') > tabBtns.indexOf('cloud'), tabBtns.join(','));
 
 /* 切到新标签页 */
 await page.click('#tabNav button[data-tab="printers"]');

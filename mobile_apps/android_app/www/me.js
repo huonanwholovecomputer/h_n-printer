@@ -1368,8 +1368,8 @@ function renderRecentOrders() {
   box.innerHTML = `<view class="recent-orders-entry" onclick="openRecentOrdersView()">
       <text class="recent-orders-entry-icon">🧾</text>
       <view class="recent-orders-entry-main">
-        <text class="recent-orders-entry-title">查看最近订单</text>
-        <text class="recent-orders-entry-desc">全部管理员的最近 ${limit} 条${rows.length ? '，当前取到 ' + rows.length + ' 条' : ''}，支持分页翻看</text>
+        <text class="recent-orders-entry-title">查看全站订单</text>
+        <text class="recent-orders-entry-desc">全部历史订单，支持搜索筛选、文件明细与终态订正</text>
       </view>
       <text class="recent-orders-entry-arrow">›</text>
     </view>`;

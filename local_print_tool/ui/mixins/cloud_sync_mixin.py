@@ -264,10 +264,10 @@ class CloudSyncMixin:
             _GUI.QMessageBox.warning(self, "云端连接", "打开设置窗口失败，详见日志。")
 
     def _open_publisher_dialog(self):
-        """「☁ 提交到云端设备…」：从当前标签页带入未提交的文件，打开提交对话框。"""
+        """「☁ 云端下单工作台…」：优先带入当前选中文件（未选则带入当前标签页全部未提交文件）。"""
         if not self._config.cloud_enabled or not self._cloud_client:
             _GUI.QMessageBox.information(
-                self, "提交到云端设备",
+                self, "云端下单工作台",
                 "云端未连接：请先在 文件 → 云端 启用并连接服务器。")
             return
         try:
@@ -276,8 +276,14 @@ class CloudSyncMixin:
 
             if getattr(self, "_publisher_store", None) is None:
                 self._publisher_store = PublisherStore()
+            picked = []
+            try:
+                picked = [j for j in (self._selected_jobs() or []) if not getattr(j, "task_id", 0)]
+            except Exception:
+                picked = []
+            source_jobs = picked if picked else list(self._tab_jobs(self._current_tab))
             initial = []
-            for job in self._tab_jobs(self._current_tab):
+            for job in source_jobs:
                 if getattr(job, "task_id", 0):
                     continue            # 云端任务不入提交列表（它已经在云端）
                 path = getattr(job, "file_path", "") or ""
@@ -298,8 +304,8 @@ class CloudSyncMixin:
                                   self._publisher_store, initial)
             dlg.exec()
         except Exception:
-            _GUI.logger.exception("打开提交云端订单失败")
-            _GUI.QMessageBox.warning(self, "提交到云端设备", "打开提交对话框失败，详见日志。")
+            _GUI.logger.exception("打开云端下单工作台失败")
+            _GUI.QMessageBox.warning(self, "云端下单工作台", "打开工作台失败，详见日志。")
 
     def _apply_cloud_settings(self, page) -> bool:
         """把「云端连接」页的值写回配置并重连（原 _on_cloud_settings 的保存体）。

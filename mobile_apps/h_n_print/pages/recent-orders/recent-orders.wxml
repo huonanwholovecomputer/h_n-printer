@@ -1,4 +1,5 @@
 <!-- pages/recent-orders/recent-orders.wxml -->
+<!-- 全站订单台账（管理员）：搜索筛选 + 按日分组 + 点开看文件明细/设备/备注 + 快捷操作（复制价格/详细价格/终态订正） -->
 <page-meta></page-meta>
 <navigation-bar title="{{pageTitle}}" back="{{true}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 <view class="theme-bg-layer {{isDarkMode ? 'bg-dark' : ''}}"></view>
@@ -15,50 +16,68 @@
     <view class="scroll-content">
       <view class="container">
 
-        <!-- 无权限：不是管理员就别让用户对着空白页猜 -->
+        <!-- 无权限 -->
         <view wx:if="{{noPermission}}" class="ro-empty ro-empty-deny">
           <text class="ro-empty-icon">🔒</text>
           <text class="ro-empty-title">仅管理员可查看</text>
-          <text class="ro-empty-desc">最近订单是管理者视角的全局列表，普通用户请到「我的打印任务」查看自己的订单。</text>
+          <text class="ro-empty-desc">全站订单台账是管理者视角的全局列表，普通用户请到「我的打印任务」查看自己的订单。</text>
         </view>
 
         <block wx:else>
-          <!-- 顶部：总量 + 每页条数 + 页码 -->
-          <view class="ro-summary">
-            <view class="ro-summary-main">
-              <text class="ro-summary-title">最近订单</text>
-              <text class="ro-summary-meta" wx:if="{{!loading && !loadError}}">共 {{totalOrders}} 条 · 第 {{currentPage}}/{{totalPages}} 页</text>
-              <text class="ro-summary-meta" wx:elif="{{loading}}">加载中…</text>
-              <!-- #1：条数上限来自「我」页的设置，这里明示，免得管理员以为更早的订单丢了。
-                   必须是独立 wx:if（不能插进上面 if/elif 链中间，否则 wx:elif 失去配对）。 -->
-              <text class="ro-summary-meta" wx:if="{{!loading && !loadError && serverTotalOrders > totalOrders}}">全站共 {{serverTotalOrders}} 条，按设置只显示最近 {{recentLimit}} 条</text>
+          <!-- 顶部紧凑速览条 -->
+          <view class="ro-kpi-bar">
+            <view class="ro-kpi-items">
+              <view class="ro-kpi-chip">
+                <text class="ro-kpi-val">{{totalOrders}}</text>
+                <text class="ro-kpi-lbl">单</text>
+              </view>
+              <view class="ro-kpi-sep"></view>
+              <view class="ro-kpi-chip">
+                <text class="ro-kpi-val ro-kpi-money">¥{{summaryRevenue}}</text>
+                <text class="ro-kpi-lbl">收益</text>
+              </view>
+              <view wx:if="{{summaryActive > 0}}"
+                    class="ro-kpi-badge ro-kpi-active {{statusFilter === 'active' ? 'is-on' : ''}}"
+                    data-status="active" catchtap="onQuickBadgeTap">进行中 {{summaryActive}}</view>
+              <view wx:if="{{summaryAbnormal > 0}}"
+                    class="ro-kpi-badge ro-kpi-abnormal {{statusFilter === 'abnormal' ? 'is-on' : ''}}"
+                    data-status="abnormal" catchtap="onQuickBadgeTap">异常 {{summaryAbnormal}}</view>
             </view>
-            <view class="ro-refresh" hover-class="tap-active" bindtap="onRefresh">↻ 刷新</view>
+            <view class="ro-refresh" hover-class="tap-active" bindtap="onRefresh">↻</view>
           </view>
 
-          <view class="ro-pagebar" wx:if="{{!loadError && totalOrders > 0}}">
-            <view class="ro-pagesize" hover-class="tap-active" catchtap="onTogglePageSizePicker">
-              <text class="ro-pagesize-text">每页 {{perPage}} 条</text>
-              <text class="ro-pagesize-caret">▾</text>
-              <view wx:if="{{showPageSizePicker}}" class="ro-pagesize-menu">
-                <view wx:for="{{pageOptions}}" wx:key="*this"
-                      class="ro-pagesize-item {{item === perPage ? 'is-active' : ''}}"
-                      data-size="{{item}}" catchtap="onSelectPageSize">{{item}} 条</view>
-              </view>
-            </view>
+          <!-- 搜索框 -->
+          <view class="ro-search-wrap">
+            <text class="ro-search-ico">🔍</text>
+            <input class="ro-search-input"
+                   type="text"
+                   confirm-type="search"
+                   value="{{searchQuery}}"
+                   placeholder="搜订单号 / 文件名 / 归属人 / 备注"
+                   bindinput="onSearchInput"
+                   bindconfirm="onSearchConfirm" />
+            <view wx:if="{{searchQuery}}" class="ro-search-clr" catchtap="onSearchClear">✕</view>
+          </view>
 
-            <view class="ro-page-nav">
-              <view class="ro-page-btn {{currentPage <= 1 ? 'is-disabled' : ''}}" catchtap="onPrevPage">上一页</view>
-              <view class="ro-page-numbers">
-                <view wx:for="{{pageNumbers}}" wx:key="*this"
-                      class="ro-page-num {{item === '...' ? 'is-gap' : ''}} {{item === currentPage ? 'is-active' : ''}}"
-                      data-page="{{item}}" catchtap="onPageChange">{{item}}</view>
-              </view>
-              <view class="ro-page-btn {{currentPage >= totalPages ? 'is-disabled' : ''}}" catchtap="onNextPage">下一页</view>
+          <!-- 筛选胶囊行 -->
+          <view class="ro-filters">
+            <view class="ro-filter-row">
+              <view wx:for="{{statusTabs}}" wx:key="key"
+                    class="ro-pill {{statusFilter === item.key ? 'is-on' : ''}}"
+                    data-key="{{item.key}}" catchtap="onSelectStatusFilter">{{item.label}}</view>
+              <view class="ro-pill-divider"></view>
+              <view wx:for="{{dateTabs}}" wx:key="key"
+                    class="ro-pill {{dateFilter === item.key ? 'is-on' : ''}}"
+                    data-key="{{item.key}}" catchtap="onSelectDateFilter">{{item.label}}</view>
+              <view class="ro-pill-divider"></view>
+              <view wx:for="{{sourceTabs}}" wx:key="key"
+                    class="ro-pill {{sourceFilter === item.key ? 'is-on' : ''}}"
+                    data-key="{{item.key}}" catchtap="onSelectSourceFilter">{{item.label}}</view>
+              <view wx:if="{{hasActiveFilter}}" class="ro-pill ro-pill-reset" catchtap="onResetFilters">重置</view>
             </view>
           </view>
 
-          <!-- 列表 -->
+          <!-- 错误 / 首次加载 / 空态 -->
           <view wx:if="{{loadError}}" class="ro-empty">
             <text class="ro-empty-icon">⚠️</text>
             <text class="ro-empty-title">{{loadError}}</text>
@@ -72,41 +91,133 @@
 
           <view wx:elif="{{orders.length === 0}}" class="ro-empty">
             <text class="ro-empty-icon">🗂</text>
-            <text class="ro-empty-title">还没有订单</text>
-            <text class="ro-empty-desc">所有管理员提交过的订单会出现在这里。</text>
+            <text class="ro-empty-title">{{hasActiveFilter ? '没有匹配的订单' : '还没有订单'}}</text>
+            <text class="ro-empty-desc">{{hasActiveFilter ? '试试切换筛选条件或清空搜索词。' : '全站云端与本地打印订单会按时间倒序展示在这里。'}}</text>
+            <view wx:if="{{hasActiveFilter}}" class="ro-empty-btn" hover-class="tap-active" catchtap="onResetFilters">清空筛选</view>
           </view>
 
-          <view wx:else class="ro-list">
-            <view wx:for="{{orders}}" wx:key="order_id" class="ro-row">
-              <view class="ro-row-line1">
-                <text class="ro-order-no">{{item.order_number || '—'}}</text>
-                <!-- #9：异常状态文字可点，弹原因气泡 -->
-                <text wx:if="{{item.statusReasonTappable}}"
-                      class="order-status status-{{item.status}} status-reason-tap"
-                      id="ro-status-tap-{{item.order_id}}"
+          <!-- 按日分组订单列表 -->
+          <view wx:else class="ro-groups">
+            <block wx:for="{{groupedOrders}}" wx:key="dateKey" wx:for-item="grp">
+              <view class="ro-date-head">
+                <text class="ro-date-label">{{grp.label}}</text>
+                <text class="ro-date-count">{{grp.items.length}} 单</text>
+              </view>
+
+              <view class="ro-list">
+                <view wx:for="{{grp.items}}" wx:key="order_id"
+                      class="ro-row {{expandedId === item.order_id ? 'is-expanded' : ''}}"
                       data-id="{{item.order_id}}"
-                      catchtap="onStatusReasonTap">{{item.statusText}} ⓘ</text>
-                <text wx:else class="order-status status-{{item.status}}">{{item.statusText}}</text>
-                <text wx:if="{{item.is_admin_print}}" class="ro-self-badge">管理员自打</text>
-              </view>
+                      bindtap="onToggleOrderExpand">
 
-              <view class="ro-row-line2">
-                <text class="ro-owner" data-owner="{{item.owner}}" catchtap="onOwnerTap">👤 {{item.ownerText}}</text>
-                <text class="ro-time">{{item.timeShort}}</text>
-              </view>
+                  <!-- 第一行：订单号 + 来源/自打徽标 + 状态 -->
+                  <view class="ro-row-line1">
+                    <text class="ro-order-no">{{item.order_number || ('#' + item.order_id)}}</text>
+                    <text class="ro-src-badge {{item.isLocal ? 'is-local' : 'is-cloud'}}">{{item.sourceLabel}}</text>
+                    <text wx:if="{{item.is_admin_print}}" class="ro-self-badge">自打</text>
+                    <text wx:if="{{item.statusReasonTappable}}"
+                          class="order-status status-{{item.status}} status-reason-tap"
+                          id="ro-status-tap-{{item.order_id}}"
+                          data-id="{{item.order_id}}"
+                          catchtap="onStatusReasonTap">{{item.statusText}} ⓘ</text>
+                    <text wx:else class="order-status status-{{item.status}}">{{item.statusText}}</text>
+                  </view>
 
-              <view class="ro-row-line3">
-                <text class="ro-stat">{{item.statText}}</text>
-                <text class="ro-price-tap" data-id="{{item.order_id}}" catchtap="onPriceCopy">¥{{item.priceDisplay}}</text>
+                  <!-- 第二行：归属人 + 接单设备 + 时分 -->
+                  <view class="ro-row-line2">
+                    <view class="ro-meta-left">
+                      <text class="ro-owner" data-id="{{item.order_id}}" catchtap="onOwnerTap">👤 {{item.ownerShown}}</text>
+                      <text wx:if="{{item.receivedShort}}" class="ro-device">🖨 {{item.receivedShort}}</text>
+                    </view>
+                    <text class="ro-time">{{item.timeHM}}</text>
+                  </view>
+
+                  <!-- 第三行：首文件摘要/统计 + 金额 + 展开箭头 -->
+                  <view class="ro-row-line3">
+                    <view class="ro-stat-wrap">
+                      <text class="ro-file-lead">{{item.fileSummary}}</text>
+                      <text class="ro-stat">{{item.statText}}</text>
+                    </view>
+                    <view class="ro-right-wrap">
+                      <text wx:if="{{item.price_pending}}" class="ro-price-pending">待定</text>
+                      <text wx:else class="ro-price-tap" data-id="{{item.order_id}}" catchtap="onPriceTap">¥{{item.priceDisplay}}</text>
+                      <text class="ro-chevron {{expandedId === item.order_id ? 'is-open' : ''}}">⌄</text>
+                    </view>
+                  </view>
+
+                  <!-- 展开详情区：文件列表 + 订单信息 + 管理员快捷操作 -->
+                  <view class="ro-detail {{expandedId === item.order_id ? 'is-open' : ''}}" catchtap="noop">
+                    <view class="ro-detail-inner" wx:if="{{expandedId === item.order_id}}">
+                      <view class="ro-detail-divider"></view>
+
+                      <!-- 文件明细 -->
+                      <view class="ro-detail-sec-title">文件明细（{{item.files.length}}）</view>
+                      <view class="ro-files">
+                        <view wx:for="{{item.files}}" wx:key="index" wx:for-item="f" class="ro-file-item">
+                          <view class="ro-file-top">
+                            <text class="ro-file-name">{{f.file_name}}</text>
+                            <text wx:if="{{f.statusText}}" class="ro-file-st status-{{f.status}}">{{f.statusText}}</text>
+                          </view>
+                          <view class="ro-file-sub">
+                            <text class="ro-file-meta">{{f.metaText}}</text>
+                            <text class="ro-file-price">{{f.is_free ? '免费' : ('¥' + f.priceDisplay)}}</text>
+                          </view>
+                          <text wx:if="{{f.reject_reason}}" class="ro-file-reason">原因：{{f.reject_reason}}</text>
+                        </view>
+                      </view>
+
+                      <!-- 订单扩展信息 -->
+                      <view class="ro-info-grid">
+                        <view class="ro-info-row">
+                          <text class="ro-info-k">下单时间</text>
+                          <text class="ro-info-v">{{item.createdFull || '—'}}</text>
+                        </view>
+                        <view class="ro-info-row" wx:if="{{item.received_label}}">
+                          <text class="ro-info-k">接单设备</text>
+                          <text class="ro-info-v">{{item.received_label}}</text>
+                        </view>
+                        <view class="ro-info-row" wx:if="{{item.serviceText}}">
+                          <text class="ro-info-k">附加服务</text>
+                          <text class="ro-info-v">{{item.serviceText}}</text>
+                        </view>
+                        <view class="ro-info-row" wx:if="{{item.remark}}">
+                          <text class="ro-info-k">订单备注</text>
+                          <text class="ro-info-v">{{item.remark}}</text>
+                        </view>
+                        <view class="ro-info-row" wx:if="{{item.manual_status_by}}">
+                          <text class="ro-info-k">人工订正</text>
+                          <text class="ro-info-v">{{item.statusReasonText}}</text>
+                        </view>
+                      </view>
+
+                      <!-- 管理员快捷操作栏 -->
+                      <view class="ro-actions">
+                        <view wx:if="{{!item.price_pending}}" class="ro-act-btn" hover-class="tap-active"
+                              data-id="{{item.order_id}}" catchtap="onPriceCopy">复制价格</view>
+                        <view wx:if="{{!item.price_pending}}" class="ro-act-btn" hover-class="tap-active"
+                              data-id="{{item.order_id}}" catchtap="onDetailPriceCopy">详细价格</view>
+                        <view wx:if="{{item.fixable}}" class="ro-act-btn is-pri" hover-class="tap-active"
+                              data-id="{{item.order_id}}" catchtap="onOpenFixSheet">订正状态</view>
+                        <view wx:else class="ro-act-btn is-disabled" catchtap="onFixDisabledTip">进行中不可订正</view>
+                      </view>
+                    </view>
+                  </view>
+
+                </view>
               </view>
+            </block>
+
+            <!-- 加载更多 / 底部提示 -->
+            <view class="ro-loadmore-wrap">
+              <view wx:if="{{loadingMore}}" class="ro-loadmore-loading">
+                <view class="ro-spinner ro-spinner-sm"></view>
+                <text class="ro-loadmore-txt">正在加载更多…</text>
+              </view>
+              <view wx:elif="{{hasMore}}" class="ro-loadmore-btn" hover-class="tap-active" catchtap="onLoadMore">
+                加载更多（已显示 {{orders.length}} / {{totalOrders}} 条）
+              </view>
+              <text wx:else class="ro-end-hint">— 已显示全部 {{totalOrders}} 条订单 —</text>
             </view>
-          </view>
-
-          <!-- 底部翻页（长列表翻到底不用滚回顶部） -->
-          <view class="ro-pagebar ro-pagebar-bottom" wx:if="{{!loadError && totalPages > 1}}">
-            <view class="ro-page-btn {{currentPage <= 1 ? 'is-disabled' : ''}}" catchtap="onPrevPage">上一页</view>
-            <text class="ro-page-indicator">{{currentPage}} / {{totalPages}}</text>
-            <view class="ro-page-btn {{currentPage >= totalPages ? 'is-disabled' : ''}}" catchtap="onNextPage">下一页</view>
           </view>
         </block>
 
@@ -115,12 +226,7 @@
   </view>
 </view>
 
-<!-- #9 原因气泡：必须在 page-root 之外 + position:fixed。
-     page-root 有 overflow:hidden，气泡若在里面会被裁掉；
-     而 .scroll-content 是 translateY 变换层，fixed 元素若在它内部会相对变换层定位（跟着滚走）。
-     #3：theme-dark 挂在遮罩上、气泡作为它的子节点（与「我」页 .price-pop-mask 同构），
-     深色 CSS 变量才作用到气泡；以前气泡和遮罩同级且没有 theme-dark，--bg-card/--text-primary
-     退回 page 的浅色值 → 深色主题下白底黑字。 -->
+<!-- 异常原因气泡（挂在 page-root 外 + fixed，theme-dark 在遮罩上） -->
 <view wx:if="{{showStatusPop}}" class="ro-pop-mask {{isDarkMode ? 'theme-dark' : ''}}"
       catchtap="onCloseStatusPop" catchtouchmove="noop">
   <view class="ro-pop {{statusPopBelow ? 'ro-pop-below' : 'ro-pop-above'}}"
@@ -141,12 +247,51 @@
   </view>
 </view>
 
-<!-- 安卓物理返回键守卫（唯一实现见 utils/back_guard.js）：隐形 page-container。
-     有弹层在就 show=true ⇒ 用户按返回只关容器、不动页面；beforeleave 里收掉最上层弹层再重新挂上。
-     show 表达式与 recent-orders.js 的 BACK_LAYERS 必须同步（verify_mp_back_guard.py 核对）。
-     容器透明 + pointer-events:none + z-index=1，压在 .modal-mask(1000) 之下，不挡任何点击。 -->
+<!-- 价格操作弹层 -->
+<view wx:if="{{showPricePop}}" class="ro-sheet-mask {{isDarkMode ? 'theme-dark' : ''}}"
+      catchtap="onClosePricePop" catchtouchmove="noop">
+  <view class="ro-sheet" catchtap="noop">
+    <view class="ro-sheet-head">
+      <text class="ro-sheet-title">{{pricePopTitle}}</text>
+      <text class="ro-sheet-sub">选择复制格式（与本地打印工具一致）</text>
+    </view>
+    <view class="ro-sheet-opt" hover-class="tap-active" catchtap="onPricePopSimple">
+      <text class="ro-sheet-opt-title">复制价格</text>
+      <text class="ro-sheet-opt-desc">{{pricePopPreview}}</text>
+    </view>
+    <view class="ro-sheet-opt" hover-class="tap-active" catchtap="onPricePopDetail">
+      <text class="ro-sheet-opt-title">复制详细价格</text>
+      <text class="ro-sheet-opt-desc">含逐文件份数、单双面、算式与合计</text>
+    </view>
+    <view class="ro-sheet-cancel" hover-class="tap-active" catchtap="onClosePricePop">取消</view>
+  </view>
+</view>
+
+<!-- 管理员终态状态订正弹层（硬规矩 6：仅开放终态） -->
+<view wx:if="{{showFixSheet}}" class="ro-sheet-mask {{isDarkMode ? 'theme-dark' : ''}}"
+      catchtap="onCloseFixSheet" catchtouchmove="noop">
+  <view class="ro-sheet" catchtap="noop">
+    <view class="ro-sheet-head">
+      <text class="ro-sheet-title">订正订单状态 · {{fixTargetNo}}</text>
+      <text class="ro-sheet-sub">仅允许终态之间订正；订正会同步写入子任务并记录操作人</text>
+    </view>
+    <view class="ro-fix-grid">
+      <view wx:for="{{fixStatusOptions}}" wx:key="key"
+            class="ro-fix-item {{fixCurrentStatus === item.key ? 'is-current' : ''}} {{fixSaving ? 'is-busy' : ''}}"
+            hover-class="tap-active"
+            data-status="{{item.key}}"
+            catchtap="onSubmitFixStatus">
+        <text class="order-status status-{{item.key}}">{{item.label}}</text>
+        <text wx:if="{{fixCurrentStatus === item.key}}" class="ro-fix-cur">当前</text>
+      </view>
+    </view>
+    <view class="ro-sheet-cancel" hover-class="tap-active" catchtap="onCloseFixSheet">取消</view>
+  </view>
+</view>
+
+<!-- 安卓物理返回键守卫（与 recent-orders.js 的 BACK_LAYERS 同步） -->
 <page-container
-  show="{{!backGuardHold && (showStatusPop)}}"
+  show="{{!backGuardHold && (showFixSheet || showPricePop || showStatusPop)}}"
   duration="0"
   z-index="1"
   overlay="{{false}}"
