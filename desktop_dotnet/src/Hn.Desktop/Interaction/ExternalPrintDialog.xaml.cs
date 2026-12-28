@@ -103,7 +103,11 @@ public partial class ExternalPrintDialog : Window
     private void UpdateSavePagesEnabled()
     {
         var selected = LedgerGrid.SelectedItem as ExternalPrintRow;
-        SavePagesButton.IsEnabled = selected is not null;
+        var has = selected is not null;
+        SavePagesButton.IsEnabled = has;
+        if (ConfirmRecordButton is not null) ConfirmRecordButton.IsEnabled = has;
+        if (IgnoreRecordButton is not null) IgnoreRecordButton.IsEnabled = has;
+        if (ClearLedgerButton is not null) ClearLedgerButton.IsEnabled = LedgerGrid.Items.Count > 0;
         if (selected is { Record.Pages: > 0 })
         {
             PagesBox.Text = selected.Record.Pages.ToString(CultureInfo.InvariantCulture);
@@ -142,6 +146,33 @@ public partial class ExternalPrintDialog : Window
 
         RefreshRows(row.Index);
         StatusText.Text = $"已为「{updated.Document}」补录 {pages} 页（来源：已确认）。";
+    }
+
+    private void OnConfirmRecordClick(object sender, RoutedEventArgs e)
+    {
+        if (LedgerGrid.SelectedItem is not ExternalPrintRow row) return;
+        var updated = _store.SetStatus(row.Index, "confirmed");
+        if (updated is null) { RefreshRows(); return; }
+        RefreshRows(row.Index);
+        StatusText.Text = $"已将「{updated.Document}」标记为已确认（纳入结算统计）。";
+    }
+
+    private void OnIgnoreRecordClick(object sender, RoutedEventArgs e)
+    {
+        if (LedgerGrid.SelectedItem is not ExternalPrintRow row) return;
+        var updated = _store.SetStatus(row.Index, "ignored");
+        if (updated is null) { RefreshRows(); return; }
+        RefreshRows(row.Index);
+        StatusText.Text = $"已将「{updated.Document}」标记为已忽略（不计入结算统计）。";
+    }
+
+    private void OnClearLedgerClick(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(this, "确定要清空全部外部打印账本记录吗？此操作不可撤销。", "清空外部打印账本", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (confirm != MessageBoxResult.Yes) return;
+        _store.Clear();
+        RefreshRows();
+        StatusText.Text = "已清空外部打印账本。";
     }
 
     private void OnExportClick(object sender, RoutedEventArgs e)

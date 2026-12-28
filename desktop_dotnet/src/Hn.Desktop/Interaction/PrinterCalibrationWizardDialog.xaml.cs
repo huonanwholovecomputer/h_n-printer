@@ -243,7 +243,7 @@ public partial class PrinterCalibrationWizardDialog : Window
 
             profile.AutoDuplex = autoDuplex;
             profile.CapabilitySource = "manual";
-            profile.ManualDuplex = true;
+            profile.ManualDuplex = !autoDuplex;
             profile.VerifiedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
             profile.VerifiedBy = Environment.UserName;
             PrinterProfileStore.WriteFileWithBackup(_profilesPath, profiles, topExtra);

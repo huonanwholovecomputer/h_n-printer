@@ -195,6 +195,9 @@ public sealed class WinSpoolReader : ISpoolerReader
         public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds;
     }
 
+    /// <summary>供单元测试验证 Win32 JOB_INFO_2W 结构体大小（x64 下必须为 160 字节，对齐 winspool.h）。</summary>
+    public static int JobInfo2WStructSize => Marshal.SizeOf<JobInfo2W>();
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct JobInfo2W
     {
@@ -210,15 +213,17 @@ public sealed class WinSpoolReader : ISpoolerReader
         public IntPtr DriverName;
         public IntPtr DevMode;
         public IntPtr StatusText;
+        public IntPtr SecurityDescriptor;
         public uint Status;
         public uint Priority;
         public uint Position;
         public uint StartTime;
         public uint UntilTime;
         public uint TotalPages;
-        public uint PagesPrinted;
+        public uint Size;
         public SystemTimeW Submitted;
-        public long Size; // SIZE: LONG cx, LONG cy (8 bytes on Windows)
+        public uint Time;
+        public uint PagesPrinted;
     }
 
     private static class Native

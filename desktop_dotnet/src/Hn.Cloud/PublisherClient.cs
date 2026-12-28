@@ -143,6 +143,7 @@ public sealed class PublisherClient : IDisposable
 
     public Task<JsonObject> GetTimeAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/publisher/time", null, null, ct);
     public Task<JsonObject> ClaimingDevicesAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/claiming_devices", null, null, ct);
+    public Task<JsonObject> PricingAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/pricing", null, null, ct);
     public Task<JsonObject> DevicesAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/printer/devices", null, null, ct);
 
     public async Task<JsonObject> UploadAsync(string path, string? fileName = null, int retentionHours = 0, string? targetClientId = null, CancellationToken ct = default)

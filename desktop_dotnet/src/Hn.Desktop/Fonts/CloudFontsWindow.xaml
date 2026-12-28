@@ -114,9 +114,10 @@
                     Style="{StaticResource CompactButtonStyle}" Margin="8,0,0,0" />
         </StackPanel>
 
-        <!-- 底部操作栏：全选可装 / 安装选中 + 关闭（对齐 Python 底部按钮） -->
+        <!-- 底部操作栏：全选可装 / 安装选中 / 上传本机字体 + 关闭（对齐 Python 底部按钮） -->
         <Grid Grid.Row="4" Margin="0,10,0,0">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -126,7 +127,9 @@
                     MinWidth="96" Margin="0,0,8,0" ToolTip="勾选列表里所有可一键装的字体" />
             <Button x:Name="InstallButton" Grid.Column="1" Content="安装选中字体" Click="OnInstallClick"
                     Margin="0,0,8,0" ToolTip="依次下载校验 SHA-256 并安装到当前用户（只装勾选的完整字体）" />
-            <Button Grid.Column="3" Content="关闭" Click="OnCloseClick" MinWidth="96" />
+            <Button x:Name="UploadButton" Grid.Column="2" Content="上传本机字体…" Click="OnUploadClick"
+                    Margin="0,0,8,0" ToolTip="选择本机 .ttf / .otf / .ttc 字体文件上传到云端共享字体库" />
+            <Button Grid.Column="4" Content="关闭" Click="OnCloseClick" MinWidth="96" />
         </Grid>
 
         <Grid Grid.Row="5" Margin="0,8,0,0">

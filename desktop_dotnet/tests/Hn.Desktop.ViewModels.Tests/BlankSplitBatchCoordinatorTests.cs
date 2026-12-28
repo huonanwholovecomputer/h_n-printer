@@ -145,4 +145,41 @@ public class BlankSplitBatchCoordinatorTests
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public async Task Auto_duplex_printer_skips_blank_split_and_bundle_id_keeps_bundled_entries_together()
+    {
+        var jobs = new[] { Job("D", 4), Job("S1", 1), Job("S2", 1, PrintSequenceMode.ManualDuplex, 2) };
+        var order = new List<string>();
+        var prompts = 0;
+        var coordinator = new BlankSplitBatchCoordinator((job, _) => { order.Add(job.Id); return Task.FromResult(Done(job)); });
+        var autoResult = await coordinator.RunAsync(
+            jobs,
+            interactive: true,
+            confirm: _ => { prompts++; return Task.FromResult(true); },
+            isAutoDuplexPrinter: true);
+        Assert.True(autoResult.Success);
+        Assert.False(autoResult.SplitApplied);
+        Assert.Equal(0, prompts);
+        Assert.Equal(new[] { "D", "S1", "S2" }, order);
+
+        // 捆绑在一起的混合块（bundleId 相同）绝不拆开：即使空白率超阈值也不拆单面子项。
+        order.Clear();
+        var bundled = new[]
+        {
+            Job("D", 4) with { BundleId = "B1" },
+            Job("S1", 1) with { BundleId = "B1" },
+            Job("S2", 1) with { BundleId = "B1" },
+        };
+        var bundleResult = await coordinator.RunAsync(
+            bundled,
+            interactive: true,
+            confirm: _ => { prompts++; return Task.FromResult(true); },
+            thresholdOverride: 0.25,
+            isAutoDuplexPrinter: false);
+        Assert.True(bundleResult.Success);
+        Assert.False(bundleResult.SplitApplied);
+        Assert.Equal(0.25, bundleResult.Threshold);
+        Assert.Equal(new[] { "D", "S1", "S2" }, order);
+    }
 }

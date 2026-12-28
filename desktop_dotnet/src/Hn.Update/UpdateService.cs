@@ -19,6 +19,13 @@ public sealed record UpdatePrepareResult(
     string? RollbackNotePath,
     string? SetupFilePath = null);
 
+public sealed record DownloadGrantResult(
+    bool Success,
+    string? Url,
+    string? Version,
+    string? Sha256,
+    string? Message);
+
 /// <summary>
 /// W5 更新编排（不启动安装器）：
 ///   · CheckAsync：UpdateManifestFetcher 拉清单 → 语义化数字段比较（IsNewerVersion，支持多段/后缀）判断是否有更新；
@@ -30,6 +37,7 @@ public sealed record UpdatePrepareResult(
 public sealed class UpdateService
 {
     private readonly string _updatesRoot;
+    private readonly HttpClient _http;
     private readonly UpdateManifestFetcher _fetcher;
     private readonly UpdatePackageDownloader _downloader;
     private readonly string _currentVersion;
@@ -44,15 +52,17 @@ public sealed class UpdateService
         string currentVersion = "",
         string installDirectory = UpdateStager.DefaultInstallDirectory,
         bool allowUnsigned = false,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        bool requireUrl = false)
     {
         if (string.IsNullOrWhiteSpace(updatesRoot)) throw new ArgumentException("updatesRoot 不能为空", nameof(updatesRoot));
         ArgumentNullException.ThrowIfNull(http);
+        _http = http;
         _updatesRoot = Path.GetFullPath(updatesRoot);
         _currentVersion = currentVersion ?? "";
         _installDirectory = string.IsNullOrWhiteSpace(installDirectory) ? UpdateStager.DefaultInstallDirectory : installDirectory;
         _clock = clock ?? (() => DateTimeOffset.Now);
-        _fetcher = new UpdateManifestFetcher(http, publicKeyBase64, requireUrl: true, allowUnsigned: allowUnsigned);
+        _fetcher = new UpdateManifestFetcher(http, publicKeyBase64, requireUrl: requireUrl, allowUnsigned: allowUnsigned);
         _downloader = new UpdatePackageDownloader(http);
     }
 
@@ -96,19 +106,60 @@ public sealed class UpdateService
         return new UpdateCheckResult(true, available, _currentVersion, fetched.Manifest.Version, fetched.Manifest, null);
     }
 
-    public async Task<UpdatePrepareResult> PrepareAsync(ValidatedUpdateManifest manifest, string? currentVersion = null, CancellationToken cancellationToken = default)
+    /// <summary>4.7.0+ 下载码授权：用 8 位下载码 + 本机硬件标识向后端 POST /api/dl/grant 换取 COS 短链。</summary>
+    public async Task<DownloadGrantResult> RequestDownloadGrantAsync(
+        string apiBaseUrl,
+        string downloadCode,
+        string hwid = "",
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiBaseUrl)) return new DownloadGrantResult(false, null, null, null, "后端地址为空");
+        var code = (downloadCode ?? "").Trim().ToUpperInvariant();
+        if (code.Length == 0) return new DownloadGrantResult(false, null, null, null, "下载码不能为空");
+        var uri = apiBaseUrl.TrimEnd('/') + "/api/dl/grant";
+        var body = new JsonObject { ["code"] = code };
+        if (!string.IsNullOrWhiteSpace(hwid)) body["hwid"] = hwid.Trim();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, uri)
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var json = JsonNode.Parse(text) as JsonObject;
+            var url = json?["url"]?.GetValue<string>()?.Trim();
+            var version = json?["version"]?.GetValue<string>()?.Trim();
+            var sha = json?["sha256"]?.GetValue<string>()?.Trim();
+            var msg = json?["message"]?.GetValue<string>()?.Trim();
+            if (resp.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(url))
+            {
+                UpdateManifestValidator.ValidateDownloadUrl(url);
+                return new DownloadGrantResult(true, url, version, sha, msg ?? "授权成功");
+            }
+
+            return new DownloadGrantResult(false, null, version, sha, msg ?? $"HTTP {(int)resp.StatusCode}");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not OperationCanceledException)
+        {
+            return new DownloadGrantResult(false, null, null, null, exception.Message);
+        }
+    }
+
+    public async Task<UpdatePrepareResult> PrepareAsync(ValidatedUpdateManifest manifest, string? currentVersion = null, CancellationToken cancellationToken = default, string? overrideUrl = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        if (string.IsNullOrWhiteSpace(manifest.Url)) return new UpdatePrepareResult(false, "清单没有下载地址", manifest.Version, null, null);
+        var downloadUrl = !string.IsNullOrWhiteSpace(overrideUrl) ? overrideUrl.Trim() : manifest.Url;
+        if (string.IsNullOrWhiteSpace(downloadUrl)) return new UpdatePrepareResult(false, "清单没有下载地址（4.7.0+ 请先通过下载码授权换取短链）", manifest.Version, null, null);
         var oldVersion = currentVersion ?? _currentVersion;
         _downloader.Progress = DownloadProgress;
-        var fileName = UpdateStager.InferInstallerFileName(manifest.Url);
+        var fileName = UpdateStager.InferInstallerFileName(downloadUrl);
         var downloads = Path.Combine(_updatesRoot, "downloads");
         var temporaryPath = Path.Combine(downloads, fileName);
         try
         {
             Directory.CreateDirectory(downloads);
-            var downloaded = await _downloader.DownloadAsync(manifest.Url, manifest.HashAlgorithm, manifest.ExpectedHash, temporaryPath, cancellationToken).ConfigureAwait(false);
+            var downloaded = await _downloader.DownloadAsync(downloadUrl, manifest.HashAlgorithm, manifest.ExpectedHash, temporaryPath, cancellationToken).ConfigureAwait(false);
             var staged = UpdateStager.StageFile(downloaded, manifest, _updatesRoot);
             var note = UpdateStager.WriteRollbackNote(_updatesRoot, oldVersion, manifest.Version, staged, _installDirectory, _clock());
             SaveLastUpdate(manifest.Version, oldVersion, staged, note);

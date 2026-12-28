@@ -80,6 +80,12 @@ public sealed class PrintSprintCoordinator : IDisposable
     /// <summary>当前正在执行的任务（翻纸确认窗读取订单号/显示名；null = 无进行中任务）。</summary>
     public PrintSprintJob? CurrentJob => _currentJob;
 
+    /// <summary>当前手动双面状态机（供翻纸窗读取真实第 1 趟已用秒数、闸门等待、600s 超时倒计时）。</summary>
+    public ManualDuplexSession? ActiveManualSession => _currentSession;
+
+    /// <summary>当前手动双面状态机快照（含 Pass1SeenSeconds / FlipLeftSeconds / GateWaitSeconds）。</summary>
+    public FlipSessionSnapshot? CurrentManualSessionSnapshot => _currentSession?.Snapshot();
+
     public PrintSprintSnapshot CurrentSnapshot
     {
         get
@@ -244,6 +250,13 @@ public sealed class PrintSprintCoordinator : IDisposable
             return CurrentSnapshot;
         }
 
+        // 操作员点击继续即冻结第 1 趟用时：按档案采样规则记录速度样本（不抛错、不影响出纸）。
+        if (_currentSession is { Pass1FrozenByClick: true } session && _currentPlan is { Sheets: > 0 } plan
+            && _currentGate is { IsPhysical: true } gate && !string.IsNullOrWhiteSpace(gate.PrinterName))
+        {
+            RecordSpeedSample(_configPath, gate.PrinterName, plan.Sheets, session.Pass1FinalSeconds);
+        }
+
         _currentPhase = PrintJobPhase.ReadyForPass2;
         try
         {
@@ -402,33 +415,131 @@ public sealed class PrintSprintCoordinator : IDisposable
         return last;
     }
 
-    private int EnqueueBusyPrint(PrintSprintJob job)
+    /// <summary>把整批打印任务写入 print_config.json 的 print_queue（硬规矩 15：忙时不丢活，落盘恒写 resume=true）。</summary>
+    public static int EnqueueBatchToStore(string configPath, IReadOnlyList<PrintSprintJob> jobs, string tabName = "local")
     {
-        var descriptor = JsonSerializer.Serialize(job);
-        var payload = new JsonObject
+        ArgumentNullException.ThrowIfNull(jobs);
+        var elements = new List<JsonElement>(jobs.Count);
+        foreach (var job in jobs)
         {
-            ["file_path"] = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath,
-            ["display_name"] = job.DisplayName,
-            ["duplex"] = job.Mode switch { PrintSequenceMode.AutoDuplex => "auto", PrintSequenceMode.ManualDuplex => "manual", _ => "off" },
-            ["copies"] = job.Copies,
-            ["first"] = job.First,
-            ["printer"] = job.PrinterName,
-            ["remedy_pending"] = "",
-            ["source"] = "csharp-main-print-queue",
-            ["sprint_job"] = descriptor,
-        };
-        var element = JsonSerializer.SerializeToElement(payload);
+            var descriptor = JsonSerializer.Serialize(job);
+            var payload = new JsonObject
+            {
+                ["file_path"] = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath,
+                ["display_name"] = job.DisplayName,
+                ["duplex"] = job.Mode switch { PrintSequenceMode.AutoDuplex => "auto", PrintSequenceMode.ManualDuplex => "manual", _ => "off" },
+                ["copies"] = job.Copies,
+                ["first"] = job.First,
+                ["printer"] = job.PrinterName,
+                ["remedy_pending"] = "",
+                ["source"] = "csharp-main-print-queue",
+                ["sprint_job"] = descriptor,
+            };
+            elements.Add(JsonSerializer.SerializeToElement(payload));
+        }
+
         var added = PrintQueueStore.Enqueue(
-            _configPath,
+            configPath,
             new QueuedPrintBatch
             {
-                Tab = "local",
+                Tab = string.IsNullOrWhiteSpace(tabName) ? "local" : tabName,
                 Created = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0,
                 Resume = true,
-                Jobs = new List<JsonElement> { element },
+                Jobs = elements,
             });
         return added.Id;
     }
+
+    /// <summary>按批次 ID 从 print_queue 取出任务列表（不执行）；若该批不存在或含受限项返回空。</summary>
+    public static List<PrintSprintJob> TakeQueuedBatch(string configPath, int batchId)
+    {
+        var queue = PrintQueueStore.Read(configPath);
+        var view = PrintQueueStore.BuildResumeView(queue);
+        var match = view.FirstOrDefault(s => s.Batch.Id == batchId && s.CanResume);
+        if (match is null) return new List<PrintSprintJob>();
+        var jobs = new List<PrintSprintJob>();
+        foreach (var element in match.Batch.Jobs)
+        {
+            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty("sprint_job", out var descriptor) || descriptor.ValueKind != JsonValueKind.String) continue;
+            try
+            {
+                if (JsonSerializer.Deserialize<PrintSprintJob>(descriptor.GetString() ?? "") is { } job) jobs.Add(job);
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        if (jobs.Count > 0)
+        {
+            PrintQueueStore.Remove(configPath, batchId);
+        }
+
+        return jobs;
+    }
+
+    /// <summary>从 print_queue 中提取全部排队文件路径，供 FileRetention.SweepFileCache 保留（防误删排队中文件的缓存）。</summary>
+    public static IEnumerable<string> CollectQueuedFilePaths(string configPath)
+    {
+        var paths = new List<string>();
+        try
+        {
+            var queue = PrintQueueStore.Read(configPath);
+            if (!queue.Readable) return paths;
+            foreach (var batch in queue.Items)
+            {
+                foreach (var job in batch.Jobs)
+                {
+                    if (job.ValueKind != JsonValueKind.Object) continue;
+                    if (job.TryGetProperty("file_path", out var fp) && fp.ValueKind == JsonValueKind.String)
+                    {
+                        var text = fp.GetString();
+                        if (!string.IsNullOrWhiteSpace(text)) paths.Add(text);
+                    }
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+        }
+
+        return paths;
+    }
+
+    /// <summary>向 printer_profiles.json 追加一条人工确认速度样本 [sheets, seconds]（保留最近 30 条，离群值忽略）。</summary>
+    public static bool RecordSpeedSample(string configPath, string printerName, int sheets, double seconds)
+    {
+        if (string.IsNullOrWhiteSpace(configPath) || string.IsNullOrWhiteSpace(printerName)) return false;
+        if (sheets < 1 || !double.IsFinite(seconds) || seconds < 0.5 || seconds > sheets * 60.0 + 180.0) return false;
+        try
+        {
+            var profilesPath = PrinterProfileStore.ProfilesPathFor(configPath);
+            var read = PrinterProfileStore.ReadFile(profilesPath);
+            var profiles = read.Profiles;
+            if (!profiles.TryGetValue(printerName, out var profile))
+            {
+                profile = new PrinterProfile();
+                profiles[printerName] = profile;
+            }
+
+            profile.SpeedSamples ??= new List<List<double>>();
+            profile.SpeedSamples.Add(new List<double> { sheets, Math.Round(seconds, 2) });
+            const int maxSamples = 30;
+            if (profile.SpeedSamples.Count > maxSamples)
+            {
+                profile.SpeedSamples.RemoveRange(0, profile.SpeedSamples.Count - maxSamples);
+            }
+
+            PrinterProfileStore.WriteFileWithBackup(profilesPath, profiles, read.TopLevelExtra);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private int EnqueueBusyPrint(PrintSprintJob job) => EnqueueBatchToStore(_configPath, new[] { job }, "local");
 
     private static void ValidateJob(PrintSprintJob job)
     {
@@ -462,6 +573,7 @@ public sealed class PrintSprintCoordinator : IDisposable
             ChunkThreshold = job.ChunkThreshold,
             ChunkPauseMs = job.ChunkPauseMs,
             DrainTimeoutSeconds = job.DrainTimeoutSeconds,
+            HealthGate = job.HealthGate,
         };
     }
 
@@ -516,11 +628,11 @@ public sealed class PrintSprintCoordinator : IDisposable
             _ => "手动双面半成品补救",
         };
         var record = DuplexRemedyLedger.MakeRecord(
-            stage: DuplexRemedyLedger.StagePass1Done,
+            stage: outcome.Kind == ManualDuplexOutcomeKind.Pass1Failed ? DuplexRemedyLedger.StagePass2Partial : DuplexRemedyLedger.StagePass1Done,
             reason: reason,
             printer: options.PrinterName,
             paper: options.Paper,
-            dpi: 600,
+            dpi: job.RenderDpi > 0 ? job.RenderDpi : 600,
             first: options.First,
             reverseSecond: options.ReverseSecond,
             secondRotate180: options.SecondRotate180,
@@ -554,6 +666,8 @@ public sealed class PrintSprintCoordinator : IDisposable
                 },
             },
             pdf: ledgerPdf);
+        record.ScaleMode = string.IsNullOrWhiteSpace(job.ScaleMode) ? "fit" : job.ScaleMode;
+        record.ScalePercent = job.ScalePercent > 0 ? (int)Math.Round(job.ScalePercent) : 100;
         if (recordId.Length > 0) record.Id = recordId;
         return record;
     }

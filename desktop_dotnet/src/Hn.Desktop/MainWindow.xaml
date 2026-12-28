@@ -41,12 +41,15 @@
             <MenuItem Header="文件(_F)">
                 <MenuItem Header="打开…(_O)" Click="OnAddFilesClick" />
                 <Separator />
-                <MenuItem Header="云端…(_C)" Click="OnCloudTasksClick" />
-                <MenuItem Header="提交到云端设备…(_P)" Click="OnPublisherSubmitClick" />
-                <MenuItem Header="我提交的云端订单…" Click="OnPublisherTrackerClick" />
-                <MenuItem x:Name="OfflineOrdersMenuItem" Header="离线未同步订单…(_O)" Click="OnOfflineOrdersClick" />
+                <MenuItem Header="云端…(_C)" Click="OnCloudSettingsClick"
+                          ToolTip="打开云端连接设置（服务器地址、访问令牌、接单与暂停规则）" />
+                <MenuItem Header="云端下单工作台…(_P)" Click="OnPublisherSubmitClick"
+                          ToolTip="打开云端下单工作台：直发到小型打印主机或提交标准云端订单" />
+                <MenuItem x:Name="OfflineOrdersMenuItem" Header="离线未同步订单…(_O)" Click="OnOfflineOrdersClick"
+                          Visibility="Collapsed"
+                          ToolTip="查看本机还没上报到云端的订单，并可手动重试上传" />
                 <Separator />
-                <MenuItem Header="收支清算(_S)" Click="OnSettlementPageClick" />
+                <MenuItem x:Name="SettlementMenuItem" Header="收支清算(_S)" Click="OnSettlementPageClick" />
                 <Separator />
                 <MenuItem Header="退出(_X)" Click="OnExitClick" />
             </MenuItem>
@@ -77,14 +80,6 @@
                 <MenuItem Header="云端字体库…" Click="OnCloudFontsClick" />
                 <Separator />
                 <MenuItem Header="关于(_A)" Click="OnAboutClick" />
-                <Separator />
-                <MenuItem Header="开发与预演">
-                    <MenuItem Header="默认任务参数…" Click="OnDefaultTaskOptionsClick" />
-                    <MenuItem Header="双面能力与速度标定…" Click="OnPrinterProfilesClick" />
-                    <MenuItem Header="翻纸窗预演…" Click="OnFlipSimulatorClick" />
-                    <MenuItem Header="攒批窗…" Click="OnStackWindowClick" />
-                    <MenuItem Header="继续打印队列…" Click="OnResumeQueueClick" />
-                </MenuItem>
             </MenuItem>
         </Menu>
 
@@ -360,7 +355,7 @@
                                     ToolTip="展开计费明细" />
                         </Grid>
                     </Border>
-                    <Button Grid.Row="3" Content="添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
+                    <Button x:Name="AddFilesButton" Grid.Row="3" Content="添加文件" Click="OnAddFilesClick" HorizontalAlignment="Stretch"
                             Margin="0,6,0,0" ToolTip="添加 PDF / Word / 表格 / 图片 / Markdown（也可直接拖入窗口）" />
                 </Grid>
 
@@ -525,7 +520,8 @@
 
                                     <CheckBox x:Name="BlankTailExcludeCheck" Content="排除末尾空白页"
                                               IsChecked="{Binding ElementName=FileList, Path=SelectedItem.BlankTailExclude, Mode=TwoWay}"
-                                              Margin="0,10,0,0" ToolTip="打印前排除该文件末尾的空白页" />
+                                              Checked="OnRowBlankTailChanged" Unchecked="OnRowBlankTailChanged"
+                                              Margin="0,10,0,0" ToolTip="打印前自动检测并排除该文件末尾的空白页" />
 
                                     <TextBlock Text="PDF 转换引擎：" Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,10" />
                                     <ComboBox x:Name="RowEngineCombo" SelectionChanged="OnRowEngineChanged" ToolTip="Office/Markdown 转 PDF 使用的引擎（PDF 原文件无需转换）">
@@ -677,6 +673,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Button x:Name="ClearButton" Grid.Column="0" Content="✖ 清空列表" Click="OnClearListClick" MinWidth="110" Height="32" Padding="16,0"
                         ToolTip="清空当前标签页的文件；5 秒内可点同一按钮撤销" />
@@ -688,14 +685,20 @@
                 <CheckBox x:Name="AutoPopupPrintListCheck" Grid.Column="5" Content="打印列表自动弹出"
                           IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"
                           ToolTip="点「开始打印」后自动弹出打印列表窗口" />
-                <Button x:Name="StackModeButton" Grid.Column="6" Content="攒批模式" Visibility="Collapsed"
-                        Click="OnStackWindowClick" Height="32" Padding="16,0" Margin="0,0,8,0"
-                        ToolTip="手动双面队列的攒批模式（仅手动双面机型显示）" />
+                <CheckBox x:Name="StackModeCheck" Grid.Column="6" Content="攒批模式" Visibility="Collapsed"
+                          Checked="OnStackModeChanged" Unchecked="OnStackModeChanged"
+                          VerticalAlignment="Center" Margin="0,0,12,0"
+                          ToolTip="开启后点「开始打印」将本单并入手动双面攒批纸叠（先统一打第 1 趟，人到机前再统一打第 2 趟；仅手动双面机型显示）" />
+                <!-- 对齐 Python _btn_stack：空闲时隐藏（避免与「攒批模式」并排像第二个开关），仅在有活动纸叠或打印/排队任务时出现 -->
                 <Button x:Name="StackListButton" Grid.Column="7" Content="攒批列表" Click="OnStackWindowClick"
-                        Height="32" Padding="16,0" Margin="0,0,8,0"
+                        Visibility="Collapsed"
+                        Height="32" Padding="12,0" Margin="0,0,8,0"
                         ToolTip="打开攒批/打印列表窗（整叠操作；第 2 趟仅由操作员点击）" />
-                <Border Grid.Column="8" Width="{DynamicResource HairlineThickness}" Background="{DynamicResource BorderBrush}" Margin="0,2,8,2" />
-                <Button x:Name="PrintButton" Grid.Column="9" Content="▶ 开始打印" Click="OnStartPrintClick"
+                <Border Grid.Column="8" Width="{DynamicResource HairlineThickness}" Background="{DynamicResource BorderBrush}" Margin="0,2,10,2" />
+                <Button x:Name="CloudPublishButton" Grid.Column="9" Content="☁ 发到云端/主机" Click="OnPublisherSubmitClick"
+                        Height="40" Padding="16,0" Margin="0,0,8,0"
+                        ToolTip="打开云端下单工作台：将当前选中文件（未选则全部）直发到小型 Windows 主机，或像移动端一样提交标准云端订单" />
+                <Button x:Name="PrintButton" Grid.Column="10" Content="▶ 开始打印" Click="OnStartPrintClick"
                         Style="{StaticResource PrimaryButtonStyle}" MinWidth="130" Height="40"
                         ToolTip="直接发往顶栏已选打印机（真实出纸）；操作即表示已核对份数/单双面/页数" />
             </Grid>
@@ -733,14 +736,16 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="StatusBlock" Grid.Column="0" Text="就绪" TextWrapping="Wrap" FontSize="13" VerticalAlignment="Center" />
                 <TextBlock x:Name="CloudStatusText" Grid.Column="1" Text="未连接" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
-                           Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+                           Margin="12,0,0,0" Foreground="{DynamicResource SubtleForegroundBrush}"
+                           Cursor="Hand" MouseLeftButtonUp="OnCloudStatusBadgeClick"
+                           ToolTip="点击查看/调整接单暂停时段或云端连接状态" />
                 <Button x:Name="OfflineOrdersButton" Grid.Column="2" Content="离线未同步 0" Click="OnOfflineOrdersClick"
                         Visibility="Collapsed" Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="8,2"
                         Margin="8,0,0,0" Foreground="{DynamicResource WarningBrush}"
                         ToolTip="本机有尚未上报云端的订单；点击查看/重试（云端任务窗口 / 离线补报）" />
                 <Button x:Name="ConnectCloudButton" Grid.Column="3" Content="连接云端" Click="OnConnectCloudClick"
                         MinWidth="0" Padding="10,3" Margin="8,0,0,0" FontSize="13"
-                        ToolTip="连接云端并检查待打印任务" />
+                        ToolTip="连接或断开云端服务器" />
             </Grid>
         </Border>
     </Grid>

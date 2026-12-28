@@ -56,23 +56,51 @@ public sealed class BlankSplitBatchCoordinator
         bool interactive = true,
         Func<BlankSplitPrompt, Task<bool>>? confirm = null,
         string? trayLedgerPath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        double? thresholdOverride = null,
+        bool isAutoDuplexPrinter = false)
     {
         ArgumentNullException.ThrowIfNull(jobs);
-        if (jobs.Count == 0) return new BlankSplitBatchResult(false, new BlankStat(0, 0, 0, 0), BlankSplit.ThresholdFor(false), false, 0, 0, 0, 0, false, 0, null, "没有可打印任务");
-        var entries = jobs.Select(job => new FileEntry(
-            job.DisplayName,
-            job.Pages,
-            duplex: job.Mode != PrintSequenceMode.Simplex,
-            simplexPages: null,
-            copies: Math.Max(1, job.Copies),
-            blockId: "")).ToList();
+        var threshold = thresholdOverride is > 0 and <= 1.0
+            ? thresholdOverride.Value
+            : BlankSplit.ThresholdFor(isAutoDuplexPrinter);
+        if (jobs.Count == 0) return new BlankSplitBatchResult(false, new BlankStat(0, 0, 0, 0), threshold, false, 0, 0, 0, 0, false, 0, null, "没有可打印任务");
+        var entries = jobs.Select(job =>
+        {
+            IReadOnlyCollection<int>? simplexSet = null;
+            if (!string.IsNullOrWhiteSpace(job.SimplexPages) && job.Pages.Count > 0)
+            {
+                try
+                {
+                    var maxPage = job.Pages.Max();
+                    var parsed = Hn.Core.Pages.PageRange.SimplexPageSet(job.PageRange, maxPage, job.SimplexPages);
+                    if (parsed.Count > 0) simplexSet = parsed;
+                }
+                catch (ArgumentException)
+                {
+                }
+            }
+
+            return new FileEntry(
+                job.DisplayName,
+                job.Pages,
+                duplex: job.Mode != PrintSequenceMode.Simplex,
+                simplexPages: simplexSet,
+                copies: Math.Max(1, job.Copies),
+                blockId: job.BundleId ?? "");
+        }).ToList();
         var stat = BlankSplit.Summarize(entries);
-        var threshold = BlankSplit.ThresholdFor(false);
         var blocks = BlankSplit.BlocksFrom(entries);
         string? untendedLog = null;
-        var shouldSplit = interactive && BlankSplit.ShouldSplit(stat, threshold);
-        if (!interactive)
+        var shouldSplit = interactive && !isAutoDuplexPrinter && BlankSplit.ShouldSplit(stat, threshold);
+        if (isAutoDuplexPrinter)
+        {
+            if (BlankSplit.ShouldSplit(stat, threshold))
+            {
+                untendedLog = $"自动双面机型不做空白率拆单（空白率 {stat.Percent.ToString("0.0", CultureInfo.InvariantCulture)}%，{stat.Blanks}/{stat.Sheets} 张）；如需单面先打请用「单面文件优先打印」。";
+            }
+        }
+        else if (!interactive)
         {
             untendedLog = $"无人值守（blank_split_interactive=false）：空白率 {stat.Percent.ToString("0.0", CultureInfo.InvariantCulture)}%（{stat.Blanks}/{stat.Sheets} 张，阈值 {threshold.ToString("0.###", CultureInfo.InvariantCulture)}），只记日志不拆单。";
         }

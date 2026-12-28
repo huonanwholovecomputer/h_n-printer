@@ -138,9 +138,73 @@ public sealed class PublisherService
             planned.Add((fileId, fileName, copies, pageCount, verified, pageRange, duplex, simplex, orientation, sortIndex, snap, initialStatus));
             pos++;
         }
-        var total = planned.Sum(p => p.Snap.TotalPrice);
+        var baseTotal = planned.Sum(p => p.Snap.TotalPrice);
         var totalPages = planned.Sum(p => p.Snap.TotalPackedPages);
         var totalSheets = planned.Sum(p => p.Snap.TotalSheets);
+
+        // is_admin_print：未传时默认 1（向后兼容内部单）；显式传入 0/false 时为标准接单（计入营收）。
+        var isAdminPrint = 1;
+        if (data.ContainsKey("is_admin_print") && data["is_admin_print"] is { } apNode)
+        {
+            isAdminPrint = ParseBoolFlag(apNode, defaultValue: true) ? 1 : 0;
+        }
+        var autoPrint = scheduleMode != "now"
+            ? 1
+            : (data.ContainsKey("auto_print") && data["auto_print"] is { } autoNode && ParseBoolFlag(autoNode, defaultValue: false) ? 1 : 0);
+        var remark = (data["remark"]?.ToString() ?? "").Trim();
+        if (remark.Length > 100) remark = remark[..100];
+
+        var deliveryEnabled = data.ContainsKey("delivery_enabled") && data["delivery_enabled"] is { } deNode && ParseBoolFlag(deNode, defaultValue: false) ? 1 : 0;
+        var deliveryLocation = deliveryEnabled != 0 ? (data["delivery_location"]?.ToString() ?? "").Trim() : "";
+        if (deliveryLocation.Length > 64) deliveryLocation = deliveryLocation[..64];
+        var deliveryPct = 0.0;
+        if (deliveryEnabled != 0)
+        {
+            if (data["delivery_percentage"] is { } dpNode && double.TryParse(dpNode.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedPct) && double.IsFinite(parsedPct) && parsedPct >= 0)
+            {
+                deliveryPct = parsedPct;
+            }
+            else if (pricingNode["delivery_percentages"] is JsonObject pctMap && deliveryLocation.Length > 0
+                     && pctMap[deliveryLocation] is { } cfgPct && double.TryParse(cfgPct.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var cfgParsed) && double.IsFinite(cfgParsed))
+            {
+                deliveryPct = Math.Max(0.0, cfgParsed);
+            }
+        }
+
+        var urgency = (data["urgency"]?.ToString() ?? "").Trim();
+        if (urgency.Length == 0) urgency = "低";
+        if (urgency.Length > 20) urgency = urgency[..20];
+        var urgencyPrice = 0.0;
+        if (data["urgency_price"] is { } upNode && double.TryParse(upNode.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedUp) && double.IsFinite(parsedUp) && parsedUp >= 0)
+        {
+            urgencyPrice = parsedUp;
+        }
+        else if (pricingNode["urgency_prices"] is JsonObject upMap && upMap[urgency] is { } cfgUp
+                 && double.TryParse(cfgUp.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var cfgUpVal) && double.IsFinite(cfgUpVal))
+        {
+            urgencyPrice = Math.Max(0.0, cfgUpVal);
+        }
+
+        var coverPage = data.ContainsKey("cover_page") && data["cover_page"] is { } cpNode && ParseBoolFlag(cpNode, defaultValue: false) ? 1 : 0;
+        var coverPagePrice = 0.10;
+        if (data["cover_page_price"] is { } cppNode && double.TryParse(cppNode.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedCpp) && double.IsFinite(parsedCpp) && parsedCpp >= 0)
+        {
+            coverPagePrice = parsedCpp;
+        }
+        else if (pricingNode["cover_page_price"] is { } cfgCpp && double.TryParse(cfgCpp.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var cfgCppVal) && double.IsFinite(cfgCppVal))
+        {
+            coverPagePrice = Math.Max(0.0, cfgCppVal);
+        }
+
+        var pickupAddress = (data["pickup_address"]?.ToString() ?? "").Trim();
+        if (pickupAddress.Length > 120) pickupAddress = pickupAddress[..120];
+
+        var extraFee = 0.0;
+        if (deliveryEnabled != 0 && deliveryPct > 0) extraFee += Math.Round(baseTotal * deliveryPct / 100.0, 2, MidpointRounding.AwayFromZero);
+        if (urgencyPrice > 0) extraFee += urgencyPrice;
+        if (coverPage != 0 && coverPagePrice > 0) extraFee += coverPagePrice;
+        var total = Math.Round(baseTotal + extraFee, 2, MidpointRounding.AwayFromZero);
+
         var first = planned[0];
         var orderNumber = "P" + now.ToString("yyMMddHHmmss", CultureInfo.InvariantCulture) + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant();
         var nowText = NowText();
@@ -152,16 +216,22 @@ public sealed class PublisherService
             ins.CommandText = """
                 INSERT INTO orders(file_id, file, copies, status, created_at, openid, duplex, page_count, price_per_page, total_price, is_free,
                     order_number, remark, schedule_mode, scheduled_at, auto_print, owner_name, is_admin_print, source, client_request_id,
-                    target_client, submitted_by_client)
-                VALUES($fid,$file,$copies,$status,$now,'local',$duplex,$pages,$pp,$total,0,$num,$remark,$mode,$sat,$auto,$owner,1,'local',$req,$target,$client)
+                    target_client, submitted_by_client,
+                    delivery_enabled, delivery_location, delivery_percentage, urgency, urgency_price, cover_page, cover_page_price, pickup_address)
+                VALUES($fid,$file,$copies,$status,$now,'local',$duplex,$pages,$pp,$total,0,$num,$remark,$mode,$sat,$auto,$owner,$adminPrint,'local',$req,$target,$client,
+                    $delivEn,$delivLoc,$delivPct,$urg,$urgPrice,$cover,$coverPrice,$pickup)
                 """;
             ins.Parameters.AddWithValue("$fid", first.FileId.Length > 0 ? first.FileId : DBNull.Value);
             ins.Parameters.AddWithValue("$file", first.FileName); ins.Parameters.AddWithValue("$copies", first.Copies); ins.Parameters.AddWithValue("$status", scheduleMode == "now" ? "queued" : "scheduled");
             ins.Parameters.AddWithValue("$now", nowText); ins.Parameters.AddWithValue("$duplex", first.Duplex); ins.Parameters.AddWithValue("$pages", first.PageCount);
             ins.Parameters.AddWithValue("$pp", (double)simplexPrice); ins.Parameters.AddWithValue("$total", total); ins.Parameters.AddWithValue("$num", orderNumber);
-            ins.Parameters.AddWithValue("$remark", "publisher:" + clientId); ins.Parameters.AddWithValue("$mode", scheduleMode); ins.Parameters.AddWithValue("$sat", scheduledAt);
-            ins.Parameters.AddWithValue("$auto", scheduleMode != "now" ? 1 : 0); ins.Parameters.AddWithValue("$owner", ownerName);
+            ins.Parameters.AddWithValue("$remark", remark); ins.Parameters.AddWithValue("$mode", scheduleMode); ins.Parameters.AddWithValue("$sat", scheduledAt);
+            ins.Parameters.AddWithValue("$auto", autoPrint); ins.Parameters.AddWithValue("$owner", ownerName); ins.Parameters.AddWithValue("$adminPrint", isAdminPrint);
             ins.Parameters.AddWithValue("$req", clientRequestId); ins.Parameters.AddWithValue("$target", targetClient); ins.Parameters.AddWithValue("$client", clientId);
+            ins.Parameters.AddWithValue("$delivEn", deliveryEnabled); ins.Parameters.AddWithValue("$delivLoc", deliveryLocation); ins.Parameters.AddWithValue("$delivPct", deliveryPct);
+            ins.Parameters.AddWithValue("$urg", urgency); ins.Parameters.AddWithValue("$urgPrice", urgencyPrice);
+            ins.Parameters.AddWithValue("$cover", coverPage); ins.Parameters.AddWithValue("$coverPrice", coverPage != 0 ? coverPagePrice : 0.0);
+            ins.Parameters.AddWithValue("$pickup", pickupAddress);
             await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         await using (var idq = conn.CreateCommand())
@@ -223,27 +293,35 @@ public sealed class PublisherService
         var orders = new JsonArray();
         await using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, COALESCE(order_number,''), COALESCE(status,''), COALESCE(source,''), COALESCE(is_admin_print,0), COALESCE(owner_name,''), COALESCE(target_client,''), COALESCE(schedule_mode,'now'), COALESCE(scheduled_at,''), COALESCE(total_price,0), COALESCE(created_at,''), COALESCE(client_request_id,'') FROM orders WHERE " + string.Join(" AND ", where) + " ORDER BY id DESC LIMIT 500";
+            cmd.CommandText = "SELECT id, COALESCE(order_number,''), COALESCE(status,''), COALESCE(source,''), COALESCE(is_admin_print,0), COALESCE(owner_name,''), COALESCE(target_client,''), COALESCE(schedule_mode,'now'), COALESCE(scheduled_at,''), COALESCE(total_price,0), COALESCE(created_at,''), COALESCE(client_request_id,''), COALESCE(received_client,''), COALESCE(auto_print,0), COALESCE(remark,'') FROM orders WHERE " + string.Join(" AND ", where) + " ORDER BY id DESC LIMIT 500";
             foreach (var (name, value) in args) cmd.Parameters.AddWithValue(name, value);
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
                 var id = r.GetInt64(0);
                 var target = r.IsDBNull(6) ? "" : r.GetString(6);
+                var recv = r.IsDBNull(12) ? "" : r.GetString(12);
                 var online = false;
+                var targetLabel = "";
+                var recvLabel = "";
                 if (target.Length > 0)
                 {
-                    await using var dq = conn.CreateCommand();
-                    dq.CommandText = "SELECT COALESCE(last_seen,'') FROM devices WHERE client_id=$c AND deleted_at=''";
-                    dq.Parameters.AddWithValue("$c", target);
-                    var last = await dq.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
-                    online = last is not null && string.CompareOrdinal(last, Now.AddSeconds(-120).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)) >= 0;
+                    (targetLabel, online) = await ReadDeviceLabelAndOnlineAsync(conn, target, ct).ConfigureAwait(false);
+                }
+                if (recv.Length > 0)
+                {
+                    (recvLabel, _) = await ReadDeviceLabelAndOnlineAsync(conn, recv, ct).ConfigureAwait(false);
                 }
                 orders.Add(new JsonObject
                 {
-                    ["id"] = id, ["order_number"] = r.IsDBNull(1) ? "" : r.GetString(1), ["status"] = r.IsDBNull(2) ? "" : r.GetString(2),
+                    ["id"] = id, ["order_id"] = id,
+                    ["order_number"] = r.IsDBNull(1) ? "" : r.GetString(1), ["status"] = r.IsDBNull(2) ? "" : r.GetString(2),
                     ["source"] = r.IsDBNull(3) ? "" : r.GetString(3), ["is_admin_print"] = !r.IsDBNull(4) && r.GetInt64(4) != 0,
-                    ["owner_name"] = r.IsDBNull(5) ? "" : r.GetString(5), ["target_client_id"] = target, ["target_online"] = online,
+                    ["owner_name"] = r.IsDBNull(5) ? "" : r.GetString(5),
+                    ["target_client_id"] = target, ["target_label"] = targetLabel, ["target_online"] = online,
+                    ["received_client"] = recv, ["received_label"] = recvLabel,
+                    ["auto_print"] = r.IsDBNull(13) ? 0 : (int)r.GetInt64(13),
+                    ["remark"] = r.IsDBNull(14) ? "" : r.GetString(14).Trim(),
                     ["schedule_mode"] = r.IsDBNull(7) ? "now" : r.GetString(7), ["scheduled_at"] = r.IsDBNull(8) ? "" : r.GetString(8),
                     ["total_price"] = r.IsDBNull(9) ? 0 : r.GetDouble(9), ["created_at"] = r.IsDBNull(10) ? "" : r.GetString(10),
                     ["client_request_id"] = r.IsDBNull(11) ? "" : r.GetString(11),
@@ -302,5 +380,44 @@ public sealed class PublisherService
         }
         await tx.CommitAsync(ct).ConfigureAwait(false);
         return OkTime("OK", "订单已取消", new JsonObject { ["order_id"] = orderId, ["status"] = "canceled" });
+    }
+
+    private static bool ParseBoolFlag(JsonNode node, bool defaultValue)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<int>(out var i)) return i != 0;
+            if (v.TryGetValue<long>(out var l)) return l != 0;
+            if (v.TryGetValue<double>(out var d)) return d != 0;
+            if (v.TryGetValue<string>(out var s))
+            {
+                var norm = s.Trim().ToLowerInvariant();
+                if (norm is "0" or "false" or "no" or "off") return false;
+                if (norm is "1" or "true" or "yes" or "on") return true;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private async Task<(string Label, bool Online)> ReadDeviceLabelAndOnlineAsync(SqliteConnection conn, string cid, CancellationToken ct)
+    {
+        await using var dq = conn.CreateCommand();
+        dq.CommandText = "SELECT COALESCE(device_name,''), COALESCE(last_seen,'') FROM devices WHERE client_id=$c AND deleted_at=''";
+        dq.Parameters.AddWithValue("$c", cid);
+        await using var dr = await dq.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await dr.ReadAsync(ct).ConfigureAwait(false))
+        {
+            return (cid, false);
+        }
+
+        var name = dr.IsDBNull(0) ? "" : dr.GetString(0).Trim();
+        var last = dr.IsDBNull(1) ? "" : dr.GetString(1);
+        var online = last.Length > 0 && string.CompareOrdinal(last, Now.AddSeconds(-120).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)) >= 0;
+        var label = name.Length > 0 && !string.Equals(name, cid, StringComparison.Ordinal)
+            ? $"{name} ({cid})"
+            : cid;
+        return (label, online);
     }
 }

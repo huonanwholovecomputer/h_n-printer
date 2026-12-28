@@ -296,20 +296,25 @@
     </Style>
 
     <ControlTemplate x:Key="RadioButtonTemplate" TargetType="RadioButton">
-        <StackPanel x:Name="root" Orientation="Horizontal" Background="Transparent">
-            <Border x:Name="ring"
-                    Width="16" Height="16"
-                    CornerRadius="8"
-                    Background="{DynamicResource InputBackgroundBrush}"
-                    BorderBrush="{DynamicResource ButtonBorderBrush}"
-                    BorderThickness="{DynamicResource HairlineBorder}"
-                    VerticalAlignment="Center"
-                    SnapsToDevicePixels="True">
+        <StackPanel x:Name="root" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+            <Grid x:Name="indicator"
+                  Width="16" Height="16"
+                  VerticalAlignment="Center"
+                  UseLayoutRounding="False">
+                <Ellipse x:Name="ring"
+                         Width="16" Height="16"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         Fill="{DynamicResource InputBackgroundBrush}"
+                         Stroke="{DynamicResource ButtonBorderBrush}"
+                         StrokeThickness="{DynamicResource HairlineThickness}" />
                 <Ellipse x:Name="dot"
                          Width="8" Height="8"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
                          Fill="{DynamicResource RadioDotBrush}"
                          Visibility="Collapsed" />
-            </Border>
+            </Grid>
             <ContentPresenter x:Name="content"
                               Margin="6,0,0,0"
                               VerticalAlignment="Center"
@@ -318,17 +323,18 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="dot" Property="Visibility" Value="Visible" />
-                <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="ring" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
-                <Setter TargetName="ring" Property="BorderBrush" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="ring" Property="Fill" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
+                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="dot" Property="Fill" Value="{DynamicResource DisabledForegroundBrush}" />
                 <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
@@ -338,6 +344,7 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template" Value="{StaticResource RadioButtonTemplate}" />

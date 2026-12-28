@@ -18,11 +18,13 @@ public sealed class DesktopPrintSink : IPrintSprintSink
 {
     private readonly Func<ICloudPrintRuntime?> _runtimeAccessor;
     private readonly Action<string> _log;
+    private readonly Func<string>? _dataDirectoryAccessor;
 
-    public DesktopPrintSink(Func<ICloudPrintRuntime?> runtimeAccessor, Action<string> log)
+    public DesktopPrintSink(Func<ICloudPrintRuntime?> runtimeAccessor, Action<string> log, Func<string>? dataDirectoryAccessor = null)
     {
         _runtimeAccessor = runtimeAccessor ?? throw new ArgumentNullException(nameof(runtimeAccessor));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _dataDirectoryAccessor = dataDirectoryAccessor;
     }
 
     public async Task HandleAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken = default)
@@ -96,7 +98,7 @@ public sealed class DesktopPrintSink : IPrintSprintSink
             }
         }
 
-        if (printEvent.ThumbnailPng is not { Length: > 0 } thumbnail || runtime is null)
+        if (printEvent.ThumbnailPng is not { Length: > 0 } thumbnail)
         {
             if (printEvent.ThumbnailPng is null) _log("缩略图：未生成 PNG，跳过回传。");
             return;
@@ -117,18 +119,40 @@ public sealed class DesktopPrintSink : IPrintSprintSink
             _log(cloudResult.Success ? $"云端文件缩略图已回传：{job.DisplayName}" : $"云端文件缩略图回传失败：{cloudResult.Error}");
         }
 
-        if (!string.IsNullOrWhiteSpace(job.OrderNumber) && runtime is not null)
+        // 硬规矩 16：按 LocalOrderThumbnailKey(OrderNumber, DisplayName) 落本地 order_thumbs/ 供离线结算预览，
+        // 并在云端就绪时同步回传 /api/local/order_thumb。
+        if (!string.IsNullOrWhiteSpace(job.OrderNumber))
         {
             try
             {
                 var key = LocalOrderThumbnailKey.Create(job.OrderNumber!, job.DisplayName);
-                var localResult = await runtime.UploadLocalOrderThumbAsync(key.OrderNumber, key.FileName, 1, "jpeg", jpegThumbnail, cancellationToken).ConfigureAwait(false);
-                _log(localResult.Success ? $"本地单缩略图已回传：{key.FileName}（键={key.OrderNumber},{key.FileNameMd5}）" : $"本地单缩略图回传失败：{localResult.Error}");
+                TrySaveLocalOrderThumbnail(key, jpegThumbnail);
+                if (runtime is not null)
+                {
+                    var localResult = await runtime.UploadLocalOrderThumbAsync(key.OrderNumber, key.FileName, 1, "jpeg", jpegThumbnail, cancellationToken).ConfigureAwait(false);
+                    _log(localResult.Success ? $"本地单缩略图已回传：{key.FileName}（键={key.OrderNumber},{key.FileNameMd5}）" : $"本地单缩略图回传失败：{localResult.Error}");
+                }
             }
             catch (ArgumentException exception)
             {
                 _log("本地单缩略图键无效，未上传：" + exception.Message);
             }
+        }
+    }
+
+    private void TrySaveLocalOrderThumbnail(LocalOrderThumbnailKey key, byte[] jpegBytes)
+    {
+        var dataDir = _dataDirectoryAccessor?.Invoke();
+        if (string.IsNullOrWhiteSpace(dataDir)) return;
+        try
+        {
+            var dir = Path.Combine(dataDir, "order_thumbs", key.OrderNumber);
+            Directory.CreateDirectory(dir);
+            var filePath = Path.Combine(dir, $"{key.FileNameMd5}_p1.jpg");
+            File.WriteAllBytes(filePath, jpegBytes);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
         }
     }
 

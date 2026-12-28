@@ -10,6 +10,12 @@ public sealed record OfficeConversionOptions(bool FromCloud = false, bool AllowC
 
     /// <summary>Excel 表格版式（传给 Excel/WPS 表格 COM 引擎；LibreOffice 降级不使用）。</summary>
     public Hn.Documents.Conversion.XlsxLayoutOptions? XlsxLayout { get; init; }
+
+    /// <summary>用户/任务显式指定的转换引擎（空/auto=按默认；word/wps/libreoffice/excel/wps-excel）。</summary>
+    public string? PreferredEngine { get; init; }
+
+    /// <summary>是否按扩展名提升对应引擎优先级（.wps→wps、.et→wps-excel；CreateDefault 默认开启，显式传引擎列表时默认关闭以尊重调用方顺序）。</summary>
+    public bool PromoteExtensionEngines { get; init; }
 }
 
 /// <summary>Office 转换引擎抽象（P1-03 降级链）：Word/WPS COM out-of-proc 适配器待实现，当前提供 LibreOfficeEngine。</summary>
@@ -71,9 +77,50 @@ public sealed class OfficeConversionOrchestrator
         IExternalProcessRunner? runner = null,
         OfficeConversionOptions? options = null)
     {
+        var effectiveOptions = (options ?? new OfficeConversionOptions()) with { PromoteExtensionEngines = true };
         var engines = new List<IOfficeConversionEngine>();
+        var preferred = NormalizeEngineName(effectiveOptions.PreferredEngine);
         var comEnabled = string.Equals(Environment.GetEnvironmentVariable("HN_OFFICE_COM"), "1", StringComparison.Ordinal);
-        if (comEnabled)
+
+        if (preferred == "libreoffice")
+        {
+            engines.Add(new LibreOfficeEngine(libreOfficePath, runner));
+            return new OfficeConversionOrchestrator(engines, effectiveOptions);
+        }
+
+        if (preferred is "word" or "wps")
+        {
+            if (preferred == "wps")
+            {
+                engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
+                engines.Add(new ComOfficeEngine("word", "Word.Application"));
+            }
+            else
+            {
+                engines.Add(new ComOfficeEngine("word", "Word.Application"));
+                engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
+            }
+
+            if (comEnabled || options?.XlsxLayout is not null)
+            {
+                engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+                engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+            }
+        }
+        else if (preferred is "excel" or "wps-excel")
+        {
+            if (preferred == "wps-excel")
+            {
+                engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+                engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+            }
+            else
+            {
+                engines.Add(new ComOfficeEngine("excel", "Excel.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+                engines.Add(new ComOfficeEngine("wps-excel", "KET.Application", spreadsheet: true, xlsxLayout: options?.XlsxLayout));
+            }
+        }
+        else if (comEnabled)
         {
             engines.Add(new ComOfficeEngine("word", "Word.Application"));
             engines.Add(new ComOfficeEngine("wps", "KWps.Application"));
@@ -89,7 +136,61 @@ public sealed class OfficeConversionOrchestrator
         }
 
         engines.Add(new LibreOfficeEngine(libreOfficePath, runner));
-        return new OfficeConversionOrchestrator(engines, options);
+        return new OfficeConversionOrchestrator(engines, effectiveOptions);
+    }
+
+    private static string NormalizeEngineName(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToLowerInvariant();
+        return text switch
+        {
+            "word" or "msword" => "word",
+            "wps" or "kwps" => "wps",
+            "excel" or "msexcel" => "excel",
+            "wps-excel" or "et" or "ket" => "wps-excel",
+            "libreoffice" or "soffice" => "libreoffice",
+            _ => "",
+        };
+    }
+
+    /// <summary>按扩展名调整尝试顺序：.wps 优先 wps、.et 优先 wps-excel（仅当 PromoteExtensionEngines=true 且未显式指定 word/excel）。</summary>
+    private IReadOnlyList<IOfficeConversionEngine> OrderEnginesForExtension(string extension)
+    {
+        if (!Options.PromoteExtensionEngines) return _engines;
+        var preferred = NormalizeEngineName(Options.PreferredEngine);
+        if (extension.Equals(".wps", StringComparison.OrdinalIgnoreCase) && preferred != "word")
+        {
+            return PromoteEngine(_engines, "wps");
+        }
+
+        if (extension.Equals(".et", StringComparison.OrdinalIgnoreCase) && preferred != "excel")
+        {
+            return PromoteEngine(_engines, "wps-excel");
+        }
+
+        return _engines;
+    }
+
+    private static IReadOnlyList<IOfficeConversionEngine> PromoteEngine(IReadOnlyList<IOfficeConversionEngine> engines, string engineName)
+    {
+        var targetIndex = -1;
+        for (var i = 0; i < engines.Count; i++)
+        {
+            if (string.Equals(engines[i].Name, engineName, StringComparison.OrdinalIgnoreCase))
+            {
+                targetIndex = i;
+                break;
+            }
+        }
+
+        if (targetIndex <= 0) return engines;
+        var ordered = new List<IOfficeConversionEngine>(engines.Count) { engines[targetIndex] };
+        for (var i = 0; i < engines.Count; i++)
+        {
+            if (i != targetIndex) ordered.Add(engines[i]);
+        }
+
+        return ordered;
     }
 
     public async Task<ExternalConversionResult> ConvertAsync(
@@ -140,10 +241,11 @@ public sealed class OfficeConversionOrchestrator
                 }
             }
 
-            for (var index = 0; index < _engines.Count; index++)
+            var orderedEngines = OrderEnginesForExtension(Path.GetExtension(inputFull));
+            for (var index = 0; index < orderedEngines.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var engine = _engines[index];
+                var engine = orderedEngines[index];
                 if (engine.IsComEngine && !Options.ComEnginesAllowed)
                 {
                     failures.Add($"{engine.Name}：云端来源禁止 COM 引擎（S1-04）");

@@ -208,4 +208,44 @@ public class DuplexStackCoordinatorTests
         }
         catch (IOException) { return true; }
     }
+
+    [Fact]
+    public async Task Copies_expand_plans_append_adds_second_order_without_reprinting_first_and_abandon_clears_stack()
+    {
+        var dir = TempDir();
+        try
+        {
+            var sink = new Sink();
+            using var coordinator = new DuplexStackCoordinator(dir, sink, backendFactory: _ => new RecordOnlyBackend());
+            // 两份同名文件（测试重名不崩）且 copies=2 展开为 2 个 file plan（4页双面=2张/份 → 共 4 张）
+            var first = await coordinator.StartBatchAsync(
+                new[] { Job("Same", 4, duplex: true, cloudTaskId: 101, copies: 2) },
+                new PrintSafetyGate());
+            Assert.Equal(StackRunPhase.AwaitingFlip, first.Phase);
+            Assert.Equal(1, first.EntryCount);
+            Assert.Equal(4, first.TotalSheets);
+            Assert.Equal(2, coordinator.Stack!.Entries[0].FilePlans.Count);
+            Assert.Equal(4, first.LastPass1Sides);
+
+            // 追加第二单（重名 "Same.pdf"，2页双面=1张）：只打新增 1 面第 1 趟，整叠升为 2 单 / 5 张
+            var appended = await coordinator.AppendBatchAsync(
+                new[] { Job("Same", 2, duplex: true, cloudTaskId: 102, copies: 1) },
+                new PrintSafetyGate());
+            Assert.Equal(StackRunPhase.AwaitingFlip, appended.Phase);
+            Assert.Equal(2, appended.EntryCount);
+            Assert.Equal(5, appended.TotalSheets);
+            Assert.Equal(1, appended.LastPass1Sides);
+            Assert.Empty(sink.Events);
+
+            // 放弃整叠：清空清单、释放锁，并对 2 个未完成云端任务上报 Failed
+            var abandoned = await coordinator.AbandonStackAsync("操作员测试放弃");
+            Assert.Equal(StackRunPhase.Empty, abandoned.Phase);
+            Assert.False(abandoned.LockHeld);
+            Assert.Equal(2, sink.Events.Count);
+            Assert.All(sink.Events, evt => Assert.Equal(PrintSprintEventKind.Failed, evt.Kind));
+            Assert.Contains(sink.Events, evt => evt.Job.CloudTaskId == 101);
+            Assert.Contains(sink.Events, evt => evt.Job.CloudTaskId == 102);
+        }
+        finally { Cleanup(dir); }
+    }
 }

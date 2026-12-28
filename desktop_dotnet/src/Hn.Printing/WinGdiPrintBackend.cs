@@ -113,8 +113,8 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
             throw new PrintBackendException(PrintErrorCodes.InvalidState, "WinGdi: 上一块尚未 EndChunk");
         }
 
-        // P1-02c 健康硬闸门：卡纸/缺纸/门未关等阻断位在 StartDoc 之前拦截，不降级、不继续后续块。
-        if (!_native.IsVirtualPrinter(job.PrinterName))
+        // P1-02c 健康硬闸门：卡纸/缺纸/门未关等阻断位在 StartDoc 之前拦截，不降级、不继续后续块（受 job.HealthGate 控制）。
+        if (job.HealthGate && !_native.IsVirtualPrinter(job.PrinterName))
         {
             var status = _native.QueryStatus(job.PrinterName);
             if (!status.Ok)

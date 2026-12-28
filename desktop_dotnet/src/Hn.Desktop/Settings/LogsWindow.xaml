@@ -26,6 +26,18 @@
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
+            <TextBlock Text="读取范围：" VerticalAlignment="Center" Margin="0,0,4,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <ComboBox x:Name="RangeBox" Width="96" SelectedIndex="1" SelectionChanged="OnRangeChanged" Margin="0,0,8,0">
+                <ComboBoxItem Content="末尾 64 KB" Tag="65536" />
+                <ComboBoxItem Content="末尾 256 KB" Tag="262144" />
+                <ComboBoxItem Content="末尾 1 MB" Tag="1048576" />
+                <ComboBoxItem Content="末尾 4 MB" Tag="4194304" />
+                <ComboBoxItem Content="全部" Tag="0" />
+            </ComboBox>
+            <Button x:Name="CopyAllButton" Content="复制全部" Click="OnCopyAllClick"
+                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
+            <Button x:Name="SaveAsButton" Content="另存为…" Click="OnSaveAsClick"
+                    Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
             <Button x:Name="OpenFolderButton" Content="打开日志目录" Click="OnOpenFolderClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
             <Button x:Name="CleanupButton" Content="清理 30 天前日志" Click="OnCleanupClick"

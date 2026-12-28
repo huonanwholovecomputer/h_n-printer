@@ -32,6 +32,9 @@ public sealed record DocumentConversionOptions
 
     /// <summary>管理员上传文件的显式 COM 放行位（预留；默认 false）。</summary>
     public bool AllowCloudCom { get; init; }
+
+    /// <summary>显式 Office 转换引擎偏好（空/auto=默认；word/wps/libreoffice/excel/wps-excel）。</summary>
+    public string OfficeEngine { get; init; } = "";
 }
 
 /// <summary>主窗口表格版式面板保存到 FileRow.AgentXlsxOptionsJson 的字段（paper_size/orientation/fit/print_range/center_h/header/footer/sheet）。</summary>
@@ -187,7 +190,11 @@ public static class DocumentConversionService
                 var orchestrator = OfficeConversionOrchestrator.CreateDefault(
                     opt.LibreOfficePath,
                     runner,
-                    new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom) { XlsxLayout = opt.XlsxLayout });
+                    new OfficeConversionOptions(opt.FromCloud, opt.AllowCloudCom)
+                    {
+                        XlsxLayout = opt.XlsxLayout,
+                        PreferredEngine = opt.OfficeEngine,
+                    });
                 var result = await orchestrator.ConvertAsync(inputFull, outputFull, cancellationToken).ConfigureAwait(false);
                 var pages = result.Ok ? TryCountPdfPages(result.OutputPath) : 0;
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, result.Engine ?? "libreoffice", result.Code, result.Failure, pages);

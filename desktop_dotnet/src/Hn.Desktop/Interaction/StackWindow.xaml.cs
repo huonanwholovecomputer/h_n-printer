@@ -58,6 +58,7 @@ public partial class StackWindow : Window
         ReloadButton.Visibility = Visibility.Visible;
         ContinuePass2Button.Visibility = Visibility.Visible;
         CollectButton.Visibility = Visibility.Visible;
+        AbandonStackButton.Visibility = Visibility.Visible;
         EntryList.ItemsSource = Entries;
         PlanList.ItemsSource = Plans;
         QueueList.ItemsSource = QueueItems;
@@ -65,6 +66,7 @@ public partial class StackWindow : Window
         {
             QueueActionsPanel.Visibility = Visibility.Visible;
         }
+        Closing += OnStackWindowClosing;
         Loaded += async (_, _) => await RefreshStackAsync().ConfigureAwait(true);
     }
 
@@ -283,6 +285,7 @@ public partial class StackWindow : Window
         LastError = snapshot.Phase is StackRunPhase.Failed or StackRunPhase.Busy or StackRunPhase.Tainted ? snapshot.Error : null;
         ContinuePass2Button.IsEnabled = snapshot.Phase == StackRunPhase.AwaitingFlip && snapshot.LockHeld;
         CollectButton.IsEnabled = snapshot.Phase == StackRunPhase.AwaitingPickup && snapshot.LockHeld;
+        AbandonStackButton.IsEnabled = _coordinator is not null && snapshot.Phase is StackRunPhase.AwaitingFlip or StackRunPhase.AwaitingPickup or StackRunPhase.Tainted;
         var stack = _coordinator?.Stack;
         var lines = stack is null ? string.Empty : Environment.NewLine + string.Join(Environment.NewLine, stack.DescribeLines(20));
         SummaryBlock.Text =
@@ -440,6 +443,46 @@ public partial class StackWindow : Window
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             SummaryBlock.Text = "确认取走异常：" + exception.Message;
+        }
+    }
+
+    private async void OnAbandonStackClick(object sender, RoutedEventArgs e)
+    {
+        if (_coordinator is null) return;
+        var confirm = MessageBox.Show(
+            this,
+            "确定要放弃当前整叠纸吗？\n\n放弃将清空纸叠清单、释放出纸槽锁，并对未完成对账的云端任务上报打印失败。此操作不可撤销。",
+            "确认放弃整叠",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        try
+        {
+            var snapshot = await _coordinator.AbandonStackAsync("操作员在攒批窗放弃整叠").ConfigureAwait(true);
+            ApplyCoordinatorSnapshot(snapshot);
+            _log?.Invoke("攒批窗：操作员已放弃整叠并清空清单与出纸槽锁。");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            SummaryBlock.Text = "放弃整叠异常：" + exception.Message;
+        }
+    }
+
+    private void OnStackWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_coordinator is null || _snapshot?.Phase != StackRunPhase.AwaitingFlip) return;
+        var confirm = MessageBox.Show(
+            this,
+            $"当前纸叠还有 {_snapshot.PresentSheets} 张第 1 趟纸在等待翻纸打第 2 趟。\n\n关闭窗口不会丢弃纸叠清单，可随时点「攒批列表」重新打开继续第 2 趟。\n确定先隐藏关闭攒批窗吗？",
+            "纸叠仍在等待第 2 趟",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Information,
+            MessageBoxResult.Yes);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
         }
     }
 

@@ -60,7 +60,12 @@ public sealed record PrintSprintJob
     public int ChunkThreshold { get; init; } = 60;
     public int ChunkPauseMs { get; init; } = 400;
     public int DrainTimeoutSeconds { get; init; } = 180;
+    public bool HealthGate { get; init; } = true;
     public int? RetentionHours { get; init; }
+    /// <summary>捆绑集合分组 ID（空 = 未捆绑；空白拆单时整组视为不可拆块）。</summary>
+    public string BundleId { get; init; } = "";
+    /// <summary>单面页多段规格（空 = 无；如 "1" 或 "1,16-23"，供空白率统计与拆单识别）。</summary>
+    public string SimplexPages { get; init; } = "";
     /// <summary>Markdown 引擎（空=未指定/按全局；仅影响 .md 转换与预览缓存隔离）。</summary>
     public string MdEngine { get; init; } = "";
 

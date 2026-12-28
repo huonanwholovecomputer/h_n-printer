@@ -22,6 +22,10 @@ public sealed record CloudUploadResult(
 public sealed record CloudThumbnailResult(bool Success, string? Error);
 public sealed record CloudTakeOrdersResult(bool Success, int Status, string Message);
 
+public sealed record CloudOrderNumberResult(bool Success, int Status, string OrderNumber, string Message);
+
+public sealed record CloudLocalOrderResult(bool Success, int Status, string OrderNumber, string Message);
+
 /// <summary>
 /// W2 云端 HTTP 补充通道（与 Socket.IO 推送双通道对齐 Python CloudClient）：
 ///   · 认证统一用 CloudDeviceTokenRecovery.BuildHeaders()（X-Printer-Token/X-Client-Id 头），不拼 token 到 URL；
@@ -236,6 +240,141 @@ public sealed class CloudHttpClient
 
     public async Task<CloudStatusSendOutcome> PostAbandonOrderAsync(int orderId, CancellationToken cancellationToken = default) =>
         await PostOrderActionAsync("abandon_order", orderId, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>打回云端订单（POST /api/reject_order {order_id, reason}，后端记为 rejected 而非 failed）。</summary>
+    public async Task<CloudTakeOrdersResult> PostRejectOrderAsync(int orderId, string reason = "", CancellationToken cancellationToken = default)
+    {
+        if (orderId <= 0) return new CloudTakeOrdersResult(false, 400, "无效 order_id");
+        var body = new JsonObject
+        {
+            ["order_id"] = orderId,
+            ["client_id"] = _clientId,
+        };
+        if (!string.IsNullOrWhiteSpace(reason)) body["reason"] = reason.Trim();
+        var (httpOk, status, json, error) = await CallAuthorizedJsonAsync(
+            HttpMethod.Post, "/api/reject_order", body, cancellationToken).ConfigureAwait(false);
+        var ok = httpOk && (json?["success"] is JsonValue v ? v.TryGetValue<bool>(out var b) && b : true);
+        var message = json?["message"] is JsonValue mv && mv.TryGetValue<string>(out var msg)
+            ? msg
+            : (error ?? (ok ? "已打回" : "HTTP " + status));
+        return new CloudTakeOrdersResult(ok, status, message);
+    }
+
+    /// <summary>上报本机接单/转换/暂停模式（POST /api/printer/mode）。</summary>
+    public Task<CloudTakeOrdersResult> PostDeviceModeAsync(
+        bool acceptOrders,
+        bool convertWorker,
+        string pauseSource = "",
+        string pauseReason = "",
+        string pauseUntil = "",
+        CancellationToken cancellationToken = default) =>
+        PostTakeOrdersAsync("mode", new JsonObject
+        {
+            ["client_id"] = _clientId,
+            ["accept_orders"] = acceptOrders,
+            ["convert_worker"] = convertWorker,
+            ["pause_source"] = pauseSource ?? "",
+            ["pause_reason"] = pauseReason ?? "",
+            ["pause_until"] = pauseUntil ?? "",
+        }, cancellationToken);
+
+    /// <summary>暂停接单期间把刚下发的任务退回服务端排队（POST /api/printer/pause_deferred）。</summary>
+    public Task<CloudTakeOrdersResult> PostPauseDeferredAsync(
+        int taskId,
+        int? orderId = null,
+        string reason = "",
+        CancellationToken cancellationToken = default)
+    {
+        var body = new JsonObject
+        {
+            ["client_id"] = _clientId,
+            ["task_id"] = taskId,
+            ["reason"] = string.IsNullOrWhiteSpace(reason) ? "paused" : reason.Trim(),
+        };
+        if (orderId is > 0) body["order_id"] = orderId.Value;
+        return PostTakeOrdersAsync("pause_deferred", body, cancellationToken);
+    }
+
+    /// <summary>上报本机打印队列双面能力（硬规矩 20：POST /api/printer/capability）。</summary>
+    public Task<CloudTakeOrdersResult> PostPrinterCapabilityAsync(JsonObject payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var copy = (JsonObject)payload.DeepClone();
+        if (!copy.ContainsKey("client_id")) copy["client_id"] = _clientId;
+        return PostTakeOrdersAsync("capability", copy, cancellationToken);
+    }
+
+    /// <summary>获取云端活跃成员列表（GET /api/members），供主窗口「归属」下拉动态同步。</summary>
+    public async Task<IReadOnlyList<string>> GetMembersAsync(CancellationToken cancellationToken = default)
+    {
+        var (httpOk, _, json, _) = await CallAuthorizedJsonAsync(HttpMethod.Get, "/api/members", null, cancellationToken).ConfigureAwait(false);
+        if (!httpOk || json is null) return Array.Empty<string>();
+        var array = json["members"] as JsonArray ?? json["data"] as JsonArray;
+        if (array is null) return Array.Empty<string>();
+        var result = new List<string>();
+        foreach (var node in array)
+        {
+            string? name = null;
+            if (node is JsonValue v && v.TryGetValue<string>(out var s)) name = s;
+            else if (node is JsonObject obj && obj["name"] is JsonValue nv && nv.TryGetValue<string>(out var ns)) name = ns;
+            else if (node is JsonObject obj2 && obj2["owner_name"] is JsonValue ov && ov.TryGetValue<string>(out var os)) name = os;
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                var trimmed = name.Trim();
+                if (!result.Contains(trimmed, StringComparer.Ordinal)) result.Add(trimmed);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>向云端预占正式订单号并创建 reserved 订单（POST /api/next_order_number）。</summary>
+    public async Task<CloudOrderNumberResult> PostNextOrderNumberAsync(JsonObject payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var body = (JsonObject)payload.DeepClone();
+        if (!body.ContainsKey("client_id")) body["client_id"] = _clientId;
+        var (httpOk, status, json, error) = await CallAuthorizedJsonAsync(HttpMethod.Post, "/api/next_order_number", body, cancellationToken).ConfigureAwait(false);
+        var orderNumber = json?["order_number"] is JsonValue ov && ov.TryGetValue<string>(out var num) ? num.Trim() : "";
+        var ok = httpOk && orderNumber.Length > 0;
+        var message = json?["message"] is JsonValue mv && mv.TryGetValue<string>(out var msg)
+            ? msg
+            : (error ?? (ok ? "已分配" : "HTTP " + status));
+        return new CloudOrderNumberResult(ok, status, orderNumber, message);
+    }
+
+    /// <summary>上报本机完成的本地打印订单（POST /api/local_orders）。</summary>
+    public async Task<CloudLocalOrderResult> PostLocalOrderAsync(JsonObject payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var body = (JsonObject)payload.DeepClone();
+        if (!body.ContainsKey("client_id")) body["client_id"] = _clientId;
+        var (httpOk, status, json, error) = await CallAuthorizedJsonAsync(HttpMethod.Post, "/api/local_orders", body, cancellationToken).ConfigureAwait(false);
+        var ok = httpOk && (json?["success"] is JsonValue sv ? sv.TryGetValue<bool>(out var b) && b : true);
+        var orderNumber = json?["order_number"] is JsonValue ov && ov.TryGetValue<string>(out var num) ? num.Trim() : "";
+        var message = json?["message"] is JsonValue mv && mv.TryGetValue<string>(out var msg)
+            ? msg
+            : (error ?? (ok ? "已同步" : "HTTP " + status));
+        return new CloudLocalOrderResult(ok, status, orderNumber, message);
+    }
+
+    /// <summary>放弃已预占但未打印的云端订单号（POST /api/abandon_reserved_order）。</summary>
+    public async Task<CloudTakeOrdersResult> PostAbandonReservedOrderAsync(string orderNumber, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(orderNumber)) return new CloudTakeOrdersResult(false, 400, "空订单号");
+        var body = new JsonObject
+        {
+            ["order_id"] = orderNumber.Trim(),
+            ["order_number"] = orderNumber.Trim(),
+            ["client_id"] = _clientId,
+        };
+        var (httpOk, status, json, error) = await CallAuthorizedJsonAsync(HttpMethod.Post, "/api/abandon_reserved_order", body, cancellationToken).ConfigureAwait(false);
+        var ok = httpOk && (json?["success"] is JsonValue sv ? sv.TryGetValue<bool>(out var b) && b : true);
+        var message = json?["message"] is JsonValue mv && mv.TryGetValue<string>(out var msg)
+            ? msg
+            : (error ?? (ok ? "已放弃预占单" : "HTTP " + status));
+        return new CloudTakeOrdersResult(ok, status, message);
+    }
 
     /// <summary>
     /// 启用到本机接单：POST /api/printer/claim {client_id, device_name, owner_name}。

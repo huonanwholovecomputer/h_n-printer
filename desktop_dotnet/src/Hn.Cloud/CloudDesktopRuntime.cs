@@ -89,22 +89,30 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         _recovery = new CloudDeviceTokenRecovery(_options.ToCredentials(), issuer, OnTokenPersistedAsync);
         _httpApi = new CloudHttpClient(_http, _options.ApiUrl, _options.ClientId, _recovery);
 
+        var wsBaseUrl = !string.IsNullOrWhiteSpace(_options.WsUrl)
+            && Uri.TryCreate(_options.WsUrl, UriKind.Absolute, out var parsedWsUri)
+            && (parsedWsUri.Scheme == Uri.UriSchemeHttp
+                || parsedWsUri.Scheme == Uri.UriSchemeHttps
+                || parsedWsUri.Scheme == Uri.UriSchemeWs
+                || parsedWsUri.Scheme == Uri.UriSchemeWss)
+            ? _options.WsUrl
+            : _options.ApiUrl;
         var protocol = (_options.RealtimeProtocol ?? "auto").Trim().ToLowerInvariant();
         CloudRealtimeEndpoint endpoint;
         if (protocol == "native")
         {
-            endpoint = CloudRealtimeEndpoint.ForNative(_options.ApiUrl, _options.ClientId);
+            endpoint = CloudRealtimeEndpoint.ForNative(wsBaseUrl, _options.ClientId);
             _channel = channelFactory?.Invoke() ?? NativeWebSocketChannel.CreateDefault();
         }
         else if (protocol == "socketio")
         {
-            endpoint = CloudRealtimeEndpoint.ForSocketIo(_options.ApiUrl, _options.ClientId, _options.DeviceName);
+            endpoint = CloudRealtimeEndpoint.ForSocketIo(wsBaseUrl, _options.ClientId, _options.DeviceName);
             _channel = channelFactory?.Invoke() ?? SocketIoWebSocketChannel.CreateDefault();
         }
         else
         {
             // auto：先试 C# 原生 /ws/printer；非认证失败再回落 Socket.IO（旧 Python 后端）。
-            endpoint = CloudRealtimeEndpoint.ForSocketIo(_options.ApiUrl, _options.ClientId, _options.DeviceName);
+            endpoint = CloudRealtimeEndpoint.ForSocketIo(wsBaseUrl, _options.ClientId, _options.DeviceName);
             _channel = channelFactory?.Invoke() ?? new AutoRealtimeChannel(
                 SocketIoWebSocketChannel.CreateDefault,
                 NativeWebSocketChannel.CreateDefault);
@@ -152,6 +160,12 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public event EventHandler<int>? OfflineItemsQueued;
     public event EventHandler<Exception>? SyncFailed;
     public event EventHandler<string>? TakeOrdersMessage;
+    public event EventHandler<JsonObject>? PricingUpdated;
+    public event EventHandler<JsonObject>? PrinterStateReceived;
+    public event EventHandler<JsonObject>? OrderCanceled;
+
+    /// <summary>由上层注入当前接单/转换/暂停模式；设置后每次连上与切换暂停时上报后端。</summary>
+    public Func<(bool AcceptOrders, bool ConvertWorker, string PauseSource, string PauseReason, string PauseUntil)>? DeviceModeProvider { get; set; }
 
     private async Task OnTokenPersistedAsync(CloudCredentials credentials, CancellationToken cancellationToken)
     {
@@ -209,6 +223,21 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
             && (notice.ContainsKey("order_id") || notice.ContainsKey("target_client_id") || notice.ContainsKey("order_number")))
         {
             TriggerAutoSync();
+            return;
+        }
+
+        if (e.Name == CloudEventNames.PrinterState && e.Payload is JsonObject stateObj)
+        {
+            PrinterStateReceived?.Invoke(this, (JsonObject)stateObj.DeepClone());
+            return;
+        }
+
+        if (e.Name == CloudEventNames.OrderCanceled && e.Payload is JsonObject cancelObj)
+        {
+            int? oid = cancelObj["order_id"] is JsonValue ov && ov.TryGetValue<int>(out var parsedOid) ? parsedOid : null;
+            var onum = cancelObj["order_number"] is JsonValue nv && nv.TryGetValue<string>(out var s) ? s : null;
+            _inbox.RemovePendingByOrder(oid, onum);
+            OrderCanceled?.Invoke(this, (JsonObject)cancelObj.DeepClone());
         }
     }
 
@@ -353,24 +382,170 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
         });
     }
 
-    /// <summary>在线同步一轮：HTTP 拉单（入 inbox 去重）→ 拉定价写缓存 → 重放离线 outbox。</summary>
+    /// <summary>在线同步一轮：上报设备模式 → HTTP 拉单（入 inbox 去重）→ 拉定价写缓存并广播 → 重放离线 outbox。</summary>
     public async Task SyncOnceAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        await ReportDeviceModeAsync(cancellationToken).ConfigureAwait(false);
         await EnsureTakeOrdersAsync(cancellationToken).ConfigureAwait(false);
         await _httpApi.PullQueuedOrdersAsync(_inbox, cancellationToken: cancellationToken).ConfigureAwait(false);
-        await _httpApi.FetchAndSavePricingAsync(_pricingCache, cancellationToken).ConfigureAwait(false);
+        var pricingResult = await _httpApi.FetchAndSavePricingAsync(_pricingCache, cancellationToken).ConfigureAwait(false);
+        if (pricingResult.Success && pricingResult.Pricing is not null)
+        {
+            PricingUpdated?.Invoke(this, (JsonObject)pricingResult.Pricing.DeepClone());
+        }
         await _httpApi.ReplayOutboxAsync(_outbox, ReplayOutboxItemAsync, cancellationToken).ConfigureAwait(false);
+        if (OnOfflineOrdersFlushAsync is not null)
+        {
+            try { await OnOfflineOrdersFlushAsync(cancellationToken).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { }
+        }
+    }
+
+    /// <summary>向云端上报本机当前接单/转换/暂停模式（实时事件 + HTTP /api/printer/mode 双通道）。</summary>
+    public async Task ReportDeviceModeAsync(CancellationToken cancellationToken = default)
+    {
+        if (DeviceModeProvider is null) return;
+        var mode = DeviceModeProvider();
+        var payload = new JsonObject
+        {
+            ["client_id"] = _options.ClientId,
+            ["accept_orders"] = mode.AcceptOrders,
+            ["convert_worker"] = mode.ConvertWorker,
+            ["pause_source"] = mode.PauseSource ?? "",
+            ["pause_reason"] = mode.PauseReason ?? "",
+            ["pause_until"] = mode.PauseUntil ?? "",
+        };
+        if (_session.State == RealtimeChannelState.Connected)
+        {
+            await SendRealtimeEventAsync(CloudEventNames.DeviceModeState, 0, payload, cancellationToken).ConfigureAwait(false);
+        }
+        try
+        {
+            await _httpApi.PostDeviceModeAsync(
+                mode.AcceptOrders,
+                mode.ConvertWorker,
+                mode.PauseSource ?? "",
+                mode.PauseReason ?? "",
+                mode.PauseUntil ?? "",
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
+        {
+        }
+    }
+
+    /// <summary>暂停接单期间收到新任务时退回服务端排队并移出本机待确认列表。</summary>
+    public async Task DeferPausedTaskAsync(CloudPrintTask task, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        _inbox.RemovePending(task.TaskId);
+        var payload = new JsonObject
+        {
+            ["client_id"] = _options.ClientId,
+            ["task_id"] = task.TaskId,
+            ["reason"] = string.IsNullOrWhiteSpace(reason) ? "paused" : reason.Trim(),
+        };
+        if (task.OrderId is > 0) payload["order_id"] = task.OrderId.Value;
+        if (_session.State == RealtimeChannelState.Connected)
+        {
+            await SendRealtimeEventAsync(CloudEventNames.PauseDeferred, task.TaskId, payload, cancellationToken).ConfigureAwait(false);
+        }
+        await _httpApi.PostPauseDeferredAsync(task.TaskId, task.OrderId, reason, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>将已被操作员接单进标签页的任务移出待确认列表（避免阻塞 CloudTasksWindow 自动关闭）。</summary>
+    public void MarkTasksAccepted(IEnumerable<int> taskIds)
+    {
+        foreach (var id in taskIds)
+        {
+            _inbox.TryBegin(id, out _);
+        }
+    }
+
+    /// <summary>打回整单：调用 POST /api/reject_order（后端记为 rejected 而非 failed），并移出本机待确认列表。</summary>
+    public async Task<CloudTakeOrdersResult> RejectOrderAsync(int? orderId, IEnumerable<int> taskIds, string reason = "", CancellationToken cancellationToken = default)
+    {
+        var ids = taskIds.Distinct().ToList();
+        CloudTakeOrdersResult result;
+        if (orderId is > 0)
+        {
+            result = await _httpApi.PostRejectOrderAsync(orderId.Value, reason, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            // 极少数无 order_id 的孤立任务兜底走 FailTaskAsync
+            foreach (var tid in ids)
+            {
+                await FailTaskAsync(tid, string.IsNullOrWhiteSpace(reason) ? "操作员打回" : reason, cancellationToken).ConfigureAwait(false);
+            }
+            return new CloudTakeOrdersResult(true, 200, "已打回");
+        }
+
+        if (result.Success)
+        {
+            foreach (var tid in ids)
+            {
+                _inbox.RemovePending(tid);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>实时/重连或手动重试时追加执行的离线本地订单补报回调（连接 SQLite OfflineOrderStore）。</summary>
+    public Func<CancellationToken, Task>? OnOfflineOrdersFlushAsync { get; set; }
+
+    /// <summary>主动从云端拉取成员列表（GET /api/members）。</summary>
+    public Task<IReadOnlyList<string>> FetchMembersAsync(CancellationToken cancellationToken = default) =>
+        _httpApi.GetMembersAsync(cancellationToken);
+
+    /// <summary>向云端预占正式订单号（POST /api/next_order_number）。</summary>
+    public Task<CloudOrderNumberResult> ReserveOrderNumberAsync(JsonObject payload, CancellationToken cancellationToken = default) =>
+        _httpApi.PostNextOrderNumberAsync(payload, cancellationToken);
+
+    /// <summary>上报本地打印订单（POST /api/local_orders）。</summary>
+    public Task<CloudLocalOrderResult> SubmitLocalOrderAsync(JsonObject payload, CancellationToken cancellationToken = default) =>
+        _httpApi.PostLocalOrderAsync(payload, cancellationToken);
+
+    /// <summary>放弃已预占但未打印的云端订单号（POST /api/abandon_reserved_order）。</summary>
+    public Task<CloudTakeOrdersResult> AbandonReservedOrderAsync(string orderNumber, CancellationToken cancellationToken = default) =>
+        _httpApi.PostAbandonReservedOrderAsync(orderNumber, cancellationToken);
+
+    /// <summary>上报本机打印队列双面能力到云端（硬规矩 20）。</summary>
+    public Task<CloudTakeOrdersResult> ReportCapabilitiesAsync(JsonObject payload, CancellationToken cancellationToken = default) =>
+        _httpApi.PostPrinterCapabilityAsync(payload, cancellationToken);
+
+    /// <summary>主动签发/轮换本机设备 token（由设置窗手动触发；测试环境受 HN_NO_DEVICE_TOKEN_ROTATE 保护）。</summary>
+    public async Task<CloudTokenIssueResult> IssueNewDeviceTokenAsync(CancellationToken cancellationToken = default)
+    {
+        var issuer = new CloudHttpDeviceTokenIssuer(_http, _options.ApiUrl, _options.ClientId, _options.DeviceName);
+        var result = await issuer.IssueAsync(_recovery.Credentials, cancellationToken).ConfigureAwait(false);
+        if (result.Success && !string.IsNullOrWhiteSpace(result.DeviceToken))
+        {
+            var updated = _options.WithDeviceToken(result.DeviceToken);
+            _options = updated;
+            if (_onTokenIssued is not null)
+            {
+                await _onTokenIssued(updated).ConfigureAwait(false);
+            }
+        }
+        return result;
     }
 
     /// <summary>
-    /// 配置 cloud_take_orders=true 时向后端 claim 本机，成功后顺序做拉单；每个连接只成功后标记一次。
-    /// 允许手动刷新/自动同步重复调用（幂等），并发合并。失败不抛网络异常，返回 false 并保留错误文案。
+    /// 配置 cloud_take_orders=true 且未处于暂停态时向后端 claim 本机；每个连接只成功后标记一次。
     /// </summary>
     public async Task<bool> EnsureTakeOrdersAsync(CancellationToken cancellationToken = default)
     {
-        if (!_options.TakeOrders)
+        var acceptOrders = DeviceModeProvider is not null ? DeviceModeProvider().AcceptOrders : _options.TakeOrders;
+        if (!_options.TakeOrders || !acceptOrders)
         {
+            if (Interlocked.Exchange(ref _claimActive, 0) == 1)
+            {
+                Interlocked.Exchange(ref _takeOrdersSynced, 0);
+                try { await _httpApi.ReleasePrinterAsync(cancellationToken).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
             return false;
         }
 

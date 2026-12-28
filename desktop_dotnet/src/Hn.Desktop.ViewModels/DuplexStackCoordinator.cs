@@ -128,15 +128,8 @@ public sealed class DuplexStackCoordinator : IDisposable
             foreach (var job in jobs)
             {
                 if (job.Pages is null || job.Pages.Count == 0) return FailWithLock(StackRunPhase.Failed, $"任务没有页：{job.DisplayName}");
-                var plan = new DuplexStackFilePlan
-                {
-                    Label = job.DisplayName,
-                    Pages = job.Pages.ToList(),
-                    Duplex = job.Mode != PrintSequenceMode.Simplex,
-                    SecondRotate = null,
-                    FilePages = job.Pages.ToList(),
-                };
-                var sheets = DuplexStackPlans.SheetCountOfPlans(new[] { plan });
+                var plans = BuildJobPlans(job);
+                var sheets = DuplexStackPlans.SheetCountOfPlans(plans);
                 var admission = stack.Admit(sheets);
                 if (!admission.Ok)
                 {
@@ -144,7 +137,7 @@ public sealed class DuplexStackCoordinator : IDisposable
                 }
 
                 var entry = stack.AddEntry(
-                    new[] { plan },
+                    plans,
                     title: job.DisplayName,
                     pageCount: job.Pages.Max(),
                     pdf: job.StagedPath,
@@ -167,6 +160,126 @@ public sealed class DuplexStackCoordinator : IDisposable
         {
             return FailWithLock(StackRunPhase.Failed, "第 1 趟失败：" + exception.Message);
         }
+    }
+
+    /// <summary>向正在等待翻纸（AwaitingFlip）的活动纸叠追加新订单：先验容量，仅打印新增条目的第 1 趟，落盘后仍保持 AwaitingFlip。</summary>
+    public async Task<DuplexStackSnapshot> AppendBatchAsync(IReadOnlyList<PrintSprintJob> jobs, PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(jobs);
+        if (jobs.Count == 0) return BuildSnapshot("没有可追加攒批的文件");
+        if (_stack is null || _lock is null || Phase != StackRunPhase.AwaitingFlip)
+        {
+            return Fail(StackRunPhase.Busy, "当前纸叠不在可追加状态（必须处于等待翻纸状态才能追加新单）");
+        }
+
+        if (gate.IsPhysical && !gate.PhysicalAllowed)
+        {
+            return BuildSnapshot("真实出纸被安全闸门拒绝：必须显式确认并填写队列名");
+        }
+
+        var stack = _stack;
+        var prepared = new List<(PrintSprintJob Job, List<DuplexStackFilePlan> Plans, int Sheets)>();
+        var additionalSheets = 0;
+        foreach (var job in jobs)
+        {
+            if (job.Pages is null || job.Pages.Count == 0) return BuildSnapshot($"追加任务没有页：{job.DisplayName}");
+            var plans = BuildJobPlans(job);
+            var sheets = DuplexStackPlans.SheetCountOfPlans(plans);
+            additionalSheets += sheets;
+            prepared.Add((job, plans, sheets));
+        }
+
+        var admission = stack.Admit(additionalSheets);
+        if (!admission.Ok)
+        {
+            return BuildSnapshot($"出纸槽容量不足，无法追加（本次 {additionalSheets} 张；{admission.Message(stack)}；容量 {stack.Capacity} 已占 {stack.TotalSheets}，余 {stack.Remaining}）");
+        }
+
+        var addedSeqs = new HashSet<int>();
+        foreach (var (job, plans, _) in prepared)
+        {
+            var entry = stack.AddEntry(
+                plans,
+                title: job.DisplayName,
+                pageCount: job.Pages.Max(),
+                pdf: job.StagedPath,
+                tabKey: job.CloudTaskId is null ? "local" : "cloud",
+                orderNumber: job.OrderNumber ?? "",
+                note: "");
+            _meta[entry.Seq] = job;
+            addedSeqs.Add(entry.Seq);
+        }
+
+        SaveAll();
+        try
+        {
+            var pass1 = await RunPassAsync(stack, gate, pass: 1, cancellationToken, onlyEntrySeqs: addedSeqs).ConfigureAwait(false);
+            foreach (var seq in addedSeqs) stack.MarkPass1Done(seq);
+            SaveAll();
+            Phase = StackRunPhase.AwaitingFlip;
+            return BuildSnapshot() with { LastPass1Sides = pass1.SidesSent, Message = $"已追加 {addedSeqs.Count} 单（+{additionalSheets} 张）至当前纸叠，等待整叠翻纸。" };
+        }
+        catch (Exception exception) when (exception is PrintBackendException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or PdfRasterException)
+        {
+            foreach (var seq in addedSeqs) stack.MarkPass1Failed(seq, exception.Message);
+            stack.Taint("追加单第 1 趟失败：" + exception.Message);
+            SaveAll();
+            Phase = StackRunPhase.Tainted;
+            return BuildSnapshot("追加单第 1 趟失败：" + exception.Message);
+        }
+    }
+
+    /// <summary>操作员显式放弃整叠：清空清单、清 inflight、释放出纸槽锁，并对未完成的云端任务回报失败。</summary>
+    public async Task<DuplexStackSnapshot> AbandonStackAsync(string reason = "操作员放弃整叠", CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var stack = _stack;
+        var jobs = _meta.Values.ToList();
+        if (stack is not null)
+        {
+            stack.Abandon();
+            SaveAll(forceEmpty: true);
+        }
+        else if (File.Exists(_manifestPath))
+        {
+            try { File.Delete(_manifestPath); } catch (IOException) { }
+        }
+
+        ReleaseLock();
+        _stack = null;
+        _meta.Clear();
+        _pass2DonePersisted = false;
+        Phase = StackRunPhase.Empty;
+        try { if (File.Exists(_metaPath)) File.Delete(_metaPath); } catch (IOException) { }
+
+        foreach (var job in jobs)
+        {
+            var snapshot = new PrintSprintSnapshot(PrintJobPhase.Failed, job.Id, job.DisplayName, true, false, false, reason, null, 0, 0, null, null);
+            await NotifyAsync(new PrintSprintEvent(PrintSprintEventKind.Failed, job, snapshot, Error: reason), cancellationToken).ConfigureAwait(false);
+        }
+
+        return BuildSnapshot() with { Message = $"整叠已放弃并清空（{jobs.Count} 单）：{reason}" };
+    }
+
+    private static List<DuplexStackFilePlan> BuildJobPlans(PrintSprintJob job)
+    {
+        var copies = Math.Max(1, job.Copies);
+        var duplex = job.Mode != PrintSequenceMode.Simplex && job.Pages.Count > 1;
+        var plans = new List<DuplexStackFilePlan>(copies);
+        for (var i = 0; i < copies; i++)
+        {
+            plans.Add(new DuplexStackFilePlan
+            {
+                Label = copies > 1 ? $"{job.DisplayName} (第{i + 1}份)" : job.DisplayName,
+                Pages = job.Pages.ToList(),
+                Duplex = duplex,
+                SecondRotate = null,
+                FilePages = job.Pages.ToList(),
+            });
+        }
+
+        return plans;
     }
 
     /// <summary>崩溃/重启续打：只加载清单+拿回出纸槽锁并返回等待操作员状态；绝不在本方法内发第 2 趟。</summary>
@@ -273,10 +386,48 @@ public sealed class DuplexStackCoordinator : IDisposable
 
     private sealed record PassRun(int SidesSent);
 
-    private async Task<PassRun> RunPassAsync(DuplexStack stack, PrintSafetyGate gate, int pass, CancellationToken cancellationToken)
+    private async Task<PassRun> RunPassAsync(
+        DuplexStack stack,
+        PrintSafetyGate gate,
+        int pass,
+        CancellationToken cancellationToken,
+        IReadOnlySet<int>? onlyEntrySeqs = null)
     {
         var printerName = gate.IsPhysical ? gate.PrinterName.Trim() : (string.IsNullOrWhiteSpace(stack.PrinterName) ? "record-only" : stack.PrinterName);
-        var plan = stack.BuildPlan();
+        PrintPlan plan;
+        if (onlyEntrySeqs is { Count: > 0 } && pass == 1)
+        {
+            var subsetPlans = new List<FilePlan>();
+            var offset = 0;
+            foreach (var entry in stack.Entries)
+            {
+                if (onlyEntrySeqs.Contains(entry.Seq) && !string.Equals(entry.State, DuplexStack.StateFailed, StringComparison.Ordinal))
+                {
+                    foreach (var fp in entry.ActivePlans())
+                    {
+                        var pages = (fp.Pages ?? new List<int>()).Select(p => offset + p).ToList();
+                        if (pages.Count > 0)
+                        {
+                            subsetPlans.Add(new FilePlan(fp.Label ?? string.Empty, pages, fp.Duplex, fp.SecondRotate));
+                        }
+                    }
+                }
+
+                offset += Math.Max(0, entry.PageCount);
+            }
+
+            plan = ManualDuplexPlanner.PlanPasses(
+                subsetPlans,
+                copies: 1,
+                first: DuplexStack.NormalizeFirst(stack.First),
+                reverseSecond: stack.ReverseSecond,
+                secondRotate180: stack.Rotate is null || stack.Rotate.Value);
+        }
+        else
+        {
+            plan = stack.BuildPlan();
+        }
+
         var slots = pass == 1 ? plan.FirstPass : plan.SecondPass;
         var sides = slots.Select(slot => MakeSide(slot, pass)).ToList();
         var spec = new PrintJobSpec
@@ -302,7 +453,7 @@ public sealed class DuplexStackCoordinator : IDisposable
         StackFrameRenderer? renderer = null;
         if (backend is WinGdiPrintBackend real)
         {
-            renderer = new StackFrameRenderer(real, _meta.Values.ToDictionary(job => job.DisplayName, job => job.StagedPath, StringComparer.Ordinal));
+            renderer = new StackFrameRenderer(real, BuildPageRanges(stack));
         }
 
         try
@@ -324,6 +475,25 @@ public sealed class DuplexStackCoordinator : IDisposable
             backend.Dispose();
         }
     }
+
+    private List<StackEntryPageRange> BuildPageRanges(DuplexStack stack)
+    {
+        var ranges = new List<StackEntryPageRange>(stack.Entries.Count);
+        var offset = 0;
+        foreach (var entry in stack.Entries)
+        {
+            var count = Math.Max(0, entry.PageCount);
+            var pdfPath = _meta.TryGetValue(entry.Seq, out var job) && !string.IsNullOrWhiteSpace(job.StagedPath)
+                ? job.StagedPath
+                : entry.Pdf;
+            ranges.Add(new StackEntryPageRange(entry.Seq, offset, count, pdfPath ?? ""));
+            offset += count;
+        }
+
+        return ranges;
+    }
+
+    private sealed record StackEntryPageRange(int Seq, int Offset, int PageCount, string PdfPath);
 
     private static PrintSide MakeSide(PassSlot slot, int pass) => new()
     {
@@ -440,19 +610,19 @@ public sealed class DuplexStackCoordinator : IDisposable
     private sealed class StackFrameRenderer : IDisposable
     {
         private readonly WinGdiPrintBackend _backend;
-        private readonly Dictionary<string, string> _pdfByLabel;
-        private readonly Dictionary<string, RasterFrameSource> _frames = new(StringComparer.Ordinal);
+        private readonly List<StackEntryPageRange> _ranges;
+        private readonly Dictionary<int, RasterFrameSource> _frames = new();
         private int _dpi;
 
-        public StackFrameRenderer(WinGdiPrintBackend backend, Dictionary<string, string> pdfByLabel)
+        public StackFrameRenderer(WinGdiPrintBackend backend, List<StackEntryPageRange> ranges)
         {
             _backend = backend;
-            _pdfByLabel = pdfByLabel;
+            _ranges = ranges;
         }
 
         public RenderedPrintFrame? GetFrame(PrintSide side)
         {
-            if (side.BlankPlaceholder) return null;
+            if (side.BlankPlaceholder || side.PageNumber is not int globalPage) return null;
             if (_dpi <= 0)
             {
                 var metrics = _backend.DeviceMetrics ?? throw new PrintBackendException(PrintErrorCodes.RenderFailed, "设备度量在 BeginJob 之后仍不可用");
@@ -460,15 +630,21 @@ public sealed class DuplexStackCoordinator : IDisposable
                 _dpi = metrics.DpiX;
             }
 
-            if (!_pdfByLabel.TryGetValue(side.Label, out var pdf)) throw new PrintBackendException(PrintErrorCodes.RenderFailed, "攒批缺少文件 PDF：" + side.Label);
-            if (!_frames.TryGetValue(side.Label, out var frames))
+            var match = _ranges.FirstOrDefault(r => globalPage > r.Offset && globalPage <= r.Offset + r.PageCount);
+            if (match is null || string.IsNullOrWhiteSpace(match.PdfPath))
             {
-                var metrics = _backend.DeviceMetrics!;
-                frames = new RasterFrameSource(pdf, new PrintRasterSettings { Dpi = _dpi, PrintableWidth = metrics.PrintableWidth, PrintableHeight = metrics.PrintableHeight, MonochromeDevice = true });
-                _frames[side.Label] = frames;
+                throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"攒批缺少文件 PDF（label={side.Label}, globalPage={globalPage}）");
             }
 
-            return frames.Render(side);
+            if (!_frames.TryGetValue(match.Seq, out var frames))
+            {
+                var metrics = _backend.DeviceMetrics!;
+                frames = new RasterFrameSource(match.PdfPath, new PrintRasterSettings { Dpi = _dpi, PrintableWidth = metrics.PrintableWidth, PrintableHeight = metrics.PrintableHeight, MonochromeDevice = true });
+                _frames[match.Seq] = frames;
+            }
+
+            var localSide = side with { PageNumber = globalPage - match.Offset };
+            return frames.Render(localSide);
         }
 
         public void Dispose()

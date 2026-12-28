@@ -60,7 +60,27 @@ public partial class LogsWindow : Window
         }
     }
 
-    private void OnLogSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private int SelectedTailBytes()
+    {
+        if (RangeBox?.SelectedItem is ComboBoxItem item && int.TryParse(item.Tag as string, out var bytes))
+        {
+            return Math.Max(0, bytes);
+        }
+
+        return 256 * 1024;
+    }
+
+    private void OnRangeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded && LogFilesList?.SelectedItem is LogFileRow)
+        {
+            LoadSelectedLogContent();
+        }
+    }
+
+    private void OnLogSelectionChanged(object sender, SelectionChangedEventArgs e) => LoadSelectedLogContent();
+
+    private void LoadSelectedLogContent()
     {
         if (LogFilesList.SelectedItem is not LogFileRow row)
         {
@@ -69,24 +89,63 @@ public partial class LogsWindow : Window
 
         try
         {
-            const int tailBytes = 256 * 1024;
-            var info = new FileInfo(row.FullPath);
-            if (info.Length > tailBytes)
+            var tailBytes = SelectedTailBytes();
+            using var stream = new FileStream(row.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (tailBytes > 0 && stream.Length > tailBytes)
             {
-                using var stream = new FileStream(row.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 stream.Seek(-tailBytes, SeekOrigin.End);
                 var buffer = new byte[tailBytes];
                 var read = stream.Read(buffer, 0, buffer.Length);
-                LogContentBox.Text = "…（仅显示末尾 256 KB）" + Environment.NewLine + Encoding.UTF8.GetString(buffer, 0, read);
+                LogContentBox.Text = $"…（仅显示末尾 {FormatSize(tailBytes)}，共 {FormatSize(stream.Length)}）" + Environment.NewLine + Encoding.UTF8.GetString(buffer, 0, read);
             }
             else
             {
-                LogContentBox.Text = File.ReadAllText(row.FullPath, Encoding.UTF8);
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                LogContentBox.Text = reader.ReadToEnd();
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             LogContentBox.Text = "读取日志失败：" + exception.Message;
+        }
+    }
+
+    private void OnCopyAllClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(LogContentBox.Text ?? "");
+            StatusText.Text = $"已复制日志内容（{(LogContentBox.Text ?? "").Length} 字符）。";
+        }
+        catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or InvalidOperationException or System.Runtime.InteropServices.ExternalException)
+        {
+            StatusText.Text = "复制失败（剪贴板被占用）：" + exception.Message;
+        }
+    }
+
+    private void OnSaveAsClick(object sender, RoutedEventArgs e)
+    {
+        if (LogFilesList.SelectedItem is not LogFileRow row)
+        {
+            StatusText.Text = "请先选择一个日志文件。";
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "另存为日志文件",
+            Filter = "日志文件 (*.log;*.txt)|*.log;*.txt|所有文件|*.*",
+            FileName = row.Name,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            File.WriteAllText(dialog.FileName, LogContentBox.Text ?? "", new UTF8Encoding(false));
+            StatusText.Text = "已另存为：" + dialog.FileName;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            StatusText.Text = "另存为失败：" + exception.Message;
         }
     }
 

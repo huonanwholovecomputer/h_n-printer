@@ -154,7 +154,7 @@ public class ManualDuplexRemedySinkTests
     }
 
     [Fact]
-    public void Pass1_failure_records_pass1_done_ledger_entry_and_does_not_start_pass2()
+    public void Pass1_failure_records_pass2_partial_ledger_entry_and_does_not_start_pass2()
     {
         using var temp = new TempDir();
         var ledger = DuplexRemedyLedger.ForConfig(Path.Combine(temp.Path, "print_config.json"));
@@ -172,7 +172,8 @@ public class ManualDuplexRemedySinkTests
 
         Assert.Equal(ManualDuplexOutcomeKind.Pass1Failed, sink.LastOutcome);
         var record = Assert.Single(ledger.Load());
-        Assert.Equal("pass1_done", record.Stage);
+        // 硬规矩 13 安全修正：第 1 趟中途失败纸叠不完整，必须标 pass2_partial（禁止仅补打第 2 趟）。
+        Assert.Equal("pass2_partial", record.Stage);
         Assert.Contains("打印机缺纸", record.LastError);
         Assert.Equal(record.Id, Assert.Single(stalled));
         Assert.Equal(1, backend.Pass1Jobs);

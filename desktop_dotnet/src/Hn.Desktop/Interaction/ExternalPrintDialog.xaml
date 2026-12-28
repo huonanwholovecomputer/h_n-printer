@@ -47,16 +47,22 @@
         </Border>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
-            <TextBlock Text="补录选中记录页数：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
-            <TextBox x:Name="PagesBox" Width="64" Text="1" TextAlignment="Center" Margin="6,0,6,0"
+            <TextBlock Text="补录页数：" VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <TextBox x:Name="PagesBox" Width="58" Text="1" TextAlignment="Center" Margin="4,0,6,0"
                      ToolTip="补录真实页数（1–100000）；保存后来源标为已确认" />
             <Button x:Name="SavePagesButton" Content="保存页数" Click="OnSavePagesClick"
-                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ConfirmRecordButton" Content="标记已确认" Click="OnConfirmRecordClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="IgnoreRecordButton" Content="忽略" Click="OnIgnoreRecordClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ClearLedgerButton" Content="清空账本" Click="OnClearLedgerClick"
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
             <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
-                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" Margin="0,0,12,0" />
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
             <Button x:Name="ExportButton" Content="导出 CSV…" Click="OnExportClick"
-                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="12,5" />
-            <Button x:Name="CloseButton" Content="关闭" Click="OnCloseClick" MinWidth="92" HorizontalAlignment="Right" />
+                    Style="{StaticResource CompactButtonStyle}" MinWidth="0" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="CloseButton" Content="关闭" Click="OnCloseClick" MinWidth="84" HorizontalAlignment="Right" />
         </StackPanel>
 
         <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap"

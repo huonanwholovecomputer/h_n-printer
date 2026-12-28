@@ -1,29 +1,42 @@
+using System.Globalization;
 using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows;
 using System.Windows.Threading;
 using Hn.Cloud;
 using Hn.Desktop.Batch;
+using Hn.Desktop.Cloud;
+using Hn.Desktop.Settings;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
+using Hn.Printing;
 
 namespace Hn.Desktop;
 
 /// <summary>
-/// 主窗口云端接单闭环：
-///   · 启动时在后台按配置建立 CloudDesktopRuntime（cloud_take_orders=true 才自动连接）；
-///   · 收到 auto_print 任务 → 自动下载 → accept_order → 走现有受控打印管线（RecordOnly/WinGdi）
-///     → DesktopPrintSink 经在线实时通道回执 print_success/print_fail；
-///   · 手动任务（auto_print=false）仍只进云端任务窗，不自动打印。
+/// 主窗口云端连接、任务接收、暂停接单、定价/能力同步闭环（对齐 Python cloud_sync_mixin.py）：
+///   · 启动时只要 cloud_enabled 且配置完整即自动连接（不以 cloud_take_orders 为前提）；
+///   · 菜单/托盘「云端…」打开设置窗第 1 页（云端连接）；状态栏「连接云端 / 断开云端」直接切换连接状态，绝不误弹任务窗；
+///   · 收到手动云单（auto_print=false）且未处于暂停态 → 后台自动下载 → 非模态弹出/刷新 CloudTasksWindow；
+///   · 接单「添加到新标签页」调 POST /api/accept_order → 新建独立标签页并完整写入订单/文件元数据；打回走 POST /api/reject_order；
+///   · 暂停接单每 5 秒评估规则并通过 device_mode_state + /api/printer/mode 同步；
+///   · 连接成功同步定价（刷新主窗单价）与打印队列双面能力（硬规矩 20：仅 source=manual 回填本地档案）。
 /// </summary>
 public partial class MainWindow
 {
     private readonly SemaphoreSlim _cloudRuntimeGate = new(1, 1);
     private readonly List<CloudPrintTask> _cloudAutoQueue = new();
     private readonly HashSet<int> _cloudAutoSeen = new();
+    private readonly HashSet<int> _cloudManualDownloading = new();
     private bool _cloudAutoPumping;
+    private CloudTasksWindow? _cloudTasksWindow;
+    private DispatcherTimer? _pauseTickTimer;
+    private bool? _lastReportedPaused;
 
     /// <summary>同订单多文件等待窗口（对齐 Python AUTO_PRINT_DEBOUNCE_MS 的防抖意图）；测试可缩短。</summary>
     internal TimeSpan CloudAutoPrintDebounce { get; set; } = TimeSpan.FromMilliseconds(2000);
     internal CloudDesktopRuntime? CloudRuntimeForTest => _ownedCloudRuntime;
+    internal CloudTasksWindow? CloudTasksWindowForTest => _cloudTasksWindow;
 
     private CloudClientOptions ReadCloudOptions()
     {
@@ -39,14 +52,148 @@ public partial class MainWindow
         }
     }
 
-    private async Task AutoStartCloudRuntimeAsync()
+    private (bool AcceptOrders, bool ConvertWorker, string PauseSource, string PauseReason, string PauseUntil) ComputeCurrentDeviceMode()
     {
         var options = ReadCloudOptions();
-        if (!options.IsConfigured || !options.TakeOrders) return;
+        var pauseState = OrderSchedule.Evaluate(ReadCloudOrderSchedule(), DateTime.Now);
+        var acceptOrders = options.TakeOrders && !pauseState.Paused;
+        return (
+            AcceptOrders: acceptOrders,
+            ConvertWorker: options.ConvertWorker,
+            PauseSource: pauseState.Paused ? pauseState.Source : "",
+            PauseReason: pauseState.Paused ? pauseState.Reason : "",
+            PauseUntil: pauseState.Paused ? pauseState.UntilIso : "");
+    }
+
+    private void EnsurePauseTickTimer()
+    {
+        if (_pauseTickTimer is not null) return;
+        _pauseTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _pauseTickTimer.Tick += async (_, _) => await OnPauseScheduleTickAsync().ConfigureAwait(true);
+        _pauseTickTimer.Start();
+    }
+
+    private void StopPauseTickTimer()
+    {
+        if (_pauseTickTimer is null) return;
+        _pauseTickTimer.Stop();
+        _pauseTickTimer = null;
+    }
+
+    /// <summary>无头/测试覆盖自动打印闸门（生产默认 null，未配置真机时拒绝静默降级为 RecordOnly 假报成功）。</summary>
+    internal Func<PrintSafetyGate?>? CloudAutoPrintGateOverride { get; set; }
+
+    private readonly Dictionary<int, CloudPrintTask> _scheduledTasks = new();
+    private bool _scheduledLoaded;
+
+    private string ScheduledOrdersPath => Path.Combine(SprintDataDirectory, "scheduled_orders.json");
+
+    private void LoadScheduledTasksIfNeeded()
+    {
+        if (_scheduledLoaded) return;
+        _scheduledLoaded = true;
+        try
+        {
+            if (!File.Exists(ScheduledOrdersPath)) return;
+            var root = JsonNode.Parse(File.ReadAllText(ScheduledOrdersPath)) as JsonArray;
+            if (root is null) return;
+            foreach (var node in root)
+            {
+                if (node is JsonObject obj && CloudPrintTaskParser.TryParse(obj, out var task) && task is not null)
+                {
+                    _scheduledTasks[task.TaskId] = task;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
+        {
+        }
+    }
+
+    private void SaveScheduledTasks()
+    {
+        try
+        {
+            var arr = new JsonArray();
+            foreach (var task in _scheduledTasks.Values)
+            {
+                if (task.Raw is not null) arr.Add(task.Raw.DeepClone());
+            }
+
+            Directory.CreateDirectory(SprintDataDirectory);
+            var tmp = ScheduledOrdersPath + ".tmp";
+            File.WriteAllText(tmp, arr.ToJsonString(), new System.Text.UTF8Encoding(false));
+            File.Move(tmp, ScheduledOrdersPath, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+    }
+
+    internal async Task CheckDueScheduledTasksAsync()
+    {
+        LoadScheduledTasksIfNeeded();
+        if (_scheduledTasks.Count == 0) return;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var due = _scheduledTasks.Values.Where(t => t.ScheduledTs <= now + 2).ToList();
+        if (due.Count == 0) return;
+        var changed = false;
+        foreach (var task in due)
+        {
+            _scheduledTasks.Remove(task.TaskId);
+            changed = true;
+            DispatchLog($"预约单到期：任务 #{task.TaskId}（订单 {task.OrderNumber}，预约时间 {task.ScheduledAt}），开始进入处理流程。");
+            if (task.AutoPrint)
+            {
+                if (_cloudAutoSeen.Add(task.TaskId))
+                {
+                    _cloudAutoQueue.Add(task);
+                    _ = PumpCloudAutoPrintAsync();
+                }
+            }
+            else if (_cloudManualDownloading.Add(task.TaskId))
+            {
+                _ = HandleIncomingManualCloudTaskAsync(task);
+            }
+        }
+
+        if (changed) SaveScheduledTasks();
+        await Task.CompletedTask;
+    }
+
+    private async Task OnPauseScheduleTickAsync()
+    {
+        try
+        {
+            var paused = IsOrderTakingPaused();
+            if (_lastReportedPaused != paused)
+            {
+                _lastReportedPaused = paused;
+                await SyncCloudModeAsync(report: true).ConfigureAwait(true);
+            }
+            else
+            {
+                UpdateCloudBadge();
+            }
+
+            await CheckDueScheduledTasksAsync().ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task AutoStartCloudRuntimeAsync()
+    {
+        EnsurePauseTickTimer();
+        var options = ReadCloudOptions();
+        UpdateCloudBadge();
+        // 对齐 Python cloud_sync_mixin.py:143-146：只要 cloud_enabled 且配置有效即自动连接（即使不接单也要同步定价/结算/转换/字体）。
+        if (!options.IsConfigured) return;
         await EnsureCloudRuntimeAsync().ConfigureAwait(true);
     }
 
-    /// <summary>按配置建立（或复用）并启动云运行时；手动打开云端任务窗时也会调用。</summary>
+    /// <summary>按配置建立（或复用）并启动云运行时。</summary>
     internal async Task EnsureCloudRuntimeAsync()
     {
         await _cloudRuntimeGate.WaitAsync().ConfigureAwait(true);
@@ -55,24 +202,58 @@ public partial class MainWindow
             if (_ownedCloudRuntime is not null)
             {
                 if (!_ownedCloudRuntime.IsRunning) _ownedCloudRuntime.Start();
+                UpdateCloudBadge();
                 return;
             }
 
             var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
             var options = CloudClientOptions.FromConfig(document.Root, SprintDataDirectory);
-            if (!options.IsConfigured) return;
+            if (!options.IsConfigured)
+            {
+                UpdateCloudBadge();
+                return;
+            }
+
             var runtime = new CloudDesktopRuntime(options, SprintDataDirectory, onTokenIssued: PersistCloudDeviceTokenAsync);
             runtime.Http.MdEnginesReport = () => Hn.Documents.External.MarkdownEngineCatalog.AvailableCsv();
+            runtime.DeviceModeProvider = ComputeCurrentDeviceMode;
+            runtime.OnOfflineOrdersFlushAsync = FlushOfflineLocalOrdersAsync;
             runtime.TaskReceived += OnCloudRuntimeTaskReceived;
             runtime.TakeOrdersMessage += (_, message) => DispatchLog(message);
+            runtime.ConnectionStateChanged += OnCloudRuntimeConnectionStateChanged;
+            runtime.ConnectionLost += (_, err) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateCloudBadge();
+                PushLog("云端连接中断：" + err.Message);
+            }));
+            runtime.ReconnectScheduled += (_, decision) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateCloudBadge();
+                if (decision.ShouldStop)
+                {
+                    PushLog("云端认证多次失败，已停止自动重连；请在 文件 → 云端… 检查令牌。");
+                }
+            }));
+            runtime.PricingUpdated += (_, pricing) => Dispatcher.BeginInvoke(new Action(() => ApplyCloudPricingJson(pricing)));
+            runtime.PrinterStateReceived += (_, state) => Dispatcher.BeginInvoke(new Action(() => HandlePrinterStateFromCloud(state)));
+            runtime.OrderCanceled += (_, cancelObj) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var label = cancelObj["order_number"]?.ToString() ?? cancelObj["order_id"]?.ToString() ?? "";
+                PushLog($"云端通知：订单 {label} 已取消。");
+                _cloudTasksWindow?.RefreshFromRuntime($"订单 {label} 已取消，已从列表移出。");
+            }));
+
             _ownedCloudRuntime = runtime;
             _cloudRuntime = runtime;
             runtime.Start();
+            _lastReportedPaused = IsOrderTakingPaused();
+            UpdateCloudBadge();
             DispatchLog($"云端运行时已启动（{options.ApiUrl}，设备 {options.ClientId}，协议 {options.RealtimeProtocol}，接单={options.TakeOrders}）");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
             DispatchLog("云端运行时未就绪：" + exception.Message);
+            UpdateCloudBadge();
         }
         finally
         {
@@ -80,8 +261,449 @@ public partial class MainWindow
         }
     }
 
-    private PrintSafetyGate ReadCloudAutoPrintGate()
+    /// <summary>断开并释放当前云端运行时（会向后端 release 接单权）。</summary>
+    internal async Task DisconnectCloudRuntimeAsync()
     {
+        await _cloudRuntimeGate.WaitAsync().ConfigureAwait(true);
+        CloudDesktopRuntime? old;
+        try
+        {
+            old = _ownedCloudRuntime;
+            _ownedCloudRuntime = null;
+            if (ReferenceEquals(_cloudRuntime, old)) _cloudRuntime = null;
+        }
+        finally
+        {
+            _cloudRuntimeGate.Release();
+        }
+
+        if (old is not null)
+        {
+            try
+            {
+                await old.DisposeAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                DispatchLog("断开云端异常：" + exception.Message);
+            }
+            DispatchLog("云端已断开连接。");
+        }
+
+        UpdateCloudBadge();
+    }
+
+    /// <summary>状态栏「连接云端 / 断开云端」切换（对齐 Python _toggle_cloud_connection：绝不误弹任务窗）。</summary>
+    internal async Task ToggleCloudConnectionAsync()
+    {
+        var options = ReadCloudOptions();
+        if (!options.IsConfigured)
+        {
+            OpenSettingsDialog(initialPage: 1);
+            return;
+        }
+
+        if (_ownedCloudRuntime is { IsRunning: true })
+        {
+            await DisconnectCloudRuntimeAsync().ConfigureAwait(true);
+            StatusBlock.Text = "已断开云端连接。";
+        }
+        else
+        {
+            await DisconnectCloudRuntimeAsync().ConfigureAwait(true);
+            await EnsureCloudRuntimeAsync().ConfigureAwait(true);
+            StatusBlock.Text = _ownedCloudRuntime is { IsRunning: true }
+                ? "正在连接云端…"
+                : "云端连接启动失败，请查看日志或检查云端设置。";
+        }
+    }
+
+    /// <summary>设置页/暂停页保存后即时应用到运行态（对齐 Python _apply_cloud_settings）。</summary>
+    internal async Task ApplySettingsChangesAsync(IReadOnlyList<string> writtenKeys)
+    {
+        var keys = writtenKeys ?? Array.Empty<string>();
+        var cloudTouched = keys.Any(k => k.StartsWith("cloud_", StringComparison.Ordinal));
+        var profilesTouched = keys.Any(k => k.StartsWith("profiles:", StringComparison.Ordinal) || k == "printer_profiles");
+
+        LoadPricesFromConfig();
+        RefreshTotals();
+        UpdatePrinterDependentUi();
+
+        if (cloudTouched)
+        {
+            var options = ReadCloudOptions();
+            await DisconnectCloudRuntimeAsync().ConfigureAwait(true);
+            if (options.IsConfigured)
+            {
+                await EnsureCloudRuntimeAsync().ConfigureAwait(true);
+            }
+            else
+            {
+                UpdateCloudBadge();
+            }
+        }
+
+        if (profilesTouched)
+        {
+            await SyncLocalCapabilitiesToCloudAsync().ConfigureAwait(true);
+        }
+
+        UpdateCloudBadge();
+    }
+
+    /// <summary>同步当前暂停/接单模式到云端与界面（暂停窗保存、托盘切换、5s 定时评估共用）。</summary>
+    internal async Task SyncCloudModeAsync(bool report)
+    {
+        UpdateCloudBadge();
+        var runtime = _ownedCloudRuntime;
+        if (!report || runtime is null || !runtime.IsRunning) return;
+        try
+        {
+            await runtime.ReportDeviceModeAsync().ConfigureAwait(true);
+            await runtime.EnsureTakeOrdersAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog("同步接单模式失败：" + exception.Message);
+        }
+        UpdateCloudBadge();
+    }
+
+    internal async void ApplyTrayPauseAction(string action)
+    {
+        if (action == "schedule")
+        {
+            OnPauseScheduleClick(this, new RoutedEventArgs());
+            return;
+        }
+
+        try
+        {
+            var cfg = ReadCloudOrderSchedule();
+            JsonObject updated = action switch
+            {
+                "manual" => OrderSchedule.SetManualPause(cfg, minutes: null, reason: "托盘手动暂停"),
+                "30m" => OrderSchedule.SetManualPause(cfg, minutes: 30, reason: "托盘暂停 30 分钟"),
+                "60m" => OrderSchedule.SetManualPause(cfg, minutes: 60, reason: "托盘暂停 1 小时"),
+                "resume" => OrderSchedule.SetManualResume(cfg),
+                _ => cfg,
+            };
+            SaveCloudOrderSchedule(updated);
+            _lastReportedPaused = IsOrderTakingPaused();
+            await SyncCloudModeAsync(report: true).ConfigureAwait(true);
+            var desc = CloudOrderScheduleDescription();
+            PushLog("接单模式已更新：" + desc);
+            _tray?.ShowBalloon("接单模式", desc);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            PushLog("切换暂停接单失败：" + exception.Message);
+        }
+    }
+
+    private void OnCloudRuntimeConnectionStateChanged(object? sender, RealtimeChannelStateChanged e)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            UpdateCloudBadge();
+            if (e.State == RealtimeChannelState.Connected)
+            {
+                StatusBlock.Text = "云端已连接。";
+                PushLog("云端已连接。");
+                _ = SyncLocalCapabilitiesToCloudAsync();
+                _ = RefreshCloudMembersAsync();
+                _ = FlushOfflineLocalOrdersAsync();
+            }
+        }));
+    }
+
+    // ---------------- 硬规矩 20：打印机双面能力双向同步 ----------------
+
+    internal async Task SyncLocalCapabilitiesToCloudAsync()
+    {
+        var runtime = _ownedCloudRuntime;
+        if (runtime is null || runtime.Session.State != RealtimeChannelState.Connected) return;
+        try
+        {
+            var profilesPath = PrinterProfileStore.ProfilesPathFor(Path.Combine(SprintDataDirectory, "print_config.json"));
+            var read = PrinterProfileStore.ReadFile(profilesPath);
+            if (!read.Healthy || read.Profiles.Count == 0) return;
+
+            var list = new JsonArray();
+            foreach (var (queueName, profile) in read.Profiles)
+            {
+                if (!profile.AutoDuplex.HasValue) continue;
+                var source = string.IsNullOrWhiteSpace(profile.CapabilitySource) ? "probe" : profile.CapabilitySource;
+                var item = new JsonObject
+                {
+                    ["printer_name"] = queueName,
+                    ["auto_duplex"] = profile.AutoDuplex.Value,
+                    ["source"] = source,
+                };
+                if (!string.IsNullOrWhiteSpace(profile.VerifiedBy)) item["by"] = profile.VerifiedBy;
+                if (!string.IsNullOrWhiteSpace(profile.VerifiedAt)) item["verified_at"] = profile.VerifiedAt;
+                list.Add(item);
+            }
+
+            if (list.Count == 0) return;
+            await runtime.ReportCapabilitiesAsync(new JsonObject { ["capabilities"] = list }).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog("双面能力上报跳过：" + exception.Message);
+        }
+    }
+
+    /// <summary>硬规矩 20：云端 printer_state 下发能力字典时，只把 source="manual" 的结论写回本地档案（且不覆盖本地更新的章）。</summary>
+    internal void HandlePrinterStateFromCloud(JsonObject state)
+    {
+        try
+        {
+            if (state["capabilities"] is not JsonObject caps || caps.Count == 0) return;
+            var profilesPath = PrinterProfileStore.ProfilesPathFor(Path.Combine(SprintDataDirectory, "print_config.json"));
+            var read = PrinterProfileStore.ReadFile(profilesPath);
+            if (!read.Healthy) return;
+
+            var changed = false;
+            foreach (var kv in caps)
+            {
+                if (kv.Value is not JsonObject entry) continue;
+                var source = entry["source"]?.ToString()?.Trim().ToLowerInvariant() ?? "";
+                if (source != "manual") continue; // 探测值绝不回流
+
+                bool? autoDuplex = null;
+                if (entry["auto_duplex"] is JsonValue av)
+                {
+                    if (av.TryGetValue<bool>(out var b)) autoDuplex = b;
+                    else if (av.TryGetValue<int>(out var i)) autoDuplex = i != 0;
+                }
+                if (!autoDuplex.HasValue) continue;
+
+                var queueName = entry["printer_name"]?.ToString()?.Trim();
+                if (string.IsNullOrWhiteSpace(queueName)) queueName = kv.Key;
+                var remoteAt = entry["verified_at"]?.ToString()?.Trim() ?? "";
+                var remoteBy = entry["by"]?.ToString()?.Trim() ?? "";
+
+                if (!read.Profiles.TryGetValue(queueName, out var existing))
+                {
+                    existing = new PrinterProfile();
+                    read.Profiles[queueName] = existing;
+                }
+
+                // 本机有更新的 manual 章不被云端旧章翻案
+                if (string.Equals(existing.CapabilitySource, "manual", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(existing.VerifiedAt)
+                    && !string.IsNullOrWhiteSpace(remoteAt)
+                    && string.CompareOrdinal(existing.VerifiedAt, remoteAt) > 0)
+                {
+                    continue;
+                }
+
+                if (existing.AutoDuplex == autoDuplex.Value
+                    && string.Equals(existing.CapabilitySource, "manual", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                existing.AutoDuplex = autoDuplex.Value;
+                existing.ManualDuplex = !autoDuplex.Value;
+                existing.CapabilitySource = "manual";
+                if (remoteAt.Length > 0) existing.VerifiedAt = remoteAt;
+                if (remoteBy.Length > 0) existing.VerifiedBy = remoteBy;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                PrinterProfileStore.WriteFileWithBackup(profilesPath, read.Profiles, read.TopLevelExtra);
+                UpdatePrinterDependentUi();
+                PushLog("已从云端回填人工确认的打印机双面能力档案。");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            PushLog("云端能力回填失败：" + exception.Message);
+        }
+    }
+
+    // ---------------- 非模态云端任务窗 + 手动接单建独立标签页 ----------------
+
+    /// <summary>非模态展示/激活云端任务列表窗（收到新云单时自动弹出；绝不阻塞主窗）。</summary>
+    internal void ShowCloudTasksWindowNonModal(string? statusMessage = null)
+    {
+        if (IsHeadlessInvocation()) return;
+        if (_cloudTasksWindow is { IsLoaded: true })
+        {
+            _cloudTasksWindow.RefreshFromRuntime(statusMessage);
+            if (!_cloudTasksWindow.IsVisible) _cloudTasksWindow.Show();
+            _cloudTasksWindow.Activate();
+            return;
+        }
+
+        var options = ReadCloudOptions();
+        var window = new CloudTasksWindow(
+            options,
+            SprintDataDirectory,
+            _ownedCloudRuntime,
+            autoStart: false,
+            disposeRuntimeOnClose: false,
+            acceptOrderHandler: AcceptCloudOrderToNewTabAsync)
+        {
+            Owner = IsVisible ? this : null,
+        };
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_cloudTasksWindow, window)) _cloudTasksWindow = null;
+        };
+        _cloudTasksWindow = window;
+        window.Show();
+        if (!string.IsNullOrWhiteSpace(statusMessage))
+        {
+            window.RefreshFromRuntime(statusMessage);
+        }
+    }
+
+    /// <summary>接单：先调 POST /api/accept_order（409 取消则拦住），再建独立标签页并完整回填订单/文件元数据。</summary>
+    internal async Task<(bool Ok, string? Error)> AcceptCloudOrderToNewTabAsync(
+        CloudOrderRow order,
+        IReadOnlyList<DownloadedCloudTask> downloaded)
+    {
+        if (downloaded.Count == 0) return (false, "订单没有已下载的文件");
+        var runtime = _ownedCloudRuntime;
+        if (runtime is not null && order.OrderId is > 0)
+        {
+            var outcome = await runtime.Http.PostAcceptOrderAsync(order.OrderId.Value).ConfigureAwait(true);
+            if (outcome == CloudStatusSendOutcome.Rejected)
+            {
+                return (false, "该订单已被云端取消或不再可接单，已跳过");
+            }
+            if (outcome != CloudStatusSendOutcome.Delivered)
+            {
+                // 离线/网络抖动：写入 outbox 稍后补报，仍允许操作员把已下载文件入列
+                runtime.Outbox.Enqueue(order.OrderId.Value, "accepted", order.FirstTaskId, new JsonObject { ["order_id"] = order.OrderId.Value });
+            }
+        }
+
+        var firstTask = downloaded[0].Task;
+        // 若当前活动标签页完全空白且未冻结、未分配单号，直接复用；否则为本云端订单新建独立标签页。
+        MainTab targetTab;
+        if (_activeTab is { IsFrozen: false } && _activeTab.Files.Count == 0 && string.IsNullOrWhiteSpace(_activeTab.OrderNumber))
+        {
+            targetTab = _activeTab;
+        }
+        else
+        {
+            targetTab = CreateAndActivateTab();
+        }
+
+        targetTab.OrderNumber = firstTask.OrderNumber ?? "";
+        targetTab.DeliveryEnabled = firstTask.DeliveryEnabled;
+        if (!string.IsNullOrWhiteSpace(firstTask.DeliveryLocation))
+        {
+            targetTab.DeliveryLocation = firstTask.DeliveryLocation;
+        }
+        targetTab.Urgency = string.IsNullOrWhiteSpace(firstTask.Urgency) ? "低" : firstTask.Urgency;
+        targetTab.CoverPageEnabled = firstTask.CoverPage;
+        targetTab.Remark = firstTask.Remark ?? "";
+        var member = !string.IsNullOrWhiteSpace(firstTask.BoundOwnerName) ? firstTask.BoundOwnerName : firstTask.OwnerName;
+        if (!string.IsNullOrWhiteSpace(member)) targetTab.OwnerName = member;
+        targetTab.IsAdminPrint = firstTask.IsAdminPrint;
+
+        foreach (var item in downloaded)
+        {
+            var before = Files.Count;
+            await AddPathsAsync(new[] { item.LocalPath }).ConfigureAwait(true);
+            var row = Files.Skip(before).FirstOrDefault();
+            if (row is null) continue;
+            var t = item.Task;
+            row.CopiesText = Math.Max(1, t.Copies).ToString(CultureInfo.InvariantCulture);
+            row.AgentDuplex = string.Equals(t.Duplex, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "on";
+            row.PageRange = t.PageRange ?? "";
+            row.SimplexPages = t.SimplexPages ?? "";
+            row.BlankTailExclude = t.BlankTailExclude;
+            row.AgentImageOrientation = string.IsNullOrWhiteSpace(t.ImageOrientation) ? "auto" : t.ImageOrientation;
+            row.AgentMdEngine = t.MdEngine ?? "";
+            _rowCloudTasks[row] = t;
+        }
+
+        ActivateTab(targetTab);
+        RefreshTotals();
+        PushLog($"云端订单 {order.DisplayOrder}（{downloaded.Count} 个文件）：已接单并添加到新标签页，等待操作员点击打印。");
+        return (true, null);
+    }
+
+    /// <summary>从云端 GET /api/members 动态同步活跃成员列表并刷新归属下拉。</summary>
+    internal async Task RefreshCloudMembersAsync()
+    {
+        var runtime = _ownedCloudRuntime;
+        if (runtime is null) return;
+        try
+        {
+            var members = await runtime.FetchMembersAsync().ConfigureAwait(true);
+            if (members.Count > 0)
+            {
+                ApplyCloudMembers(members, saveToConfig: true);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog("云端成员列表同步失败：" + exception.Message);
+        }
+    }
+
+    /// <summary>重放 SQLite offline_orders.db 中的全部本地未同步订单（POST /api/local_orders）。</summary>
+    internal async Task<int> FlushOfflineLocalOrdersAsync(CancellationToken cancellationToken = default)
+    {
+        var runtime = _ownedCloudRuntime;
+        if (runtime is null) return 0;
+        var synced = 0;
+        try
+        {
+            var store = OfflineOrderStore.ForDataDirectory(SprintDataDirectory);
+            var pending = store.ListPending();
+            foreach (var record in pending)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                JsonObject? payload = null;
+                try { payload = JsonNode.Parse(record.PayloadJson) as JsonObject; }
+                catch (System.Text.Json.JsonException) { }
+                if (payload is null)
+                {
+                    store.MarkAttemptFailed(record.Id, "载荷 JSON 无效");
+                    continue;
+                }
+
+                var result = await runtime.SubmitLocalOrderAsync(payload, cancellationToken).ConfigureAwait(false);
+                if (result.Success)
+                {
+                    store.MarkSynced(record.Id, result.OrderNumber);
+                    synced++;
+                    DispatchLog($"离线补报成功：{record.LocalOrderNumber}" + (result.OrderNumber.Length > 0 ? $" → {result.OrderNumber}" : ""));
+                }
+                else
+                {
+                    store.MarkAttemptFailed(record.Id, result.Message);
+                    DispatchLog($"离线补报稍后重试：{record.LocalOrderNumber}（{result.Message}）");
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not OperationCanceledException)
+        {
+            DispatchLog("离线本地单补报异常：" + exception.Message);
+        }
+
+        if (synced > 0)
+        {
+            try { _ = Dispatcher.BeginInvoke(new Action(UpdateCloudBadge)); }
+            catch (InvalidOperationException) { }
+        }
+
+        return synced;
+    }
+
+    internal PrintSafetyGate? ReadCloudAutoPrintGate()
+    {
+        if (CloudAutoPrintGateOverride is not null) return CloudAutoPrintGateOverride();
         var printer = "";
         try
         {
@@ -89,33 +711,80 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            DispatchLog("自动打印：读取打印队列失败，按安全默认 RecordOnly 处理：" + exception.Message);
+            DispatchLog("自动打印：读取打印队列失败：" + exception.Message);
         }
 
-        if (printer.Length == 0
-            || printer.Equals("record-only", StringComparison.OrdinalIgnoreCase)
+        // 若配置未指定，优先使用顶栏已选打印机或系统默认打印机
+        if (printer.Length == 0)
+        {
+            printer = ResolveActivePrinterName();
+        }
+
+        // 显式写 record-only（供测试/无头验证）仍允许返回 RecordOnly；空值绝不静默假打并伪造 print_success！
+        if (printer.Equals("record-only", StringComparison.OrdinalIgnoreCase)
             || printer.Equals("recordonly", StringComparison.OrdinalIgnoreCase)
             || printer.Equals("record", StringComparison.OrdinalIgnoreCase))
         {
             return new PrintSafetyGate(PrintExecutionBackend.RecordOnly, false, "");
         }
 
-        // auto_print=true 是顾客明确要求的无障碍自动打印（对齐 Python：不再等操作员点“开始”）。
+        if (printer.Length == 0)
+        {
+            return null;
+        }
+
         return new PrintSafetyGate(PrintExecutionBackend.WinGdi, PhysicalPrintConfirmed: true, PrinterName: printer);
     }
 
     private void OnCloudRuntimeTaskReceived(object? sender, CloudPrintTask task)
     {
-        if (!task.AutoPrint) return;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (!string.Equals(task.ScheduleMode, "now", StringComparison.OrdinalIgnoreCase) && task.ScheduleMode.Length > 0)
+        // 暂停接单闸门（对齐 Python cloud_sync_mixin.py:926-933）：暂停期退回服务端排队
+        var pause = OrderSchedule.Evaluate(ReadCloudOrderSchedule(), DateTime.Now);
+        if (pause.Paused)
         {
-            DispatchLog($"云端任务 #{task.TaskId} 为预约单（{task.ScheduleMode}），暂不自动打印。");
+            var rt = _ownedCloudRuntime;
+            if (rt is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await rt.DeferPausedTaskAsync(task, pause.Reason).ConfigureAwait(false); }
+                    catch (Exception) { }
+                });
+            }
+            DispatchLog($"暂停接单期间收到任务 #{task.TaskId}，已退回云端排队（原因：{pause.Reason}）。");
             return;
         }
-        if (task.ScheduledTs > now + 5)
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var isScheduled = (!string.Equals(task.ScheduleMode, "now", StringComparison.OrdinalIgnoreCase) && task.ScheduleMode.Length > 0)
+            || task.ScheduledTs > now + 5;
+        if (isScheduled)
         {
-            DispatchLog($"云端任务 #{task.TaskId} 预约时间未到，暂不自动打印。");
+            LoadScheduledTasksIfNeeded();
+            if (!_scheduledTasks.ContainsKey(task.TaskId))
+            {
+                _scheduledTasks[task.TaskId] = task;
+                SaveScheduledTasks();
+                DispatchLog($"云端任务 #{task.TaskId}（订单 {task.OrderNumber}）为预约单（{task.ScheduleMode} / {task.ScheduledAt}），已预下载并排入预约队列，到点自动处理。");
+                var rt = _ownedCloudRuntime;
+                if (rt is not null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await rt.DownloadTaskAsync(task.TaskId).ConfigureAwait(false); }
+                        catch (Exception) { }
+                    });
+                }
+            }
+
+            return;
+        }
+
+        if (!task.AutoPrint)
+        {
+            // 手动云端单：后台自动下载完成后非模态自动弹出/刷新「云端任务列表」（对齐 Python）
+            if (!_cloudManualDownloading.Add(task.TaskId)) return;
+            _ = HandleIncomingManualCloudTaskAsync(task);
             return;
         }
 
@@ -130,7 +799,29 @@ public partial class MainWindow
         }
         catch (InvalidOperationException)
         {
-            // 窗口正在关闭/Dispatcher 已关闭：不进入自动打印。
+        }
+    }
+
+    private async Task HandleIncomingManualCloudTaskAsync(CloudPrintTask task)
+    {
+        try
+        {
+            var runtime = _ownedCloudRuntime;
+            if (runtime is null) return;
+            DispatchLog($"收到云端任务 #{task.TaskId}（{task.FileName}），后台下载中…");
+            var dl = await runtime.DownloadTaskAsync(task.TaskId).ConfigureAwait(false);
+            var msg = dl.Success
+                ? $"收到云端订单 {task.OrderNumber}（{task.FileName} 已下载，等待确认）。"
+                : $"云端任务 #{task.TaskId} 下载失败：{dl.Error}";
+            await Dispatcher.InvokeAsync(() => ShowCloudTasksWindowNonModal(msg));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog($"处理云端任务 #{task.TaskId} 异常：" + exception.Message);
+        }
+        finally
+        {
+            _cloudManualDownloading.Remove(task.TaskId);
         }
     }
 
@@ -142,7 +833,6 @@ public partial class MainWindow
         {
             while (_cloudAutoQueue.Count > 0)
             {
-                // 同一订单的其它文件往往在同一轮 HTTP 拉单里随后到达；等一个短窗口再一次建任务。
                 if (CloudAutoPrintDebounce > TimeSpan.Zero)
                 {
                     await Task.Delay(CloudAutoPrintDebounce).ConfigureAwait(true);
@@ -206,14 +896,47 @@ public partial class MainWindow
 
             if (outcome != CloudStatusSendOutcome.Delivered)
             {
-                DispatchLog($"自动打印：订单 #{orderId} accept_order 未送达（{outcome}），继续按任务尝试打印。");
+                runtime.Outbox.Enqueue(orderId.Value, "accepted", tasks[0].TaskId, new JsonObject { ["order_id"] = orderId.Value });
+                DispatchLog($"自动打印：订单 #{orderId} accept_order 未送达（{outcome}），已入离线队列并继续打印。");
             }
         }
 
         await _printOperationGate.WaitAsync().ConfigureAwait(true);
         try
         {
+            // 攒批出纸槽独占守卫：活动纸叠未释放时延后重试，绝不与纸叠抢物理打印机。
+            if (_stackCoordinator is { Phase: StackRunPhase.AwaitingFlip or StackRunPhase.Running or StackRunPhase.AwaitingPickup })
+            {
+                DispatchLog($"自动打印：当前攒批纸叠占用出纸槽（{_stackCoordinator.Phase}），订单 {downloaded[0].Task.OrderNumber} 延后 5 秒重试。");
+                var retryTimer = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ =>
+                {
+                    try
+                    {
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _cloudAutoQueue.AddRange(tasks);
+                            _ = PumpCloudAutoPrintAsync();
+                        }));
+                    }
+                    catch (InvalidOperationException) { }
+                });
+                _ = retryTimer;
+                return;
+            }
+
             var gate = ReadCloudAutoPrintGate();
+            if (gate is null)
+            {
+                var err = "自动打印被拒绝：未配置或选择可用物理打印机（拒绝静默伪造打印成功）。";
+                DispatchLog(err);
+                foreach (var item in downloaded)
+                {
+                    await runtime.FailTaskAsync(item.Task.TaskId, err).ConfigureAwait(true);
+                }
+
+                return;
+            }
+
             var jobs = new List<PrintSprintJob>();
             var index = 0;
             foreach (var item in downloaded)
@@ -221,7 +944,7 @@ public partial class MainWindow
                 index++;
                 var row = new FileRow(item.LocalPath);
                 var job = await BuildPrintJobAsync(
-                    row, item.Task, gate, MapCloudDuplex(item.Task.Duplex), index, CancellationToken.None).ConfigureAwait(true);
+                    row, item.Task, gate, MapCloudDuplex(item.Task.Duplex, IsManualDuplexPrinter()), index, CancellationToken.None).ConfigureAwait(true);
                 if (job is null)
                 {
                     var error = "自动打印：无法构造打印任务（文件类型/页数未就绪）";

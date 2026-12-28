@@ -35,6 +35,7 @@ public sealed record PrintSequenceOptions
     public int ChunkThreshold { get; init; } = 60;
     public int ChunkPauseMs { get; init; } = 400;
     public int DrainTimeoutSeconds { get; init; } = 180;
+    public bool HealthGate { get; init; } = true;
 }
 
 /// <summary>
@@ -241,5 +242,6 @@ public static class PrintSequencePlanner
         ChunkThreshold = options.ChunkThreshold,
         ChunkPauseMs = options.ChunkPauseMs,
         DrainTimeoutSeconds = options.DrainTimeoutSeconds,
+        HealthGate = options.HealthGate,
     };
 }

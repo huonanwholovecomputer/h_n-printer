@@ -51,6 +51,9 @@ public sealed class MainTab : INotifyPropertyChanged
         set { if (_orderNumber == value) return; _orderNumber = value ?? ""; OnPropertyChanged(); }
     }
 
+    /// <summary>该单号是否经 /api/next_order_number 向云端预占且尚未打印（关页/退出时需放弃预占）。</summary>
+    public bool IsOrderReserved { get; set; }
+
     public string OwnerName
     {
         get => _ownerName;

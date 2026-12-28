@@ -87,6 +87,12 @@ public partial class MainWindow
             return;
         }
 
+        if (entry.Tab.IsFrozen)
+        {
+            StatusBlock.Text = "对应标签页已完成并冻结（只读），不能撤销/重做增删操作。";
+            return;
+        }
+
         AttachTab(entry.Tab);
         // WasAdd=true 表示这一步正向是「添加」；撤销时取反、重做时同向。
         var applyAdd = reverse ? !entry.WasAdd : entry.WasAdd;
@@ -136,6 +142,12 @@ public partial class MainWindow
 
     private void RemoveSelectedFiles()
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能删除文件。";
+            return;
+        }
+
         var indices = SelectedIndices();
         if (indices.Count == 0)
         {
@@ -154,6 +166,12 @@ public partial class MainWindow
     /// <summary>上移/下移选中块 1 行（Ctrl+↑/↓ 与右键菜单共用；整块保持内部顺序）。</summary>
     internal bool MoveSelectedBlock(int direction)
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能调整排序。";
+            return false;
+        }
+
         var indices = SelectedIndices();
         if (indices.Count == 0) return false;
         var first = indices[0];
@@ -182,6 +200,12 @@ public partial class MainWindow
 
     private void MoveSelectedBlockTo(bool top)
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能调整排序。";
+            return;
+        }
+
         var indices = SelectedIndices();
         if (indices.Count == 0) return;
         var first = indices[0];
@@ -221,6 +245,12 @@ public partial class MainWindow
 
     private async void PasteFilesFromClipboard()
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能粘贴添加文件。";
+            return;
+        }
+
         var paths = new List<string>();
         try
         {
@@ -253,28 +283,37 @@ public partial class MainWindow
         await AddPathsAsync(paths).ConfigureAwait(true);
     }
 
-    private void CopyPriceDetailToClipboard()
+    private async Task<bool> CopyPriceDetailToClipboardAsync()
     {
         var blocked = PriceCopyBlockMessage("复制计费明细", _activeTab.Files);
+        if (blocked.Length == 0) blocked = ValidateMemberGate(_activeTab, "复制计费明细");
         if (blocked.Length > 0)
         {
             StatusBlock.Text = blocked;
             PushLog("复制计费明细被拦截：" + blocked);
-            return;
+            return false;
         }
 
+        await EnsureTabOrderNumberAsync(_activeTab).ConfigureAwait(true);
         RefreshTotals();
+        var text = string.IsNullOrWhiteSpace(_activeTab.OrderNumber)
+            ? (_priceDetailSnapshot ?? "")
+            : $"订单号：{_activeTab.OrderNumber}\n{_priceDetailSnapshot ?? ""}";
         try
         {
-            Clipboard.SetText(_priceDetailSnapshot ?? "");
-            StatusBlock.Text = "已复制计费明细。";
-            PushLog("已复制计费明细。");
+            Clipboard.SetText(text);
+            StatusBlock.Text = $"已复制计费明细（{_activeTab.OrderNumber}）。";
+            PushLog($"已复制计费明细（订单号：{_activeTab.OrderNumber}）。");
+            return true;
         }
         catch (Exception exception) when (exception is COMException or ExternalException or InvalidOperationException)
         {
             StatusBlock.Text = "复制失败（剪贴板被占用）：" + exception.Message;
+            return false;
         }
     }
+
+    private void CopyPriceDetailToClipboard() => _ = CopyPriceDetailToClipboardAsync();
 
     private void SwitchTabByDelta(int delta)
     {
@@ -470,16 +509,17 @@ public partial class MainWindow
         var first = indices[0];
         var last = indices[^1];
         var selectedRows = SelectedRows();
-        CtxMoveUp.IsEnabled = first > 0;
-        CtxMoveDown.IsEnabled = last < Files.Count - 1;
+        var editable = !_activeTab.IsFrozen;
+        CtxMoveUp.IsEnabled = editable && first > 0;
+        CtxMoveDown.IsEnabled = editable && last < Files.Count - 1;
         CtxMoveTop.IsEnabled = CtxMoveUp.IsEnabled;
         CtxMoveBottom.IsEnabled = CtxMoveDown.IsEnabled;
-        CtxBundle.IsEnabled = true;
-        CtxUnbundle.IsEnabled = selectedRows.Any(r => r.BundleId.Length > 0);
-        CtxRemove.IsEnabled = true;
+        CtxBundle.IsEnabled = editable && selectedRows.Count >= 2;
+        CtxUnbundle.IsEnabled = editable && selectedRows.Any(r => r.BundleId.Length > 0);
+        CtxRemove.IsEnabled = editable;
         CtxAddToNewTab.IsEnabled = _activeTab.IsFrozen;
-        CtxReconvert.IsEnabled = true;
-        CtxToggleBlankTail.IsEnabled = true;
+        CtxReconvert.IsEnabled = editable;
+        CtxToggleBlankTail.IsEnabled = editable;
         CtxToggleBlankTail.Header = selectedRows[0].BlankTailExclude ? "恢复末尾空白页": "排除末尾空白页";
     }
 
@@ -497,8 +537,13 @@ public partial class MainWindow
 
     private void OnCtxBundleClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen) return;
         var rows = SelectedRows();
-        if (rows.Count == 0) return;
+        if (rows.Count < 2)
+        {
+            StatusBlock.Text = "请至少选中 2 个文件再捆绑成集合。";
+            return;
+        }
         var id = $"GRP-{DateTime.Now:HHmmss}-{++_bundleSequence:00}";
         foreach (var row in rows) row.BundleId = id;
         StatusBlock.Text = $"已将 {rows.Count} 个文件捆绑成集合 {id}。";
@@ -507,11 +552,14 @@ public partial class MainWindow
 
     private void OnCtxUnbundleClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen) return;
         var rows = SelectedRows();
+        var bundleIds = rows.Where(r => r.BundleId.Length > 0).Select(r => r.BundleId).ToHashSet(StringComparer.Ordinal);
+        foreach (var row in Files.Where(r => bundleIds.Contains(r.BundleId))) row.BundleId = "";
         foreach (var row in rows) row.BundleId = "";
         if (rows.Count > 0)
         {
-            StatusBlock.Text = $"已解除 {rows.Count} 个文件的集合捆绑。";
+            StatusBlock.Text = $"已解除 {rows.Count} 个文件所属的集合捆绑。";
             PushLog($"解绑集合：{rows.Count} 个文件。");
         }
     }
@@ -537,7 +585,7 @@ public partial class MainWindow
         PushLog($"从冻结页复制 {sources.Count} 个文件到新标签页 {tab.DisplayTitle}。");
     }
 
-    private FileRow CloneRowForTab(FileRow source)
+    internal FileRow CloneRowForTab(FileRow source)
     {
         var copy = new FileRow(source.Path, source.StagedPath)
         {
@@ -551,61 +599,31 @@ public partial class MainWindow
             AgentRemark = source.AgentRemark,
             CopiesText = source.CopiesText,
             PageRange = source.PageRange,
-        FirstPageSimplex = source.FirstPageSimplex,
+            FirstPageSimplex = source.FirstPageSimplex,
             SimplexPages = source.SimplexPages,
             BlankTailExclude = source.BlankTailExclude,
         };
         if (source.PageCount is int pages && pages > 0) copy.ApplyInspect(pages, source.LandscapePages);
-        if (_rowCloudTasks.TryGetValue(source, out var task)) _rowCloudTasks[copy] = task;
+        // 严禁把原 _rowCloudTasks[source] 复制给新标签页副本（避免补打新页篡改/串单到原云端订单）！
         if (_convertedPreview.TryGetValue(source, out var pdf)) _convertedPreview[copy] = pdf;
         return copy;
     }
 
-    private void OnCtxToggleBlankTailClick(object sender, RoutedEventArgs e)
+    private async void OnCtxToggleBlankTailClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen) return;
         var rows = SelectedRows();
         if (rows.Count == 0) return;
         var next = !rows[0].BlankTailExclude;
-        foreach (var row in rows) row.BlankTailExclude = next;
-        StatusBlock.Text = next ? $"已对 {rows.Count} 个文件排除末尾空白页。": $"已恢复 {rows.Count} 个文件的末尾空白页。";
-        RefreshTotals();
+        await ApplyBlankTailExcludeAsync(rows, next).ConfigureAwait(true);
     }
 
     private async void OnCtxReconvertClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen) return;
         var rows = SelectedRows();
         if (rows.Count == 0) return;
-        StatusBlock.Text = $"正在重新转换/检测 {rows.Count} 个文件…";
-        var convertedCount = 0;
-        foreach (var row in rows)
-        {
-            if (row.IsPdf)
-            {
-                await InspectAgentPdfRowsAsync(new[] { row }).ConfigureAwait(true);
-                await CheckMissingPdfFontsAsync(new[] { row }).ConfigureAwait(true);
-                continue;
-            }
-
-            var converted = await ConvertToPdfAsync(row, null, convertedCount + 1, CancellationToken.None).ConfigureAwait(true);
-            if (converted is null) continue;
-            convertedCount++;
-            _convertedPreview[row] = converted;
-            try
-            {
-                var inspect = await _agentPdfInspect.InspectAsync(new[] { converted }).ConfigureAwait(true);
-                var item = inspect.Items.FirstOrDefault();
-                if (item?.Error is { } error) row.ApplyInspectError(error.Code, error.Message);
-                else if (item?.Pages is int pages) row.ApplyInspect(pages, item.LandscapePages);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-            {
-                row.ApplyInspectFailureText("转换后页数读取失败：" + exception.Message);
-            }
-        }
-
-        RefreshTotals();
-        StatusBlock.Text = $"重新转换/检测完成：{rows.Count} 个文件。";
-        PushLog($"重新转换/检测：{rows.Count} 个文件。");
+        await ReconvertRowsAsync(rows).ConfigureAwait(true);
     }
 
     private void OnCtxFontHelpClick(object sender, RoutedEventArgs e)

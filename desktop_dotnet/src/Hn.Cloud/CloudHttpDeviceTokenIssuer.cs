@@ -43,6 +43,12 @@ public sealed class CloudHttpDeviceTokenIssuer : ICloudDeviceTokenIssuer
     public async Task<CloudTokenIssueResult> IssueAsync(CloudCredentials deadCredentials, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(deadCredentials);
+        var noRotate = (Environment.GetEnvironmentVariable("HN_NO_DEVICE_TOKEN_ROTATE") ?? "").Trim();
+        if (noRotate is "1" or "true" or "TRUE" or "yes" or "YES")
+        {
+            return CloudTokenIssueResult.Failed(403, "HN_NO_DEVICE_TOKEN_ROTATE=1：测试环境下禁止签发或轮换设备 token");
+        }
+
         var tokenOrder = new List<string>();
         if (!string.IsNullOrWhiteSpace(deadCredentials.LegacyToken)) tokenOrder.Add(deadCredentials.LegacyToken);
         if (!string.IsNullOrWhiteSpace(deadCredentials.DeviceToken) && !tokenOrder.Contains(deadCredentials.DeviceToken)) tokenOrder.Add(deadCredentials.DeviceToken);

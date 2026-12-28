@@ -48,6 +48,7 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _agentXlsxOptionsJson = "{}";
     private bool _blankTailExclude;
     private string _bundleId = "";
+    private string _remedyPending = "";
     private List<string> _missingFonts = new();
 
     public FileRow(string path, string? stagedPath = null)
@@ -188,6 +189,25 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public string BundleDisplay => BundleId.Length > 0 ? "[合]": "";
 
+    /// <summary>半成品补救台账记录 ID（硬规矩 13：非空时禁止普通「开始打印」重打该文件，须在半成品补救窗处理）。</summary>
+    public string RemedyPending
+    {
+        get => _remedyPending;
+        set
+        {
+            var normalized = (value ?? "").Trim();
+            if (_remedyPending == normalized) return;
+            _remedyPending = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasRemedyPending));
+            OnPropertyChanged(nameof(RemedyBadge));
+        }
+    }
+
+    public bool HasRemedyPending => _remedyPending.Length > 0;
+
+    public string RemedyBadge => _remedyPending.Length > 0 ? "[待补救]" : "";
+
     /// <summary>该文件检查出的缺失/未嵌入字体名（来自 PdfFontInspector，不含系统常见内置字体）。</summary>
     public IReadOnlyList<string> MissingFonts => _missingFonts;
 
@@ -271,8 +291,8 @@ public sealed class FileRow : INotifyPropertyChanged
             return ext switch
             {
                 ".pdf" => "PDF",
-                ".doc" or ".docx" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? "Word": AgentEngine,
-                ".xls" or ".xlsx" => "表格",
+                ".doc" or ".docx" or ".wps" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? (ext == ".wps" ? "WPS" : "Word") : AgentEngine,
+                ".xls" or ".xlsx" or ".xlsm" or ".xlsb" or ".et" => "表格",
                 ".ppt" or ".pptx" => "PPT",
                 ".md" or ".markdown" => string.IsNullOrWhiteSpace(AgentMdEngine) || AgentMdEngine == "auto"? "Markdown": AgentMdEngine,
                 ".txt" or ".csv" => "文本",
@@ -283,7 +303,7 @@ public sealed class FileRow : INotifyPropertyChanged
         }
     }
 
-    public bool IsSpreadsheet => System.IO.Path.GetExtension(Path).ToLowerInvariant() is ".xls" or ".xlsx";
+    public bool IsSpreadsheet => System.IO.Path.GetExtension(Path).ToLowerInvariant() is ".xls" or ".xlsx" or ".xlsm" or ".xlsb" or ".et";
 
     public void SetPrices(decimal simplexPrice, decimal duplexPrice)
     {

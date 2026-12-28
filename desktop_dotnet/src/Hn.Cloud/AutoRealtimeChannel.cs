@@ -63,9 +63,12 @@ public sealed class AutoRealtimeChannel : IRealtimeChannel
     private static RealtimeConnectRequest NativeRequest(RealtimeConnectRequest socketIoRequest)
     {
         var uri = socketIoRequest.Endpoint;
+        var isSecure = uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || uri.Scheme.Equals(Uri.UriSchemeWss, StringComparison.OrdinalIgnoreCase);
         var builder = new UriBuilder(uri)
         {
-            Scheme = uri.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws",
+            Scheme = isSecure ? Uri.UriSchemeWss : Uri.UriSchemeWs,
+            Port = uri.IsDefaultPort ? -1 : uri.Port,
             Path = "/ws/printer",
             Query = "",
         };

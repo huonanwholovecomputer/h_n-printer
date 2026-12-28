@@ -42,7 +42,23 @@ public sealed record CloudCredentials(string? DeviceToken, string? LegacyToken, 
 /// <summary>Socket.IO 实时通道的固定端点与非秘密查询参数（token 不在 query 中）。</summary>
 public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<string, string> Query)
 {
-    /// <param name="apiBaseUrl">云端 API 基地址（http/https）；Socket.IO 端点固定为 /socket.io/。</param>
+    private static bool TryParseRealtimeBaseUri(string apiBaseUrl, out Uri baseUri)
+    {
+        if (Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var parsed)
+            && (parsed.Scheme == Uri.UriSchemeHttp
+                || parsed.Scheme == Uri.UriSchemeHttps
+                || parsed.Scheme == Uri.UriSchemeWs
+                || parsed.Scheme == Uri.UriSchemeWss))
+        {
+            baseUri = parsed;
+            return true;
+        }
+
+        baseUri = null!;
+        return false;
+    }
+
+    /// <param name="apiBaseUrl">云端 API 或 WebSocket 基地址（http/https/ws/wss）；Socket.IO 端点固定为 /socket.io/。</param>
     /// <param name="clientId">设备 client_id；后端校验非空且 ≤64，且 per-device token 必须与它匹配。</param>
     /// <param name="deviceName">计算机名（可空，≤64）。</param>
     /// <param name="logProtocol">按文件拉取日志协议版本（V2 = 2，旧客户端为 0）。</param>
@@ -54,10 +70,9 @@ public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<str
         int logProtocol = 2,
         int scheduleProtocol = 1)
     {
-        if (!Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var baseUri)
-            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        if (!TryParseRealtimeBaseUri(apiBaseUrl, out var baseUri))
         {
-            throw new ArgumentException("云端地址必须是 http/https 绝对地址", nameof(apiBaseUrl));
+            throw new ArgumentException("云端地址必须是 http/https/ws/wss 绝对地址", nameof(apiBaseUrl));
         }
 
         if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 64)
@@ -65,7 +80,12 @@ public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<str
             throw new ArgumentException("client_id 必须非空且不超过 64 字符", nameof(clientId));
         }
 
-        var builder = new UriBuilder(baseUri) { Path = "/socket.io/", Query = "EIO=4&transport=websocket" };
+        var builder = new UriBuilder(baseUri)
+        {
+            Port = baseUri.IsDefaultPort ? -1 : baseUri.Port,
+            Path = "/socket.io/",
+            Query = "EIO=4&transport=websocket",
+        };
         var query = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["EIO"] = "4",
@@ -85,10 +105,9 @@ public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<str
     /// <summary>C# Hn.Backend 原生 WebSocket 端点：ws(s)://host/ws/printer；认证只走请求头，query 为空。</summary>
     public static CloudRealtimeEndpoint ForNative(string apiBaseUrl, string clientId)
     {
-        if (!Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var baseUri)
-            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        if (!TryParseRealtimeBaseUri(apiBaseUrl, out var baseUri))
         {
-            throw new ArgumentException("云端地址必须是 http/https 绝对地址", nameof(apiBaseUrl));
+            throw new ArgumentException("云端地址必须是 http/https/ws/wss 绝对地址", nameof(apiBaseUrl));
         }
 
         if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 64)
@@ -96,9 +115,11 @@ public sealed record CloudRealtimeEndpoint(Uri Endpoint, IReadOnlyDictionary<str
             throw new ArgumentException("client_id 必须非空且不超过 64 字符", nameof(clientId));
         }
 
+        var isSecure = baseUri.Scheme == Uri.UriSchemeHttps || baseUri.Scheme == Uri.UriSchemeWss;
         var builder = new UriBuilder(baseUri)
         {
-            Scheme = baseUri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
+            Scheme = isSecure ? Uri.UriSchemeWss : Uri.UriSchemeWs,
+            Port = baseUri.IsDefaultPort ? -1 : baseUri.Port,
             Path = "/ws/printer",
             Query = "",
         };
@@ -228,6 +249,12 @@ public static class CloudEventNames
     public const string PrintTask = "print_task";
     public const string StartPrint = "start_print";
     public const string PrinterState = "printer_state";
+    public const string OrderCanceled = "order_canceled";
+    public const string DeviceModeState = "device_mode_state";
+    public const string PauseDeferred = "pause_deferred";
+    public const string StartPrinting = "start_printing";
+    public const string PrintKeepalive = "print_keepalive";
+    public const string FontAvailable = "font_available";
     public const string AuthFail = "auth_fail";
     public const string Ping = "ping";
     public const string Pong = "pong";

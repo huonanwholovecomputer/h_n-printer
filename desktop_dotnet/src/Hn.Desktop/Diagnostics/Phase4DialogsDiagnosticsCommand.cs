@@ -147,6 +147,62 @@ internal static class Phase4DialogsDiagnosticsCommand
                 {
                     dialog = new PagePickerDialog(12, "1,3-5,8", "选择页码范围");
                 }
+                else if (string.Equals(kind, "publisher", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(kind, "publisher-std", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(kind, "publisher-track", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sampleA = Path.Combine(tempDir, "TEST-数据结构讲义.pdf");
+                    var sampleB = Path.Combine(tempDir, "TEST-单页封面.png");
+                    File.WriteAllText(sampleA, "%PDF-1.4\n");
+                    File.WriteAllText(sampleB, "PNG");
+                    var rowA = new FileRow(sampleA) { PageCountText = "8", CopiesText = "2", AgentDuplex = "on" };
+                    var rowB = new FileRow(sampleB) { PageCountText = "1", CopiesText = "1", AgentDuplex = "on" };
+                    var wb = new Hn.Desktop.Cloud.PublisherSubmitWindow(
+                        tempDir,
+                        new[] { rowA, rowB },
+                        new BatchOptions(),
+                        initialPage: string.Equals(kind, "publisher-track", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                        suppressNetwork: true);
+                    wb.ConfigureTestIdentity(true, "SELF-PC", "TEST-TOK", "TEST-店长");
+                    wb.ApplyServerLoaded(
+                        new JsonObject { ["server_time"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), ["tz"] = "UTC+08:00" },
+                        new[]
+                        {
+                            new JsonObject { ["client_id"] = "SELF-PC", ["label"] = "我的主电脑", ["online"] = true, ["auto_duplex"] = true, ["sched_proto"] = 1 },
+                            new JsonObject { ["client_id"] = "MINI-HOST", ["label"] = "小型 Windows 主机", ["online"] = true, ["auto_duplex"] = false, ["sched_proto"] = 1 },
+                        },
+                        new JsonObject { ["owner_name"] = "TEST-店长" },
+                        new JsonObject
+                        {
+                            ["simplex_price"] = 0.30,
+                            ["duplex_price"] = 0.40,
+                            ["cover_page_price"] = 0.10,
+                            ["delivery_locations"] = new JsonArray("1号楼北楼", "图书馆"),
+                            ["delivery_percentages"] = new JsonObject { ["1号楼北楼"] = 0.0, ["图书馆"] = 15.0 },
+                            ["urgency_levels"] = new JsonArray("低", "中", "高"),
+                            ["urgency_prices"] = new JsonObject { ["低"] = 0.0, ["中"] = 0.08, ["高"] = 0.15 },
+                        });
+                    wb.ApplyTrackedOrders(new[]
+                    {
+                        new JsonObject
+                        {
+                            ["order_id"] = 99,
+                            ["order_number"] = "TEST-0099",
+                            ["is_admin_print"] = false,
+                            ["target_label"] = "小型 Windows 主机",
+                            ["schedule_mode"] = "now",
+                            ["auto_print"] = 0,
+                            ["status"] = "accepted",
+                            ["total_price"] = 3.50,
+                            ["remark"] = "TEST-放前台",
+                        },
+                    });
+                    if (string.Equals(kind, "publisher-std", StringComparison.OrdinalIgnoreCase))
+                    {
+                        wb.ApplyScenario("standard");
+                    }
+                    dialog = wb;
+                }
                 else
                 {
                     var a = Path.Combine(tempDir, "TEST-演示文档.pdf");

@@ -178,7 +178,7 @@ public sealed class PublisherSubmitWorker
             });
         }
 
-        return new JsonObject
+        var payload = new JsonObject
         {
             ["client_request_id"] = submission.ClientRequestId,
             ["target_client_id"] = submission.TargetClientId,
@@ -191,6 +191,34 @@ public sealed class PublisherSubmitWorker
             ["remark"] = Text(opts["remark"]),
             ["retention_mode"] = Text(opts["retention_mode"]) is { Length: > 0 } retentionMode ? retentionMode : "server",
         };
+        if (opts.ContainsKey("is_admin_print") && opts["is_admin_print"] is not null)
+        {
+            payload["is_admin_print"] = ReadBool(opts["is_admin_print"]) ? 1 : 0;
+        }
+        if (ReadBool(opts["delivery_enabled"]))
+        {
+            payload["delivery_enabled"] = 1;
+            payload["delivery_location"] = Text(opts["delivery_location"]);
+            payload["delivery_percentage"] = ReadDouble(opts["delivery_percentage"], 0.0);
+        }
+        var urgency = Text(opts["urgency"]);
+        if (urgency.Length > 0)
+        {
+            payload["urgency"] = urgency;
+            payload["urgency_price"] = ReadDouble(opts["urgency_price"], 0.0);
+        }
+        if (ReadBool(opts["cover_page"]))
+        {
+            payload["cover_page"] = 1;
+            payload["cover_page_price"] = ReadDouble(opts["cover_page_price"], 0.10);
+        }
+        var pickupAddress = Text(opts["pickup_address"]);
+        if (pickupAddress.Length > 0)
+        {
+            payload["pickup_address"] = pickupAddress;
+        }
+
+        return payload;
     }
 
     public static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
@@ -221,13 +249,28 @@ public sealed class PublisherSubmitWorker
         return fallback;
     }
 
-    private static bool ReadBool(JsonNode? node)
+    public static double ReadDouble(JsonNode? node, double fallback)
+    {
+        if (node is JsonValue value)
+        {
+            if (value.TryGetValue<double>(out var d) && double.IsFinite(d)) return d;
+            if (value.TryGetValue<decimal>(out var m)) return (double)m;
+            if (value.TryGetValue<long>(out var l)) return l;
+            if (value.TryGetValue<int>(out var i)) return i;
+            if (value.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed)) return parsed;
+        }
+
+        return fallback;
+    }
+
+    public static bool ReadBool(JsonNode? node)
     {
         if (node is JsonValue value)
         {
             if (value.TryGetValue<bool>(out var b)) return b;
             if (value.TryGetValue<int>(out var i)) return i != 0;
-            if (value.TryGetValue<string>(out var s)) return s is "1" or "true" or "True";
+            if (value.TryGetValue<long>(out var l)) return l != 0;
+            if (value.TryGetValue<string>(out var s)) return s.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
         }
 
         return false;
@@ -236,9 +279,14 @@ public sealed class PublisherSubmitWorker
 
 public sealed record PublisherPollResult(bool Success, string? Error, IReadOnlyList<JsonObject> Orders);
 
-/// <summary>轮询「我提交的云端订单」（对齐 publisher_worker.PollWorker 的单轮）：返回云端 orders、按订单号更新本地状态；由调用方按节奏调度（2s/10s/60s）。</summary>
+/// <summary>轮询「我提交的云端订单」（对齐 publisher_worker.PollWorker 的单轮）：直接拉本机提交的全部云端订单并同步更新本地 outbox 状态；由调用方按节奏调度（2s/12s/60s）。</summary>
 public sealed class PublisherPollService
 {
+    public static readonly HashSet<string> ActiveStatuses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "scheduled", "downloading", "waiting", "queued", "accepted", "printing",
+    };
+
     private readonly PublisherClient _client;
     private readonly PublisherStore _store;
 
@@ -248,14 +296,14 @@ public sealed class PublisherPollService
         _store = store ?? throw new ArgumentNullException(nameof(store));
     }
 
+    public static bool HasActiveOrders(IEnumerable<JsonObject> orders) =>
+        orders.Any(order => ActiveStatuses.Contains(PublisherSubmitWorker.Text(order["status"])));
+
     public async Task<PublisherPollResult> PollOnceAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            var tracking = _store.ListTracking();
-            var ids = tracking.Where(item => item.OrderId is > 0).Select(item => item.OrderId!.Value).Distinct().ToList();
-            if (ids.Count == 0) return new PublisherPollResult(true, null, Array.Empty<JsonObject>());
-            var data = await _client.ListOrdersAsync(ids: ids, ct: cancellationToken).ConfigureAwait(false);
+            var data = await _client.ListOrdersAsync(ct: cancellationToken).ConfigureAwait(false);
             var orders = new List<JsonObject>();
             if (data["orders"] is JsonArray array)
             {
@@ -264,6 +312,7 @@ public sealed class PublisherPollService
                     if (item is not JsonObject order) continue;
                     orders.Add((JsonObject)order.DeepClone());
                     var orderId = PublisherSubmitWorker.ReadLong(order["order_id"], 0);
+                    if (orderId <= 0) orderId = PublisherSubmitWorker.ReadLong(order["id"], 0);
                     if (orderId <= 0) continue;
                     var status = PublisherSubmitWorker.Text(order["status"]);
                     long? scheduled = order["scheduled_ts"] is { } scheduledNode && !(scheduledNode is JsonValue sv && sv.TryGetValue<string>(out var s) && s.Length == 0)
@@ -282,7 +331,13 @@ public sealed class PublisherPollService
     }
 }
 
-public sealed record PublisherDeviceLoadResult(bool Success, string? Error, JsonObject? Server, IReadOnlyList<JsonObject> Devices, JsonObject? Me);
+public sealed record PublisherDeviceLoadResult(
+    bool Success,
+    string? Error,
+    JsonObject? Server,
+    IReadOnlyList<JsonObject> Devices,
+    JsonObject? Me,
+    JsonObject? Pricing = null);
 
 public static class PublisherDeviceLoader
 {
@@ -290,7 +345,7 @@ public static class PublisherDeviceLoader
     {
         JsonObject server;
         try { server = await client.GetTimeAsync(ct).ConfigureAwait(false); }
-        catch (PublisherException exception) { return new PublisherDeviceLoadResult(false, exception.Message, null, Array.Empty<JsonObject>(), null); }
+        catch (PublisherException exception) { return new PublisherDeviceLoadResult(false, exception.Message, null, Array.Empty<JsonObject>(), null, null); }
         IReadOnlyList<JsonObject> devices = Array.Empty<JsonObject>();
         string? error = null;
         try
@@ -314,6 +369,23 @@ public static class PublisherDeviceLoader
         {
         }
 
-        return new PublisherDeviceLoadResult(error is null, error, server, devices, me);
+        JsonObject? pricing = null;
+        try
+        {
+            var pr = await client.PricingAsync(ct).ConfigureAwait(false);
+            if (pr["pricing"] is JsonObject nested)
+            {
+                pricing = (JsonObject)nested.DeepClone();
+            }
+            else if (pr.ContainsKey("simplex_price"))
+            {
+                pricing = (JsonObject)pr.DeepClone();
+            }
+        }
+        catch (PublisherException)
+        {
+        }
+
+        return new PublisherDeviceLoadResult(error is null, error, server, devices, me, pricing);
     }
 }

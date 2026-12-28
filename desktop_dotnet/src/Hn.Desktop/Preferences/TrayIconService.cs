@@ -14,6 +14,8 @@ public sealed class TrayIconService : IDisposable
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Forms.ToolStripMenuItem _watchItem;
+    private readonly Forms.ToolStripMenuItem? _pauseMenu;
+    private readonly Forms.ToolStripMenuItem? _resumeItem;
     private bool _disposed;
 
     public TrayIconService(
@@ -23,7 +25,9 @@ public sealed class TrayIconService : IDisposable
         Action? onCloud = null,
         Action? onSettlement = null,
         Action<bool>? onWatchToggle = null,
-        Func<bool>? isWatchEnabled = null)
+        Func<bool>? isWatchEnabled = null,
+        Action<string>? onPauseAction = null,
+        Func<bool>? isOrderPaused = null)
     {
         ArgumentNullException.ThrowIfNull(onShow);
         ArgumentNullException.ThrowIfNull(onExit);
@@ -37,7 +41,27 @@ public sealed class TrayIconService : IDisposable
         else cloudItem.Enabled = false;
         _menu.Items.Add(cloudItem);
 
-        _watchItem = new Forms.ToolStripMenuItem("✓ 本地监视");
+        if (onPauseAction is not null)
+        {
+            _pauseMenu = new Forms.ToolStripMenuItem("暂停接单（仅作转换）");
+            var pauseManual = new Forms.ToolStripMenuItem("暂停至手动恢复");
+            pauseManual.Click += (_, _) => onPauseAction("manual");
+            var pause30 = new Forms.ToolStripMenuItem("暂停 30 分钟");
+            pause30.Click += (_, _) => onPauseAction("30m");
+            var pause60 = new Forms.ToolStripMenuItem("暂停 1 小时");
+            pause60.Click += (_, _) => onPauseAction("60m");
+            _resumeItem = new Forms.ToolStripMenuItem("恢复接单");
+            _resumeItem.Click += (_, _) => onPauseAction("resume");
+            var scheduleItem = new Forms.ToolStripMenuItem("定时时间段设置…");
+            scheduleItem.Click += (_, _) => onPauseAction("schedule");
+            _pauseMenu.DropDownItems.AddRange(new Forms.ToolStripItem[]
+            {
+                pauseManual, pause30, pause60, new Forms.ToolStripSeparator(), _resumeItem, scheduleItem,
+            });
+            _menu.Items.Add(_pauseMenu);
+        }
+
+        _watchItem = new Forms.ToolStripMenuItem("本地监视");
         _watchItem.Click += (_, _) =>
         {
             if (onWatchToggle is null) return;
@@ -58,6 +82,7 @@ public sealed class TrayIconService : IDisposable
             try
             {
                 if (isWatchEnabled is not null) _watchItem.Checked = isWatchEnabled();
+                if (_resumeItem is not null && isOrderPaused is not null) _resumeItem.Enabled = isOrderPaused();
             }
             catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
             {
@@ -88,6 +113,18 @@ public sealed class TrayIconService : IDisposable
     public void Show() => _icon.Visible = true;
 
     public void Hide() => _icon.Visible = false;
+
+    public void UpdateTooltip(string tooltip)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(tooltip)) return;
+        try
+        {
+            _icon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+        }
+    }
 
     public void ShowBalloon(string title, string text, Forms.ToolTipIcon icon = Forms.ToolTipIcon.Info)
     {

@@ -72,13 +72,19 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
                 record.LastError = outcome.Exception.Message;
             }
         }
-        else
+        else if (outcome.Kind == ManualDuplexOutcomeKind.Pass1Failed)
         {
-            record.Stage = DuplexRemedyLedger.StagePass1Done;
-            if (outcome.Kind == ManualDuplexOutcomeKind.Pass1Failed && outcome.Exception is not null)
+            // 硬规矩 13 安全修正：第 1 趟中途失败且已出部分纸，纸叠不完整，绝不可开放「仅补打第 2 趟」，
+            // 必须标为 pass2_partial（只能整单重打或作废）。
+            record.Stage = DuplexRemedyLedger.StagePass2Partial;
+            if (outcome.Exception is not null)
             {
                 record.LastError = outcome.Exception.Message;
             }
+        }
+        else
+        {
+            record.Stage = DuplexRemedyLedger.StagePass1Done;
         }
 
         var saved = _ledger.Add(record);

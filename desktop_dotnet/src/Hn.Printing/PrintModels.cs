@@ -44,6 +44,8 @@ public sealed record PrintJobSpec
     public int ChunkThreshold { get; init; } = 60;
     public int ChunkPauseMs { get; init; } = 400;
     public int DrainTimeoutSeconds { get; init; } = 180;
+    /// <summary>大作业健康硬闸门（true=发块前查询队列卡纸/缺纸/脱机；false=跳过健康检查，来自 print_config.json printer_health_gate）。</summary>
+    public bool HealthGate { get; init; } = true;
 }
 
 /// <summary>逐面描述（由页序计划 + 渲染策略生成；不含像素缓冲本身）。</summary>

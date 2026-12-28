@@ -378,6 +378,37 @@ public sealed class CloudTaskInbox
         }
     }
 
+    /// <summary>从待确认队列移除（例如打回、已取消或暂停退单；不记为 print_success/print_fail 终态）。</summary>
+    public bool RemovePending(int taskId)
+    {
+        lock (_gate)
+        {
+            return _pending.Remove(taskId);
+        }
+    }
+
+    /// <summary>按订单号或 order_id 从待确认队列批量移除并返回被移除的 task_id 列表。</summary>
+    public IReadOnlyList<int> RemovePendingByOrder(int? orderId, string? orderNumber = null)
+    {
+        var normNum = (orderNumber ?? "").Trim();
+        var removed = new List<int>();
+        lock (_gate)
+        {
+            foreach (var kv in _pending.ToList())
+            {
+                var t = kv.Value;
+                var matchId = orderId is > 0 && t.OrderId == orderId;
+                var matchNum = normNum.Length > 0 && string.Equals((t.OrderNumber ?? "").Trim(), normNum, StringComparison.OrdinalIgnoreCase);
+                if (matchId || matchNum)
+                {
+                    _pending.Remove(kv.Key);
+                    removed.Add(kv.Key);
+                }
+            }
+        }
+        return removed;
+    }
+
     /// <summary>记录成功终态并生成 print_success 载荷；若已终态返回 null（幂等：重复上报不重复生成）。</summary>
     public CloudTaskTerminalRecord? ReportSuccess(int taskId, CloudTaskSuccessData data)
     {

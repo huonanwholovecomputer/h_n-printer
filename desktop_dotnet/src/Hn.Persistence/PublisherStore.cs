@@ -42,7 +42,16 @@ public sealed record PublisherSubmissionOptions(
     bool AutoPrint = false,
     int RetentionHours = 0,
     string Remark = "",
-    string RetentionMode = "server");
+    string RetentionMode = "server",
+    bool? IsAdminPrint = null,
+    bool DeliveryEnabled = false,
+    string DeliveryLocation = "",
+    double DeliveryPercentage = 0.0,
+    string Urgency = "",
+    double UrgencyPrice = 0.0,
+    bool CoverPage = false,
+    double CoverPagePrice = 0.10,
+    string PickupAddress = "");
 
 public sealed record PublisherSubmission(
     string Id,
@@ -139,6 +148,11 @@ public sealed class PublisherStore
           error         TEXT NOT NULL DEFAULT '',
           PRIMARY KEY (submission_id, path)
         );
+        CREATE TABLE IF NOT EXISTS publisher_prefs (
+          key        TEXT PRIMARY KEY,
+          value      TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_submissions_state ON submissions(state, updated_at);
         CREATE INDEX IF NOT EXISTS idx_submissions_order ON submissions(order_id);
         """;
@@ -196,6 +210,30 @@ public sealed class PublisherStore
             ["retention_mode"] = string.IsNullOrWhiteSpace(options.RetentionMode) ? "server" : options.RetentionMode,
             ["files"] = fileNodes,
         };
+        if (options.IsAdminPrint.HasValue)
+        {
+            opts["is_admin_print"] = options.IsAdminPrint.Value ? 1 : 0;
+        }
+        if (options.DeliveryEnabled)
+        {
+            opts["delivery_enabled"] = 1;
+            opts["delivery_location"] = options.DeliveryLocation ?? "";
+            opts["delivery_percentage"] = options.DeliveryPercentage;
+        }
+        if (!string.IsNullOrWhiteSpace(options.Urgency))
+        {
+            opts["urgency"] = options.Urgency.Trim();
+            opts["urgency_price"] = options.UrgencyPrice;
+        }
+        if (options.CoverPage)
+        {
+            opts["cover_page"] = 1;
+            opts["cover_page_price"] = options.CoverPagePrice;
+        }
+        if (!string.IsNullOrWhiteSpace(options.PickupAddress))
+        {
+            opts["pickup_address"] = options.PickupAddress.Trim();
+        }
 
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -413,6 +451,28 @@ public sealed class PublisherStore
         command.Parameters.AddWithValue("$now", Now());
         command.Parameters.AddWithValue("$orderId", orderId);
         if (scheduledTs.HasValue) command.Parameters.AddWithValue("$scheduledTs", scheduledTs.Value);
+        command.ExecuteNonQuery();
+    }
+
+    public string GetPreference(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return "";
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM publisher_prefs WHERE key = $key";
+        command.Parameters.AddWithValue("$key", key.Trim());
+        return command.ExecuteScalar() as string ?? "";
+    }
+
+    public void SetPreference(string key, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO publisher_prefs (key, value, updated_at) VALUES ($key, $val, $now)";
+        command.Parameters.AddWithValue("$key", key.Trim());
+        command.Parameters.AddWithValue("$val", value ?? "");
+        command.Parameters.AddWithValue("$now", Now());
         command.ExecuteNonQuery();
     }
 

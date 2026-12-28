@@ -18,6 +18,8 @@ public sealed record CloudFontWantsResult(bool Success, int Sent, string? Messag
 
 public sealed record CloudFontHoldsResult(bool Success, string? Message, JsonObject? Body = null);
 
+public sealed record CloudFontUploadResult(bool Success, string? FontId, string? Family, string? Message);
+
 /// <summary>GET /api/fonts/catalog 结果：Source=network/cache/stale/none；断网不抛，返回 stale（有缓存）或 none。</summary>
 public sealed record CloudFontCatalogResult(
     bool Success,
@@ -454,6 +456,38 @@ public sealed class CloudFontClient
         }
 
         throw new CloudFontException("认证重签后重试仍失败");
+    }
+
+    /// <summary>上传本机字体文件到云端共享字体库（POST /api/fonts/upload，multipart file）。</summary>
+    public async Task<CloudFontUploadResult> UploadFontAsync(string filePath, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return new CloudFontUploadResult(false, null, null, "字体文件不存在");
+        }
+
+        var fileName = Path.GetFileName(filePath);
+        var uri = $"{_baseUrl}/api/fonts/upload";
+        var (response, error) = await SendAuthorizedAsync(() =>
+        {
+            var form = new MultipartFormDataContent();
+            var bytes = File.ReadAllBytes(filePath);
+            form.Add(new ByteArrayContent(bytes), "file", fileName);
+            if (!string.IsNullOrWhiteSpace(_clientId)) form.Add(new StringContent(_clientId, Encoding.UTF8), "client_id");
+            return new HttpRequestMessage(HttpMethod.Post, uri) { Content = form };
+        }, cancellationToken).ConfigureAwait(false);
+        if (response is null) return new CloudFontUploadResult(false, null, null, error ?? "上传请求失败");
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            JsonObject? json = null;
+            try { json = JsonNode.Parse(text) as JsonObject; } catch (JsonException) { }
+            var ok = response.IsSuccessStatusCode && (json?["success"] is JsonValue v ? v.TryGetValue<bool>(out var b) && b : true);
+            var id = json?["id"]?.GetValue<string>() ?? json?["font_id"]?.GetValue<string>();
+            var family = json?["family"]?.GetValue<string>() ?? json?["name"]?.GetValue<string>();
+            var msg = json?["message"]?.GetValue<string>() ?? (ok ? "上传成功" : $"HTTP {(int)response.StatusCode}");
+            return new CloudFontUploadResult(ok, id, family, msg);
+        }
     }
 
     private static void TryDelete(string path)

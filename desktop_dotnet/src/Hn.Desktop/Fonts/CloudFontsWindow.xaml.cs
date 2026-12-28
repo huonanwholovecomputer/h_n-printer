@@ -509,6 +509,52 @@ public partial class CloudFontsWindow : Window
         }
     }
 
+    private async void OnUploadClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        if (_client is null)
+        {
+            StatusText.Text = "云端未配置，无法上传字体。";
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择要上传到云端字体库的字体文件",
+            Filter = "字体文件 (*.ttf;*.otf;*.ttc)|*.ttf;*.otf;*.ttc|所有文件|*.*",
+            Multiselect = true,
+        };
+        if (dialog.ShowDialog(this) != true || dialog.FileNames.Length == 0) return;
+
+        _busy = true;
+        UploadButton.IsEnabled = false;
+        UpdateActionAvailability();
+        try
+        {
+            var ok = 0;
+            var fail = 0;
+            string lastMsg = "";
+            foreach (var file in dialog.FileNames)
+            {
+                StatusText.Text = $"正在上传：{Path.GetFileName(file)}…";
+                var res = await _client.UploadFontAsync(file).ConfigureAwait(true);
+                if (res.Success) ok++;
+                else { fail++; lastMsg = res.Message ?? "上传失败"; }
+            }
+
+            StatusText.Text = fail == 0
+                ? $"字体上传完成：成功 {ok} 个，正在刷新清单…"
+                : $"字体上传完成：成功 {ok} 个，失败 {fail} 个（{lastMsg}）。";
+            if (ok > 0) await RefreshAsync(force: true).ConfigureAwait(true);
+        }
+        finally
+        {
+            _busy = false;
+            UploadButton.IsEnabled = _client is not null;
+            UpdateActionAvailability();
+        }
+    }
+
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
 
     internal void LoadDiagnosticRows(IReadOnlyList<CloudFontRow> rows, string summary)

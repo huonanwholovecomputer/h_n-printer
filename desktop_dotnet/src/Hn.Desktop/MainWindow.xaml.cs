@@ -170,8 +170,12 @@ public partial class MainWindow : Window
         }
         StatusBlock.Text = "就绪";
         LoadPricesFromConfig();
+        if (loadPreferences && !IsHeadlessInvocation())
+        {
+            RestoreWorkspaceState();
+        }
         RefreshTotals();
-        _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog);
+        _defaultPrintSink = new DesktopPrintSink(() => _cloudRuntime, DispatchLog, () => SprintDataDirectory);
         PushLog("HN 桌面端已启动。");
         PushLog("提示：添加或拖入文件后自动读取页数；点「开始打印」发起打印。");
         ExternalWatchMenuItem.IsChecked = ReadExternalWatchEnabled();
@@ -262,7 +266,7 @@ public partial class MainWindow : Window
                     options,
                     message => DispatchLog(message),
                     record => DispatchLog($"外部打印监视：已记账 #{record.JobId}（{record.Printer}，{record.Document}，{record.Pages} 页，{record.Status}）"),
-                    selfTitles: () => Files.SelectMany(row => new[] { row.Path, row.StagedPath, row.Label, Path.GetFileName(row.Path) }).Where(text => !string.IsNullOrWhiteSpace(text)).ToList());
+                    selfTitles: SnapshotSelfPrintTitlesThreadSafe);
                 if (!service.Start())
                 {
                     service.Dispose();
@@ -305,6 +309,29 @@ public partial class MainWindow : Window
         }
     }
 
+    private IReadOnlyList<string> SnapshotSelfPrintTitlesThreadSafe()
+    {
+        try
+        {
+            if (Dispatcher.CheckAccess())
+            {
+                return _tabs.SelectMany(t => t.Files)
+                    .SelectMany(row => new[] { row.Path, row.StagedPath, row.Label, Path.GetFileName(row.Path) })
+                    .Where(text => !string.IsNullOrWhiteSpace(text))
+                    .ToList();
+            }
+
+            return Dispatcher.Invoke(() => _tabs.SelectMany(t => t.Files)
+                .SelectMany(row => new[] { row.Path, row.StagedPath, row.Label, Path.GetFileName(row.Path) })
+                .Where(text => !string.IsNullOrWhiteSpace(text))
+                .ToList());
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TaskCanceledException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
     internal async Task<LocalSettlementServer> EnsureSettlementServerAsync()
     {
         if (_settlementServer is not null) return _settlementServer;
@@ -312,6 +339,10 @@ public partial class MainWindow : Window
         var apiUrl = "";
         var token = "";
         var owner = "";
+        var financeMode = "local";
+        var clientId = "";
+        var deviceName = "";
+        var takeOrders = false;
         try
         {
             var document = PrintConfigStore.Read(configPath);
@@ -319,6 +350,10 @@ public partial class MainWindow : Window
             apiUrl = cloud.ApiUrl;
             token = cloud.HasDeviceToken ? cloud.DeviceToken : cloud.Token;
             owner = cloud.OwnerName;
+            clientId = cloud.ClientId;
+            deviceName = cloud.DeviceName;
+            takeOrders = cloud.TakeOrders;
+            if (cloud.Enabled && cloud.IsConfigured) financeMode = "cloud";
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
         {
@@ -331,11 +366,15 @@ public partial class MainWindow : Window
             ExternalLedgerPath = ExternalPrintLedgerPath,
             PrintConfigPath = configPath,
             DataFile = Path.Combine(SprintDataDirectory, "print_data.json"),
+            FinanceMode = financeMode,
             OwnerName = owner,
             CloudApiUrl = apiUrl,
             CloudToken = token,
+            ClientId = clientId,
+            DeviceName = deviceName,
+            TakeOrders = takeOrders,
         }).ConfigureAwait(true);
-        PushLog($"收支结算页：本地回环服务已启动 {_settlementServer.BaseUrl}（仅 127.0.0.1，启动令牌随页面注入）。");
+        PushLog($"收支结算页：本地回环服务已启动 {_settlementServer.BaseUrl}（模式={financeMode}，仅 127.0.0.1，启动令牌随页面注入）。");
         return _settlementServer;
     }
 
@@ -1003,10 +1042,16 @@ public partial class MainWindow : Window
 
     private async void OnAddFilesClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能添加文件；请点「+」新建标签页。";
+            return;
+        }
+
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "添加文件（PDF 页数由引擎读取）",
-            Filter = "PDF 文件|*.pdf|所有文件|*.*",
+            Title = "添加打印文件（PDF / Office / 图片 / Markdown / 文本）",
+            Filter = "所有支持的文件|*.pdf;*.doc;*.docx;*.wps;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb;*.et;*.ppt;*.pptx;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.md;*.txt;*.csv|PDF 文件|*.pdf|所有文件|*.*",
             Multiselect = true,
         };
         if (dialog.ShowDialog(this) == true)
@@ -1087,28 +1132,61 @@ public partial class MainWindow : Window
 
     private void OnThemeDarkClick(object sender, RoutedEventArgs e) => SelectThemeMode(ThemeSettingsStore.ModeDark);
 
-    private void OnSettingsClick(object sender, RoutedEventArgs e)
+    private void OnSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsDialog(initialPage: 0);
+
+    private void OnCloudSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsDialog(initialPage: 1);
+
+    internal void OpenSettingsDialog(int initialPage = 0)
     {
         try
         {
             SettingsWindow? dialog = null;
-            dialog = new SettingsWindow(AppPaths.PrintConfigPath)
+            var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+            dialog = new SettingsWindow(configPath, initialPage)
             {
-                Owner = this,
+                Owner = IsVisible ? this : null,
                 OpenPauseSchedule = () =>
                 {
                     var pause = new Hn.Desktop.Interaction.PauseScheduleDialog(this) { Owner = dialog! };
                     pause.ShowDialog();
+                    _ = SyncCloudModeAsync(report: true);
                 },
                 OpenDefaultTaskOptions = () =>
                 {
-                    var options = new DefaultTaskOptionsWindow(AppPaths.PrintConfigPath) { Owner = dialog };
+                    var options = new DefaultTaskOptionsWindow(configPath) { Owner = dialog };
                     options.ShowDialog();
                 },
                 OpenPrinterProfiles = () =>
                 {
-                    var profiles = new PrinterProfilesWindow(AppPaths.PrintConfigPath) { Owner = dialog };
-                    profiles.ShowDialog();
+                    var profiles = new PrinterProfilesWindow(configPath) { Owner = dialog };
+                    if (profiles.ShowDialog() == true)
+                    {
+                        _ = ApplySettingsChangesAsync(new[] { "printer_profiles" });
+                    }
+                },
+                OnSettingsApplied = ApplySettingsChangesAsync,
+                GetCloudConnectionState = () => (FormatCloudStatusBadgeText(), _ownedCloudRuntime is { IsRunning: true }),
+                OnToggleCloudConnection = ToggleCloudConnectionAsync,
+                OnReissueDeviceToken = async () =>
+                {
+                    var rt = _ownedCloudRuntime;
+                    if (rt is null)
+                    {
+                        await EnsureCloudRuntimeAsync().ConfigureAwait(true);
+                        rt = _ownedCloudRuntime;
+                    }
+                    if (rt is null)
+                    {
+                        return (false, "请先启用云端并填写有效地址与主令牌，保存后再重新签发。");
+                    }
+                    var issued = await rt.IssueNewDeviceTokenAsync().ConfigureAwait(true);
+                    if (!issued.Success)
+                    {
+                        return (false, "签发失败：" + (issued.Message ?? $"HTTP {issued.StatusCode}"));
+                    }
+                    await DisconnectCloudRuntimeAsync().ConfigureAwait(true);
+                    await EnsureCloudRuntimeAsync().ConfigureAwait(true);
+                    return (true, "新设备令牌已签发保存，并已使用新令牌重新连接云端。");
                 },
             };
             if (dialog.ShowDialog() == true)
@@ -1118,6 +1196,7 @@ public partial class MainWindow : Window
                     if (dialog.SavedAny)
                     {
                         PushLog($"设置：已保存 {dialog.WrittenKeys.Count} 项（{string.Join("、", dialog.WrittenKeys)}）；旧配置已备份");
+                        _ = ApplySettingsChangesAsync(dialog.WrittenKeys);
                     }
 
                     if (dialog.StartupChanged)
@@ -1125,7 +1204,7 @@ public partial class MainWindow : Window
                         PushLog("设置：开机启动项已更新。");
                     }
 
-                    StatusBlock.Text = "设置已保存。";
+                    StatusBlock.Text = "设置已保存并即时生效。";
                 }
                 else
                 {
@@ -1135,7 +1214,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                PushLog("设置：已取消，未写盘。");
+                PushLog("设置：已取消。");
             }
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -1149,41 +1228,13 @@ public partial class MainWindow : Window
     {
         try
         {
-            var document = PrintConfigStore.Read(AppPaths.PrintConfigPath);
-            var options = CloudClientOptions.FromConfig(document.Root, AppPaths.DataDirectory);
+            var options = ReadCloudOptions();
             if (options.IsConfigured)
             {
                 await EnsureCloudRuntimeAsync().ConfigureAwait(true);
             }
 
-            var dialog = new CloudTasksWindow(
-                options,
-                AppPaths.DataDirectory,
-                _ownedCloudRuntime,
-                autoStart: true,
-                disposeRuntimeOnClose: false,
-                addToTabHandler: async downloaded =>
-                {
-                    // 单单「添加到新标签页」立即入列；关窗后只补加入没交付过的任务。
-                    await AddCloudTaskAsync(downloaded.Task, downloaded.LocalPath).ConfigureAwait(true);
-                })
-            { Owner = this };
-            dialog.ShowDialog();
-            PushLog("云端任务：窗口已关闭。");
-            var notDelivered = dialog.DownloadedTasks.Where(d => !dialog.WasDelivered(d.Task.TaskId)).ToList();
-            if (notDelivered.Count > 0)
-            {
-                foreach (var downloaded in notDelivered)
-                {
-                    await AddCloudTaskAsync(downloaded.Task, downloaded.LocalPath);
-                }
-            }
-            else if (dialog.DownloadedTasks.Count == 0 && dialog.DownloadedPaths.Count > 0)
-            {
-                var downloaded = dialog.DownloadedPaths.ToList();
-                PushLog($"云端任务：将已下载的 {downloaded.Count} 个文件加入主窗口列表（不自动打印）。");
-                await AddPathsAsync(downloaded);
-            }
+            ShowCloudTasksWindowNonModal();
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -1260,17 +1311,51 @@ public partial class MainWindow : Window
     ///   · 手动双面第 1 趟后自动弹出翻纸确认窗，只有操作员点击「继续打第 2 趟」才发第 2 趟；跳过/关窗走补救台账；
     ///   · 忙队列返回 Queued 后不自动续打；由界面「继续队列」或测试显式调用 ResumePrintQueueAsync。
     /// </summary>
-    internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default, bool? interactive = null)
+    internal Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken = default, bool? interactive = null) =>
+        RunPrintSprintAsync(gate, (PrintSequenceMode?)mode, cancellationToken, interactive);
+
+    internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode? modeOverride, CancellationToken cancellationToken = default, bool? interactive = null)
     {
+        PrintSprintSnapshot result;
         await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
         try
         {
-            var jobs = await BuildPrintJobsAsync(gate, mode, cancellationToken).ConfigureAwait(true);
-            return await RunPrintJobsAsync(jobs, gate, cancellationToken, interactive).ConfigureAwait(true);
+            var jobs = await BuildPrintJobsAsync(gate, modeOverride, cancellationToken).ConfigureAwait(true);
+            result = await RunPrintJobsAsync(jobs, gate, cancellationToken, interactive).ConfigureAwait(true);
         }
         finally
         {
             _printOperationGate.Release();
+        }
+
+        // 同会话忙时自动排队的批次：当前打印结束后按 FIFO 自动接上（重启后队列不在内存集合里，须人工点「继续队列」）。
+        await DrainSessionAutoQueueAsync(gate, cancellationToken, interactive).ConfigureAwait(true);
+        return result;
+    }
+
+    private async Task DrainSessionAutoQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken, bool? interactive)
+    {
+        while (_sessionAutoQueueIds.Count > 0 && !cancellationToken.IsCancellationRequested)
+        {
+            var nextBatchId = _sessionAutoQueueIds.Dequeue();
+            var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+            var queuedJobs = PrintSprintCoordinator.TakeQueuedBatch(configPath, nextBatchId);
+            if (queuedJobs.Count == 0) continue;
+            DispatchLog($"打印队列：开始自动接续本会话排队批次 #{nextBatchId}（{queuedJobs.Count} 个任务）。");
+            await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+            try
+            {
+                await RunPrintJobsAsync(queuedJobs, gate, cancellationToken, interactive).ConfigureAwait(true);
+            }
+            finally
+            {
+                _printOperationGate.Release();
+            }
+
+            if (_stackWindow is not null)
+            {
+                await _stackWindow.RefreshStackAsync().ConfigureAwait(true);
+            }
         }
     }
 
@@ -1285,6 +1370,8 @@ public partial class MainWindow : Window
             return failed;
         }
 
+        var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+        var settings = ReadPrintConfigSettings();
         _printCoordinator?.Dispose();
         var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
         var coordinator = new PrintSprintCoordinator(
@@ -1293,9 +1380,13 @@ public partial class MainWindow : Window
             PrintThumbnailFactory,
             PrintBackendFactory,
             () => Files.SelectMany(row => new[] { row.Path, row.StagedPath })
-                .Concat(jobs.SelectMany(job => new[] { job.SourcePath, job.StagedPath })));
+                .Concat(jobs.SelectMany(job => new[] { job.SourcePath, job.StagedPath }))
+                .Concat(PrintSprintCoordinator.CollectQueuedFilePaths(configPath)));
         _printCoordinator = coordinator;
-        var allowInteractive = interactive ?? ReadBlankSplitInteractive();
+        var allowInteractive = interactive ?? (settings.BlankSplitAsk && ReadBlankSplitInteractive());
+        var isAutoDuplexPrinter = !IsManualDuplexPrinter()
+            && jobs.All(j => j.Mode != PrintSequenceMode.ManualDuplex)
+            && jobs.Any(j => j.Mode == PrintSequenceMode.AutoDuplex);
         var trayPath = TrayLedgerPath ?? Path.Combine(SprintDataDirectory, "tray_sheets.json");
         var batch = new BlankSplitBatchCoordinator(async (job, token) =>
         {
@@ -1310,6 +1401,14 @@ public partial class MainWindow : Window
                 snapshot = coordinator.CurrentSnapshot;
                 LastPrintSnapshot = snapshot;
             }
+
+            // 硬规矩 13：跳过/入补救台账时标记对应行 RemedyPending 并刷新菜单角标，防止普通入口重打。
+            if (snapshot.Phase == PrintJobPhase.Skipped && !string.IsNullOrWhiteSpace(snapshot.RemedyId))
+            {
+                MarkRowRemedyPending(job, snapshot.RemedyId);
+                UpdateRemedyMenuBadge();
+            }
+
             return snapshot;
         });
         async Task<bool> ConfirmBlankAsync(BlankSplitPrompt prompt)
@@ -1320,7 +1419,14 @@ public partial class MainWindow : Window
             return result == MessageBoxResult.Yes;
         }
 
-        LastBlankSplitResult = await batch.RunAsync(jobs, allowInteractive, ConfirmBlankAsync, trayPath, cancellationToken).ConfigureAwait(true);
+        LastBlankSplitResult = await batch.RunAsync(
+            jobs,
+            allowInteractive,
+            ConfirmBlankAsync,
+            trayPath,
+            cancellationToken,
+            thresholdOverride: settings.BlankSplitThresholdManual,
+            isAutoDuplexPrinter: isAutoDuplexPrinter).ConfigureAwait(true);
         if (LastBlankSplitResult.UntendedLog is { Length: > 0 } untended) DispatchLog(untended);
         if (LastBlankSplitResult.Error is { Length: > 0 } splitError) DispatchLog("空白拆单/批量打印：" + splitError);
         else if (LastBlankSplitResult.SplitApplied)
@@ -1330,6 +1436,18 @@ public partial class MainWindow : Window
 
         if (LastBlankSplitResult.LastSnapshot is not null) LastPrintSnapshot = LastBlankSplitResult.LastSnapshot;
         return LastPrintSnapshot ?? new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, LastBlankSplitResult.Error ?? "没有任务完成", null, 0, 0, null, null);
+    }
+
+    private void MarkRowRemedyPending(PrintSprintJob job, string remedyId)
+    {
+        foreach (var row in Files)
+        {
+            if (string.Equals(row.Path, job.SourcePath, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(row.StagedPath, job.StagedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                row.RemedyPending = remedyId;
+            }
+        }
     }
 
     private bool ReadBlankSplitInteractive()
@@ -1389,19 +1507,101 @@ public partial class MainWindow : Window
         flip.ShowDialog();
     }
 
-    private async Task<List<PrintSprintJob>> BuildPrintJobsAsync(PrintSafetyGate gate, PrintSequenceMode mode, CancellationToken cancellationToken)
+    private async Task<List<PrintSprintJob>> BuildPrintJobsAsync(PrintSafetyGate gate, PrintSequenceMode? modeOverride, CancellationToken cancellationToken)
     {
         var jobs = new List<PrintSprintJob>();
         var localIndex = 0;
-        foreach (var row in Files.ToList())
+        var rows = Files.ToList();
+        foreach (var row in rows)
         {
             localIndex++;
+            if (row.HasRemedyPending)
+            {
+                PushLog($"打印：跳过待补救半成品文件 {row.Label}（{row.RemedyPending}），请在半成品补救窗处理。");
+                continue;
+            }
+
             _rowCloudTasks.TryGetValue(row, out var cloudTask);
-            var job = await BuildPrintJobAsync(row, cloudTask, gate, mode, localIndex, cancellationToken).ConfigureAwait(true);
+            var job = await BuildPrintJobAsync(row, cloudTask, gate, modeOverride, localIndex, cancellationToken).ConfigureAwait(true);
             if (job is not null) jobs.AddRange(SplitJobForSimplexPages(row, cloudTask, job));
         }
 
+        if (jobs.Count > 0 && _activeTab.CoverPageEnabled)
+        {
+            var coverJob = TryBuildCoverPageJob(_activeTab, rows, gate);
+            if (coverJob is not null)
+            {
+                jobs.Insert(0, coverJob);
+            }
+        }
+
         return jobs;
+    }
+
+    /// <summary>生成订单首页 PDF（勾选「首页」时前置单面出纸，含订单号/归属/派送/文件清单/备注）。</summary>
+    private PrintSprintJob? TryBuildCoverPageJob(MainTab tab, IReadOnlyList<FileRow> rows, PrintSafetyGate gate)
+    {
+        try
+        {
+            var dir = Path.Combine(SprintDataDirectory, "converted");
+            Directory.CreateDirectory(dir);
+            var pdfPath = Path.Combine(dir, $"cover_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.pdf");
+            var lines = new List<string>
+            {
+                "════════════════════════════════════════",
+                $"订单号：{(string.IsNullOrWhiteSpace(tab.OrderNumber) ? tab.Title : tab.OrderNumber)}",
+                $"打印时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}",
+            };
+            if (!string.IsNullOrWhiteSpace(tab.OwnerName)) lines.Add($"归属：{tab.OwnerName}");
+            if (tab.DeliveryEnabled) lines.Add($"派送：是（{tab.DeliveryLocation}）");
+            if (!string.IsNullOrWhiteSpace(tab.Urgency) && tab.Urgency != "低") lines.Add($"优先级：{tab.Urgency}");
+            if (!string.IsNullOrWhiteSpace(tab.Remark)) lines.Add($"备注：{tab.Remark}");
+            lines.Add("────────────────────────────────────────");
+            lines.Add($"文件清单（共 {rows.Count} 个）：");
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                lines.Add($"  {i + 1}. {r.Label}  [{r.DuplexDisplay} · {r.Copies ?? 1}份 · {r.PageCountDisplay}页]");
+            }
+
+            lines.Add("════════════════════════════════════════");
+            var generated = Hn.Documents.Generation.PdfGenerator.CreateFromText(string.Join("\n", lines), pdfPath);
+            if (!generated.Ok)
+            {
+                PushLog("首页：生成订单首页 PDF 失败：" + generated.Error);
+                return null;
+            }
+
+            var settings = ReadPrintConfigSettings();
+            PushLog($"首页：已生成订单首页 PDF（{generated.PageCount} 页），将置于本批最前单面打印。");
+            return new PrintSprintJob
+            {
+                SourcePath = pdfPath,
+                StagedPath = pdfPath,
+                DisplayName = "订单首页.pdf",
+                OrderNumber = tab.OrderNumber,
+                PageRange = "",
+                Pages = Enumerable.Range(1, Math.Max(1, generated.PageCount)).ToList(),
+                Copies = 1,
+                Mode = PrintSequenceMode.Simplex,
+                PrinterName = gate.PrinterName,
+                Paper = settings.PaperSize,
+                Orientation = "portrait",
+                Monochrome = true,
+                ChunkSides = settings.BigJobChunkSides,
+                ChunkThreshold = settings.BigJobChunkThreshold,
+                ChunkPauseMs = settings.BigJobChunkPauseMs,
+                HealthGate = settings.PrinterHealthGate,
+                ScaleMode = settings.ScaleMode,
+                ScalePercent = settings.ScalePercent,
+                RenderDpi = _globalDpi,
+            };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            PushLog("首页：生成订单首页异常：" + exception.Message);
+            return null;
+        }
     }
 
     /// <summary>
@@ -1460,12 +1660,12 @@ public partial class MainWindow : Window
         };
     }
 
-    /// <summary>把一行（本地列表行或云端任务自持副本）构造成打印任务；页数/页码范围/份数均按既有口径。</summary>
+    /// <summary>把一行（本地列表行或云端任务自持副本）构造成打印任务；逐文件解析单/双面、读取全部配置键与档案。</summary>
     private async Task<PrintSprintJob?> BuildPrintJobAsync(
         FileRow row,
         CloudPrintTask? cloudTask,
         PrintSafetyGate gate,
-        PrintSequenceMode mode,
+        PrintSequenceMode? modeOverride,
         int localIndex,
         CancellationToken cancellationToken)
     {
@@ -1522,11 +1722,23 @@ public partial class MainWindow : Window
         catch (ArgumentException) { pages = Enumerable.Range(1, pageCount).ToList(); }
         if (pages.Count == 0) pages = Enumerable.Range(1, pageCount).ToList();
         var copies = cloudTask?.Copies > 0 ? cloudTask.Copies : (row.Copies ?? 1);
-        var jobMode = cloudTask is null ? mode : MapCloudDuplex(cloudTask.Duplex);
+        var activeProfile = ReadActivePrinterProfile(gate.PrinterName);
+        var manualPrinter = activeProfile?.AutoDuplex == false;
+        var jobMode = ResolveRowPrintMode(row, cloudTask, modeOverride, manualPrinter);
         var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
             ? cloudTask.OrderNumber
-            : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}";
-        var globalScale = ReadGlobalPrintScale();
+            : (!string.IsNullOrWhiteSpace(_activeTab.OrderNumber)
+                ? _activeTab.OrderNumber
+                : $"HN{DateTime.Now:yyyyMMdd}-L{DateTime.Now:HHmmssfff}{localIndex:D2}");
+        var settings = ReadPrintConfigSettings();
+        var duplexMode = !string.IsNullOrWhiteSpace(row.AgentDuplexMode)
+            ? row.AgentDuplexMode.Trim()
+            : (row.LandscapePages.Count > 0 && pages.All(p => row.LandscapePages.Contains(p))
+                ? "short-edge"
+                : Options.Binding);
+        var first = !string.IsNullOrWhiteSpace(activeProfile?.First) ? activeProfile.First : Options.First;
+        var reverseSecond = activeProfile is not null ? activeProfile.ReverseSecond : Options.ReverseSecond;
+        var secondRotate180 = activeProfile is not null ? activeProfile.SecondRotate180 : PlanRequestBuilder.RotateSecondFor(Options);
         return new PrintSprintJob
         {
             SourcePath = row.Path,
@@ -1535,40 +1747,89 @@ public partial class MainWindow : Window
             OrderNumber = orderNumber,
             CloudTaskId = cloudTask?.TaskId,
             CloudFileId = cloudTask is null ? null : (cloudTask.FileId ?? ""),
-            OwnerName = cloudTask?.OwnerName,
-            IsAdminPrint = cloudTask?.IsAdminPrint ?? false,
+            OwnerName = cloudTask?.OwnerName ?? _activeTab.OwnerName,
+            IsAdminPrint = cloudTask?.IsAdminPrint ?? _activeTab.IsAdminPrint,
             PageRange = pageRange ?? "",
             Pages = pages,
             Copies = Math.Max(1, copies),
             Mode = jobMode,
-            First = Options.First,
-            ReverseSecond = Options.ReverseSecond,
-            SecondRotate180 = PlanRequestBuilder.RotateSecondFor(Options),
+            First = first,
+            ReverseSecond = reverseSecond,
+            SecondRotate180 = secondRotate180,
             PrinterName = gate.PrinterName,
-            Paper = "A4",
+            Paper = settings.PaperSize,
             Orientation = "portrait",
-            DuplexMode = Options.Binding,
+            DuplexMode = duplexMode,
             Monochrome = true,
+            ChunkSides = settings.BigJobChunkSides,
+            ChunkThreshold = settings.BigJobChunkThreshold,
+            ChunkPauseMs = settings.BigJobChunkPauseMs,
+            HealthGate = settings.PrinterHealthGate,
+            BundleId = row.BundleId ?? "",
+            SimplexPages = cloudTask is not null ? (cloudTask.SimplexPages ?? "") : (row.SimplexPages ?? ""),
             RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
             MdEngine = EffectiveMdEngine(row, cloudTask),
-            ScaleMode = globalScale.Mode,
-            ScalePercent = globalScale.Percent,
+            ScaleMode = settings.ScaleMode,
+            ScalePercent = settings.ScalePercent,
             RenderDpi = row.AgentDpi > 0 ? row.AgentDpi : _globalDpi,
         };
     }
 
-    /// <summary>读取当前配置的全局打印缩放（设置 → 打印缩放）；读取失败按 fit/100 的安全默认。</summary>
+    /// <summary>逐文件解析单/双面路由：云端任务按云端字段+本机是否手动双面；本地行未指定强制覆盖时逐行按 EffectiveDuplex 路由。</summary>
+    internal static PrintSequenceMode ResolveRowPrintMode(
+        FileRow row,
+        CloudPrintTask? cloudTask,
+        PrintSequenceMode? modeOverride,
+        bool manualDuplexPrinter)
+    {
+        if (cloudTask is not null)
+        {
+            return MapCloudDuplex(cloudTask.Duplex, manualDuplexPrinter);
+        }
+
+        if (modeOverride is { } forced)
+        {
+            return forced;
+        }
+
+        if (row.EffectiveDuplex != "on")
+        {
+            return PrintSequenceMode.Simplex;
+        }
+
+        return manualDuplexPrinter ? PrintSequenceMode.ManualDuplex : PrintSequenceMode.AutoDuplex;
+    }
+
+    /// <summary>兼容旧调用方读取全局打印缩放（转调 ReadPrintConfigSettings）。</summary>
     private (string Mode, double Percent) ReadGlobalPrintScale()
+    {
+        var settings = ReadPrintConfigSettings();
+        return (settings.ScaleMode, settings.ScalePercent);
+    }
+
+    /// <summary>读取当前 print_config.json 的完整归一化设置（纸张/缩放/大作业分块/健康硬闸门/空白拆单阈值）。</summary>
+    private PrintConfigSettings ReadPrintConfigSettings()
     {
         try
         {
-            var settings = PrintConfigSettings.Read(PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json")));
-            return (settings.ScaleMode, settings.ScalePercent);
+            return PrintConfigSettings.Read(PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json")));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            PushLog("打印缩放：读取全局配置失败，按适应可打印区域(100)处理：" + exception.Message);
-            return (PrintConfigSettings.ScaleFit, PrintConfigSettings.ScalePercentDefault);
+            PushLog("打印设置：读取配置失败，按安全默认处理：" + exception.Message);
+            return new PrintConfigSettings
+            {
+                PaperSize = PrintConfigSettings.DefaultPaperSize,
+                ScaleMode = PrintConfigSettings.ScaleFit,
+                ScalePercent = PrintConfigSettings.ScalePercentDefault,
+                BlankSplitAsk = true,
+                BlankSplitThresholdManual = PrintConfigSettings.BlankThresholdManualDefault,
+                BlankSplitThresholdAuto = PrintConfigSettings.BlankThresholdAutoDefault,
+                BigJobChunkSides = PrintConfigSettings.ChunkSidesDefault,
+                BigJobChunkThreshold = PrintConfigSettings.ChunkThresholdDefault,
+                BigJobChunkPauseMs = PrintConfigSettings.ChunkPauseDefault,
+                PrinterHealthGate = true,
+            };
         }
     }
 
@@ -1598,13 +1859,14 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>任务级 Markdown 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options.md_engine（缺省 auto）。</summary>
+    /// <summary>任务级 Markdown/Office 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options（缺省 auto）。</summary>
     internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask) => new()
     {
         ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto": row.AgentImageOrientation,
         FromCloud = cloudTask is not null,
         AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
         MarkdownEngine = EffectiveMdEngine(row, cloudTask),
+        OfficeEngine = row.AgentEngine ?? "",
         XlsxLayout = ParseXlsxLayout(row),
     };
 
@@ -1652,13 +1914,14 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { return "auto"; }
     }
 
-    private static PrintSequenceMode MapCloudDuplex(string? duplex)
+    internal static PrintSequenceMode MapCloudDuplex(string? duplex, bool manualDuplexPrinter = false)
     {
         var text = (duplex ?? "").Trim().ToLowerInvariant();
         return text switch
         {
             "manual" or "manual-duplex" => PrintSequenceMode.ManualDuplex,
-            "auto" or "auto-duplex" or "on" or "1" or "true" => PrintSequenceMode.AutoDuplex,
+            "auto" or "auto-duplex" => manualDuplexPrinter ? PrintSequenceMode.ManualDuplex : PrintSequenceMode.AutoDuplex,
+            "on" or "1" or "true" => manualDuplexPrinter ? PrintSequenceMode.ManualDuplex : PrintSequenceMode.AutoDuplex,
             _ => PrintSequenceMode.Simplex,
         };
     }
@@ -1690,7 +1953,10 @@ public partial class MainWindow : Window
             vm = created;
         }
         var launcher = UpdateCmdLauncher ?? ((cmd, root) => ControlledProcessLauncher.TryStartUpdateCommand(cmd, root));
-        var dialog = new Settings.UpdateWindow(vm, cmd => launcher(cmd, updatesRoot), Path.Combine(AppContext.BaseDirectory, "HN打印工具.exe")) { Owner = this };
+        var currentExe = Environment.ProcessPath is { Length: > 0 } procPath && File.Exists(procPath)
+            ? procPath
+            : Path.Combine(AppContext.BaseDirectory, "Hn.Desktop.exe");
+        var dialog = new Settings.UpdateWindow(vm, cmd => launcher(cmd, updatesRoot), currentExe) { Owner = this };
         if (dialog.ShowDialog() == true)
         {
             DispatchLog("更新：操作员已显式确认安装，update.cmd 已启动；主窗口安全退出。");
@@ -1700,16 +1966,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnPublisherSubmitClick(object sender, RoutedEventArgs e)
+    private List<FileRow> CollectLocalPublisherRows()
     {
-        var dialog = new PublisherSubmitWindow(SprintDataDirectory, Files.ToList(), Options.Clone()) { Owner = this };
-        dialog.ShowDialog();
+        var picked = SelectedRows().Where(row => !_rowCloudTasks.ContainsKey(row)).ToList();
+        return picked.Count > 0 ? picked : Files.Where(row => !_rowCloudTasks.ContainsKey(row)).ToList();
     }
 
-    private void OnPublisherTrackerClick(object sender, RoutedEventArgs e)
+    private void OnPublisherSubmitClick(object sender, RoutedEventArgs e)
     {
-        var window = new PublisherTrackerWindow(SprintDataDirectory) { Owner = this };
-        window.Show();
+        var dialog = new PublisherSubmitWindow(SprintDataDirectory, CollectLocalPublisherRows(), Options.Clone(), initialPage: 0) { Owner = this };
+        dialog.ShowDialog();
     }
 
     private void OnCloudFontsClick(object sender, RoutedEventArgs e)
@@ -1871,6 +2137,11 @@ public partial class MainWindow : Window
 
     private void OnClearListClick(object sender, RoutedEventArgs e)
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能清空文件。";
+            return;
+        }
         if (_undoClearFiles is not null && DateTime.UtcNow <= _undoClearDeadline && _undoClearTab is not null)
         {
             var tab = _undoClearTab;
@@ -2017,48 +2288,30 @@ public partial class MainWindow : Window
         PushLog("翻纸窗预演：状态机演示结束（未送纸、未调打印机）。");
     }
 
-    private async void OnStackWindowClick(object sender, RoutedEventArgs e)
+    private void OnStackWindowClick(object sender, RoutedEventArgs e)
     {
-        // 非模态常驻：同一时刻只保留一个攒批窗；关闭后协调器与纸叠清单仍保留，可再次打开。
+        ShowOrFocusStackWindow();
+    }
+
+    private void ShowOrFocusStackWindow()
+    {
         if (_stackWindow is not null)
         {
             if (_stackWindow.WindowState == WindowState.Minimized) _stackWindow.WindowState = WindowState.Normal;
             _stackWindow.Activate();
+            _ = _stackWindow.RefreshStackAsync();
             return;
-        }
-
-        if (_stackCoordinator is null || _stackCoordinator.Phase is StackRunPhase.Completed or StackRunPhase.Empty or StackRunPhase.Failed)
-        {
-            if (Files.Count == 0)
-            {
-                PushLog("攒批：文件列表为空，未入叠。");
-                return;
-            }
-
-            var printer = SelectedPrinterName();
-            if (string.IsNullOrWhiteSpace(printer))
-            {
-                PushLog("攒批：未找到可用的打印机队列，无法启动真实攒批（请先在系统设置中添加打印机并在顶栏选择）。");
-                StatusBlock.Text = "攒批：未选择打印队列。";
-                return;
-            }
-
-            try
-            {
-                var started = await RunStackBatchAsync(CreateSelectedPrinterGate()).ConfigureAwait(true);
-                PushLog($"攒批启动：phase={started.Phase} 单数={started.EntryCount} 张数={started.TotalSheets}/{started.Capacity} 第1趟面数={started.LastPass1Sides}" + (started.Error is null ? "": " error=" + started.Error));
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                PushLog("攒批启动异常：" + exception.Message);
-                return;
-            }
         }
 
         if (_stackCoordinator is null)
         {
-            PushLog("攒批窗：没有活动纸叠（启动未成功或整叠已清空）。");
-            return;
+            var sink = PrintSinkFactory?.Invoke() ?? _defaultPrintSink;
+            _stackCoordinator = new DuplexStackCoordinator(
+                SprintDataDirectory,
+                sink,
+                backendFactory: PrintBackendFactory,
+                thumbnailFactory: PrintThumbnailFactory);
+            _stackCoordinator.Resume();
         }
 
         var stackConfigPath = Path.Combine(SprintDataDirectory, "print_config.json");
@@ -2073,9 +2326,32 @@ public partial class MainWindow : Window
         {
             if (ReferenceEquals(_stackWindow, stackWindow)) _stackWindow = null;
             PushLog("攒批窗已关闭（纸叠清单保留：第 2 趟仍只由操作员显式点击；崩溃/重启后可点「读取续打」）。");
+            SyncStackListButton();
         };
         stackWindow.Show();
         PushLog("攒批窗已打开（非模态常驻；可同时操作主窗口与打印列表）。");
+    }
+
+    /// <summary>向正在等待翻纸的活动纸叠追加当前标签页的新订单（仅打印新增单的第 1 趟）。</summary>
+    internal async Task<DuplexStackSnapshot> AppendStackBatchAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    {
+        if (_stackCoordinator is null || _stackCoordinator.Phase != StackRunPhase.AwaitingFlip)
+        {
+            return await RunStackBatchAsync(gate, cancellationToken).ConfigureAwait(true);
+        }
+
+        var jobs = await BuildPrintJobsAsync(gate, modeOverride: null, cancellationToken).ConfigureAwait(true);
+        if (jobs.Count == 0)
+        {
+            var none = new DuplexStackSnapshot(StackRunPhase.Failed, _stackCoordinator.Stack?.BatchId ?? "", 0, 0, 0, 0, 0, false, false, true, "文件列表没有可追加入叠的 PDF", "没有可攒批任务");
+            LastStackSnapshot = none;
+            return none;
+        }
+
+        var snapshot = await _stackCoordinator.AppendBatchAsync(jobs, gate, cancellationToken).ConfigureAwait(true);
+        LastStackSnapshot = snapshot;
+        SyncStackListButton();
+        return snapshot;
     }
 
     /// <summary>攒批入口/第 2 趟统一使用顶栏已选打印队列的真实 WinGdi 闸门（无队列时回退 RecordOnly 仅供无头流程）。</summary>
@@ -2127,6 +2403,7 @@ public partial class MainWindow : Window
         }
 
         LastStackSnapshot = snapshot;
+        SyncStackListButton();
         return snapshot;
     }
 
@@ -2143,6 +2420,7 @@ public partial class MainWindow : Window
         var snapshot = await _stackCoordinator.ContinuePass2Async(gate, cancellationToken).ConfigureAwait(true);
         LastStackSnapshot = snapshot;
         PushLog($"攒批第 2 趟（显式）：phase={snapshot.Phase} 面数={snapshot.LastPass2Sides}" + (snapshot.Error is null ? "": " error=" + snapshot.Error));
+        SyncStackListButton();
         return snapshot;
     }
 
@@ -2164,6 +2442,7 @@ public partial class MainWindow : Window
             _stackCoordinator.Dispose();
             _stackCoordinator = null;
         }
+        await Dispatcher.InvokeAsync(SyncStackListButton);
         return snapshot;
     }
 
@@ -2412,7 +2691,7 @@ public partial class MainWindow : Window
             _agentPrintingTab = tab;
             try
             {
-                var snapshot = await RunPrintSprintAsync(new PrintSafetyGate(), PrintSequenceMode.Simplex, cancellationToken, interactive: false).ConfigureAwait(true);
+                var snapshot = await RunPrintSprintAsync(new PrintSafetyGate(), modeOverride: null, cancellationToken, interactive: false).ConfigureAwait(true);
                 return snapshot.Phase != PrintJobPhase.Failed;
             }
             finally { _agentPrintingTab = ""; }
@@ -2563,7 +2842,7 @@ public partial class MainWindow : Window
                 ShowFromTray,
                 ExitFromTray,
                 tooltip: $"HN 打印工具 v{BuildVersion.Current}",
-                onCloud: () => Dispatcher.BeginInvoke(new Action(() => OnCloudTasksClick(this, new RoutedEventArgs()))),
+                onCloud: () => Dispatcher.BeginInvoke(new Action(() => OpenSettingsDialog(initialPage: 1))),
                 onSettlement: () => Dispatcher.BeginInvoke(new Action(() => OnSettlementPageClick(this, new RoutedEventArgs()))),
                 onWatchToggle: enabled => Dispatcher.BeginInvoke(new Action(() =>
                 {
@@ -2573,7 +2852,9 @@ public partial class MainWindow : Window
                         ExternalWatchMenuItem.IsChecked = false;
                     }
                 })),
-                isWatchEnabled: () => ExternalWatchMenuItem.IsChecked);
+                isWatchEnabled: () => ExternalWatchMenuItem.IsChecked,
+                onPauseAction: action => Dispatcher.BeginInvoke(new Action(() => ApplyTrayPauseAction(action))),
+                isOrderPaused: () => IsOrderTakingPaused());
             _tray.Show();
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or IOException)
@@ -2629,6 +2910,7 @@ public partial class MainWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         SaveUiPreferences();
+        SaveWorkspaceState();
         if (!_allowClose && _tray is { IsVisible: true })
         {
             e.Cancel = true;
@@ -2637,26 +2919,52 @@ public partial class MainWindow : Window
             return;
         }
 
-        // D-12：真正退出前提醒尚未完成的标签页（已完成冻结的不算）；取消则留在主窗口。
-        if (_allowClose && !_exitConfirmed && _preferencesLoaded && IsVisible && !IsHeadlessInvocation())
+        // D-12 / W-06：真正退出前检查在飞打印、未完成攒批纸叠、未完成标签页（从托盘退出也要先唤起主窗口确认，绝不静默丢单）。
+        if (_allowClose && !_exitConfirmed && _preferencesLoaded && !IsHeadlessInvocation())
         {
+            var issues = new List<string>();
+            if (_printOperationGate.CurrentCount == 0)
+            {
+                issues.Add("· 当前有打印任务正在进行中");
+            }
+
+            if (_stackCoordinator is { Phase: StackRunPhase.AwaitingFlip or StackRunPhase.Running or StackRunPhase.AwaitingPickup } stackCoord)
+            {
+                issues.Add($"· 攒批纸叠尚未完成对账（阶段：{stackCoord.Phase}，在叠 {stackCoord.Stack?.PresentSheetCount ?? 0} 张）");
+            }
+
             var unfinished = _tabs.Where(t => t.Files.Count > 0 && !t.IsFrozen).ToList();
             if (unfinished.Count > 0)
             {
                 var totalFiles = unfinished.Sum(t => t.Files.Count);
                 var names = string.Join("、", unfinished.Take(4).Select(t => t.DisplayTitle + $"（{t.Files.Count} 个文件）"))
-                            + (unfinished.Count > 4 ? $" 等 {unfinished.Count} 个标签页": "");
+                            + (unfinished.Count > 4 ? $" 等 {unfinished.Count} 个标签页" : "");
+                issues.Add($"· 还有 {unfinished.Count} 个未完成标签页（共 {totalFiles} 个文件）：{names}");
+            }
+
+            if (issues.Count > 0)
+            {
+                if (!IsVisible)
+                {
+                    Show();
+                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                    Activate();
+                }
+
                 var answer = MessageBox.Show(
                     this,
-                    $"还有 {unfinished.Count} 个未完成标签页（共 {totalFiles} 个文件，尚未开始打印/未完成）：\n{names}\n\n退出后这些待打印列表不会自动恢复。确定退出吗？",
-                    "退出确认 · 未完成标签页",
+                    "退出前检测到以下未完成项：\n"
+                    + string.Join("\n", issues)
+                    + "\n\n确定仍要退出吗？（已预占未打印订单号将通知云端放弃）",
+                    "退出确认",
                     MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning);
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
                 if (answer != MessageBoxResult.Yes)
                 {
                     e.Cancel = true;
                     _allowClose = false;
-                    StatusBlock.Text = "已取消退出：未完成标签页仍保留。";
+                    StatusBlock.Text = "已取消退出：未完成任务仍保留。";
                     return;
                 }
 
@@ -2664,6 +2972,7 @@ public partial class MainWindow : Window
             }
         }
 
+        AbandonAllReservedOrdersOnExit();
         StopExternalWatch();
         DisposeSettlementServer();
         DisposeAgentApi();
@@ -2739,6 +3048,12 @@ public partial class MainWindow : Window
         }
 
         _gatewayDisposed = true;
+        StopPauseTickTimer();
+        if (_cloudTasksWindow is { } cloudTasksWindow)
+        {
+            _cloudTasksWindow = null;
+            try { cloudTasksWindow.Close(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+        }
         if (_stackWindow is { } stackWindow)
         {
             _stackWindow = null;

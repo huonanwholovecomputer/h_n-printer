@@ -656,4 +656,70 @@ public class BackendP4ETests : IDisposable
         }
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
     }
+
+    [Fact]
+    public async Task Publisher_standard_order_revenue_services_and_list_fields()
+    {
+        var host = await StartAsync("h3");
+        await using var hostGuard = host;
+        var (pubTok, pubCid) = await IssueDeviceTokenAsync(host, "TEST-WB-PUB-01", "print", "admin");
+        var (hostTok, hostCid) = await IssueDeviceTokenAsync(host, "TEST-WB-HOST-01", "print", "admin");
+
+        await SendJsonAsync(host, HttpMethod.Post, "/api/printer/claim", new JsonObject { ["client_id"] = hostCid, ["device_name"] = "小型打印主机" }, printerToken: hostTok, clientId: hostCid);
+        await SendJsonAsync(host, HttpMethod.Post, "/api/printer/bind_owner", new JsonObject { ["client_id"] = pubCid, ["owner_name"] = "TEST-店长A" }, printerToken: pubTok, clientId: pubCid);
+        await SendJsonAsync(host, HttpMethod.Post, "/api/printer/bind_owner", new JsonObject { ["client_id"] = hostCid, ["owner_name"] = "TEST-店长A" }, printerToken: hostTok, clientId: hostCid);
+
+        var upForm = new MultipartFormDataContent();
+        var fileContent = new ByteArrayContent(Encoding.UTF8.GetBytes("%PDF-1.4\n"));
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        upForm.Add(fileContent, "file", "TEST-合同.pdf");
+        var upRes = await SendRawAsync(host, HttpMethod.Post, "/api/publisher/upload", upForm, printerToken: pubTok, clientId: pubCid);
+        Assert.Equal(HttpStatusCode.OK, upRes.Status);
+        var fid = Json(upRes.Text)["file_id"]!.GetValue<string>();
+
+        var stdReq = new JsonObject
+        {
+            ["client_request_id"] = "TEST-WB-REV-1",
+            ["target_client_id"] = hostCid,
+            ["schedule_mode"] = "now",
+            ["auto_print"] = 0,
+            ["is_admin_print"] = 0,
+            ["cover_page"] = 1,
+            ["urgency"] = "中",
+            ["urgency_price"] = 0.08,
+            ["delivery_enabled"] = 1,
+            ["delivery_location"] = "图书馆",
+            ["delivery_percentage"] = 15.0,
+            ["remark"] = "TEST-左上角装订",
+            ["files"] = new JsonArray(new JsonObject { ["file_id"] = fid, ["file"] = "TEST-合同.pdf", ["copies"] = 2, ["duplex"] = "on", ["page_count"] = 4 }),
+        };
+        var stdCreated = await SendJsonWithClientAsync(host, HttpMethod.Post, "/api/publisher/orders", stdReq, pubTok, pubCid);
+        Assert.True(stdCreated["success"]!.GetValue<bool>(), stdCreated.ToJsonString());
+        var stdOrderId = stdCreated["order_id"]!.GetValue<long>();
+
+        await using (var conn = await host.Factory.OpenAsync())
+        {
+            await using var q = conn.CreateCommand();
+            q.CommandText = "SELECT is_admin_print, owner_name, auto_print, remark, cover_page, urgency, delivery_enabled, delivery_location FROM orders WHERE id=$id";
+            q.Parameters.AddWithValue("$id", stdOrderId);
+            await using var r = await q.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal(0, r.GetInt64(0));
+            Assert.Equal("TEST-店长A", r.GetString(1));
+            Assert.Equal(0, r.GetInt64(2));
+            Assert.Equal("TEST-左上角装订", r.GetString(3));
+            Assert.Equal(1, r.GetInt64(4));
+            Assert.Equal("中", r.GetString(5));
+            Assert.Equal(1, r.GetInt64(6));
+            Assert.Equal("图书馆", r.GetString(7));
+        }
+
+        var stdList = await SendJsonWithClientAsync(host, HttpMethod.Get, "/api/publisher/orders", null, pubTok, pubCid);
+        var stdItem = Assert.Single(stdList["orders"]!.AsArray())!.AsObject();
+        Assert.Equal(stdOrderId, stdItem["order_id"]!.GetValue<long>());
+        Assert.False(stdItem["is_admin_print"]!.GetValue<bool>());
+        Assert.Equal(0, stdItem["auto_print"]!.GetValue<int>());
+        Assert.Equal("TEST-左上角装订", stdItem["remark"]!.GetValue<string>());
+        Assert.Contains(hostCid, stdItem["target_label"]!.GetValue<string>());
+    }
 }

@@ -150,7 +150,15 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             app.MapGet("/api/health", async (HttpContext context) =>
             {
                 if (!server!.RequireToken(context)) return;
-                await WriteJsonAsync(context, 200, new JsonObject { ["success"] = true, ["status"] = "ok", ["service"] = "hn-settlement" }).ConfigureAwait(false);
+                var cloudReachable = await server.ProbeCloudHealthAsync(context.RequestAborted).ConfigureAwait(false);
+                await WriteJsonAsync(context, 200, new JsonObject
+                {
+                    ["success"] = true,
+                    ["status"] = "ok",
+                    ["service"] = "hn-settlement",
+                    ["finance_mode"] = server._options.FinanceMode,
+                    ["cloud"] = cloudReachable,
+                }).ConfigureAwait(false);
             });
             app.MapGet("/api/local/external_prints", async (HttpContext context) =>
             {
@@ -377,7 +385,7 @@ public sealed class LocalSettlementServer : IAsyncDisposable
             if (File.Exists(_printConfigPath))
             {
                 var root = JsonNode.Parse(File.ReadAllText(_printConfigPath)) as JsonObject;
-                foreach (var key in new[] { "owner_name", "device_owner", "owner" })
+                foreach (var key in new[] { "cloud_owner_name", "owner_name", "device_owner", "owner" })
                 {
                     if (root?[key] is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text)) return text.Trim();
                 }
@@ -624,6 +632,31 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         await context.Response.Body.WriteAsync(data, context.RequestAborted).ConfigureAwait(false);
     }
 
+    private async Task<bool> ProbeCloudHealthAsync(CancellationToken cancellationToken)
+    {
+        if (!string.Equals(_options.FinanceMode, "cloud", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(_options.CloudApiUrl))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            var url = _options.CloudApiUrl.TrimEnd('/') + "/api/pricing";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrEmpty(_options.CloudToken)) req.Headers.TryAddWithoutValidation("X-Printer-Token", _options.CloudToken);
+            if (!string.IsNullOrWhiteSpace(_options.ClientId)) req.Headers.TryAddWithoutValidation("X-Client-Id", _options.ClientId);
+            using var resp = await ProxyClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException or InvalidOperationException or IOException)
+        {
+            return false;
+        }
+    }
+
     private static async Task WriteJsonAsync(HttpContext context, int status, JsonNode payload)
     {
         context.Response.StatusCode = status;
@@ -689,6 +722,7 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         var url = _options.CloudApiUrl.TrimEnd('/') + target + (safeQuery.Length > 0 ? "?" + safeQuery : "");
         using var request = new HttpRequestMessage(HttpMethods.IsPost(method) ? HttpMethod.Post : HttpMethod.Get, url);
         if (!string.IsNullOrEmpty(_options.CloudToken)) request.Headers.TryAddWithoutValidation("X-Printer-Token", _options.CloudToken);
+        if (!string.IsNullOrWhiteSpace(_options.ClientId)) request.Headers.TryAddWithoutValidation("X-Client-Id", _options.ClientId);
         if (requestBody is not null)
         {
             request.Content = new ByteArrayContent(requestBody);

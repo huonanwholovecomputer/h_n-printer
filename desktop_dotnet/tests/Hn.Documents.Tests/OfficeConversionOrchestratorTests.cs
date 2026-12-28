@@ -166,4 +166,39 @@ public class OfficeConversionOrchestratorTests
             Assert.DoesNotContain(withLayout.Engines, engine => engine.Name == "word");
         }
     }
+
+    [Fact]
+    public async Task Wps_and_et_extensions_prioritize_wps_engines_and_preferred_engine_controls_chain()
+    {
+        using var temp = new TempDirectory();
+        var wpsInput = temp.Combine("doc.wps");
+        var etInput = temp.Combine("sheet.et");
+        File.WriteAllText(wpsInput, "dummy");
+        File.WriteAllText(etInput, "dummy");
+
+        var callOrder = new List<string>();
+        var word = new FakeEngine("word", (_, attempt, _) => { callOrder.Add("word"); File.WriteAllText(attempt, "%PDF-word"); return Task.FromResult(new ExternalConversionResult(true, null, attempt)); });
+        var wps = new FakeEngine("wps", (_, attempt, _) => { callOrder.Add("wps"); File.WriteAllText(attempt, "%PDF-wps"); return Task.FromResult(new ExternalConversionResult(true, null, attempt)); });
+        var wpsRes = await new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { word, wps }, new OfficeConversionOptions { PromoteExtensionEngines = true }).ConvertAsync(wpsInput, temp.Combine("wps.pdf"));
+        Assert.True(wpsRes.Ok, wpsRes.Error);
+        Assert.Equal("wps", wpsRes.Engine);
+        Assert.Equal(new[] { "wps" }, callOrder);
+
+        callOrder.Clear();
+        var excel = new FakeEngine("excel", (_, attempt, _) => { callOrder.Add("excel"); File.WriteAllText(attempt, "%PDF-excel"); return Task.FromResult(new ExternalConversionResult(true, null, attempt)); });
+        var ket = new FakeEngine("wps-excel", (_, attempt, _) => { callOrder.Add("wps-excel"); File.WriteAllText(attempt, "%PDF-ket"); return Task.FromResult(new ExternalConversionResult(true, null, attempt)); });
+        var etRes = await new OfficeConversionOrchestrator(new IOfficeConversionEngine[] { excel, ket }, new OfficeConversionOptions { PromoteExtensionEngines = true }).ConvertAsync(etInput, temp.Combine("et.pdf"));
+        Assert.True(etRes.Ok, etRes.Error);
+        Assert.Equal("wps-excel", etRes.Engine);
+        Assert.Equal(new[] { "wps-excel" }, callOrder);
+
+        var loOnly = OfficeConversionOrchestrator.CreateDefault(options: new OfficeConversionOptions { PreferredEngine = "libreoffice" });
+        Assert.Single(loOnly.Engines);
+        Assert.Equal("libreoffice", loOnly.Engines[0].Name);
+
+        var wpsPreferred = OfficeConversionOrchestrator.CreateDefault(options: new OfficeConversionOptions { PreferredEngine = "wps" });
+        Assert.Equal("wps", wpsPreferred.Engines[0].Name);
+        Assert.Equal("word", wpsPreferred.Engines[1].Name);
+        Assert.Equal("libreoffice", wpsPreferred.Engines[^1].Name);
+    }
 }

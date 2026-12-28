@@ -30,6 +30,9 @@
                         Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed" />
                 <Button x:Name="CollectButton" Content="已取走整叠：确认对账清空" Click="OnCollectClick"
                         Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed" />
+                <Button x:Name="AbandonStackButton" Content="放弃整叠" Click="OnAbandonStackClick"
+                        Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed"
+                        ToolTip="放弃当前纸叠并清空清单与出纸槽锁（未完成云端单将回报失败）" />
                 <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
                         Padding="14,4" Margin="0,0,8,0" />
             </StackPanel>

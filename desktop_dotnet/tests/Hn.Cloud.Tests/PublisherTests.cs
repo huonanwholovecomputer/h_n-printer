@@ -231,12 +231,17 @@ public class PublisherTests
             var tracking = store.GetByOrderId(900)!;
             Assert.Equal(PublisherStates.Tracking, tracking.State);
             Assert.Equal(1234, tracking.ScheduledTs);
-            Assert.Equal("/api/publisher/orders?ids=900", script.Requests[0].PathAndQuery);
+            Assert.Equal("/api/publisher/orders", script.Requests[0].PathAndQuery);
 
             script.Responses.Enqueue(_ => Json("{\"success\":true,\"orders\":[{\"order_id\":900,\"status\":\"sent\"}]}"));
             var second = await poll.PollOnceAsync();
             Assert.True(second.Success);
             Assert.Equal(PublisherStates.Done, store.GetByOrderId(900)!.State);
+
+            // explicit ids query encoding still works on client
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"orders\":[]}"));
+            await client.ListOrdersAsync(ids: new long[] { 900, 901 });
+            Assert.Equal("/api/publisher/orders?ids=900,901", script.Requests[^1].PathAndQuery);
 
             store.UpdateStatus(900, "canceled");
             Assert.Equal(PublisherStates.Canceled, store.GetByOrderId(900)!.State);
@@ -254,6 +259,69 @@ public class PublisherTests
             var cancelBody = JsonNode.Parse(script.Requests[^1].Body)!.AsObject();
             Assert.Equal(900, cancelBody["order_id"]!.GetValue<int>());
             Assert.Equal("/api/publisher/cancel", script.Requests[^1].PathAndQuery);
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task Submit_worker_forwards_standard_order_services_and_device_loader_fetches_pricing()
+    {
+        var dir = TempDir();
+        try
+        {
+            var file = Path.Combine(dir, "TEST-std.pdf");
+            File.WriteAllBytes(file, Encoding.ASCII.GetBytes("%PDF-1.4 TEST-STD"));
+            var store = NewStore(dir);
+            store.SetPreference("last_target_client_id", "MINI-HOST");
+            Assert.Equal("MINI-HOST", store.GetPreference("last_target_client_id"));
+
+            var opts = new PublisherSubmissionOptions(
+                TargetClientId: "MINI-HOST",
+                Mode: "now",
+                AutoPrint: false,
+                Remark: "TEST-放前台",
+                RetentionMode: "immediate",
+                IsAdminPrint: false,
+                DeliveryEnabled: true,
+                DeliveryLocation: "图书馆",
+                DeliveryPercentage: 15.0,
+                Urgency: "高",
+                UrgencyPrice: 0.15,
+                CoverPage: true,
+                CoverPagePrice: 0.10,
+                PickupAddress: "1号楼北楼");
+            var (sid, _) = store.CreateSubmission(new[] { new PublisherFileIntent(file, "TEST-std.pdf", 2, "on", "1-4", "1", true, PageCount: 4) }, opts);
+            var script = new Script();
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"file_id\":\"TEST-FILE-STD\",\"page_count\":4}"));
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"order_id\":888,\"order_number\":\"HN-STD-888\"}"));
+            using var client = Client(script);
+            var res = await new PublisherSubmitWorker(client, store).SubmitAsync(sid);
+            Assert.True(res.Success, res.Error);
+            var body = JsonNode.Parse(script.Requests[1].Body)!.AsObject();
+            Assert.Equal(0, body["is_admin_print"]!.GetValue<int>());
+            Assert.Equal(0, body["auto_print"]!.GetValue<int>());
+            Assert.Equal(1, body["delivery_enabled"]!.GetValue<int>());
+            Assert.Equal("图书馆", body["delivery_location"]!.GetValue<string>());
+            Assert.Equal(15.0, body["delivery_percentage"]!.GetValue<double>());
+            Assert.Equal("高", body["urgency"]!.GetValue<string>());
+            Assert.Equal(0.15, body["urgency_price"]!.GetValue<double>());
+            Assert.Equal(1, body["cover_page"]!.GetValue<int>());
+            Assert.Equal(0.10, body["cover_page_price"]!.GetValue<double>());
+            Assert.Equal("1号楼北楼", body["pickup_address"]!.GetValue<string>());
+            Assert.Equal("immediate", body["retention_mode"]!.GetValue<string>());
+            Assert.Equal("TEST-放前台", body["remark"]!.GetValue<string>());
+
+            // DeviceLoader fetches time + claiming_devices + devices + pricing
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"server_time\":\"2026-12-28 10:00:00\",\"tz\":\"UTC+08:00\",\"server_ts\":1798423200}"));
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"devices\":[{\"client_id\":\"MINI-HOST\",\"label\":\"小型主机\",\"online\":true}]}"));
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"devices\":[{\"client_id\":\"TEST-CLIENT-01\",\"owner_name\":\"TEST-店主\"}]}"));
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"pricing\":{\"simplex_price\":0.3,\"duplex_price\":0.4,\"cover_page_price\":0.1}}"));
+            var loaded = await PublisherDeviceLoader.LoadAsync(client);
+            Assert.True(loaded.Success, loaded.Error);
+            Assert.Single(loaded.Devices);
+            Assert.NotNull(loaded.Me);
+            Assert.NotNull(loaded.Pricing);
+            Assert.Equal(0.3, PublisherSubmitWorker.ReadDouble(loaded.Pricing!["simplex_price"], 0));
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }

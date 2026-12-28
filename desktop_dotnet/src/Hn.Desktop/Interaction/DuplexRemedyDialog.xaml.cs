@@ -207,6 +207,7 @@ public partial class DuplexRemedyDialog : Window
         var tail = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
         if (exitCode == 0)
         {
+            _window.ClearRemedyPendingForRecord(id);
             SetStatus("第 2 趟补打成功：补救记录已 resolved" + (tail.Length > 0 ? $"（{tail}）": "。"));
             _window.PushLog($"补救补打第 2 趟成功：{DuplexRemedyLedger.OrderText(record)}（{id}）→ {printer}");
         }
@@ -321,6 +322,7 @@ public partial class DuplexRemedyDialog : Window
                 _window.PushLog("补救整单重打云端回执异常（不影响打印成功状态）：" + exception.Message);
             }
 
+            _window.ClearRemedyPendingForRecord(saved.Id);
             SetStatus($"整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（state={saved.State}）。");
             _window.PushLog($"补救整单重打成功：{DuplexRemedyLedger.OrderText(saved)}（{id}）→ {saved.Printer}");
         }
@@ -437,6 +439,7 @@ public partial class DuplexRemedyDialog : Window
             }
             else
             {
+                _window.ClearRemedyPendingForRecord(record.Id);
                 SetStatus($"已作废：{DuplexRemedyLedger.OrderText(record)}（state={saved.State}）。");
                 _window.PushLog($"补救记录已由操作员作废：{record.Id}（{DuplexRemedyLedger.OrderText(record)}）。");
             }

@@ -85,6 +85,10 @@ public sealed record CloudClientOptions
     public string OwnerName { get; init; } = "";
     /// <summary>配置 cloud_take_orders：启用接单（连接后向后端 claim，成为可接单设备）。</summary>
     public bool TakeOrders { get; init; }
+    /// <summary>配置 cloud_convert_worker：本机是否参与云端文档转换/页数分析（默认 true）。</summary>
+    public bool ConvertWorker { get; init; } = true;
+    /// <summary>可选独立 WebSocket 地址（cloud_ws_url；留空跟随 cloud_api_url）。</summary>
+    public string WsUrl { get; init; } = "";
     /// <summary>
     /// 实时协议：auto = 先试 C# 后端原生 /ws/printer，非认证失败再回落 Socket.IO（兼容旧 Python 后端）；
     /// socketio / native = 强制。仅 FromConfig 未配置 cloud_realtime 时默认 auto；直接 new 的既有测试保持 socketio。
@@ -120,6 +124,8 @@ public sealed record CloudClientOptions
             : CloudClientIdentity.Resolve(dataDirectory, host);
         var realtime = Str("cloud_realtime").Trim().ToLowerInvariant();
         if (realtime is not ("auto" or "socketio" or "native")) realtime = "auto";
+        var convertWorker = root?["cloud_convert_worker"] is JsonValue cw && cw.TryGetValue<bool>(out var cwVal) ? cwVal : true;
+        var wsUrl = Str("cloud_ws_url").TrimEnd('/');
         return new CloudClientOptions
         {
             Enabled = Bool("cloud_enabled"),
@@ -131,6 +137,8 @@ public sealed record CloudClientOptions
             AutoAccept = Bool("cloud_auto_accept"),
             OwnerName = Str("cloud_owner_name"),
             TakeOrders = Bool("cloud_take_orders"),
+            ConvertWorker = convertWorker,
+            WsUrl = wsUrl,
             RealtimeProtocol = realtime,
         };
     }

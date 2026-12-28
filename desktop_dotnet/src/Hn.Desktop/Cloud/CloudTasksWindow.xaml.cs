@@ -44,10 +44,21 @@ public sealed class CloudOrderRow : INotifyPropertyChanged
         DiagnosticRows = Array.Empty<CloudTaskRow>();
         FirstTaskId = Tasks.Min(t => t.TaskId);
         OrderNumber = Tasks.Select(t => (t.OrderNumber ?? "").Trim()).FirstOrDefault(n => n.Length > 0) ?? "";
+        OrderId = Tasks.Select(t => t.OrderId).FirstOrDefault(id => id is > 0);
         OrderKey = OrderNumber.Length > 0 ? "order:" + OrderNumber : $"task:{FirstTaskId}";
         DisplayOrder = OrderNumber.Length > 0 ? OrderNumber : $"任务 #{FirstTaskId}";
         FileCount = Tasks.Count;
-        MemberText = FirstNonEmpty(Tasks.Select(t => t.OwnerName).Concat(Tasks.Select(t => t.BoundOwnerName))) ?? "—";
+        var sumPages = 0;
+        var allPagesKnown = true;
+        foreach (var t in Tasks)
+        {
+            var p = t.Raw["page_count"] is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<int>(out var pi) ? pi : 0;
+            if (p > 0) sumPages += p * Math.Max(1, t.Copies);
+            else allPagesKnown = false;
+        }
+        TotalPagesText = sumPages > 0 ? (allPagesKnown ? sumPages.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{sumPages}+") : "—";
+        // 对齐 Python cloud_dialogs.py:201-208：优先展示 bound_owner_name，回退 owner_name
+        MemberText = FirstNonEmpty(Tasks.Select(t => t.BoundOwnerName).Concat(Tasks.Select(t => t.OwnerName))) ?? "—";
         SourceText = MapSource(Tasks.Select(t => t.Source).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)));
         RemarkText = FirstNonEmpty(Tasks.Select(t => t.Remark)) ?? "—";
         _statusText = "待确认";
@@ -64,6 +75,7 @@ public sealed class CloudOrderRow : INotifyPropertyChanged
         OrderKey = OrderNumber.Length > 0 ? "order:" + OrderNumber : $"task:{FirstTaskId}";
         DisplayOrder = OrderNumber.Length > 0 ? OrderNumber : $"任务 #{FirstTaskId}";
         FileCount = DiagnosticRows.Count;
+        TotalPagesText = "—";
         MemberText = "—";
         SourceText = MapSource(DiagnosticRows.Select(r => r.Source).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)));
         RemarkText = "—";
@@ -73,11 +85,12 @@ public sealed class CloudOrderRow : INotifyPropertyChanged
     public IReadOnlyList<CloudPrintTask> Tasks { get; }
     internal IReadOnlyList<CloudTaskRow> DiagnosticRows { get; }
     public string OrderKey { get; }
+    public int? OrderId { get; }
     public string OrderNumber { get; }
     public string DisplayOrder { get; }
     public int FirstTaskId { get; }
     public int FileCount { get; }
-    public string TotalPagesText => "—";
+    public string TotalPagesText { get; }
     public string MemberText { get; }
     public string SourceText { get; }
     public string RemarkText { get; }
@@ -142,6 +155,7 @@ public partial class CloudTasksWindow : Window
     private readonly bool _autoStart;
     private readonly bool _disposeRuntimeOnClose;
     private readonly Func<DownloadedCloudTask, Task>? _addToTabHandler;
+    private readonly Func<CloudOrderRow, IReadOnlyList<DownloadedCloudTask>, Task<(bool Ok, string? Error)>>? _acceptOrderHandler;
     private readonly HashSet<int> _deliveredTaskIds = new();
     private readonly Dictionary<string, string> _statusOverrides = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _autoCloseTimer;
@@ -151,6 +165,7 @@ public partial class CloudTasksWindow : Window
     private bool _busy;
     private bool _diagnostic;
     private bool _everHadPending;
+    private bool _forceClosing;
     private DateTimeOffset? _idleDeadline;
 
     public CloudTasksWindow()
@@ -164,7 +179,8 @@ public partial class CloudTasksWindow : Window
         CloudDesktopRuntime? runtime = null,
         bool autoStart = true,
         bool disposeRuntimeOnClose = true,
-        Func<DownloadedCloudTask, Task>? addToTabHandler = null)
+        Func<DownloadedCloudTask, Task>? addToTabHandler = null,
+        Func<CloudOrderRow, IReadOnlyList<DownloadedCloudTask>, Task<(bool Ok, string? Error)>>? acceptOrderHandler = null)
     {
         InitializeComponent();
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -172,6 +188,7 @@ public partial class CloudTasksWindow : Window
         _autoStart = autoStart;
         _disposeRuntimeOnClose = disposeRuntimeOnClose;
         _addToTabHandler = addToTabHandler;
+        _acceptOrderHandler = acceptOrderHandler;
         if (runtime is not null)
         {
             _runtime = runtime;
@@ -182,7 +199,22 @@ public partial class CloudTasksWindow : Window
         _autoCloseTimer.Tick += OnAutoCloseTick;
         _autoCloseTimer.Start();
         Loaded += OnLoaded;
+        Closing += OnClosingGuard;
         Closed += OnClosed;
+    }
+
+    /// <summary>外部通知（例如非模态常驻窗在后台收到新下载任务后）即时刷新订单列表。</summary>
+    internal void RefreshFromRuntime(string? statusMessage = null)
+    {
+        PostUi(() =>
+        {
+            UpdateConnectionText();
+            RefreshRows();
+            if (!string.IsNullOrWhiteSpace(statusMessage))
+            {
+                StatusText.Text = statusMessage;
+            }
+        });
     }
 
     public CloudDesktopRuntime? Runtime => _runtime;
@@ -260,6 +292,7 @@ public partial class CloudTasksWindow : Window
         _runtime.ConnectionLost += OnConnectionLost;
         _runtime.SyncFailed += OnSyncFailed;
         _runtime.ReconnectScheduled += OnReconnectScheduled;
+        _runtime.OrderCanceled += OnOrderCanceled;
     }
 
     private void DetachRuntime(CloudDesktopRuntime? runtime)
@@ -270,7 +303,17 @@ public partial class CloudTasksWindow : Window
         runtime.ConnectionLost -= OnConnectionLost;
         runtime.SyncFailed -= OnSyncFailed;
         runtime.ReconnectScheduled -= OnReconnectScheduled;
+        runtime.OrderCanceled -= OnOrderCanceled;
     }
+
+    private void OnOrderCanceled(object? sender, System.Text.Json.Nodes.JsonObject e) => PostUi(() =>
+    {
+        var orderNum = e["order_number"]?.ToString() ?? e["order_id"]?.ToString() ?? "";
+        StatusText.Text = string.IsNullOrWhiteSpace(orderNum)
+            ? "有云端订单已被取消，列表已刷新。"
+            : $"云端订单 {orderNum} 已被取消，已从待确认列表移出。";
+        RefreshRows();
+    });
 
     private void PostUi(Action action)
     {
@@ -433,7 +476,8 @@ public partial class CloudTasksWindow : Window
     private void OnAutoCloseTick(object? sender, EventArgs e)
     {
         if (_diagnostic || _runtime is null) return;
-        if (_runtime.SnapshotPending().Count > 0)
+        var activePending = _orders.Any(o => o.CanOperate) || _runtime.SnapshotPending().Count > 0;
+        if (activePending)
         {
             _everHadPending = true;
             _idleDeadline = null;
@@ -444,11 +488,17 @@ public partial class CloudTasksWindow : Window
         var delay = AutoCloseDelay();
         if (delay <= TimeSpan.Zero) return;
         _idleDeadline ??= DateTimeOffset.UtcNow.Add(delay);
-        if (DateTimeOffset.UtcNow >= _idleDeadline)
+        var remaining = _idleDeadline.Value - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
         {
             _autoCloseTimer.Stop();
+            _forceClosing = true;
             Close();
+            return;
         }
+
+        var sec = Math.Max(0, (int)Math.Ceiling(remaining.TotalSeconds));
+        OrdersSummary.Text = $"待确认：0 单 · 将在 {sec / 60:D2}:{sec % 60:D2} 后自动关闭";
     }
 
     // ── 订单操作 ───────────────────────────────────────────────
@@ -456,6 +506,7 @@ public partial class CloudTasksWindow : Window
     private async Task<(bool Ok, string? Error)> DownloadOrderAsync(CloudOrderRow order)
     {
         if (_runtime is null) return (false, "云端未连接");
+        var batch = new List<DownloadedCloudTask>(order.Tasks.Count);
         foreach (var task in order.Tasks)
         {
             if (_deliveredTaskIds.Contains(task.TaskId)) continue;
@@ -479,16 +530,32 @@ public partial class CloudTasksWindow : Window
             {
                 DownloadedTasks.Add(delivered);
             }
+            batch.Add(delivered);
+        }
 
-            if (_addToTabHandler is not null)
+        if (_acceptOrderHandler is not null && batch.Count > 0)
+        {
+            var (ok, error) = await _acceptOrderHandler(order, batch).ConfigureAwait(true);
+            if (!ok)
             {
-                _deliveredTaskIds.Add(task.TaskId);
-                await _addToTabHandler(delivered).ConfigureAwait(true);
+                return (false, error ?? "接单失败");
+            }
+            foreach (var item in batch) _deliveredTaskIds.Add(item.Task.TaskId);
+            _runtime.MarkTasksAccepted(order.Tasks.Select(t => t.TaskId));
+            return (true, null);
+        }
+
+        if (_addToTabHandler is not null)
+        {
+            foreach (var item in batch)
+            {
+                _deliveredTaskIds.Add(item.Task.TaskId);
+                await _addToTabHandler(item).ConfigureAwait(true);
             }
         }
 
-        // 没有回调的调用方（旧入口）在关窗后仍从 DownloadedTasks 取走；这里也登记为已处理，防止重复下载。
         foreach (var task in order.Tasks) _deliveredTaskIds.Add(task.TaskId);
+        _runtime.MarkTasksAccepted(order.Tasks.Select(t => t.TaskId));
         return (true, null);
     }
 
@@ -556,13 +623,15 @@ public partial class CloudTasksWindow : Window
         SetBusy(true);
         try
         {
-            foreach (var task in order.Tasks)
+            var res = await _runtime.RejectOrderAsync(order.OrderId, order.Tasks.Select(t => t.TaskId), "操作员在云端任务窗口打回").ConfigureAwait(true);
+            if (!res.Success)
             {
-                await _runtime.FailTaskAsync(task.TaskId, "操作员在云端任务窗口打回").ConfigureAwait(true);
+                StatusText.Text = $"订单 {order.DisplayOrder} 打回失败：{res.Message}";
+                return;
             }
 
             _statusOverrides.Remove(order.OrderKey);
-            StatusText.Text = $"订单 {order.DisplayOrder}：已打回（{order.Tasks.Count} 个任务已上报云端失败并移出待确认）。";
+            StatusText.Text = $"订单 {order.DisplayOrder}：已打回（已上报云端 rejected 并移出待确认）。";
             RefreshRows();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -604,6 +673,16 @@ public partial class CloudTasksWindow : Window
             return;
         }
 
+        if (targets.Count > 1)
+        {
+            var totalFiles = targets.Sum(o => o.Tasks.Count);
+            if (MessageBox.Show(this, $"确认将全部 {targets.Count} 个订单（共 {totalFiles} 个文件）分别添加到新标签页？",
+                    "全部添加到新标签页", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                return;
+            }
+        }
+
         SetBusy(true);
         var done = 0;
         string? failure = null;
@@ -626,7 +705,6 @@ public partial class CloudTasksWindow : Window
             {
                 StatusText.Text = $"已添加 {done} 个订单到新标签页（不自动打印）。";
                 RefreshRows();
-                Close();
             }
             else
             {
@@ -680,26 +758,27 @@ public partial class CloudTasksWindow : Window
         if (confirm != MessageBoxResult.Yes) return;
 
         SetBusy(true);
-        var rejected = 0;
+        var rejectedOrders = 0;
+        var rejectedTasks = 0;
         try
         {
             foreach (var order in targets)
             {
-                foreach (var task in order.Tasks)
+                var res = await _runtime.RejectOrderAsync(order.OrderId, order.Tasks.Select(t => t.TaskId), "操作员在云端任务窗口全部打回").ConfigureAwait(true);
+                if (res.Success)
                 {
-                    await _runtime.FailTaskAsync(task.TaskId, "操作员在云端任务窗口打回").ConfigureAwait(true);
-                    rejected++;
+                    rejectedOrders++;
+                    rejectedTasks += order.Tasks.Count;
+                    _statusOverrides.Remove(order.OrderKey);
                 }
-
-                _statusOverrides.Remove(order.OrderKey);
             }
 
-            StatusText.Text = $"已全部打回：{targets.Count} 个订单、{rejected} 个任务已上报云端失败并移出待确认。";
+            StatusText.Text = $"已全部打回：{rejectedOrders}/{targets.Count} 个订单（{rejectedTasks} 个任务）已上报云端 rejected 并移出待确认。";
             RefreshRows();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            StatusText.Text = $"全部打回中止（已打回 {rejected} 个任务）：" + exception.Message;
+            StatusText.Text = $"全部打回中止（已打回 {rejectedOrders} 个订单）：" + exception.Message;
             RefreshRows();
         }
         finally
@@ -737,6 +816,36 @@ public partial class CloudTasksWindow : Window
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnClosingGuard(object? sender, CancelEventArgs e)
+    {
+        if (_forceClosing || _diagnostic || _runtime is null) return;
+        var pendingOrders = _orders.Where(o => o.CanOperate).ToList();
+        if (pendingOrders.Count == 0) return;
+
+        var res = MessageBox.Show(
+            this,
+            $"还有 {pendingOrders.Count} 个待确认订单未处理。\n\n关闭窗口将把这些订单打回云端；点「否」留在窗口继续处理。",
+            "关闭云端任务列表",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (res != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _forceClosing = true;
+        var rt = _runtime;
+        foreach (var order in pendingOrders)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await rt.RejectOrderAsync(order.OrderId, order.Tasks.Select(t => t.TaskId), "操作员关闭云端任务窗口放弃").ConfigureAwait(false); }
+                catch (Exception) { }
+            });
+        }
+    }
 
     private async void OnClosed(object? sender, EventArgs e)
     {

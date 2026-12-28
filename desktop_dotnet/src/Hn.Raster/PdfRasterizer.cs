@@ -165,6 +165,72 @@ public static class PdfRasterizer
         return results;
     }
 
+    /// <summary>
+    /// 检测 PDF 末尾连续空白页数量（用于「排除末尾空白页」）：
+    /// 从最后一页向前按低分辨率（默认 36 DPI）逐页光栅化并立即释放（硬规矩 4），
+    /// 若深色像素（灰度 &lt; 245）占比 ≤ <paramref name="inkRatioThreshold"/> 判为空白页；
+    /// 至少保留第 1 页（不会返回等于总页数的值）。
+    /// </summary>
+    public static int DetectTrailingBlankPages(string pdfPath, double dpi = 36, double inkRatioThreshold = 0.0005)
+    {
+        EnsurePdfExists(pdfPath);
+        try
+        {
+            using var document = PdfiumHandle.Open(pdfPath);
+            var total = document.PageCount;
+            if (total <= 1) return 0;
+
+            var trailing = 0;
+            for (var index = total - 1; index >= 1; index--)
+            {
+                if (!document.TryGetPageSize(index, out var widthPt, out var heightPt)) break;
+                var (width, height) = RasterGeometry.PixelSize(widthPt, heightPt, dpi);
+                if (width <= 0 || height <= 0) break;
+
+                using var page = PdfiumPageHandle.Load(document, index);
+                using var surface = new PdfiumBgraSurface(width, height);
+                surface.Render(page.Handle, 0);
+
+                var pixels = surface.Pixels;
+                var stride = width * 4;
+                long darkPixels = 0;
+                var totalPixels = (long)width * height;
+                var maxDarkAllowed = (long)Math.Floor(totalPixels * Math.Max(0, inkRatioThreshold));
+                for (var y = 0; y < height; y++)
+                {
+                    var rowOffset = y * stride;
+                    for (var x = 0; x < stride; x += 4)
+                    {
+                        var p = rowOffset + x;
+                        if (p + 2 >= pixels.Length) break;
+                        // BGRA：简单亮度判断（任意通道 < 245 视为有墨迹）
+                        if (pixels[p] < 245 || pixels[p + 1] < 245 || pixels[p + 2] < 245)
+                        {
+                            darkPixels++;
+                        }
+                    }
+
+                    if (darkPixels > maxDarkAllowed) break;
+                }
+
+                if (darkPixels <= maxDarkAllowed)
+                {
+                    trailing++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            return trailing;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return 0;
+        }
+    }
+
     private static void EnsurePdfExists(string pdfPath)
     {
         if (string.IsNullOrWhiteSpace(pdfPath))

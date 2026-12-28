@@ -117,6 +117,21 @@ public class CloudRealtimeTests
         Assert.Throws<ArgumentException>(() => CloudRealtimeEndpoint.ForSocketIo("ftp://cloud.example.test", "client-1"));
         Assert.Throws<ArgumentException>(() => CloudRealtimeEndpoint.ForSocketIo("https://cloud.example.test", ""));
         Assert.Throws<ArgumentException>(() => CloudRealtimeEndpoint.ForSocketIo("https://cloud.example.test", new string('a', 65)));
+
+        // cloud_ws_url 为 ws:// / wss:// 时（与 Python 版 print_config.json 同口径）必须正常构建端点
+        var wssSio = CloudRealtimeEndpoint.ForSocketIo("wss://cloud.example.test", "client-1", "PC-01");
+        Assert.Equal("wss", wssSio.Endpoint.Scheme);
+        Assert.Equal("/socket.io/", wssSio.Endpoint.AbsolutePath);
+
+        var wsNative = CloudRealtimeEndpoint.ForNative("ws://cloud.example.test:8080", "client-1");
+        Assert.Equal("ws", wsNative.Endpoint.Scheme);
+        Assert.Equal(8080, wsNative.Endpoint.Port);
+        Assert.Equal("/ws/printer", wsNative.Endpoint.AbsolutePath);
+
+        var wssNative = CloudRealtimeEndpoint.ForNative("wss://cloud.example.test", "client-1");
+        Assert.Equal("wss", wssNative.Endpoint.Scheme);
+        Assert.True(wssNative.Endpoint.IsDefaultPort);
+        Assert.Equal("/ws/printer", wssNative.Endpoint.AbsolutePath);
     }
 
     [Fact]

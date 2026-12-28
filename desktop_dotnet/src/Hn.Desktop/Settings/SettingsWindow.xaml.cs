@@ -37,6 +37,18 @@ public partial class SettingsWindow : Window
     /// <summary>由主窗口注入：打开双面能力/速度标定窗。</summary>
     public Action? OpenPrinterProfiles { get; set; }
 
+    /// <summary>由主窗口注入：设置保存（含「保存本页」和「保存」）后即时生效回调。</summary>
+    public Func<IReadOnlyList<string>, Task>? OnSettingsApplied { get; set; }
+
+    /// <summary>由主窗口注入：查询当前云端实时连接状态（文案、是否正在运行）。</summary>
+    public Func<(string StatusText, bool IsRunning)>? GetCloudConnectionState { get; set; }
+
+    /// <summary>由主窗口注入：切换连接/断开云端。</summary>
+    public Func<Task>? OnToggleCloudConnection { get; set; }
+
+    /// <summary>由主窗口注入：重新签发本机设备 token。</summary>
+    public Func<Task<(bool Success, string Message)>>? OnReissueDeviceToken { get; set; }
+
     /// <summary>上次保存实际写入的键（未改动时为空）。</summary>
     public IReadOnlyList<string> WrittenKeys { get; private set; } = Array.Empty<string>();
 
@@ -46,11 +58,11 @@ public partial class SettingsWindow : Window
     /// <summary>本次保存是否成功写入了开机启动项。</summary>
     public bool StartupChanged { get; private set; }
 
-    public SettingsWindow() : this(AppPaths.PrintConfigPath)
+    public SettingsWindow() : this(AppPaths.PrintConfigPath, 0)
     {
     }
 
-    public SettingsWindow(string configPath)
+    public SettingsWindow(string configPath, int initialPage = 0)
     {
         _configPath = Path.GetFullPath(configPath);
         InitializeComponent();
@@ -59,9 +71,10 @@ public partial class SettingsWindow : Window
         PopulateFrom(_loaded);
         EmbedDefaultTaskPanel();
         EmbedProfilesPanel();
-        SelectPage(0);
+        SelectPage(initialPage);
         UpdateSummaryTexts();
         RefreshProfileSummaries();
+        Loaded += (_, _) => RefreshCloudLiveStatus();
     }
 
     /// <summary>把原「默认任务参数」独立窗的内容内嵌到第 2 页（隐藏其标题与底部按钮，保存交给设置窗统一处理）。</summary>
@@ -141,15 +154,20 @@ public partial class SettingsWindow : Window
 
             // 云端连接页（print_config.json 顶层 cloud_* 键；设备令牌只读展示不回写）。
             string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
-            bool Bool(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-            CloudEnabledCheck.IsChecked = Bool("cloud_enabled");
+            bool Bool(string key, bool fallback = false) => _document.Root[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fallback;
+            var cloudOn = Bool("cloud_enabled");
+            CloudEnabledCheck.IsChecked = cloudOn;
             CloudApiUrlBox.Text = Str("cloud_api_url");
-            CloudTokenBox.Text = Str("cloud_token");
+            CloudWsUrlBox.Text = Str("cloud_ws_url");
+            var tok = Str("cloud_token");
+            CloudTokenBox.Text = tok;
+            CloudTokenPasswordBox.Password = tok;
             CloudOwnerNameBox.Text = Str("cloud_owner_name");
             CloudTakeOrdersCheck.IsChecked = Bool("cloud_take_orders");
-            CloudDeviceTokenText.Text = Str("cloud_device_token").Length > 0
-                ? "本机设备令牌（cloud_device_token）：已配置；保存本页不会清除或改写它（首次认证失败由客户端自动重签并写回）。"
-                : "本机设备令牌（cloud_device_token）：未配置；首次连接云端时自动签发并写回 print_config.json。";
+            CloudConvertWorkerCheck.IsChecked = Bool("cloud_convert_worker", fallback: true);
+            CloudTakeOrdersCheck.IsEnabled = cloudOn;
+            CloudConvertWorkerCheck.IsEnabled = cloudOn;
+            RefreshDeviceTokenHint();
             CloudPauseSummaryText.Text = "当前接单状态：" + OrderSchedule.DescribeState(CloudOrderScheduleStore.Read(_document), DateTime.Now);
         }
         finally
@@ -158,6 +176,28 @@ public partial class SettingsWindow : Window
         }
 
         UpdateDirtyHint();
+    }
+
+    private void RefreshDeviceTokenHint()
+    {
+        var devTok = _document.Root["cloud_device_token"] is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+        CloudDeviceTokenText.Text = devTok.Length > 0
+            ? "本机设备令牌（cloud_device_token）：已配置；修改主令牌时自动清除以便重新签发。"
+            : "本机设备令牌（cloud_device_token）：未配置；首次认证或点右侧按钮可签发。";
+    }
+
+    internal void RefreshCloudLiveStatus()
+    {
+        if (GetCloudConnectionState is null)
+        {
+            CloudToggleConnectButton.Visibility = Visibility.Collapsed;
+            CloudLiveStatusText.Text = "";
+            return;
+        }
+        var (text, running) = GetCloudConnectionState();
+        CloudLiveStatusText.Text = text;
+        CloudToggleConnectButton.Visibility = Visibility.Visible;
+        CloudToggleConnectButton.Content = running ? "断开云端" : "连接云端";
     }
 
     private void UpdateSummaryTexts()
@@ -209,17 +249,103 @@ public partial class SettingsWindow : Window
     private void OnCloudFieldChanged(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
-        if (ReferenceEquals(sender, CloudEnabledCheck)) MarkDirty("cloud_enabled");
-        else if (ReferenceEquals(sender, CloudTakeOrdersCheck)) MarkDirty("cloud_take_orders");
+        if (ReferenceEquals(sender, CloudEnabledCheck))
+        {
+            var on = CloudEnabledCheck.IsChecked == true;
+            CloudTakeOrdersCheck.IsEnabled = on;
+            CloudConvertWorkerCheck.IsEnabled = on;
+            MarkDirty("cloud_enabled");
+        }
+        else if (ReferenceEquals(sender, CloudTakeOrdersCheck))
+        {
+            MarkDirty("cloud_take_orders");
+        }
+        else if (ReferenceEquals(sender, CloudConvertWorkerCheck))
+        {
+            MarkDirty("cloud_convert_worker");
+        }
     }
 
     private void OnCloudFieldChanged(object sender, TextChangedEventArgs e)
     {
         if (_initializing) return;
+        if (ReferenceEquals(sender, CloudTokenBox))
+        {
+            if (CloudTokenPasswordBox.Password != CloudTokenBox.Text)
+            {
+                _initializing = true;
+                try { CloudTokenPasswordBox.Password = CloudTokenBox.Text; }
+                finally { _initializing = false; }
+            }
+            MarkDirty("cloud_token");
+            return;
+        }
+
         var key = ReferenceEquals(sender, CloudApiUrlBox) ? "cloud_api_url"
-            : ReferenceEquals(sender, CloudTokenBox) ? "cloud_token"
+            : ReferenceEquals(sender, CloudWsUrlBox) ? "cloud_ws_url"
             : "cloud_owner_name";
         MarkDirty(key);
+    }
+
+    private void OnCloudTokenPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (CloudTokenBox.Text != CloudTokenPasswordBox.Password)
+        {
+            _initializing = true;
+            try { CloudTokenBox.Text = CloudTokenPasswordBox.Password; }
+            finally { _initializing = false; }
+        }
+        MarkDirty("cloud_token");
+    }
+
+    private void OnShowCloudTokenToggled(object sender, RoutedEventArgs e)
+    {
+        var show = ShowCloudTokenCheck.IsChecked == true;
+        CloudTokenBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        CloudTokenPasswordBox.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void OnCloudToggleConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (OnToggleCloudConnection is null) return;
+        CloudToggleConnectButton.IsEnabled = false;
+        try
+        {
+            await OnToggleCloudConnection().ConfigureAwait(true);
+            RefreshCloudLiveStatus();
+        }
+        finally
+        {
+            CloudToggleConnectButton.IsEnabled = true;
+        }
+    }
+
+    private async void OnReissueDeviceTokenClick(object sender, RoutedEventArgs e)
+    {
+        if (OnReissueDeviceToken is null)
+        {
+            MessageBox.Show(this, "请先保存有效的云端配置并连接后再重新签发。", "重新签发本机 token", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (MessageBox.Show(this, "重新签发本机设备 token 后，旧 token 将立即失效并重新建立云端连接。是否继续？",
+                "重新签发本机 token", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+        ReissueDeviceTokenButton.IsEnabled = false;
+        try
+        {
+            var (ok, message) = await OnReissueDeviceToken().ConfigureAwait(true);
+            _document = PrintConfigStore.Read(_configPath);
+            RefreshDeviceTokenHint();
+            RefreshCloudLiveStatus();
+            MessageBox.Show(this, message, "重新签发本机 token", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            ReissueDeviceTokenButton.IsEnabled = true;
+        }
     }
 
     private void OnOpenPauseScheduleClick(object sender, RoutedEventArgs e)
@@ -528,11 +654,19 @@ public partial class SettingsWindow : Window
             {
                 "cloud_enabled" => JsonValue.Create(CloudEnabledCheck.IsChecked == true),
                 "cloud_take_orders" => JsonValue.Create(CloudTakeOrdersCheck.IsChecked == true),
+                "cloud_convert_worker" => JsonValue.Create(CloudConvertWorkerCheck.IsChecked == true),
                 "cloud_api_url" => JsonValue.Create((CloudApiUrlBox.Text ?? "").Trim().TrimEnd('/')),
+                "cloud_ws_url" => JsonValue.Create((CloudWsUrlBox.Text ?? "").Trim().TrimEnd('/')),
                 "cloud_token" => JsonValue.Create((CloudTokenBox.Text ?? "").Trim()),
                 _ => JsonValue.Create((CloudOwnerNameBox.Text ?? "").Trim()),
             };
             written.Add(key);
+        }
+        if (cloudKeys.Contains("cloud_token", StringComparer.Ordinal))
+        {
+            // 主令牌变更后清掉旧的本机设备令牌，避免继续拿已失效凭据重连（对齐 Python _apply_cloud_settings）。
+            _document.Root["cloud_device_token"] = JsonValue.Create("");
+            written.Add("cloud_device_token");
         }
 
         foreach (var key in silentKeys)
@@ -559,7 +693,7 @@ public partial class SettingsWindow : Window
         0 => new HashSet<string>(StringComparer.Ordinal) { "silent_start" },
         1 => new HashSet<string>(StringComparer.Ordinal)
         {
-            "cloud_enabled", "cloud_api_url", "cloud_token", "cloud_take_orders", "cloud_owner_name",
+            "cloud_enabled", "cloud_api_url", "cloud_ws_url", "cloud_token", "cloud_take_orders", "cloud_convert_worker", "cloud_owner_name",
         },
         3 => new HashSet<string>(StringComparer.Ordinal)
         {
@@ -586,11 +720,31 @@ public partial class SettingsWindow : Window
                 SilentStartCheckBox.IsChecked = false;
                 break;
             case 1:
-                CloudEnabledCheck.IsChecked = false;
-                CloudApiUrlBox.Text = "";
-                CloudTokenBox.Text = "";
-                CloudOwnerNameBox.Text = "";
-                CloudTakeOrdersCheck.IsChecked = false;
+                // 云端页恢复为已保存的配置（绝不清空已填服务器地址和令牌，对齐 Python settings_pages.py）。
+                _document = PrintConfigStore.Read(_configPath);
+                _initializing = true;
+                try
+                {
+                    string Str1(string k) => _document.Root[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+                    bool Bool1(string k, bool fb = false) => _document.Root[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fb;
+                    var on1 = Bool1("cloud_enabled");
+                    CloudEnabledCheck.IsChecked = on1;
+                    CloudApiUrlBox.Text = Str1("cloud_api_url");
+                    CloudWsUrlBox.Text = Str1("cloud_ws_url");
+                    var tok1 = Str1("cloud_token");
+                    CloudTokenBox.Text = tok1;
+                    CloudTokenPasswordBox.Password = tok1;
+                    CloudOwnerNameBox.Text = Str1("cloud_owner_name");
+                    CloudTakeOrdersCheck.IsChecked = Bool1("cloud_take_orders");
+                    CloudConvertWorkerCheck.IsChecked = Bool1("cloud_convert_worker", true);
+                    CloudTakeOrdersCheck.IsEnabled = on1;
+                    CloudConvertWorkerCheck.IsEnabled = on1;
+                    _dirty.ExceptWith(KeysForPage(1));
+                }
+                finally
+                {
+                    _initializing = false;
+                }
                 break;
             case 3:
                 ScaleModeBox.SelectedValue = PrintConfigSettings.ScaleFit;
@@ -606,7 +760,7 @@ public partial class SettingsWindow : Window
                 ChunkSidesBox.Text = PrintConfigSettings.ChunkSidesDefault.ToString(CultureInfo.InvariantCulture);
                 ChunkThresholdBox.Text = PrintConfigSettings.ChunkThresholdDefault.ToString(CultureInfo.InvariantCulture);
                 ChunkPauseBox.Text = PrintConfigSettings.ChunkPauseDefault.ToString(CultureInfo.InvariantCulture);
-                HealthGateBox.IsChecked = false;
+                HealthGateBox.IsChecked = true;
                 break;
             case 2:
                 if (_embeddedDefaultTask is not null)
@@ -641,8 +795,8 @@ public partial class SettingsWindow : Window
         UpdateDirtyHint();
     }
 
-    /// <summary>「保存本页」：只保存当前内嵌页中改动过的键（不关闭设置窗）。</summary>
-    private void OnSavePageClick(object sender, RoutedEventArgs e)
+    /// <summary>「保存本页」：只保存当前内嵌页中改动过的键（不关闭设置窗），并触发实时应用回调。</summary>
+    private async void OnSavePageClick(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -655,6 +809,10 @@ public partial class SettingsWindow : Window
                     UpdateDirtyHint();
                 }
 
+                if (saved.Count > 0 && OnSettingsApplied is not null)
+                {
+                    await OnSettingsApplied(saved).ConfigureAwait(true);
+                }
                 MessageBox.Show(this, saved.Count > 0 || StartupChanged ? "已保存本页（开机启动设置不写 print_config.json）。" : "本页没有修改项。",
                     "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
@@ -665,6 +823,10 @@ public partial class SettingsWindow : Window
             {
                 var taskWritten = _embeddedDefaultTask.SaveDirtyOptions();
                 UpdateSummaryTexts();
+                if (taskWritten.Count > 0 && OnSettingsApplied is not null)
+                {
+                    await OnSettingsApplied(taskWritten).ConfigureAwait(true);
+                }
                 MessageBox.Show(this, taskWritten.Count == 0
                     ? "本页没有修改项，未写盘。"
                     : $"已保存本页默认任务参数 {taskWritten.Count} 项（{string.Join("、", taskWritten)}）；旧配置已备份为 .bak。",
@@ -675,6 +837,10 @@ public partial class SettingsWindow : Window
             if (_currentPage is 6 or 7 && _embeddedProfiles is not null)
             {
                 var profileWritten = _embeddedProfiles.SaveDirtyProfiles();
+                if (profileWritten.Count > 0 && OnSettingsApplied is not null)
+                {
+                    await OnSettingsApplied(new[] { "printer_profiles" }).ConfigureAwait(true);
+                }
                 MessageBox.Show(this, profileWritten.Count == 0
                     ? "本页没有修改项，未写盘。"
                     : $"已保存打印队列档案 {profileWritten.Count} 项（{string.Join("、", profileWritten)}）；旧档案已备份为 .bak。",
@@ -696,8 +862,14 @@ public partial class SettingsWindow : Window
                 return;
             }
 
+            if (OnSettingsApplied is not null)
+            {
+                await OnSettingsApplied(written).ConfigureAwait(true);
+            }
+            RefreshDeviceTokenHint();
+            RefreshCloudLiveStatus();
             UpdateSummaryTexts();
-            MessageBox.Show(this, $"已保存本页 {written.Count} 项（{string.Join("、", written)}）；旧配置已备份为 .bak。其余页的未保存修改仍保留在界面中。",
+            MessageBox.Show(this, $"已保存本页并即时生效 {written.Count} 项（{string.Join("、", written)}）；旧配置已备份为 .bak。",
                 "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (InvalidOperationException exception)
