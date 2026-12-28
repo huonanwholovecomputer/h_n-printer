@@ -6,6 +6,7 @@
 必须 fail-closed（Write-Error + exit 1 + 显式 -AllowStaleAssets 豁免）③ 真跑一份拷贝验证
 缺 cap 时确实非 0 退出且报「cap CLI 缺失」。
 """
+import locale
 import os
 import shutil
 import subprocess
@@ -24,6 +25,25 @@ def chk(name, ok, detail=''):
     print(('[PASS] ' if ok else '[FAIL] ') + name + (('  ' + detail) if (detail and not ok) else ''))
     if not ok:
         failures.append(name)
+
+
+def decode_output(data):
+    """子进程输出不依赖调用者控制台编码。
+
+    PowerShell 5.1 把 ErrorRecord 写到 stderr 时按控制台代码页（中文 Windows 是 cp936），
+    PowerShell 7 则是 UTF-8。先按 UTF-8 严格解码，失败再依次尝试本机 locale 与 GBK 系编码。
+    """
+    encodings = ['utf-8-sig', locale.getpreferredencoding(False), 'gbk', 'cp936', 'cp950', 'cp932']
+    seen = set()
+    for enc in encodings:
+        if not enc or enc.lower() in seen:
+            continue
+        seen.add(enc.lower())
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode('utf-8', errors='replace')
 
 
 for script in SCRIPTS:
@@ -50,9 +70,8 @@ else:
         copy = os.path.join(tmp, 'build-apk.ps1')
         shutil.copyfile(os.path.join(APP, 'build-apk.ps1'), copy)
         r = subprocess.run([pwsh, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                            '-File', copy], capture_output=True, text=True, encoding='utf-8',
-                           errors='replace', timeout=120, cwd=tmp)
-        out = (r.stdout or '') + (r.stderr or '')
+                            '-File', copy], capture_output=True, timeout=120, cwd=tmp)
+        out = decode_output((r.stdout or b'') + b'\n' + (r.stderr or b''))
         chk('行为：缺 cap CLI 时脚本非 0 退出（rc=%s）' % r.returncode, r.returncode != 0)
         chk('行为：报出「cap CLI 缺失」并指向 npm install',
             'cap CLI 缺失' in out and 'npm install' in out)

@@ -120,6 +120,23 @@ _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 _kernel32.GetLastError.restype = wintypes.DWORD
 
 
+def _legacy_mutex_exists() -> bool:
+    """探测旧版进程的 Local\\ 互斥体；自己临时建出的旧名句柄必须立刻关闭。
+
+    旧版进程持有 `_LEGACY_MUTEX_NAME` 时，CreateMutexW 返回 ERROR_ALREADY_EXISTS；
+    旧名不存在时这次探测会**新建**一个旧名互斥体，它属于本进程，必须马上释放：
+    否则后续重试 / 命名空间回退会把“自己刚建的”误判成“旧版进程还在”。
+    CreateMutexW 失败（权限 / 系统异常）按“不存在”处理，避免把用户锁在门外。
+    """
+    legacy = _kernel32.CreateMutexW(None, False, _LEGACY_MUTEX_NAME)
+    if not legacy:
+        return False
+    try:
+        return _kernel32.GetLastError() == ERROR_ALREADY_EXISTS
+    finally:
+        _kernel32.CloseHandle(legacy)
+
+
 def acquire(retries: int = 3, retry_delay: float = 0.15) -> bool:
     """获取单实例锁。
 
@@ -143,30 +160,25 @@ def acquire(retries: int = 3, retry_delay: float = 0.15) -> bool:
                 # 该命名空间不可用（权限/系统异常）→ 换下一个命名空间；
                 # 全部不可用才放行（避免把用户锁在门外）
                 break
-            if _kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-                _kernel32.CloseHandle(h)
-                # 升级过渡：旧版本进程可能仍持有不带 SID 后缀的 Local\ 锁
-                legacy = _kernel32.CreateMutexW(None, False, _LEGACY_MUTEX_NAME)
-                if legacy and _kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-                    _kernel32.CloseHandle(legacy)
-                    if attempt < retries:
-                        time.sleep(retry_delay)
-                        continue
-                    _notify_front()
-                    return False
-                if legacy:
-                    _kernel32.CloseHandle(legacy)
-                if attempt < retries:
-                    time.sleep(retry_delay)
-                    continue
-                _notify_front()
-                return False
-            # 第一个实例：持有互斥体句柄，保持锁
-            _mutex_handle = h
-            _MUTEX_NAME, _EVENT_NAME = mutex_name, event_name
-            # 创建置前通知事件（自动复位）；若已存在（上次实例残留）则复用，无碍
-            _front_event = _kernel32.CreateEventW(None, False, False, event_name)
-            return True
+            new_lock_taken = _kernel32.GetLastError() == ERROR_ALREADY_EXISTS
+            # Y4：旧版进程只认不带 SID 后缀的 Local\ 旧名互斥体。无论新锁是刚建的
+            # 还是已存在，都必须探测旧名；旧名被旧版进程持有时不能成功 acquire。
+            legacy_taken = _legacy_mutex_exists()
+            if not new_lock_taken and not legacy_taken:
+                # 第一个实例：持有新锁句柄，保持锁
+                _mutex_handle = h
+                _MUTEX_NAME, _EVENT_NAME = mutex_name, event_name
+                # 创建置前通知事件（自动复位）；若已存在（上次实例残留）则复用，无碍
+                _front_event = _kernel32.CreateEventW(None, False, False, event_name)
+                return True
+            # 新锁或旧名锁已被占用：这次拿到的句柄不能留（否则重试会把自己当别人，
+            # 也会挡住后续命名空间回退），关闭后按 retry 语义重试。
+            _kernel32.CloseHandle(h)
+            if attempt < retries:
+                time.sleep(retry_delay)
+                continue
+            _notify_front()
+            return False
     # 所有命名空间都创建失败（权限/系统异常）→ 放行，避免把用户锁在门外
     return True
 

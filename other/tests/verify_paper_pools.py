@@ -57,13 +57,13 @@ check("A3 归属解析函数支持 member/device 可切换优先级与人工最�
       and "function setPaperPoolPriority(val)" in src)
 check("A4 采购页与摊销表保留旧口径（未建纸库时零回归）且支持纸库下拉",
       "function updExpPaperPool(id, val)" in src
-      and "<th>所属打印机 / 纸库</th>" in src
+      and "var _amOwnerTh = _amHasPools ?" in src
       and "unit === 'sheetsInPool'" in src)
 check("A5 纸库页与云端订单明细均提供多选批量转移与恢复默认",
       "function batchSetOrderPaperPool(" in src
       and "function ppToggleOrderSelect(" in src
       and "function toggleCloudPaperBatchMode()" in src
-      and "📦 批量转移到该纸库" in src)
+      and 'onclick="batchSetOrderPaperPool(_ppBatchTargetId' in src)
 check("A6 密码锁复用 expense，不向 PASSWORD_KEYS 注入新模块",
       "var PASSWORD_KEYS = ['score', 'expense', 'income', 'transfer', 'settings', 'auth', 'orderstatus', 'orderprinter'];" in src)
 

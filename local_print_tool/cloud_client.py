@@ -204,6 +204,9 @@ _CACHE_ENGINE_SUFFIXABLE = ("word", "wps")
 # `.wps`（WPS 老格式）同理：默认固定 WPS，但换引擎/降级 LibreOffice 时产物不同。
 # `.rtf` 也按引擎隔离（Word/WPS/LibreOffice 折行与字体替换不同）。
 _CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx", ".wps", ".rtf")
+# 演示文稿的缓存 key 还额外带版式签名（见 `ppt_printer.cache_key`），与上面只按
+# 引擎隔离的 Word 格式不同：云端按纯 MD5 的通用预查拿不到引擎/版式，必须保守跳过。
+_PPT_PDF_EXTS = (".ppt", ".pptx")
 # Markdown 的 PDF 产物也随引擎变化（wkhtmltopdf 与 Chromium 的折行、断页、
 # 中文字体回退都不一样）⇒ 缓存 key 必须带引擎身份（Phase 0.3）。
 _CACHE_MD_EXTS = (".md", ".markdown", ".mdown", ".mkd")
@@ -2514,7 +2517,10 @@ class CloudClient(QObject):
         # 下载后判断，避免命中旧引擎（如 Word 渲染 WPS 页脚文本框页码）的错误缓存。
         if task.source_md5:
             _dl_ext = os.path.splitext(task.file_name)[1].lower()
-            if _dl_ext not in _CACHE_ENGINE_ISOLATED_EXTS:
+            # `.ppt/.pptx` 的产物随引擎+版式签名变化（`ppt_printer.cache_key`），
+            # 下载前既拿不到任务版式、也可能因云端强制 LibreOffice 而不同于本地引擎缓存
+            # ⇒ 不按纯 MD5 预查，保守下载后按真实任务选项转换/查带签名缓存。
+            if _dl_ext not in _CACHE_ENGINE_ISOLATED_EXTS and _dl_ext not in _PPT_PDF_EXTS:
                 # 2026-12：`.md` 的产物随 md_engine 变化 —— 查缓存必须带引擎标签，
                 # 否则 md_engine=browser 的任务会命中 auto 引擎留下的旧 PDF。
                 _dl_cache_engine = cache_engine_for(
@@ -3067,6 +3073,7 @@ class CloudClient(QObject):
         文件级事实，计费与页数展示直接采用）。缺字段（旧后端）一律 False ⇒ 仍强制 LO。"""
         ext = os.path.splitext(file_name)[1].lower()
         _md_ext = ext in _CACHE_MD_EXTS
+        _ppt_ext = ext in _PPT_PDF_EXTS
         # 2026-12：空 ⇒ 跟随本机默认 task_options["md_engine"]；显式 auto 就是 auto
         _md_engine = resolve_task_md_engine(md_engine) if _md_ext else ""
         # `.doc` / `.docx` 的缓存 key 带引擎身份（`cache_engine_for`）。分析侧要**先下载**才能
@@ -3089,21 +3096,24 @@ class CloudClient(QObject):
             #    `.doc` / `.docx` 除外：转换引擎取决于文档内容（作者程序），未下载无法确定 ⇒
             #    一律下载后判断（与 _download_file_inner 同一设计，避免命中错引擎的缓存）。
             if source_md5 and ext not in _CACHE_ENGINE_ISOLATED_EXTS:
-                _pre_engine = cache_engine_for(ext, "", _md_engine) if _md_ext else ""
-                cached_pdf, cached_meta = self._get_cached_pdf(source_md5, "", _pre_engine)
-                if cached_pdf and cached_meta:
-                    from pdf_printer import get_pdf_info
-                    info = get_pdf_info(cached_pdf)
-                    page_count = info.get("page_count", 0)
-                    if page_count > 0 and not _canceled():
-                        self.status_message.emit(
-                            f"📦 缓存命中(云端MD5): {file_name} → {page_count} 页，跳过下载")
-                        if _md_ext:
-                            self._upload_md_previews(file_id, file_name, cached_pdf, _md_engine)
-                        self._report_page_count(file_id, file_name, page_count,
-                                                info.get("orientation", ""),
-                                                md_engine=_md_engine)
-                        return
+                # 演示文稿也不能按纯 MD5 预查：缓存 key 带引擎+版式签名，分析请求
+                # 没有每任务版式，云端引擎还可能被锁 LibreOffice ⇒ 保守重下重转。
+                if not _ppt_ext:
+                    _pre_engine = cache_engine_for(ext, "", _md_engine) if _md_ext else ""
+                    cached_pdf, cached_meta = self._get_cached_pdf(source_md5, "", _pre_engine)
+                    if cached_pdf and cached_meta:
+                        from pdf_printer import get_pdf_info
+                        info = get_pdf_info(cached_pdf)
+                        page_count = info.get("page_count", 0)
+                        if page_count > 0 and not _canceled():
+                            self.status_message.emit(
+                                f"📦 缓存命中(云端MD5): {file_name} → {page_count} 页，跳过下载")
+                            if _md_ext:
+                                self._upload_md_previews(file_id, file_name, cached_pdf, _md_engine)
+                            self._report_page_count(file_id, file_name, page_count,
+                                                    info.get("orientation", ""),
+                                                    md_engine=_md_engine)
+                            return
 
             # 1. 下载文件到临时路径（每块检查取消标记）
             self.status_message.emit(f"☁ 页数分析: 下载 {file_name} ...")
@@ -3129,7 +3139,11 @@ class CloudClient(QObject):
                 _cache_engine = cache_engine_for(temp_dl, "", _md_engine)
             else:
                 _cache_engine = self._infer_cache_engine(temp_dl, ext)
-            if bool(allow_cloud_com) and ext in _CACHE_ENGINE_ISOLATED_EXTS and not _cache_engine:
+            if _ppt_ext:
+                # 演示文稿的缓存 key 带引擎+版式签名（ppt_printer.cache_key）；分析请求
+                # 没有任务版式，跳过通用缓存（绝不再按纯 MD5 命中），按转换链重新数页。
+                cached_pdf, cached_meta = "", {}
+            elif bool(allow_cloud_com) and ext in _CACHE_ENGINE_ISOLATED_EXTS and not _cache_engine:
                 self.status_message.emit(
                     f"  → 上传者=管理员：推断不出缓存引擎身份，跳过既有缓存，重新转换 {file_name}")
                 cached_pdf, cached_meta = "", {}
@@ -3354,7 +3368,8 @@ class CloudClient(QObject):
         pdf_path = ""
         _md_eff = resolve_task_md_engine(getattr(task, "md_engine", ""))
         _md_eng = _md_eff if _md_eff in ("wkhtmltopdf", "browser", "pandoc") else ""
-        if (ext in OFFICE_EXTS or ext in _CACHE_MD_EXTS) and getattr(task, "source_md5", ""):
+        if ((ext in OFFICE_EXTS or ext in _CACHE_MD_EXTS)
+                and getattr(task, "source_md5", "") and ext not in _PPT_PDF_EXTS):
             # 借打印/页数分析留下的转换缓存（zip 里只有 PDF 才能光栅化）；
             # 缓存里没有就交给服务端自己渲 —— 绝不在这里起 Word/WPS/LibreOffice 抢实例池。
             try:

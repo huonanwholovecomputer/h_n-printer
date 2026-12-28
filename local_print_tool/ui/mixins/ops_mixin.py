@@ -442,7 +442,7 @@ class OpsMixin:
         """
         try:
             from updater import (prepare_update, prepare_update_with_code, DownloadCodeError,
-                                 device_id)
+                                 device_id, build_update_start_command)
             import sys as _sys
 
             def _progress(downloaded: int, total: int):
@@ -478,7 +478,9 @@ class OpsMixin:
             # - 源码版：不装安装包到当前目录，保持安装包默认位置；启动用 cd /d + 相对文件名
             if getattr(_sys, "frozen", False):
                 install_dir = os.path.dirname(exe_path)
-                start_cmd = f'start "" "{exe_path}"'
+                # R6：C# 5.x 安装器会删掉 HN打印工具.exe、换成 Hn.Desktop.exe 且静默安装
+                # 不自动启动；启动命令按目标目录里新 exe 是否存在选择，不写死版本号。
+                start_cmd = build_update_start_command(exe_path, install_dir)
             else:
                 install_dir = ""
                 script_dir = os.path.dirname(os.path.abspath(_sys.argv[0]))

@@ -1102,6 +1102,7 @@ class DuplexStackMixin:
         # 归属/管理员标记在开打前定格（标签页之后可能被删/改名，第 2 趟收尾时要原样回报）
         tab = self._config.tabs.get(tab_key or self._current_tab)
         self._stack_pending_ctx = {
+            "seq": int(seq),
             "tab_key": tab_key or self._current_tab or "",
             "owner_name": (tab.owner_name or "").strip() if tab else "",
             "is_admin_print": bool(tab.is_admin_print) if tab else False,
@@ -1110,6 +1111,7 @@ class DuplexStackMixin:
             "order_number": next((getattr(j, "order_number", "") for j in flat_jobs
                                   if getattr(j, "order_number", "")), ""),
         }
+        self._stack_entry_unentered_fail = None
         # 第 1 趟**永远不转**（180° 补偿只针对"翻纸后的那一面"）；这里原本写"第 1 趟旋转 180°"
         # 是错的，会让排查的人以为第 1 趟内容被转过。
         self._log(f"🖐 攒批：本单作为第 {seq} 单开打第 1 趟"
@@ -1127,6 +1129,9 @@ class DuplexStackMixin:
         payload = dict(payload or {})
         seq = int(payload.get("seq") or 0)
         ctx = getattr(self, "_stack_pending_ctx", {}) or {}
+        if isinstance(getattr(self, "_stack_pending_ctx", None), dict):
+            self._stack_pending_ctx.setdefault("seq", seq)
+        self._stack_entry_unentered_fail = None
         items = payload.get("items") or []
         title = ctx.get("order_number") or ""
         if not title:
@@ -1189,6 +1194,13 @@ class DuplexStackMixin:
     def _on_stack_entry_done(self, seq: int, ok: bool, message: str, sheets: int):
         """本单第 1 趟结束（成功/失败）。失败时整叠页序存疑，只标记、不自动放弃。"""
         entry = self._stack.find(seq)
+        if entry is None and not ok:
+            # 第 1 趟在 stack_entry_planned 之前就失败（合并 PDF 失败 / 计划抛异常等）：
+            # 纸叠里没有这一单，不能按已入叠失败去 taint；任务由 worker 在 run() 里按
+            # 失败收尾并计入 fail_count。这里留一份“未入叠失败”的标记，供
+            # _on_all_finished 走普通失败收尾（不把任务和标签页挂死在“攒批中”）。
+            self._stack_entry_unentered_fail = {
+                "seq": int(seq or 0), "message": str(message or "")}
         if ok:
             # 「提前入队」：作业已交 spooler，纸可能还没出完 → 记在飞清单里。`_stack_tray_busy_reason`
             # 看到"队列里剩的都是本叠自己的第 1 趟"就放行，让下一单立刻接着送。
@@ -1202,10 +1214,13 @@ class DuplexStackMixin:
                 entry.note = message
                 self._stack.taint(f"第 {seq} 单（{entry.title}）第 1 趟未正常完成：{message}")
             _GUI.duplex_stack.save_manifest(self._stack_batch_dir(), self._stack)
-        self._log(f"  {'✓' if ok else '✗'} 攒批第 {seq} 单第 1 趟：{message}")
-        if not ok:
-            self._log("⚠ 出纸槽里的纸状态未知（可能只出了一部分）——"
-                      "请人工核对后再决定「开始第 2 趟」还是「放弃整叠」")
+        if entry is None and not ok:
+            self._log(f"  ✗ 攒批第 {seq} 单未入叠：{message} —— 本单任务按失败收尾")
+        else:
+            self._log(f"  {'✓' if ok else '✗'} 攒批第 {seq} 单第 1 趟：{message}")
+            if not ok:
+                self._log("⚠ 出纸槽里的纸状态未知（可能只出了一部分）——"
+                          "请人工核对后再决定「开始第 2 趟」还是「放弃整叠」")
         self._sync_stack_button()
         self._refresh_stack_dialog()
 

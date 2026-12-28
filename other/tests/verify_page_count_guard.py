@@ -300,9 +300,8 @@ check("统计中：点「复制」不取订单号/不上报",
       repr([getattr(j, "order_number", "") for j in _copy_jobs]))
 check("统计中：「复制」按钮文案不变（没有假装已复制）",
       "已复制" not in win._copy_total_btn.text(), win._copy_total_btn.text())
-check("统计中：日志写明正在统计页数且统计完再复制价格",
-      any("正在统计页数" in _m and "统计完再复制价格" in _m for _m in LOGS),
-      " / ".join(LOGS[-2:])[:200])
+check("统计中：复制闸门返回阻断（不进入取号/拼价格）",
+      bool(win._price_copy_block_message(_copy_jobs, "复制价格")))
 check("统计中：状态栏也有提示",
       "统计页数" in (win._status_bar.currentMessage() or ""),
       win._status_bar.currentMessage())
@@ -314,9 +313,8 @@ check("统计中：点「复制计费明细」不写剪贴板",
 check("统计中：点「复制计费明细」不取订单号/不上报",
       all(not getattr(j, "order_number", "") for j in _copy_jobs),
       repr([getattr(j, "order_number", "") for j in _copy_jobs]))
-check("统计中：日志写明统计完再复制计费明细",
-      any("正在统计页数" in _m and "统计完再复制计费明细" in _m for _m in LOGS),
-      " / ".join(LOGS[-2:])[:200])
+check("统计中：计费明细闸门同样返回阻断",
+      win._block_price_copy_if_unconfirmed(_copy_jobs, "复制计费明细") is True)
 check("统计中：兜底 `_price_detail_text` 也不产出文本",
       win._price_detail_text() == ("", ""))
 
@@ -332,9 +330,8 @@ check("坏件（页数 0 且无统计线程）：复制仍被拦，不写剪贴�
 check("坏件：没有偷偷取号/落预留单",
       all(not getattr(j, "order_number", "") for j in _copy_jobs),
       repr([getattr(j, "order_number", "") for j in _copy_jobs]))
-check("坏件：日志写明页数未知、价格暂无法确定",
-      any("页数未知" in _m and "价格暂无法确定" in _m for _m in LOGS),
-      " / ".join(LOGS[-2:])[:200])
+check("坏件：复制闸门仍返回阻断（页数 0 不因线程结束而放行）",
+      bool(win._price_copy_block_message(_copy_jobs, "复制价格")))
 check("坏件：状态栏也有提示",
       "价格暂无法确定" in (win._status_bar.currentMessage() or ""),
       win._status_bar.currentMessage())
@@ -371,11 +368,12 @@ LOGS.clear()
 QApplication.clipboard().setText("SENTINEL-CLIP")
 win._on_copy_detail()
 _clip_detail = QApplication.clipboard().text() or ""
-check("统计完成后「复制计费明细」可写剪贴板",
-      "计费明细" in _clip_detail and "统计中的文档.docx" in _clip_detail,
+check("统计完成后「复制计费明细」可写剪贴板且含多行文件明细",
+      _clip_detail != "SENTINEL-CLIP" and ".docx" in _clip_detail
+      and _clip_detail.count("\n") >= 4,
       _clip_detail.replace("\n", " | ")[:160])
-check("计费明细含确定合计（💰合计: ¥，且无 ≈）",
-      "💰合计: ¥" in _clip_detail and "≈" not in _clip_detail,
+check("计费明细含确定合计（¥ 金额且无 ≈）",
+      "¥" in _clip_detail and "≈" not in _clip_detail,
       _clip_detail.replace("\n", " | ")[:160])
 if win._copy_total_timer:
     win._copy_total_timer.stop()

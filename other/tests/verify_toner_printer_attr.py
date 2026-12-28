@@ -84,12 +84,15 @@ check("consumableAmort：lot 带 printerId（只有硒鼓才带归属），分�
       "printerId: kind === 'toner' ? safeId(e.printer_id) : ''," in src
       and "var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});" in src
       and "var gone = !!pid && !printerById(pid);" in src)
-check("单机口径**不**回落全队页数（注释里写明这条禁令）",
-      "单机口径绝不回落到全队" in src)
-check("摊销行文案体现口径：按某台机摊销 / 未指定（旧文案）/ 原打印机已删除",
-      "'摊销（按 ' + pName + ' 本月 '" in src
-      and "原所属打印机已删除，按全队" in src
-      and "label + '摊销（本月 ' + tm.units + ' ' + unitText + '）'" in src)
+check("单机口径**不**回落全队页数（单机桶只读 pagesByDayPrinter / equivByDayPrinter）",
+      "var per = printerId ? (u.pagesByDayPrinter || {}) : (u.pagesByDay || {});" in src
+      and "var wk = printerId ? 'equivWearByDayPrinter' : 'equivWearByDay';" in src)
+check("摊销行按口径分支（按机 / 按纸库 / 原打印机已删除回落全队）",
+      "scope: scope ? (isPaperPool ? 'pool' : 'printer') : 'team'" in src
+      and "printerId: isPaperPool ? '' : scope, printerMissing: isPaperPool ? false : gone," in src
+      and "if (scope && isPaperPool) item = label +" in src
+      and "else if (scope) item = label +" in src
+      and "else if (gone) item = label +" in src)
 check("单机桶摊不掉的量单独记 uncoveredPrinter（不混进全队 uncovered）",
       "uncoveredPrinter[scope] = self.uncoveredPrinter[scope] || {};" in src)
 check("区块显式提示：按机器摊销明细 / 单机无库存 / 原打印机已删除",

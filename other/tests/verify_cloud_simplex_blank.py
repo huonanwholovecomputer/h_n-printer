@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -165,6 +166,23 @@ check("①d 不在范围内 → 文案",
       pc.check_simplex_pages("2-31", 31, "1"))
 check("①e 空串 = 未启用", pc.check_simplex_pages("", 31, "") == ("", ""))
 check("①f 页数未知时只查格式", pc.check_simplex_pages("", 0, "1,16-23") == ("1,16-23", ""))
+
+# Y2 回归：区间必须在展开前受控（"1-999999999" 若先 range() 会造十亿个 int）
+_t0 = time.perf_counter()
+_big_known = pc.check_simplex_pages("", 31, "1-999999999")
+_dt_known = time.perf_counter() - _t0
+check("①g 总页数已知：超大区间先按 total 打回、不展开（原越界话术）",
+      _big_known == ("", "「封面单独打印」第 32 页超出文件总页数（文件共 31 页）")
+      and _dt_known < 1.0, f"{_big_known} dt={_dt_known:.3f}s")
+_t0 = time.perf_counter()
+_big_unknown = pc.check_simplex_pages("", 0, "1-999999999")
+_dt_unknown = time.perf_counter() - _t0
+check("①h 页数未知：超大区间快速打回（有上限，不建大集合）",
+      _big_unknown[0] == "" and "页码或范围过大" in _big_unknown[1]
+      and _dt_unknown < 1.0, f"{_big_unknown} dt={_dt_unknown:.3f}s")
+check("①i 正常区间不受上限影响",
+      pc.check_simplex_pages("", 31, "1, 16-23") == ("1,16-23", "")
+      and pc.check_simplex_pages("", 0, "1,16-23") == ("1,16-23", ""))
 
 print("\n=== ② 「排除末尾空白页」：真排除 + 回报截断 ===")
 stub2 = CloudStub()

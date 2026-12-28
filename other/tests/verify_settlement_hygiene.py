@@ -82,7 +82,8 @@ check("delMonth 连带删除该月的实际转账 / 结算区间 / 冻结快照 
 # v7.43（2026-12-17）：只配过结算区间（0 条流水）的月份在下拉里删不掉（现场 2026年7月）
 pb = src[src.index("function periodBadgeHTML(key) {"):src.index("function openPeriodEditor(mk) {")]
 check("月份栏并排提供「删除本月」入口，走同一个 delMonth（不再只藏在历史页）",
-      "delMonth(\\'' + esc(key) + '\\')" in pb and "🗑 删除本月" in pb
+      "delMonth(\\'' + esc(key) + '\\')" in pb and "openPeriodEditor(" in pb
+      and '<div class="pb-row">' in pb
       and "function delMonth(key) {" in src)
 
 check("趋势图两处「收益」都走 _orderMoney（与 KPI 同源，分 → 元）",

@@ -26,7 +26,7 @@
 │   ├── offline_sync.py          # 离线订单暂存与自动上传
 │   ├── single_instance.py       # 单实例锁（重复启动时置前既有窗口）
 │   ├── paths.py                 # 用户数据目录管理（%APPDATA%）+ 旧版数据迁移
-│   ├── updater.py               # 自更新（检查 / 下载 / MD5 校验 / 静默安装）
+│   ├── updater.py               # 自更新（检查 / 下载 / sha256+ed25519 校验 / 静默安装）
 │   ├── stats_server.py          # 内置 HTTP 服务器（收支清算页 + API 代理）
 │   ├── finance/settlement.html  # 收支清算页面
 │   └── theme_manager.py         # 浅色/深色/跟随系统主题
@@ -109,13 +109,13 @@ python build_installer.py --skip-pyinstaller   # dist 已是最新时跳过重�
 
 发布流程：
 
-1. **版本号两处同步递增**：`gui.py` 的 `APP_VERSION` + `version_info.txt`
-2. **构建**：`python build_installer.py`（依赖 Inno Setup 7 的 ISCC.exe，脚本自动探测安装路径）
-3. **MD5 填入** `installer/update.json`（`version` / `url` / `md5` / `notes`），`url` 指向 COS 对象地址
-4. **分发**：安装包 exe 上传**腾讯云 COS**（`hn-printer-updates-1324480550`，公有读；exe 不受 COS 默认域名限制，仅 APK/IPA 被禁）→ 仅 `update.json` 上传服务器 `/home/printer-backend/updates/`（nginx 静态，客户端先取清单再按 `url` 从 COS 高速下载）
-5. 自更新链路由 `updater.py` 完成：检查版本 → 下载到 `%TEMP%` → **MD5 校验** → `update.cmd` 静默安装 → 重启新版本
+1. **版本号同步递增**：`local_print_tool/gui.py` 的 `APP_VERSION`、`local_print_tool/version_info.txt`（4 处）、`local_print_tool/installer/HN打印工具.iss` 的 `MyAppVersion` 默认值、`local_print_tool/installer/update.json` 的 `version`；打 APK 时还要改 `mobile_apps/android_app/android/app/build.gradle` 的 `versionName/versionCode`（三份 `app_update.json` 由打包脚本回写）。
+2. **构建**：`python local_print_tool/build_installer.py`（依赖 Inno Setup 7 的 ISCC.exe，脚本自动探测安装路径；`PYTHONPATH` 需清空）。
+3. **准备更新清单** `local_print_tool/installer/update.json`：填 `version` / `md5` / `sha256` / `notes`，并用 `local_print_tool/tools/sign_update_manifest.py` 写入 `sig_algo`/`sig`（ed25519）。**4.9.0 起清单不含 `url`**（由下载码换短时令牌），不要再加回。
+4. **分发**：安装包 exe 上传私有 COS 桶（凭下载码换短链），并**每版必发 GitHub Release**（带 exe 与约定命名的 APK，Release 说明必须写清用户可见变化）；`update.json` 只上传服务器 `/home/printer-backend/updates/`。
+5. 自更新链路由 `updater.py` 完成：检查版本 → 下载到 `%LOCALAPPDATA%\HN打印工具\updates` → **sha256 复核 + ed25519 验签** → 用户确认后 `update.cmd` 静默安装 → 启动新版本。
 
-详细发布步骤见 `local_print_tool/发布流程.md`。
+详细发布步骤见 `docs/部署与发版.md`（本地文档，不入公开仓库）；`local_print_tool/发布流程.md` 为历史版本，仅作参考。
 
 两个 PyInstaller `.spec` 文件仍在（`build_installer.py` 内部以 API 方式调用）：
 

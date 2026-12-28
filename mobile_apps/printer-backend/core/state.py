@@ -693,6 +693,13 @@ ORDER_COUNTER_FILE = os.path.join(UPLOAD_DIR, "order_counter.json")
 
 _SIMPLEX_MAX_CHARS = 500
 
+# 「封面单独打印」页集合硬上限（与本地 printer_config.check_simplex_pages 同值）：
+# 字符上限挡不住 "1-999999999" 展开十亿个 int；页数已知/已验证时先按 page_count 判
+# 越界（话术不变），页数未知时超上限明确打回、不建集合。
+_SIMPLEX_MAX_PAGE = 1000000
+_SIMPLEX_MAX_RANGE_SPAN = 10000
+_SIMPLEX_MAX_PAGES = 100000
+
 
 _paper_prices_cache = {"sig": None, "data": None}
 
@@ -1222,6 +1229,9 @@ _EXPORT_NAMES = (
     "_SERVER_COUNT_LOCK",
     "_SERVER_PAGE_OFFICE_EXTS",
     "_SIMPLEX_MAX_CHARS",
+    "_SIMPLEX_MAX_PAGE",
+    "_SIMPLEX_MAX_PAGES",
+    "_SIMPLEX_MAX_RANGE_SPAN",
     "_SIO_GATE_MAX_QUERY",
     "_SIO_GATE_STATS",
     "_START_PRINT_FAST_LIMIT",

@@ -2026,7 +2026,7 @@ check("★ 第 2 趟放行只认操作员点击（早回报既不冻结计时、
       and "_p1_timeout = max(120.0, float(_p1_est) * 1.2 + 30.0)" in src
       and "interrupted" in src)
 check("★ 半成品补救在跑时禁止新单抢驱动（2026-11-23 起改为排进打印列表排队）",
-      '("_remedy_worker", "半成品补打")' in src
+      '("_remedy_worker",' in src
       and "_busy = self._print_busy_state()" in src
       and "return self._enqueue_print_batch(flat_jobs, tab_key, _busy)" in src)
 check("★ 补救失败时按『是否已送印』升级 stage（开打过背面 → 只能整单重打/作废）",

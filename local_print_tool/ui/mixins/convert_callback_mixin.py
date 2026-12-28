@@ -414,6 +414,30 @@ class ConvertCallbackMixin:
                         })
                     except Exception as e:
                         self._log(f"  → 表格缓存索引写入失败: {e}")
+                elif _job_ext in (".ppt", ".pptx"):
+                    # 演示文稿：产物已由 ConvertWorker 按 ppt_printer.cache_key（引擎 +
+                    # 版式签名）落盘，这里**只补同一条带签名 key 的索引**，不再复制成
+                    # 纯 <MD5>.pdf，也绝不写没有版式信息的云端索引（否则其它版式按 MD5
+                    # 预查会命中错版 PDF）。临时文件（无 MD5 时转换）不进索引。
+                    try:
+                        import paths as _paths
+                        import ppt_printer as _pp
+                        _cdir = _paths.pdf_cache_dir()
+                        _key = os.path.splitext(os.path.basename(cached_pdf))[0]
+                        _in_cache_dir = (
+                            os.path.dirname(os.path.abspath(cached_pdf)).lower()
+                            == os.path.abspath(_cdir).lower())
+                        if _in_cache_dir and _key.startswith(str(job.source_md5) + "_ppt"):
+                            _tag = _key.rsplit("_ppt", 1)[-1].split("_o", 1)[0]
+                            _pp.upsert_cache_index(_cdir, _key, {
+                                "original_name": job.display_name or os.path.basename(job.file_path),
+                                "source_ext": _job_ext,
+                                "page_count": page_count,
+                                "engine": _tag,
+                                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            })
+                    except Exception as e:
+                        self._log(f"  → 演示文稿缓存索引写入失败: {e}")
                 elif self._cloud_client:
                     # 写侧判定必须与读侧同一口径（原先只看 engine：图片/PDF/TXT 的 job.engine
                     # 默认就是 "word" ⇒ 写成 _eword 后缀，而读侧只按 .docx 加后缀 ⇒ 永不命中）
@@ -654,7 +678,10 @@ class ConvertCallbackMixin:
         _cache_identity_known = bool(cache_engine)
         _skip_cache_for_com = (_com_allowed and ext in (".doc", ".docx")
                                and not _cache_identity_known)
-        if source_md5 and self._cloud_client and not _skip_cache_for_com:
+        # 演示文稿不走通用 MD5 预查：缓存 key 带引擎+版式签名，云端任务又没有每任务
+        # 版式且引擎可能被锁 LibreOffice ⇒ 这里保守不命中，让后续按生效版式重转/查带签名缓存。
+        if (source_md5 and self._cloud_client and not _skip_cache_for_com
+                and ext not in (".ppt", ".pptx")):
             cached_pdf, cached_meta = self._cloud_client._get_cached_pdf(
                 source_md5, getattr(task, 'image_orientation', 'auto'), cache_engine)
             if cached_pdf and cached_meta:

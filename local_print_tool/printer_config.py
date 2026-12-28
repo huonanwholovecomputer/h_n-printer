@@ -738,6 +738,15 @@ def split_tail_blank(page_range: str, page_count: int, blank_tail: int) -> tuple
     return format_page_selection(remaining), len(removable)
 
 
+# 「封面单独打印」页集合的硬上限（与后端 `_simplex_pages_checked` 同值）。
+# 字符串长度上限挡不住 "1-999999999" 在 range() 里展开成十亿个 int；页数已知时先按
+# total 判越界（话术不变），页数未知（只查格式）时超出下面上限就明确打回，而不是硬展开。
+# 正常的封面/章节页数远低于这些值。
+SIMPLEX_MAX_PAGE = 1_000_000
+SIMPLEX_MAX_RANGE_SPAN = 10_000
+SIMPLEX_MAX_PAGES = 100_000
+
+
 def check_simplex_pages(page_range: str, total_pages: int, simplex_pages: str) -> tuple[str, str]:
     """校验「封面单独打印」填的页码，返回 (归一化串, 打回原因)。
 
@@ -749,13 +758,17 @@ def check_simplex_pages(page_range: str, total_pages: int, simplex_pages: str) -
     与 `simplex_page_set()` 的分工：那个函数给**本地编辑**用（范围外静默忽略，
     用户正在敲键盘不该弹错）；这个函数给**接收已提交订单**用（错了必须打回）。
 
-    空串 ⇒ ("", "")（未启用）；total_pages<=0（页数未知）时只查格式。
+    空串 ⇒ ("", "")（未启用）；total_pages<=0（页数未知）时只查格式（但仍有
+    SIMPLEX_MAX_PAGE / SIMPLEX_MAX_RANGE_SPAN / SIMPLEX_MAX_PAGES 的防展开上限）。
     """
     raw = (simplex_pages or "").strip()
     if not raw:
         return "", ""
     text = raw.replace("、", ",").replace("，", ",").replace("；", ",").replace(" ", "")
+    total = int(total_pages or 0)
     pages: set[int] = set()
+    first_over: int | None = None
+    too_large = False
     for part in text.split(","):
         part = part.strip()
         if not part:
@@ -768,6 +781,18 @@ def check_simplex_pages(page_range: str, total_pages: int, simplex_pages: str) -
                 return "", f"「封面单独打印」页码格式不正确：{raw}（应为如 1-5 或 7）"
             if a < 1 or b <= a:
                 return "", f"「封面单独打印」页码格式不正确：{raw}（应为如 1-5 或 7）"
+            if total > 0:
+                # 先按总页数判越界，**不要先展开区间**（"1-999999999" 会造十亿个 int）：
+                # 对一段区间，旧口径里第一个超页是 min(a, total+1)。
+                ov = a if a > total else (total + 1 if b > total else None)
+                if ov is not None:
+                    first_over = ov if first_over is None else min(first_over, ov)
+                    continue
+            span = b - a + 1
+            if (b > SIMPLEX_MAX_PAGE or span > SIMPLEX_MAX_RANGE_SPAN
+                    or len(pages) + span > SIMPLEX_MAX_PAGES):
+                too_large = True
+                continue
             pages.update(range(a, b + 1))
         else:
             try:
@@ -776,16 +801,20 @@ def check_simplex_pages(page_range: str, total_pages: int, simplex_pages: str) -
                 return "", f"「封面单独打印」页码格式不正确：{raw}（应为如 1-5 或 7）"
             if n < 1:
                 return "", f"「封面单独打印」页码格式不正确：{raw}（应为如 1-5 或 7）"
+            if total > 0 and n > total:
+                first_over = n if first_over is None else min(first_over, n)
+                continue
+            if n > SIMPLEX_MAX_PAGE or len(pages) + 1 > SIMPLEX_MAX_PAGES:
+                too_large = True
+                continue
             pages.add(n)
+    if first_over is not None:
+        return "", (f"「封面单独打印」第 {first_over} 页超出文件总页数"
+                    f"（文件共 {total} 页）")
+    if too_large:
+        return "", f"「封面单独打印」页码或范围过大：{raw}"
     if not pages:
         return "", f"「封面单独打印」页码格式不正确：{raw}（应为如 1-5 或 7）"
-
-    total = int(total_pages or 0)
-    if total > 0:
-        over = sorted(p for p in pages if p > total)
-        if over:
-            return "", (f"「封面单独打印」第 {over[0]} 页超出文件总页数"
-                        f"（文件共 {total} 页）")
     if total > 0 and (page_range or "").strip():
         allowed = _parse_range_parts(page_range, total)
         if allowed:
@@ -1213,6 +1242,30 @@ def normalize_task_options(raw) -> dict:
     }
 
 
+def _saved_task_options(raw) -> dict:
+    """读盘用：保留原始存在的键（值先归一），不把缺项补成整份默认。
+
+    保存端 `_apply_default_task_options` 只写与 DEFAULT_TASK_OPTIONS 不同的键，但旧版
+    `from_dict` 会把非空差量整份归一后再落盘（恰好含 DEFAULT_TASK_OPTIONS 的全部键），
+    把没配过的 xlsx 版式键扩散进配置。这里保持稀疏：否则只改过 duplex/DPI/空白页的
+    配置一读回就像"配过 Excel 版式"，`resolve_xlsx_print_options` 会给所有表格强写
+    一整份 PageSetup。
+
+    旧版整份形态（键集合恰为全部出厂键）额外剥掉与默认同值的 **xlsx 版式键**，修掉已
+    扩散到磁盘的配置；其它类型的默认项保留，PPT 等既有消费者的行为不变。稀疏形态里
+    显式写下的版式键即使值等于默认也算"确实保存过"，原样保留。
+    """
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    norm = normalize_task_options(raw)
+    keep = [k for k in raw if k in norm]
+    if set(keep) == set(DEFAULT_TASK_OPTIONS):
+        keep = [k for k in keep
+                if not (k in XLSX_OPTION_KEYS
+                        and norm[k] == DEFAULT_TASK_OPTIONS.get(k))]
+    return {k: norm[k] for k in keep}
+
+
 def resolve_task_options(raw) -> dict:
     """配置里存的默认任务参数 → 完整一份（空/缺 = 内置默认）。
 
@@ -1257,16 +1310,18 @@ def resolve_xlsx_print_options(default_task_options, job_options) -> dict | None
     优先级：任务自己存过的 `PrintJob.xlsx_options` > 全局「默认任务参数」> None。
     为什么最后要能返回 None：用户从没碰过这些设置时，Excel 出来的版式必须与改动前
     **逐像素一致**（老用户升级后不该发现"表格变样了"）；只有显式配过才接管版式。
+    判据是**原始**默认差量里是否真的出现过 `XLSX_OPTION_KEYS` 里的键（任务 own 同理）——
+    只改过 duplex/DPI/空白页的默认参数不算配过表格版式，归一补齐的默认键更不能冒充。
     """
     base = default_task_options if isinstance(default_task_options, dict) else {}
     own = job_options if isinstance(job_options, dict) else {}
-    if not own and not base:
+    if not any(k in base for k in XLSX_OPTION_KEYS) \
+            and not any(k in own for k in XLSX_OPTION_KEYS):
         return None
+    merged = resolve_task_options(base)
     if own:
-        merged = resolve_task_options(base)
         merged.update(own)
-        return task_options_to_print_options(merged)
-    return task_options_to_print_options(base)
+    return task_options_to_print_options(merged)
 
 
 # ── 演示文稿版式（2026-12）：任务级 > 全局「默认任务参数」 > None ──────────────
@@ -2012,9 +2067,10 @@ class PrinterConfig:
     # 且显式 A4 比空串更可预期：驱动默认纸被改成 A3 时不会静默放大）。
     paper_size: str = DEFAULT_PAPER_SIZE
     # ---- 默认任务参数（2026-11 用户需求 #11b）----
-    # 「选项 → 默认任务参数…」保存的**跨文件类型**默认版式（见 DEFAULT_TASK_OPTIONS）。
+    # 「选项 → 默认任务参数…」保存的**跨文件类型**默认版式的差量（只存改过的键）。
     # 语义：空 dict = 用户从未配置过 ⇒ 引擎侧维持旧行为（xlsx 不传 print_options）。
-    # 非空则整份归一后使用（缺项补内置默认）。由 normalize_task_options 收口。
+    # 非空按 resolve_task_options 补内置默认后使用；读盘也保持差量，绝不把默认键扩散进来
+    # （见 _saved_task_options），否则只改过双面/DPI 也会被误判成"配过 Excel 版式"。
     default_task_options: dict = field(default_factory=dict)
     # ---- 打印缩放（2026-11-18 用户需求：对齐 Windows 打印对话框的「缩放(%)」）----
     # 与上面 default_task_options 里的 scale/fit **不是一回事**：那一组是表格走 Excel
@@ -2103,7 +2159,11 @@ class PrinterConfig:
         return opts
 
     def task_options_customized(self) -> bool:
-        """用户是否**显式**配过默认任务参数（False ⇒ 引擎必须维持旧行为）。"""
+        """用户是否**显式**配过任一默认任务参数（含只改 duplex/DPI 等非版式项）。
+
+        注意：xlsx 版式是否接管不只看它 —— 必须看原始差量里是否出现
+        XLSX_OPTION_KEYS（见 resolve_xlsx_print_options）。
+        """
         return isinstance(self.default_task_options, dict) and bool(self.default_task_options)
 
     def xlsx_print_options(self, job_options=None) -> dict | None:
@@ -2277,10 +2337,8 @@ class PrinterConfig:
             # 纸张大小（老配置没有这个键 → A4；坏值/不在白名单 → A4，不抛异常）
             paper_size=normalize_paper_size(_paper_raw),
             # 默认任务参数（老配置没有这个键 → 空 dict = 从未配置 ⇒ 引擎维持旧行为；
-            # 非空则整份归一，坏值回落内置默认）
-            default_task_options=(normalize_task_options(data.get("default_task_options"))
-                                  if _dict_or_default(data.get("default_task_options"), {})
-                                  else {}),
+            # 读盘保持稀疏差量：只留原始出现过且非出厂默认的键，坏值归一后再比较）
+            default_task_options=_saved_task_options(data.get("default_task_options")),
             # 打印缩放（老配置没有这两个键 ⇒ fit/100 = 旧行为；坏值由 normalize_scale 收敛）
             scale_mode=_scale_pair(data)[0],
             scale_percent=_scale_pair(data)[1],

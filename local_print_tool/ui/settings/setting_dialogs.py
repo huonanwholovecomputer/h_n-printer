@@ -466,10 +466,12 @@ class DefaultTaskOptionsDialog(QDialog):
       · 其它：DPI、图片方向、排除末尾空白页（默认开启，与移动端一致）、封面单独打印。
 
     语义（**别改**）：用户从没打开过这个窗口并保存 ⇒ `PrinterConfig.default_task_options`
-    保持空 dict ⇒ xlsx 引擎拿到 print_options=None ⇒ 版式与改动前逐像素一致。点过一次
-    「保存」之后才整份接管（缺项按内置默认补齐）。纸张大小是例外：它有自己的标量字段
-    `paper_size`，常驻并默认 A4；是否真的套到打印上由 `effective_paper()` 按文件类型
-    判定（表格/图片才套，Word/PDF 走文档自带的页面设置）。
+    保持空 dict ⇒ xlsx 引擎拿到 print_options=None ⇒ 版式与改动前逐像素一致。保存时
+    只存与出厂默认不同的差量；只有差量里真改过表格版式（纸张/方向/页边距/缩放/范围/
+    工作表）才让 xlsx 接管（缺项按内置默认补齐），只改双面/DPI/空白页等不改变 Excel
+    版式。纸张大小是例外：它有自己的标量字段 `paper_size`，常驻并默认 A4；是否真的套
+    到打印上由 `effective_paper()` 按文件类型判定（表格/图片才套，Word/PDF 走文档
+    自带的页面设置）。
     """
 
     def __init__(self, parent=None, options=None, paper_size: str = "",

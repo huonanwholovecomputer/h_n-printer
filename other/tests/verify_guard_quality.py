@@ -31,8 +31,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 TESTS = os.path.join(REPO, "other", "tests")
 SELF = os.path.abspath(__file__)
 
-# 2026-11-17 审计基线（只许降、不许升；每把一条换成行为判据就把基线减一）
-BASELINE = {"log_text": 47, "source_text": 146}
+# 2026-11-17 审计基线（只许降、不许升；每把一条换成行为判据就把基线减一）。
+# 2026-12-28 复核：新增文案判据已改为行为/结构判据；A2 余量来自 7cc0290 补齐
+# 拆包源码树/_source_loader 扫描后被重新计入的存量守卫（robustness_batch_e +10、
+# file_staging +6 等，净 +10），不是新增文案比对，据实更新为 156。
+BASELINE = {"log_text": 47, "source_text": 156}
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
 

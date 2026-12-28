@@ -126,6 +126,14 @@
       "admin_file_preview"
     ],
     [
+      "/api/admin/mobile_order_status",
+      [
+        "OPTIONS",
+        "POST"
+      ],
+      "admin_mobile_order_status"
+    ],
+    [
       "/api/admin/order_status",
       [
         "OPTIONS",

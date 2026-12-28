@@ -654,8 +654,8 @@ def _write_rollback_note(root: str, exe_dir: str = "") -> None:
     text = (
         "HN 打印工具 · 更新包目录说明 / 手动回滚\r\n"
         "====================================================\r\n"
-        "ready\\     最近一次下载并通过哈希校验的安装包（安装成功后由 update.cmd 删除）。\r\n"
-        "previous\\  上一版安装包（只保留 1 份），可用于手动回滚。\r\n"
+        "ready\\     最近一次下载并通过哈希校验的安装包（安装成功后保留；下一次升级下载前由更新器移入 previous\\）。\r\n"
+        "previous\\  上一版安装包（只保留 1 份），可用于手动回滚；更新成功不会删除或覆盖它。\r\n"
         "\r\n"
         "手动回滚（需要管理员权限）：\r\n"
         f'    previous\\ 里的安装包 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="{target}"\r\n'
@@ -1036,18 +1036,36 @@ def write_update_note(ready_dir: str, old_version: str, new_version: str,
         return ""
 
 
+def build_update_start_command(exe_path: str, install_dir: str = "") -> str:
+    """生成静默安装成功后的启动命令（兼容 Python 4.9.x → C# 5.x 换 exe 名）。
+
+    C# 安装器沿用同一 AppId / 安装目录，但会删掉旧的 HN打印工具.exe，新程序名为
+    Hn.Desktop.exe，且静默安装（skipifsilent）不会自动拉起它。这里不写死版本号：
+    运行 update.cmd 时目标目录里存在 Hn.Desktop.exe 就启动它，否则回退到原 exe_path。
+    路径统一加引号（安装目录可能含空格 / 中文）；源码运行模式不用本函数。
+    """
+    exe_path = os.path.abspath(exe_path)
+    target_dir = os.path.abspath(install_dir) if install_dir else os.path.dirname(exe_path)
+    new_exe = os.path.join(target_dir, "Hn.Desktop.exe")
+    if os.path.normcase(exe_path) == os.path.normcase(new_exe):
+        return f'start "" "{exe_path}"'
+    return (f'if exist "{new_exe}" (start "" "{new_exe}") '
+            f'else (start "" "{exe_path}")')
+
+
 def write_update_cmd(setup_path: str, exe_path: str, cmd_path: str,
                      start_cmd: str = "", install_dir: str = "",
                      allow_silent_install: bool = False) -> bool:
-    """生成 update.cmd：轮询等主程序退出 → 静默安装 → 启动新版本 → 把安装包归档到 previous\\。
+    """生成 update.cmd：轮询等主程序退出 → 静默安装 → 启动新版本。
 
     `allow_silent_install=False`（默认）直接抛 ValueError：`/VERYSILENT` 相当于
     "以管理员权限在无界面下改程序目录"，**只能在用户明确点了「立即更新」之后**生成。
     启动时的自动检查只提示，绝不走到这里（S1-02 改动 4）。
 
     cmd 按本地代码页（GBK）解析，文件用 gbk 编码写，避免中文路径乱码。
-    start_cmd：启动新程序的完整命令（可含 cd /d + 参数）；为空时默认
-    `start "" "{exe_path}"`（打包版直接启动 exe）。
+    start_cmd：启动新程序的完整命令（可含 cd /d + 参数）；为空时由
+    `build_update_start_command` 生成兼容命令（目标目录有 Hn.Desktop.exe 就启动它，
+    否则启动 exe_path）。
     install_dir：显式指定安装目录（/DIR），默认空 = 用安装包编译时的 DefaultDirName。
     **关键**：必须传当前程序所在目录——否则发布者修改默认安装位置后，已装旧位置的
     用户更新会把新版装到新默认目录，而启动命令仍指向旧位置，导致"更新无效"。"""
@@ -1056,16 +1074,17 @@ def write_update_cmd(setup_path: str, exe_path: str, cmd_path: str,
             "拒绝生成静默安装脚本：必须先获得用户明确确认（启动检查只提示，不自动安装）")
     exe_name = os.path.basename(exe_path)
     if not start_cmd:
-        start_cmd = f'start "" "{exe_path}"'
+        start_cmd = build_update_start_command(exe_path, install_dir)
     if install_dir:
         install_line = (f'"{setup_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'
                         f' /DIR="{install_dir}"')
     else:
         install_line = f'"{setup_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'
-    # 回滚材料（改动 5）：安装成功后**不删**安装包，而是把它挪进上一级 previous\（只留 1 份）。
-    # 这样下一次升级（4.5.34）出问题时，previous\ 里躺着的正是"上一版"（4.5.33）安装包，
-    # 操作员手动跑一遍即可回滚。旧写法 `del /q` 会让 previous\ 永远是空的（Python 侧的
-    # _archive_previous 只在那次下载前 ready\ 里恰好有别的 exe 时才有东西可归档）。
+    # 回滚材料（改动 5 + Y3）：previous\ 里是下载前由 Python 侧 `_archive_previous`
+    # 归档的**上一版**安装包。安装成功后**不能** `del /q previous\*.exe` 再把刚装的 setup
+    # 挪进去（那样 previous\ 躺的是刚装的新版，回滚=重装同一个坏版本）。这里只确保目录
+    # 存在、保留已有上一版；刚装的 setup 留在 ready\，下一次升级下载前由 _archive_previous
+    # 归档进 previous\，这样每次回滚材料都恰好是上一版。
     ready_dir = os.path.dirname(os.path.abspath(setup_path))
     previous_dir = os.path.join(os.path.dirname(ready_dir), "previous")
     note_path = os.path.join(os.path.dirname(ready_dir), ROLLBACK_NOTE_NAME)
@@ -1091,8 +1110,6 @@ def write_update_cmd(setup_path: str, exe_path: str, cmd_path: str,
         start_cmd,
         "ping -n 2 127.0.0.1 >nul",
         f'if not exist "{previous_dir}" mkdir "{previous_dir}"',
-        f'del /q "{previous_dir}\\*.exe" >nul 2>nul',
-        f'move /y "{setup_path}" "{previous_dir}" >nul',
         "goto done",
         ":install_failed",
         "rem 安装失败（如 UAC 拒绝/被杀软拦）：先写说明（程序目录可能已被安装器清空）",

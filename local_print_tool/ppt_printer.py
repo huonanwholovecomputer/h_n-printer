@@ -409,6 +409,38 @@ def find_cached_pdf(source_md5: str, image_orientation: str = "",
     return None
 
 
+def upsert_cache_index(cache_dir: str, key: str, meta: dict) -> None:
+    """把一条索引写进 `pdf_cache/index.json`（原子写）。
+
+    为什么必须写：`retention.sweep_pdf_cache` 会把“磁盘上有、索引里没有”的 PDF
+    当孤儿删掉。演示文稿的产物按 `cache_key`（引擎 + 版式签名）命名，索引也必须写
+    **同一个带签名 key**，绝不能写纯 MD5 或无版式的条目 —— 否则云端按 MD5 预查
+    会命中错版式，或者缓存活不过一次保留期清理。
+    """
+    if not cache_dir or not key:
+        return
+    idx_path = os.path.join(cache_dir, "index.json")
+    idx: dict = {}
+    if os.path.isfile(idx_path):
+        try:
+            with open(idx_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                idx = loaded
+        except Exception as e:  # noqa: BLE001
+            logger.warning("读取 pdf_cache 索引失败（按空索引继续）: %s", e)
+            idx = {}
+    idx[key] = dict(meta or {})
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = idx_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(idx, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, idx_path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("写入 pdf_cache 索引失败: %s", e)
+
+
 # ============================================================
 # 元数据：谁做的这份演示文稿（选首选引擎）
 # ============================================================

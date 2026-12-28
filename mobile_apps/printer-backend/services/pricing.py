@@ -151,20 +151,48 @@ def _simplex_pages_checked(raw, page_range, page_count, page_count_verified):
     bad = [part for (start, part) in tokens if start is None]
     if bad:
         return "", "「封面单独打印」页码格式不正确：%s（应为如 1-5 或 7）" % bad[0]
+    bound = bool(page_count_verified and page_count > 0)
     pages = set()
+    first_over = None
+    too_large = False
     for start, end in tokens:
         if start is None:
             continue
         if end is None:
+            if bound and start > page_count:
+                first_over = start if first_over is None else min(first_over, start)
+                continue
+            if (start > _APP._SIMPLEX_MAX_PAGE
+                    or len(pages) + 1 > _APP._SIMPLEX_MAX_PAGES):
+                too_large = True
+                continue
             pages.add(start)
         else:
+            if bound:
+                # 先按总页数判越界，**不要先展开区间**（"1-999999999" 会造十亿个 int）；
+                # 与本地 check_simplex_pages 同口径：一段区间第一个超页是 min(start, total+1)。
+                if start > page_count:
+                    first_over = start if first_over is None else min(first_over, start)
+                    continue
+                if end > page_count:
+                    _ov = page_count + 1
+                    first_over = _ov if first_over is None else min(first_over, _ov)
+                    continue
+            span = end - start + 1
+            if (end > _APP._SIMPLEX_MAX_PAGE
+                    or span > _APP._SIMPLEX_MAX_RANGE_SPAN
+                    or len(pages) + span > _APP._SIMPLEX_MAX_PAGES):
+                too_large = True
+                continue
             pages.update(range(start, end + 1))
-    if not pages:
+    if not pages and first_over is None and not too_large:
         return "", "「封面单独打印」页码格式不正确：%s（应为如 1-5 或 7）" % text
-    if page_count_verified and page_count > 0:
-        over = sorted(p for p in pages if p > page_count)
-        if over:
-            return "", "「封面单独打印」第 %d 页超出文件总页数（文件共 %d 页）" % (over[0], page_count)
+    if first_over is not None:
+        return "", ("「封面单独打印」第 %d 页超出文件总页数（文件共 %d 页）"
+                    % (first_over, page_count))
+    if too_large:
+        return "", "「封面单独打印」页码或范围过大：%s" % text
+    if bound:
         scope = set(_APP._selected_page_list(page_count, page_range))
         outside = sorted(p for p in pages if p not in scope)
         if outside:

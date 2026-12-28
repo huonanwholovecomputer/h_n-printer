@@ -49,6 +49,8 @@ for pat in ("config.py", "orders.db", "users.db", "uploads", "*.bak", "devices.j
     H.chk("部署脚本排除 %s" % pat, ("--exclude='./%s" % pat) in script or
           ("--exclude=./%s" % pat) in script, pat)
 H.chk("部署脚本带 --dry-run（可离线核对清单）", "--dry-run" in script)
+H.chk("部署脚本支持 DEPLOY_OVERLAY_DIR（B1 拆包后回填生产值）", "DEPLOY_OVERLAY_DIR" in script)
+H.chk("部署脚本有 core/db.py 占位符 fail-closed 闸门", "PLACEHOLDER_HITS" in script)
 
 H.chk("systemd 单元存在", bool(unit), UNIT)
 for key in ("Restart=always", "RestartSec=3", "ProtectSystem=strict",
@@ -74,6 +76,7 @@ proc = subprocess.run(["bash", SCRIPT, "--dry-run"], cwd=BACKEND, capture_output
                       text=True, encoding="utf-8", errors="replace", timeout=120)
 manifest = proc.stdout or ""
 H.chk("dry-run 退出码 0", proc.returncode == 0, proc.stderr[-300:])
+H.chk("dry-run 会提示仓库 core/db.py 占位符（只告警）", "[WARN]" in (proc.stderr or ""))
 H.chk("清单含 app.py（要部署的东西没被排除掉）", "./app.py" in manifest)
 H.chk("清单含 gunicorn_config.py", "./gunicorn_config.py" in manifest)
 

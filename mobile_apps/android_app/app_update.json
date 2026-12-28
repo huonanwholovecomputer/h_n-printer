@@ -2,7 +2,7 @@
   "version": "1.1.80",
   "versionCode": 81,
   "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.80.apk",
-  "md5": "8d36acda4dd9f9ba98d45b35d8682785",
+  "md5": "7f128b6cc808064c50d0cae7fc9ffcf9",
   "notes": "新增演示文稿（PPT/PPTX）支持：上传、页数分析、价格可信闸门全链路接入；本地打印工具支持 PowerPoint / WPS 演示原生导出与讲义版式（每页张数、顺序、加框、隐藏页）。",
   "force": false
 }

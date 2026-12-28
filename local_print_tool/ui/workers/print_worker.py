@@ -1552,6 +1552,36 @@ class PrintWorker(QThread):
             # ⚠ 页序不在这里另算 —— 补打时由 duplex_remedy.build_plan() 再走一遍
             #   manual_duplex.plan_passes（与本次同一份 plan，见 file_plans 原样落盘）。
             def _keep_stall(reason: str, stage: str):
+                def _fallback(detail: str):
+                    # 台账写不进去也不能把「纸已经打了」这件事藏起来，更不能按失败上报
+                    # （云端会以为一张都没打，重推时整单再出一遍）。取舍：
+                    #   · 不写台账、但把合批 PDF 复制到一个固定目录并留在记录里；
+                    #   · 上层照常发 job_stalled（**不** job_finished(False)）⇒ 云端不会被误导；
+                    #   · 不设 remedy_pending（没有台账行可补打），操作员按日志里的路径人工重打。
+                    _fallback_pdf = ""
+                    try:
+                        import shutil as _shutil
+                        _fb_dir = os.path.join(_GUI.paths.get_app_data_dir(), "duplex_pending_pdf")
+                        os.makedirs(_fb_dir, exist_ok=True)
+                        _fallback_pdf = os.path.join(
+                            _fb_dir,
+                            f"stall-fallback-{time.strftime('%Y%m%d-%H%M%S')}.pdf")
+                        _shutil.copyfile(merged, _fallback_pdf)
+                        self._keep_merged_pdf = True     # finally 里不要删
+                    except Exception:
+                        _fallback_pdf = ""
+                    self.log_message.emit(
+                        f"  ⚠ 半成品台账记录失败（{detail}）"
+                        f" → 不按失败上报（避免云端重推后整单再出一遍）；"
+                        + (f"合批 PDF 已留到：{_fallback_pdf}" if _fallback_pdf
+                           else "合批 PDF 也没能留下（磁盘满/无权限）"))
+                    self.log_message.emit(
+                        "  → 这一批的纸是半成品：请人工核对纸叠后重打（这一单不会被自动重推）")
+                    self._stalled_record = {
+                        "id": "", "reason": reason, "stage": stage,
+                        "fallback": _fallback_pdf,
+                    }
+                    return self._stalled_record
                 try:
                     rid = _GUI.duplex_remedy.make_id(
                         [r.get("id") for r in _GUI.duplex_remedy.load_all()])
@@ -1572,6 +1602,12 @@ class PrintWorker(QThread):
                         items=self._stack_entry_meta(items), pdf=pdf_copy)
                     rec["id"] = rid
                     rec = _GUI.duplex_remedy.add(rec)
+                    # add() 在落盘失败时返回 {}（L2-4）；空 dict 不是「记录」，不能
+                    # 当成功继续走正常收尾（否则 job_stalled 带空记录、无人置
+                    # _batch_stalled，整批最后被报成「全部成功」）。与异常走同一兜底：
+                    # 保留合批 PDF + 生成可识别占位记录，让上层仍发 job_stalled。
+                    if not rec or not str(rec.get("id") or ""):
+                        return _fallback("补救台账写入失败（add 未返回记录 id）")
                     self._stalled_record = rec
                     self.log_message.emit(f"  ⚠ 本批是半成品：{reason}")
                     self.log_message.emit(
@@ -1582,35 +1618,7 @@ class PrintWorker(QThread):
                             "  ⚠ 半成品 PDF 没能存进台账目录 —— 只能整单重打，无法只补第 2 趟")
                     return rec
                 except Exception as e:
-                    # 台账写不进去也不能把「纸已经打了」这件事藏起来，更不能按失败上报
-                    # （云端会以为一张都没打，重推时整单再出一遍）。取舍：
-                    #   · 不写台账、但把合批 PDF 复制到一个固定目录并留在记录里；
-                    #   · 上层照常发 job_stalled（**不** job_finished(False)）⇒ 云端不会被误导；
-                    #   · 不设 remedy_pending（没有台账行可补打），操作员按日志里的路径人工重打。
-                    _fallback = ""
-                    try:
-                        import shutil as _shutil
-                        _fb_dir = os.path.join(_GUI.paths.get_app_data_dir(), "duplex_pending_pdf")
-                        os.makedirs(_fb_dir, exist_ok=True)
-                        _fallback = os.path.join(
-                            _fb_dir,
-                            f"stall-fallback-{time.strftime('%Y%m%d-%H%M%S')}.pdf")
-                        _shutil.copyfile(merged, _fallback)
-                        self._keep_merged_pdf = True     # finally 里不要删
-                    except Exception:
-                        _fallback = ""
-                    self.log_message.emit(
-                        f"  ⚠ 半成品台账记录失败（{type(e).__name__}: {e}）"
-                        f" → 不按失败上报（避免云端重推后整单再出一遍）；"
-                        + (f"合批 PDF 已留到：{_fallback}" if _fallback
-                           else "合批 PDF 也没能留下（磁盘满/无权限）"))
-                    self.log_message.emit(
-                        "  → 这一批的纸是半成品：请人工核对纸叠后重打（这一单不会被自动重推）")
-                    self._stalled_record = {
-                        "id": "", "reason": reason, "stage": stage,
-                        "fallback": _fallback,
-                    }
-                    return self._stalled_record
+                    return _fallback(f"{type(e).__name__}: {e}")
 
             self.log_message.emit(
                 f"  → 手动双面批次：{len(items)} 个文件"
@@ -1725,8 +1733,12 @@ class PrintWorker(QThread):
                 _rec = _keep_stall(f"已取消（第 1 趟已打出 {plan.sheet_count} 张纸）",
                                    _GUI.duplex_remedy.STAGE_PASS1_DONE)
                 if _rec is not None:
+                    if str((_rec or {}).get("id") or ""):
+                        return False, (f"已取消：第 1 趟已打出 {plan.sheet_count} 张纸，"
+                                       f"第 2 趟未打 —— 已记入「半成品补救」，可稍后补打"), n1
                     return False, (f"已取消：第 1 趟已打出 {plan.sheet_count} 张纸，"
-                                   f"第 2 趟未打 —— 已记入「半成品补救」，可稍后补打"), n1
+                                   f"第 2 趟未打 —— 半成品台账没写成，合批 PDF 已尽量留档，"
+                                   f"请人工核对后重打"), n1
                 return False, "已取消", n1
 
             # 第 1 趟的数据已经全交给打印队列了。**纸出完没有由操作员判断**：他一点
@@ -1805,9 +1817,13 @@ class PrintWorker(QThread):
                        f"第 2 趟未打，纸是半成品）")
                 _rec = _keep_stall(_reason, _GUI.duplex_remedy.STAGE_PASS1_DONE)
                 if _rec is not None:
+                    if str((_rec or {}).get("id") or ""):
+                        return False, (f"手动双面未完成：第 1 趟已打出（{plan.sheet_count} 张纸、"
+                                       f"{self._fmt_pages(plan.pass_pages(1))}），第 2 趟未打印 —— "
+                                       f"已记入「半成品补救」，纸留在出纸槽里别动，稍后补打第 2 趟"), n1
                     return False, (f"手动双面未完成：第 1 趟已打出（{plan.sheet_count} 张纸、"
                                    f"{self._fmt_pages(plan.pass_pages(1))}），第 2 趟未打印 —— "
-                                   f"已记入「半成品补救」，纸留在出纸槽里别动，稍后补打第 2 趟"), n1
+                                   f"半成品台账没写成，合批 PDF 已尽量留档，请人工核对后重打"), n1
                 return False, (f"手动双面未完成：第 1 趟已打出（{plan.sheet_count} 张纸、"
                                f"{self._fmt_pages(plan.pass_pages(1))}），第 2 趟未打印 —— "
                                f"纸叠是半成品，请人工处理"), n1
@@ -1837,9 +1853,13 @@ class PrintWorker(QThread):
                 _rec = _keep_stall(f"第 2 趟失败: {msg2}",
                                    _GUI.duplex_remedy.STAGE_PASS2_PARTIAL)
                 if _rec is not None:
+                    if str((_rec or {}).get("id") or ""):
+                        return False, (f"手动双面第 2 趟失败: {msg2}（第 1 趟已打出，第 2 趟只打了"
+                                       f"一部分）—— 已记入「半成品补救」：纸叠不能再补第 2 趟，"
+                                       f"请整单重打或作废"), plan.total_sides
                     return False, (f"手动双面第 2 趟失败: {msg2}（第 1 趟已打出，第 2 趟只打了"
-                                   f"一部分）—— 已记入「半成品补救」：纸叠不能再补第 2 趟，"
-                                   f"请整单重打或作废"), plan.total_sides
+                                   f"一部分）—— 半成品台账没写成，合批 PDF 已尽量留档，"
+                                   f"请人工核对后整单重打"), plan.total_sides
                 return False, f"手动双面第 2 趟失败: {msg2}（第 1 趟已打出）", plan.total_sides
             # 两趟都打完 ⇒ 清掉中间态，结算页回到「已完成」
             _stage("")
@@ -1898,6 +1918,7 @@ class PrintWorker(QThread):
         占独立一张纸（FilePlan(duplex=False)），第 2 趟对应槽位是空白占位页（只走纸不打墨）。
         """
         import pdf_printer as _pp
+        self._stack_entry_planned_emitted = False
         p = self._manual_profile
         if p is None:
             return False, "攒批模式需要打印机档案（手动双面参数）", 0
@@ -1960,7 +1981,9 @@ class PrintWorker(QThread):
 
             ok, mmsg = _pp.merge_pdfs(paths, self._stack_out_pdf)
             if not ok:
-                return False, f"攒批本单合并失败：{mmsg}", 0
+                _msg = f"攒批本单合并失败：{mmsg}"
+                self.stack_entry_done.emit(self._stack_seq, False, _msg, 0)
+                return False, _msg, 0
 
             file_plans = [_GUI.manual_duplex.FilePlan(fp["label"], list(fp["pages"]), bool(fp["duplex"]),
                                                  second_rotate=fp.get("second_rotate"))
@@ -2003,6 +2026,7 @@ class PrintWorker(QThread):
                 "items": meta,
                 "state": _GUI.duplex_stack.STATE_PRINTING,
             })
+            self._stack_entry_planned_emitted = True
 
             def _cb(base: int, slots):
                 def _on_side(cur: int, _total: int):
@@ -2836,8 +2860,20 @@ class PrintWorker(QThread):
                 # 第 2 趟打完（由主线程在整叠打完时统一收尾 —— 见 _finish_stack_entries）。
                 offset_sides += sides_s
                 self.log_message.emit(f"  {'✓' if ok_s else '✗'} {msg_s}")
+                if not ok_s and not getattr(self, "_stack_entry_planned_emitted", False):
+                    # 第 1 趟在入叠前就失败（如合并 PDF 失败）：stack_entry_planned 没发过，
+                    # 主线程的纸叠里没有这个 seq，stack_entry_done 也标记不到任何 entry。
+                    # 这一批的 deferred 任务既没成功也没人收尾 → 在这里按失败上报，累计
+                    # fail_count，并把非零失败计数交给 all_finished 让主线程走普通失败分支
+                    # （否则 _on_all_finished 会当攒批成功早退，任务被吞、标签页一直挂着）。
+                    for _idx, _job, _p, _temp_pdf in deferred:
+                        self.job_finished.emit(_idx, False, msg_s)
+                        fail_count += 1
+                    self.log_message.emit(
+                        f"  ✗ 攒批第 {self._stack_seq} 单未入叠："
+                        f"{len(deferred)} 个任务按失败收尾")
             self.progress.emit(offset_sides, total_sides, "本单第 1 趟完成")
-            self.all_finished.emit(0, 0)
+            self.all_finished.emit(success_count, fail_count)
             self.log_message.emit(
                 "========== 攒批本单第 1 趟结束（等待整叠第 2 趟）=========="
             )

@@ -1125,10 +1125,34 @@ class PrintQueueMixin:
         # 的情况下 ctx 会被覆盖/清空（那次启动被忙检查拒绝），于是本方法把第 1 趟的结束
         # 当成普通批次，报出「全部 0 个任务已完成打印并回报成功」。worker 自己知道它是不是
         # 攒批单（`_stack_mode`），作为兜底判据（2026-10-21）。
-        was_stack_entry = (
-            bool(getattr(self, "_stack_pending_ctx", None))
+        _ctx = getattr(self, "_stack_pending_ctx", None) or {}
+        _was_stack = (
+            bool(_ctx)
             or bool(getattr(_finished_worker, "_stack_mode", False)))
-        self._all_printed = (fail_count == 0)
+        _unentered = getattr(self, "_stack_entry_unentered_fail", None)
+        if _was_stack:
+            _seq = int(_ctx.get("seq") or 0) if isinstance(_ctx, dict) else 0
+            _entry = self._stack.find(_seq) if _seq else None
+            # R4：攒批第 1 趟在入叠前失败（合并 PDF 失败 / 异常）⇒ 纸叠里没有这个 seq，
+            # worker 已把本批任务按失败收尾并计入 fail_count（fail_count==0 时这里补发）。
+            # 已入叠后的失败仍由 stack_entry_done 标记，fail_count 保持 0、entry 存在，
+            # 不能误把它当普通失败批次（会把半成品任务重复判失败）。
+            if _entry is None and (fail_count > 0 or _unentered):
+                _msg = "攒批第 1 趟未入叠"
+                if isinstance(_unentered, dict) and _unentered.get("message"):
+                    _msg = str(_unentered.get("message"))
+                self._stack_pending_ctx = {}
+                self._stack_entry_unentered_fail = None
+                if fail_count == 0:
+                    for _i in range(len(getattr(self, "_flat_jobs", None) or [])):
+                        self._on_job_finished(_i, False, _msg)
+                        fail_count += 1
+                _was_stack = False
+            else:
+                self._stack_entry_unentered_fail = None
+        was_stack_entry = _was_stack
+        self._all_printed = (fail_count == 0
+                             and not getattr(self, "_batch_stalled", False))
         # 打印批次结束：清除后台打印上下文（下次打印回到前台标签页语义）
         self._printing_tab_key = ""
 

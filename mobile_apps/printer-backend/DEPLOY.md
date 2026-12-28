@@ -17,6 +17,21 @@
 > 带上线 ⇒ 线上文件与 `git show <rev>:path` 的 blob 字节不同，而"线上 LF-md5 == 某个 commit"
 > 正是判断『线上有没有仓库外手工热修』的唯一口径（2026-10-24 实测踩到：`app.py` 带上 CRLF，
 > 比 blob 多 11 153 字节）。Python 对 CRLF 无感 ⇒ 不会报错，只能靠部署脚本兜住。
+>
+> **⚠ 首次部署拆包后的后端（B1 起）必须回填生产值**：公开仓库的 `core/db.py` 有 4 处带运行时
+> 语义的脱敏占位符（历史管理员 / 历史打印机名称，旧版在 `app.py`）。直接上传会把生产历史订单/
+> 设备注册表写成占位符。准备一个本地私有目录（与 `printer-backend` 同相对结构，只放回填后的
+> `core/db.py`），然后：
+>
+> ```bash
+> DEPLOY_OVERLAY_DIR=<私有回填目录> SSH_TARGET=<user@host> bash deploy_backend.sh
+> # 或 Windows 侧同一口径：
+> pwsh -File other/ops/deploy_backend.ps1 -Server <SERVER> -KeyPath <KEY> -OverlayDir <私有回填目录>
+> ```
+>
+> 脚本先 staging 再打包：overlay 只能覆盖白名单内已存在的文件；staging 的 `core/db.py` 仍有占位符时，
+> 非 dry-run 会 fail-closed 退出（`ALLOW_REDACTED=1` 仅用于人工救援并会告警；`--dry-run` 只告警）。
+> 这是 2026-12-28 审查的 🔴 R5；**不要再按旧文档 `scp app.py` 或不做回填直接部署**。
 
 将 `printer-backend/` 目录上传到服务器 `/opt/printer-backend/`：
 

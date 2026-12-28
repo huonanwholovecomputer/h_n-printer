@@ -167,6 +167,117 @@ check("⑤-a add() 里 save() 的结果被用来判定成败",
       ("if not save(" in _blk) or ("saved = save(" in _blk and "if not saved" in _blk),
       _blk[-400:])
 
+print("── ⑥ 运行期：worker 的 add() 返回 {} ⇒ 兜底占位记录、不得汇总成全部成功 ──")
+from printer_config import PrintJob, PrinterProfile  # noqa: E402
+from reportlab.lib.pagesizes import A4  # noqa: E402
+from reportlab.pdfgen import canvas as _canvas  # noqa: E402
+
+_pdf6 = os.path.join(_SANDBOX, "r3_stall.pdf")
+_c = _canvas.Canvas(_pdf6, pagesize=A4)
+for _i in range(4):
+    _c.drawString(72, 760, f"page {_i + 1}")
+    _c.showPage()
+_c.save()
+_MANUAL = PrinterProfile(
+    auto_duplex=False, capability_source="manual", manual_duplex=True,
+    first="odd", reverse_second=True, second_rotate_180=True,
+    verified_at="2026-12-28 20:00:00", verified_by="R3")
+
+_orig_print = {n: getattr(gui, n) for n in
+               ("print_pdf", "print_plan_pass", "wait_for_output", "get_converter",
+                "count_pending_print_jobs")}
+_orig_ask = gui.PrintWorker._ask_operator_to_flip
+_orig_wait_pass1 = gui.PrintWorker._wait_pass1_output
+_orig_wait_prev = gui.PrintWorker._wait_prev_pass2_gate
+try:
+    gui.print_pdf = lambda **kw: (True, "桩：单次提交")
+    gui.print_plan_pass = lambda plan, path, printer, which, **kw: (
+        True, f"桩：第 {which} 趟")
+    gui.wait_for_output = lambda *a, **k: {
+        "drained": True, "queue_seconds": 0.0, "margin_seconds": 0.0}
+    gui.get_converter = lambda: object()
+    gui.count_pending_print_jobs = lambda printer="": 0
+    gui.PrintWorker._wait_pass1_output = lambda self, pages, timeout=120.0: {
+        "drained": True, "queue_seconds": 0.0, "interrupted": False, "detail": ""}
+    gui.PrintWorker._ask_operator_to_flip = lambda self, *a, **k: False
+    gui.PrintWorker._wait_prev_pass2_gate = lambda self: (True, "")
+
+    _job = PrintJob(file_path=_pdf6, copies=1, duplex="on", duplex_mode="long-edge",
+                    page_count=4, display_name="r3.pdf")
+    _w = gui.PrintWorker(
+        jobs=[_job], printer_name="Fake Print", duplex_mode="long-edge",
+        keep_temp_pdf=False, render_dpi=200, manual_duplex_profile=_MANUAL)
+    _got = {"stalled": [], "finished": [], "all": [], "logs": []}
+    _w.log_message.connect(_got["logs"].append)
+    _w.job_stalled.connect(
+        lambda idx, msg, rec: _got["stalled"].append((idx, msg, rec)))
+    _w.job_finished.connect(
+        lambda idx, ok, msg: _got["finished"].append((idx, ok, msg)))
+    _w.all_finished.connect(lambda s, f: _got["all"].append((s, f)))
+    try:
+        duplex_remedy.save = lambda recs: False
+        _w.run()
+    finally:
+        duplex_remedy.save = _real_save
+    _rec6 = (_got["stalled"] or [(0, "", {})])[0][2] or {}
+    check("⑥-a add() 返回 {} 时仍发 job_stalled（占位记录 id 为空，不是 None）",
+          len(_got["stalled"]) == 1 and isinstance(_rec6, dict)
+          and not _rec6.get("id") and _got["finished"] == [],
+          f"stalled={_got['stalled']} finished={_got['finished']}")
+    check("⑥-b 兜底占位记录带 reason/stage/fallback（可识别、可人工核对）",
+          bool(_rec6.get("reason")) and bool(_rec6.get("stage"))
+          and bool(_rec6.get("fallback")),
+          _rec6)
+    check("⑥-c 合批 PDF 已复制到兜底目录（finally 没删）",
+          bool(_rec6.get("fallback")) and os.path.isfile(str(_rec6.get("fallback"))),
+          _rec6.get("fallback"))
+    check("⑥-d 日志明确写出台账记录失败 + 人工核对",
+          any("半成品台账记录失败" in s for s in _got["logs"])
+          and any("人工核对" in s for s in _got["logs"]),
+          _got["logs"][-4:])
+
+    _win3 = gui.MainWindow(config_path=paths.config_path())
+    _win3._cloud_client = None
+    _win3._config.printer_name = "Fake Print"
+    _win3._flat_jobs = [_job]
+    _win3._stack_pending_ctx = {}
+    _win3._batch_stalled = False
+    _win3._remedy_action = None
+    _win3._remedy_dialog = None
+    _win3._log = lambda *a, **k: None
+    _win3._save_config = lambda *a, **k: None
+    _win3._drain_auto_print_retry = lambda: None
+    _win3._drain_stack_entry_queue = lambda: None
+    _win3._drain_stack_wait_queue = lambda: None
+    _msg6 = _got["stalled"][0][1] if _got["stalled"] else ""
+    _win3._on_job_stalled(0, _msg6, _rec6)
+    check("⑥-e rid='' 时也置 _batch_stalled=True，且不写不存在的 remedy_pending",
+          bool(getattr(_win3, "_batch_stalled", False))
+          and not str(getattr(_job, "remedy_pending", "") or ""),
+          (getattr(_win3, "_batch_stalled", None),
+           getattr(_job, "remedy_pending", None)))
+    _warn6 = []
+    _orig_warn6 = gui.QMessageBox.warning
+    gui.QMessageBox.warning = staticmethod(
+        lambda *a, **k: _warn6.append(tuple(str(x) for x in a if isinstance(x, str))))
+    try:
+        _win3._on_all_finished(0, 0)
+    finally:
+        gui.QMessageBox.warning = _orig_warn6
+    check("⑥-f 汇总文案不得出现「全部成功」/「已完成打印并回报成功」",
+          "全部成功" not in _win3._status_label.text()
+          and "已完成打印并回报成功" not in _win3._status_label.text()
+          and "半成品" in _win3._status_label.text(),
+          _win3._status_label.text())
+    check("⑥-g 收尾弹窗走半成品分支（不是无条件成功）",
+          bool(_warn6) and any("半成品" in " ".join(x) for x in _warn6), _warn6[:2])
+finally:
+    for _k, _v in _orig_print.items():
+        setattr(gui, _k, _v)
+    gui.PrintWorker._ask_operator_to_flip = _orig_ask
+    gui.PrintWorker._wait_pass1_output = _orig_wait_pass1
+    gui.PrintWorker._wait_prev_pass2_gate = _orig_wait_prev
+
 print()
 print(f"PASS {len(_ok)}  FAIL {len(_fail)}")
 if _fail:

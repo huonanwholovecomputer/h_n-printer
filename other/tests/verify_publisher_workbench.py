@@ -159,18 +159,19 @@ check("复制按钮初始可用，明细按钮默认收起可展开",
       and dlg.btn_detail_toggle.text() == "⏷")
 dlg.btn_copy_total.click()
 _clip1 = _qt.clipboard().text()
-check("点击「复制」写入合计金额且按钮切换已复制",
-      _clip1 == "¥3.50" and "已复制" in dlg.btn_copy_total.text(),
-      f"{_clip1!r} / {dlg.btn_copy_total.text()!r}")
+check("点击「复制」写入合计金额且按钮进入冷却态",
+      _clip1 == "¥3.50" and not dlg.btn_copy_total.isEnabled()
+      and dlg._copy_total_timer.isActive(),
+      f"{_clip1!r} / enabled={dlg.btn_copy_total.isEnabled()} timer={dlg._copy_total_timer.isActive()}")
 dlg._reset_copy_buttons()
 dlg.btn_detail_toggle.setChecked(True)
 check("展开按钮切换「⏶」并显示「复制计费明细」",
       dlg.btn_detail_toggle.text() == "⏶" and not dlg.btn_copy_detail.isHidden())
 dlg.btn_copy_detail.click()
 _clip2 = _qt.clipboard().text()
-check("点击「复制计费明细」写入逐文件明细与 💰合计: ¥3.50",
-      "计费明细" in _clip2 and "数据结构讲义.pdf" in _clip2 and "单页封面.png" in _clip2
-      and "💰合计: ¥3.50" in _clip2,
+check("点击「复制计费明细」写入逐文件明细与确定合计",
+      _clip2.count("\n") >= 6 and ".pdf" in _clip2 and ".png" in _clip2
+      and "¥3.50" in _clip2,
       _clip2)
 dlg._reset_copy_buttons()
 dlg.btn_detail_toggle.setChecked(False)

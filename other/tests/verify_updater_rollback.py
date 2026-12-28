@@ -70,8 +70,9 @@ check("①-h 文件在 updates 根目录（不在 ready\\，安装器不会动�
 
 print("── ② update.cmd 的安装失败分支：自己留说明 + 打开回滚说明 ──")
 _cmd = os.path.join(_ready, "update.cmd")
+_old_prev = os.path.join(_previous, "h_n_printer_setup_4.5.39.exe")
+open(_old_prev, "wb").write(b"MZ previous installer")
 ok = updater.write_update_cmd(_setup, _exe, _cmd,
-                              start_cmd=f'start "" "{_exe}"',
                               install_dir=os.path.dirname(_exe),
                               allow_silent_install=True)
 check("②-a 生成成功", ok and os.path.isfile(_cmd))
@@ -86,6 +87,14 @@ check("②-e 注释解释了为什么以前是空承诺（.iss 先删程序）",
       "[InstallDelete]" in _cmd_txt or "InstallDelete" in _cmd_txt, _fail_block[:120])
 check("②-f 仍然会尝试重新启动程序（装了但没起来的情况）",
       "start" in _fail_block.split("notepad", 1)[-1], _fail_block[-200:])
+check("②-g 成功分支不删除/覆盖 previous 里的上一版安装包",
+      f'del /q "{_previous}\\*.exe"' not in _cmd_txt
+      and f'move /y "{_setup}" "{_previous}"' not in _cmd_txt)
+_new_exe = os.path.join(os.path.dirname(_exe), "Hn.Desktop.exe")
+check("②-h 启动命令优先目标目录的 Hn.Desktop.exe，缺失回退原 exe（R6）",
+      f'if exist "{_new_exe}"' in _cmd_txt
+      and f'start "" "{_new_exe}"' in _cmd_txt
+      and f'else (start "" "{_exe}")' in _cmd_txt)
 
 print("── ③ 主程序侧：启动安装器之前就写好说明（源码层）──")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

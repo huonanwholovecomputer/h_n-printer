@@ -240,8 +240,9 @@ from _source_loader import read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()
 check("★ 普通用户 Office 上传不再推送 analyze_page_count（服务端 LO 数页）",
       "if _APP._file_uploader_is_admin(file_id):" in app_src
+      and "request_page_analysis(file_id, display_name, prefer_client=prefer_client)" in app_src
       and "_spawn_server_page_count(file_id)" in app_src
-      and "普通用户文件不走本地 COM 分析" in app_src)
+      and "else:" in app_src)
 check("_pending_page_analysis_rows 只收管理员/本机发布端文件",
       "owner_clause" in app_src and "f.publisher_client != ''" in app_src)
 check("服务端数页写回走同一组连带更新（files + MD5 + 价格重算）",
@@ -269,8 +270,10 @@ with open(_o, "wb") as fh:
 check("★ 含 _VBA_PROJECT_CUR 的 OLE .doc 被拦截",
       bool(backend._upload_macro_block_reason(_o, "doc")))
 check("上传落盘后、入库前调用宏检测（失败即删临时文件 + 400）",
-      "_upload_macro_block_reason(temp_path, ext_lower)" in app_src
-      and "拒绝含宏文档" in app_src)
+      "_macro_reason = _APP._upload_macro_block_reason(temp_path, ext_lower)" in app_src
+      and "if _macro_reason:" in app_src
+      and "os.remove(temp_path)" in app_src
+      and 'return jsonify({"success": False, "message": _macro_reason}), 400' in app_src)
 
 # ============================================================
 section("C. 本地客户端 / GUI / 配置接线")

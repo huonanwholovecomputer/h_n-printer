@@ -618,6 +618,14 @@ def run_static():
     check("★ 下载线程只准备安装包，不写、不启动 update.cmd",
           not ({"write_update_cmd", "_run_cmd_minimized"} & worker_calls),
           f"worker 内仍调用 {sorted({'write_update_cmd', '_run_cmd_minimized'} & worker_calls)}")
+    _worker_src = func_source(gui, "_update_download_worker")
+    _frozen_block = _worker_src.split('if getattr(_sys, "frozen", False):', 1)[-1].split(
+        "else:", 1)[0]
+    check("★ R6: 打包版启动命令走 build_update_start_command（不再写死旧 exe）",
+          "build_update_start_command(" in _frozen_block
+          and 'start "" "{exe_path}"' not in _frozen_block)
+    check("R6: 源码运行模式（非 frozen）仍走 cd /d + 参数启动，不受影响",
+          "cd /d" in _worker_src and '"{argv0}"' in _worker_src)
     # 判据走 AST：注释掉一行 `allow_silent_install=True` 不算数（字符串匹配会被骗）
     _prep_node = _class_method_node(gui, "MainWindow", "_prepare_update_install")
     _silent_ok = False
@@ -662,6 +670,25 @@ def run_static():
           and ("_quit_app", "Constant") in assigns.get("_update_install_confirmed", []),
           f"pending={assigns.get('_pending_update_install')} "
           f"confirmed={assigns.get('_update_install_confirmed')}")
+    start_builder = api("build_update_start_command")
+    if start_builder is not None:
+        _inst_dir = r"C:\Program Files\HN 打印工具"
+        _old_exe = os.path.join(_inst_dir, "HN打印工具.exe")
+        _new_exe = os.path.join(_inst_dir, "Hn.Desktop.exe")
+        try:
+            _sc = start_builder(_old_exe, _inst_dir)
+            _sc_same = start_builder(_new_exe, _inst_dir)
+        except Exception as e:  # noqa: BLE001 —— 反向验证时不能崩在异常里
+            _sc, _sc_same = "", ""
+            check("R6: build_update_start_command 可调用", False,
+                  f"{type(e).__name__}: {e}")
+        _expect = (f'if exist "{_new_exe}" (start "" "{_new_exe}") '
+                   f'else (start "" "{_old_exe}")')
+        check("★ R6: 目标目录有 Hn.Desktop.exe 才启动它，否则回退旧 exe（空格/中文路径加引号）",
+              _sc == _expect, f"got={_sc!r}")
+        check("R6: exe 已是 Hn.Desktop.exe 时不重复套 if exist",
+              _sc_same == f'start "" "{_new_exe}"', f"got={_sc_same!r}")
+
     write_cmd = api("write_update_cmd")
     if write_cmd is not None:
         tmp = new_tmpdir()
@@ -675,11 +702,12 @@ def run_static():
             check("write_update_cmd 默认（未获用户确认）必须拒绝", False,
                   f"{type(e).__name__}: {e}")
 
-        # 真实布局：<root>\ready\setup.exe —— 回滚包应归档到 <root>\previous\
+        # 真实布局：<root>\ready\setup.exe + <root>\previous\<上一版>.exe
+        # 成功分支必须保留下载前归档的上一版，不能删掉 previous 再把新包搬进去。
         # 每个变体都用**自己唯一的临时目录** + 显式 cwd（2026-10-23 偶发红的加固点）。
         work = tempfile.mkdtemp(prefix="hn-s102-cmd-")
         _tmpdirs.append(work)
-        ok_gbk, diag_gbk, cmd_text = _run_archive_case(
+        ok_gbk, diag_gbk, cmd_text = _run_preserved_case(
             work, "gbk", "chcp 936 >nul", "gbk", write_cmd)
         if cmd_text:
             check("用户明确确认后才允许写 update.cmd（含 /VERYSILENT）",
@@ -690,12 +718,29 @@ def run_static():
                   "缺 chcp 936 时，从 UTF-8 控制台启动会把中文路径解成乱码")
             prev_expected = os.path.join(
                 work, "gbk", "HN打印工具", "previous")
-            check("★ update.cmd 安装成功后把安装包移进 previous\\（回滚材料），不再直接删",
-                  "move /y" in cmd_text and prev_expected in cmd_text,
-                  "旧写法 del /q 会让 previous\\ 永远为空")
-            check("★ update.cmd 不再直接删安装包（无 `del /q \"<setup>\"`）",
-                  f'del /q "{os.path.join(work, "gbk", "HN打印工具", "ready", "h_n-printer_setup_4.5.33.exe")}"'
-                  not in cmd_text)
+            setup_expected = os.path.join(
+                work, "gbk", "HN打印工具", "ready", "h_n-printer_setup_4.5.33.exe")
+            check("★ R6: 默认启动命令按目标目录 Hn.Desktop.exe 是否存在选择（缺失回退旧 exe）",
+                  "Hn.Desktop.exe" in cmd_text
+                  and 'if exist "' in cmd_text
+                  and f'else (start "" "{sys.executable}")' in cmd_text,
+                  "启动命令仍写死旧 exe ⇒ C# 5.x 升级后不会出现新程序")
+            _install_pos = cmd_text.find(f'"{setup_expected}" /VERYSILENT')
+            _start_pos = cmd_text.find("Hn.Desktop.exe")
+            _done_pos = cmd_text.find("goto done", _start_pos)
+            check("★ R6: 启动命令位于静默安装成功之后、收尾之前",
+                  _install_pos >= 0 and _start_pos > _install_pos and _done_pos > _start_pos,
+                  f"install@{_install_pos} start@{_start_pos} done@{_done_pos}")
+            check("★ Y3: 成功分支不再删除 previous 里的上一版安装包",
+                  f'del /q "{prev_expected}\\*.exe"' not in cmd_text,
+                  "del /q previous\\*.exe 会删掉下载前归档的上一版")
+            check("★ Y3: 成功分支不再把刚装的安装包搬进 previous（避免覆盖上一版）",
+                  f'move /y "{setup_expected}" "{prev_expected}"' not in cmd_text
+                  and "move /y" not in cmd_text,
+                  "刚装的 setup 应留在 ready\\，下一次升级下载前由 _archive_previous 归档")
+            check("★ Y3: 刚装的安装包留在 ready\\（成功分支不删不搬，供下次升级归档）",
+                  f'del /q "{setup_expected}"' not in cmd_text
+                  and f'move /y "{setup_expected}"' not in cmd_text)
         else:
             check("write_update_cmd 能写出 update.cmd", False, diag_gbk)
 
@@ -708,7 +753,7 @@ def run_static():
 
         # ② 与控制台代码页无关：同一批命令用 UTF-8 写 + chcp 65001 —— 证明引号/中文路径
         #    本身没问题，把"编码/代码页"这个变量彻底从判据里剔除（这就是偶发红的根因变量）。
-        ok_utf8, diag_utf8, _ = _run_archive_case(
+        ok_utf8, diag_utf8, _ = _run_preserved_case(
             work, "utf8", "chcp 65001 >nul", "utf-8", write_cmd)
         check("★ 回滚归档命令在 cmd 里真能执行（UTF-8 + chcp 65001，与继承代码页无关）",
               ok_utf8, diag_utf8)
@@ -1314,9 +1359,13 @@ def _run_bat(bat_path: str, cwd: str, attempts: int = 3):
     return last, n
 
 
-def _run_archive_case(work: str, label: str, chcp_line: str, encoding: str,
-                      write_cmd) -> tuple[bool, str, str]:
-    """在**独立唯一临时目录**里真跑 update.cmd 的归档三行（mkdir / del / move）。
+def _run_preserved_case(work: str, label: str, chcp_line: str, encoding: str,
+                        write_cmd) -> tuple[bool, str, str]:
+    """在**独立唯一临时目录**里验证 Y3：成功分支不删/不覆盖 previous 的上一版。
+
+    预先放好 previous\\<上一版>.exe 和 ready\\<新包>.exe，只执行生成脚本里与 previous
+    有关的**安全**命令（mkdir）；不执行安装器/start。校验上一版仍在且内容未变、
+    新包仍留在 ready\\、脚本里没有针对 previous 的 del/move。
 
     返回 (ok, 诊断文本, 生成出来的 update.cmd 文本)。完全显式指定 cwd、bat 路径、
     文件路径，不依赖进程 cwd / %TEMP% 里既有内容 / 继承的控制台代码页。
@@ -1325,14 +1374,20 @@ def _run_archive_case(work: str, label: str, chcp_line: str, encoding: str,
     root = os.path.join(base, "HN打印工具")
     ready = os.path.join(root, "ready")
     previous = os.path.join(root, "previous")
+    prev_name = "h_n-printer_setup_4.5.32.exe"
+    prev_bytes = b"previous rollback package" * 8
     try:
         shutil.rmtree(base, ignore_errors=True)
         os.makedirs(ready)
+        os.makedirs(previous)
     except OSError as e:
         return False, f"准备临时目录失败: {type(e).__name__}: {e}", ""
     setup = os.path.join(ready, "h_n-printer_setup_4.5.33.exe")
     with open(setup, "wb") as f:
         f.write(b"fake setup payload" * 64)      # 非空，避免"0 字节文件"被特殊处理
+    prev_path = os.path.join(previous, prev_name)
+    with open(prev_path, "wb") as f:
+        f.write(prev_bytes)
     cmd_path = os.path.join(ready, "update.cmd")
     if write_cmd is None:
         return False, "write_update_cmd 缺失（S1-02 未实现）", ""
@@ -1341,51 +1396,27 @@ def _run_archive_case(work: str, label: str, chcp_line: str, encoding: str,
     cmd_text = read_text_gbk(cmd_path)
     if not ok_gen or not cmd_text:
         return False, f"write_update_cmd 未写出 cmd（ok={ok_gen}）", cmd_text
-    move_lines = [ln for ln in cmd_text.splitlines()
-                  if "previous" in ln and ("mkdir" in ln or "move /y" in ln or "del /q" in ln)]
-    if len(move_lines) != 3:
-        return False, f"归档命令行数不对（{len(move_lines)}，期望 3）: {move_lines}", cmd_text
-    bat = os.path.join(base, "archive_only.bat")
+    safe_lines = [ln for ln in cmd_text.splitlines()
+                  if "previous" in ln and "mkdir" in ln
+                  and ln.lstrip().startswith("if not exist")]
+    bat = os.path.join(base, "previous_preserve.bat")
     with io.open(bat, "w", encoding=encoding, errors="replace", newline="") as f:
-        f.write("\r\n".join(["@echo off", chcp_line] + move_lines) + "\r\n")
+        f.write("\r\n".join(["@echo off", chcp_line] + safe_lines) + "\r\n")
     proc, tries = _run_bat(bat, root)
-    moved = os.path.isfile(os.path.join(previous, os.path.basename(setup)))
-    gone = not os.path.isfile(setup)
-    ok = proc.returncode == 0 and moved and gone
+    with open(prev_path, "rb") as f:
+        prev_ok = f.read() == prev_bytes
+    setup_kept = os.path.isfile(setup)
+    destructive = [ln for ln in cmd_text.splitlines()
+                   if "previous" in ln and ("del /q" in ln or "move /y" in ln)]
+    ok = proc.returncode == 0 and prev_ok and setup_kept and not destructive
     diag = (f"变体={label} cwd={root} enc={encoding} chcp={chcp_line!r} "
-            f"rc={proc.returncode} 尝试={tries} 归档={moved} 源已移走={gone}; "
+            f"rc={proc.returncode} 尝试={tries} 上一版仍在={prev_ok} "
+            f"新包仍在ready={setup_kept} 破坏性previous行={destructive}; "
             f"ANSI_CP={_ansi_codepage()}; "
             f"stdout={_decode_console(proc.stdout).strip()[:180]!r}; "
             f"stderr={_decode_console(proc.stderr).strip()[:180]!r}; "
             f"previous={_dir_entries(previous)}; ready={_dir_entries(ready)}")
-    if not ok:
-        # 失败诊断（Lead 要求"把 cmd 的 stdout/stderr 原文打进详情"）：
-        # 生产命令里带 `>nul` / `>nul 2>nul`，move/mkdir 的报错可能正好被吃掉 ——
-        # 这里把重定向去掉再跑一次，专门取原文。只做诊断，不参与判定。
-        try:
-            _reset_case_fixture(previous, setup)
-            plain = [ln.replace(">nul 2>nul", "").replace(">nul", "") for ln in move_lines]
-            bat2 = os.path.join(base, "archive_diag.bat")
-            with io.open(bat2, "w", encoding=encoding, errors="replace", newline="") as f:
-                f.write("\r\n".join(["@echo off", chcp_line] + plain) + "\r\n")
-            p2, _n2 = _run_bat(bat2, root, attempts=1)
-            diag += (f" | 诊断(去重定向) rc={p2.returncode} "
-                     f"stdout={_decode_console(p2.stdout).strip()[:300]!r} "
-                     f"stderr={_decode_console(p2.stderr).strip()[:300]!r}")
-        except Exception as e:  # noqa: BLE001 —— 诊断本身绝不能把测试搞崩
-            diag += f" | 诊断失败: {type(e).__name__}: {e}"
     return ok, diag, cmd_text
-
-
-def _reset_case_fixture(previous: str, setup: str) -> None:
-    """重置归档用例的现场：删掉 previous\\、重建待归档的 setup 文件。"""
-    shutil.rmtree(previous, ignore_errors=True)
-    try:
-        os.remove(setup)
-    except OSError:
-        pass
-    with open(setup, "wb") as f:
-        f.write(b"fake setup payload" * 64)
 
 
 # ============================================================================

@@ -31,8 +31,11 @@ def _setup_fname(version: str) -> str:
 def _read_app_version() -> str:
     with open(os.path.join(ROOT, "gui.py"), encoding="utf-8") as f:
         gui = f.read()
-    m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', gui)
-    return m.group(1) if m else "0.0.0"
+    m = re.search(r'^APP_VERSION\s*=\s*"([0-9]+(?:\.[0-9]+)+)"', gui, re.M)
+    if not m:
+        # 静默回落 "0.0.0" 会打出名为 v0.0.0 的安装包并覆盖/混淆 update.json
+        raise SystemExit("构建中止：gui.py 里找不到合法的 APP_VERSION（形如 \"4.9.2\"）")
+    return m.group(1)
 
 
 def _pyinstaller_build() -> None:

@@ -83,7 +83,8 @@ ah = _read(APP_INDEX)
 check("get_file_page_count 把 ppt/pptx 归入「等本地工具分析」",
       bool(re.search(r'if file_type in \([^)]*"ppt", "pptx"[^)]*\):', src, re.S)))
 check("同函数对上述类型返回 0（待验证）而非 1",
-      "等待本地打印工具分析页数" in src and "return 0" in src)
+      backend.get_file_page_count(None, "ppt") == 0
+      and backend.get_file_page_count(None, "pptx") == 0)
 check("上传成功后的补推条件含 ppt/pptx",
       bool(re.search(r'if page_count == 0 and ext_lower in \([^)]*"ppt", "pptx"[^)]*\)', src, re.S)))
 check("/api/file_page 补推判据含 ppt/pptx",

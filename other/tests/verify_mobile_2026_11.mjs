@@ -181,7 +181,7 @@ section('三、攒批随时可切（三态 + 待应用）');
 }
 
 /* ══════════════════════════════════════════════════════════════
-   四、③ 小程序「最近订单」独立页（真跑 js）
+   四、③ 小程序全站订单台账页（真跑 js）
    ══════════════════════════════════════════════════════════════ */
 function makeRectQuery(rects) {
   const queue = rects.slice();
@@ -258,90 +258,110 @@ function loadRecentOrdersPage({ role = 'admin', token = 'tk' } = {}) {
   return captured;
 }
 
-section('四、最近订单独立页（分页 / 总数 / 行渲染）');
+section('四、全站订单台账页（全量分页 / 搜索筛选 / 按日分组 / 复制）');
 {
   // 入口：从「我」页跳到独立页，且「我」页不再内嵌列表
   const meWxml = read(F.mpMeWxml);
   const meJs = read(F.mpMeJs);
-  check('「我」页只剩入口卡（catchtap="onOpenRecentOrders" + 标题「查看最近订单」）',
-    /catchtap="onOpenRecentOrders"/.test(meWxml) && meWxml.indexOf('查看最近订单') > 0);
+  check('「我」页入口卡（catchtap="onOpenRecentOrders" + 标题「查看全站订单」）',
+    /catchtap="onOpenRecentOrders"/.test(meWxml) && meWxml.indexOf('查看全站订单') > 0);
   check('「我」页不再内嵌订单行（recent-order-row / price-tap-r- 均已移除）',
     meWxml.indexOf('recent-order-row') < 0 && meWxml.indexOf('price-tap-r-') < 0);
   check('入口走 _navigateWithAnimation 跳 /pages/recent-orders/recent-orders（返回「我」页只播淡入）',
     /_navigateWithAnimation\(\s*'\/pages\/recent-orders\/recent-orders'\s*\)/.test(meJs));
   check('app.json 注册了新页面', read(F.mpAppJson).indexOf('pages/recent-orders/recent-orders') > 0);
 
-  // 管理员进入 → 立刻按 page=1 / per_page=20 拉数据
+  // 管理员进入全站订单台账 → 直接按 page=1 / per_page=20 拉全量第一页（不再先读 N 设置）
+  const ORDER_1 = {
+    order_id: 'o1', order_number: 'HN20261102001', owner: '张三', owner_masked: '张*',
+    created_at: '2026-11-02 10:05:31', file_count: 3, page_count: 5, total_price: 12.3,
+    status: 'sent', source: 'wechat',
+  };
+  const ORDER_2 = {
+    order_id: 'o2', order_number: 'HN20261102002', owner: '李四', owner_masked: '李*',
+    created_at: '2026-11-02 09:00:00', file_count: 1, page_count: 1, total_price: 0.3,
+    status: 'timeout', status_reason: '打印机 30 分钟未取单',
+  };
+  const ORDER_3 = {
+    order_id: 'o3', order_number: 'HN20261103001', owner: '王五', owner_masked: '王*',
+    created_at: '2026-11-03 08:00:00', file_count: 1, page_count: 2, total_price: 6.3,
+    status: 'failed', status_reason: '设备重启',
+  };
+  const SUMMARY = { revenue_sum: 12.6, abnormal_count: 1, active_count: 0 };
+
   const p1 = loadRecentOrdersPage({ role: 'admin' });
-  // 2026-11-03 #1：进页面先读「最近 N 条」设置，再按 page/per_page 拉列表；
-  // 这里让 N=45 = 全站总量，后面的分页断言（3 页、[1,2,3]）仍成立。
   p1.respond = (opts) => {
-    if (opts.url.indexOf('/api/admin/recent_orders_limit') >= 0) {
-      return opts.success({ statusCode: 200, data: { success: true, limit: 45 } });
-    }
+    if (opts.url.indexOf('/api/admin/recent_orders') < 0) return;
+    const page = Number(opts.data && opts.data.page) || 1;
     opts.success({
       statusCode: 200,
       data: {
-        success: true, total: 45, page: 1, per_page: 20, total_pages: 3,
-        orders: [
-          { order_id: 'o1', order_number: 'HN20261102001', owner: '张三', owner_masked: '张*', created_at: '2026-11-02 10:05:31', file_count: 3, page_count: 5, total_price: 12.3, status: 'sent', source: 'wechat' },
-          { order_id: 'o2', order_number: 'HN20261102002', owner: '李四', owner_masked: '李*', created_at: '2026-11-02 09:00:00', file_count: 1, page_count: 1, total_price: 0.3, status: 'timeout', status_reason: '打印机 30 分钟未取单' },
-        ],
+        success: true, total: 45, all_total: 45, page, per_page: 20, total_pages: 3,
+        summary: SUMMARY,
+        orders: page === 1 ? [ORDER_1, ORDER_2] : [ORDER_3],
       },
     });
   };
   let ctx = makeCtx(p1.component);
   ctx.attached ? ctx.attached() : p1.component.lifetimes.attached.call(ctx);
-  check('管理员进入先读设置 N（/api/admin/recent_orders_limit，带 Authorization）',
-    p1.requests.length === 2
-    && p1.requests[0].url === 'https://mp.invalid/api/admin/recent_orders_limit'
+  check('管理员进入只请求 /api/admin/recent_orders（带 Authorization，不再先读 N 设置）',
+    p1.requests.length === 1
+    && p1.requests[0].url === 'https://mp.invalid/api/admin/recent_orders'
+    && p1.requests[0].method === 'GET'
     && /^Bearer /.test(p1.requests[0].header.Authorization),
     p1.requests.length ? p1.requests[0].url : 'no request');
-  check('再拉 /api/admin/recent_orders（带 Authorization）',
-    p1.requests.length === 2
-    && p1.requests[1].url === 'https://mp.invalid/api/admin/recent_orders'
-    && /^Bearer /.test(p1.requests[1].header.Authorization));
-  check('列表请求必带 page=1 + per_page=20（后端 C5：不带 page 是旧结构）',
-    p1.requests.length === 2 && p1.requests[1].data.page === 1 && p1.requests[1].data.per_page === 20,
-    JSON.stringify(p1.requests.length ? p1.requests[1].data : null));
-  check('total=45 / perPage=20 ⇒ 3 页，总数 45',
-    ctx.data.totalPages === 3 && ctx.data.totalOrders === 45,
-    `pages=${ctx.data.totalPages} total=${ctx.data.totalOrders}`);
-  check('行装饰：金额两位小数、状态中文、超时行原因可点',
+  check('首屏请求带 page=1 + per_page=20（后端 C5：不带 page 是旧结构）',
+    p1.requests.length === 1 && p1.requests[0].data.page === 1 && p1.requests[0].data.per_page === 20,
+    JSON.stringify(p1.requests.length ? p1.requests[0].data : null));
+  check('total=45 / perPage=20 ⇒ 3 页、hasMore=true、allTotalOrders=45',
+    ctx.data.totalPages === 3 && ctx.data.totalOrders === 45 && ctx.data.hasMore === true
+    && ctx.data.allTotalOrders === 45,
+    `pages=${ctx.data.totalPages} total=${ctx.data.totalOrders} more=${ctx.data.hasMore}`);
+  check('行装饰：金额两位小数、状态中文、超时行原因可点、时间 HH:MM',
     ctx.data.orders[0].priceDisplay === '12.30'
     && ctx.data.orders[0].statusText === '已完成'
     && ctx.data.orders[0].statusReasonTappable === false
     && ctx.data.orders[1].statusText === '超时'
-    && ctx.data.orders[1].statusReasonTappable === true,
-    JSON.stringify(ctx.data.orders.map((o) => [o.statusText, o.statusReasonTappable])));
-  check('行时间只留 MM-DD HH:MM',
-    ctx.data.orders[0].timeShort === '11-02 10:05', ctx.data.orders[0].timeShort);
-  check('页码数组为 [1,2,3]', JSON.stringify(ctx.data.pageNumbers) === JSON.stringify([1, 2, 3]),
-    JSON.stringify(ctx.data.pageNumbers));
+    && ctx.data.orders[1].statusReasonTappable === true
+    && ctx.data.orders[1].timeHM === '09:00',
+    JSON.stringify(ctx.data.orders.map((o) => [o.statusText, o.statusReasonTappable, o.timeHM])));
+  check('按日分组：同一天订单归入一个 dateKey 组',
+    ctx.data.groupedOrders.length === 1
+    && ctx.data.groupedOrders[0].dateKey === '2026-11-02'
+    && ctx.data.groupedOrders[0].items.length === 2,
+    JSON.stringify(ctx.data.groupedOrders.map((g) => [g.dateKey, g.items.length])));
+  check('顶部速览统计取 summary（revenue / abnormal / active）',
+    ctx.data.summaryRevenue === '12.60' && ctx.data.summaryAbnormal === 1 && ctx.data.summaryActive === 0,
+    `${ctx.data.summaryRevenue}/${ctx.data.summaryAbnormal}/${ctx.data.summaryActive}`);
 
-  // 翻页：下一页 → page=2 且带上 per_page
-  p1.respond = (opts) => opts.success({ statusCode: 200, data: { success: true, total: 45, orders: [] } });
-  ctx.onNextPage();
-  check('下一页 → currentPage=2 并重新请求 page=2',
-    ctx.data.currentPage === 2 && p1.requests.length === 3 && p1.requests[2].data.page === 2,
-    `page=${ctx.data.currentPage} reqs=${p1.requests.length}`);
+  // 状态筛选 → 立即按 status=abnormal 重新拉第一页
+  ctx.onSelectStatusFilter({ currentTarget: { dataset: { key: 'abnormal' } } });
+  let lastReq = p1.requests[p1.requests.length - 1];
+  check('状态筛选重置到第 1 页并带 status=abnormal',
+    p1.requests.length === 2 && lastReq.data.page === 1 && lastReq.data.status === 'abnormal'
+    && ctx.data.statusFilter === 'abnormal',
+    JSON.stringify(lastReq && lastReq.data));
 
-  // 每页条数：记忆到 storage；非法值忽略；同值只收起
-  p1.respond = null;
-  ctx.onSelectPageSize({ currentTarget: { dataset: { size: 50 } } });
-  check('选 50 条/页 → perPage=50 + 回第 1 页 + 记进本地存储',
-    ctx.data.perPage === 50 && ctx.data.currentPage === 1 && p1.storage.recentOrdersPerPage === 50,
-    `perPage=${ctx.data.perPage} stored=${p1.storage.recentOrdersPerPage}`);
-  const reqsBefore = p1.requests.length;
-  ctx.onSelectPageSize({ currentTarget: { dataset: { size: 33 } } });
-  check('非白名单条数（33）被忽略，不发请求',
-    ctx.data.perPage === 50 && p1.requests.length === reqsBefore, `perPage=${ctx.data.perPage}`);
+  // 搜索确认 → 带 q 重新拉第一页
+  ctx.setData({ searchQuery: '装订' });
+  ctx.onSearchConfirm();
+  lastReq = p1.requests[p1.requests.length - 1];
+  check('搜索确认把 q 带进列表请求并回到第 1 页',
+    p1.requests.length === 3 && lastReq.data.q === '装订' && lastReq.data.page === 1,
+    JSON.stringify(lastReq && lastReq.data));
 
-  // 页码折叠：10 页、当前 5 → 1 … 4 5 6 … 10
-  ctx.setData({ totalPages: 10, currentPage: 5 });
-  check('页数多时折叠为 1 … 4 5 6 … 10',
-    JSON.stringify(ctx.getPageNumbers()) === JSON.stringify([1, '...', 4, 5, 6, '...', 10]),
-    JSON.stringify(ctx.getPageNumbers()));
+  // 清空筛选 → 回到无筛选，再上拉加载第 2 页并去重合并
+  ctx.onResetFilters();
+  ctx.onLoadMore();
+  lastReq = p1.requests[p1.requests.length - 1];
+  check('上拉加载更多请求 page=2 并把新行合并进列表',
+    p1.requests.length === 5 && lastReq.data.page === 2 && lastReq.data.per_page === 20
+    && ctx.data.currentPage === 2 && ctx.data.orders.length === 3,
+    `reqs=${p1.requests.length} page=${lastReq && lastReq.data.page} cur=${ctx.data.currentPage} n=${ctx.data.orders.length}`);
+  check('第二页按日分组仍走同一份 orders（跨日分成两组）',
+    ctx.data.groupedOrders.length === 2
+    && ctx.data.groupedOrders[1].items[0].order_id === 'o3',
+    JSON.stringify(ctx.data.groupedOrders.map((g) => [g.dateKey, g.items.length])));
 
   // 非管理员：不发请求、给「仅管理员可查看」空态
   const p2 = loadRecentOrdersPage({ role: 'user' });
@@ -350,14 +370,15 @@ section('四、最近订单独立页（分页 / 总数 / 行渲染）');
   check('非管理员进入：不发请求 + noPermission 空态',
     p2.requests.length === 0 && ctx2.data.noPermission === true && ctx2.data.loading === false);
 
-  // 旧版后端（不带 total）：退化成单页，不出现 NaN 页码
+  // 旧版后端（不带 total）：退化成单页，不出现 NaN 页码/总数
   const p3 = loadRecentOrdersPage({ role: 'super_admin' });
   p3.respond = (opts) => opts.success({ statusCode: 200, data: { success: true, orders: [{ order_id: 'x', status: 'sent' }] } });
   const ctx3 = makeCtx(p3.component);
   p3.component.lifetimes.attached.call(ctx3);
-  check('后端没给 total 时退化成单页（totalPages=1，页码无 NaN）',
-    ctx3.data.totalPages === 1 && JSON.stringify(ctx3.data.pageNumbers) === JSON.stringify([1]),
-    `pages=${ctx3.data.totalPages} nums=${JSON.stringify(ctx3.data.pageNumbers)}`);
+  check('后端没给 total 时退化成单页（totalPages=1，hasMore=false，total 取本页条数）',
+    ctx3.data.totalPages === 1 && ctx3.data.totalOrders === 1 && ctx3.data.hasMore === false
+    && Number.isFinite(ctx3.data.totalOrders),
+    `pages=${ctx3.data.totalPages} total=${ctx3.data.totalOrders} more=${ctx3.data.hasMore}`);
 
   // 金额复制：与本地工具同格式（em dash）
   const p4 = loadRecentOrdersPage({ role: 'admin' });
@@ -368,7 +389,7 @@ section('四、最近订单独立页（分页 / 总数 / 行渲染）');
   const ctx4 = makeCtx(p4.component);
   p4.component.lifetimes.attached.call(ctx4);
   ctx4.onPriceCopy({ currentTarget: { dataset: { id: 'o9' } } });
-  check('最近订单行复制价格 = `HN-0007 — ¥3.50`（本地工具格式）',
+  check('全站订单行复制价格 = `HN-0007 — ¥3.50`（本地工具格式）',
     p4.clipboard[0] === 'HN-0007 — ¥3.50' && p4.toasts[0] === '已复制价格',
     JSON.stringify(p4.clipboard));
 }

@@ -253,7 +253,8 @@ check("★ ⑤ UniversalConverter.convert 把 md_engine 传下去",
 check("★ ⑤ 默认任务参数页有 Markdown 引擎下拉",
       'self._md_engine' in _GUI_SRC and '"md_engine": self._md_values' in _GUI_SRC)
 check("★ ⑤ 缺什么灰什么（缺的项 setEnabled(False)）",
-      "setEnabled(False)" in _GUI_SRC and "本机没有可用的" in _GUI_SRC)
+      "setEnabled(False)" in _GUI_SRC and "if _val in _md_missing:" in _GUI_SRC
+      and "self._md_engine.model().item(_i)" in _GUI_SRC)
 check("★ ⑤ ConvertWorker 允许用 setter 注入引擎（构造签名没动）",
       "def set_md_engine(" in _GUI_SRC
       and re.search(

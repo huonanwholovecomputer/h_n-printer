@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
@@ -137,6 +138,23 @@ check("②i 去重排序：'5,1,1' → '1,5'",
       backend._simplex_pages_checked("5,1,1", "", 31, True) == ("1,5", ""))
 check("②j 连续页压缩：'1,2,3,16,17' → '1-3,16-17'",
       backend._format_page_selection({1, 2, 3, 16, 17}) == "1-3,16-17")
+
+# Y2 回归：区间必须在展开前受控（"1-999999999" 若先 range() 会造十亿个 int）
+_t0 = time.perf_counter()
+_big_known = backend._simplex_pages_checked("1-999999999", "", 31, True)
+_dt_known = time.perf_counter() - _t0
+check("②k 总页数已验证：超大区间先按 total 打回、不展开（原越界话术）",
+      _big_known == ("", "「封面单独打印」第 32 页超出文件总页数（文件共 31 页）")
+      and _dt_known < 1.0, f"{_big_known} dt={_dt_known:.3f}s")
+_t0 = time.perf_counter()
+_big_unknown = backend._simplex_pages_checked("1-999999999", "", 0, False)
+_dt_unknown = time.perf_counter() - _t0
+check("②l 页数未验证：超大区间快速打回（有上限，不建大集合）",
+      _big_unknown[0] == "" and "页码或范围过大" in _big_unknown[1]
+      and _dt_unknown < 1.0, f"{_big_unknown} dt={_dt_unknown:.3f}s")
+check("②m 正常区间不受上限影响",
+      backend._simplex_pages_checked("1, 16-23", "", 31, True) == ("1,16-23", "")
+      and backend._simplex_pages_checked("1,999", "", 1, False) == ("1,999", ""))
 
 # ============================================================
 # ③ 迁移：两列落地

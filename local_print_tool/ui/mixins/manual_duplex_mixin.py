@@ -63,9 +63,11 @@ class ManualDuplexMixin:
         flat_jobs = getattr(self, '_flat_jobs', [])
         job = flat_jobs[idx] if 0 <= idx < len(flat_jobs) else None
         rid = str((record or {}).get("id") or "") if isinstance(record, dict) else ""
+        # 哪怕台账没写成（rid == ""）也必须记住「本批有半成品」：
+        # _on_all_finished 靠它禁止汇总成「全部成功」（纸只打了一半）。
+        self._batch_stalled = True
         if job is not None and rid:
             job.remedy_pending = rid
-            self._batch_stalled = True
             self._save_config()
         self._log(f"⚠ 半成品：{message}")
         if rid:
