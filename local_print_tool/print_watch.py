@@ -630,6 +630,21 @@ def _atomic_write_json(path: str, data: Any) -> None:
         raise
 
 
+_STORE_LOCKS: dict[str, threading.RLock] = {}
+_STORE_LOCKS_GUARD = threading.Lock()
+
+
+def _shared_store_lock(path: str) -> threading.RLock:
+    """同一账本路径共用一个可重入锁（跨 ExternalPrintStore 实例）。"""
+    key = os.path.normcase(os.path.abspath(str(path or "")))
+    with _STORE_LOCKS_GUARD:
+        lock = _STORE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _STORE_LOCKS[key] = lock
+        return lock
+
+
 class ExternalPrintStore:
     """外部打印账本（%APPDATA%\\HN打印工具\\external_prints.json）。
 
@@ -640,7 +655,9 @@ class ExternalPrintStore:
         self.path = str(path or "") or default_store_path()
         self._items: list[ExternalPrint] = []
         self._loaded = False
-        self._lock = threading.RLock()
+        # 2026-12-28 审查 Y9：同一账本文件可能被多个实例同时写（主窗口/监视线程 + stats_server
+        # 每个 HTTP 请求新建实例）。锁必须按账本路径共享，否则 A 的旧快照会整份覆盖 B 新追加的行。
+        self._lock = _shared_store_lock(self.path)
 
     # ── 读 ──
 
@@ -711,7 +728,8 @@ class ExternalPrintStore:
         if not isinstance(item, ExternalPrint):
             raise TypeError("ExternalPrintStore.add() 只接受 ExternalPrint")
         with self._lock:
-            items = self.load()
+            # 共享锁下强制重读：别的实例/进程刚追加的行不能被本实例的旧缓存覆盖
+            items = self.load(force=True)
             if any(x.key() == item.key() for x in items):
                 return False
             items.append(item)
@@ -727,7 +745,7 @@ class ExternalPrintStore:
         if isinstance(item, ExternalPrint):
             item.duplex = normalize_duplex(item.pages, item.duplex)   # 与 _mutate 同一条规则
         with self._lock:
-            items = self.load()
+            items = self.load(force=True)
             for i, old in enumerate(items):
                 if old.key() == item.key():
                     items[i] = item
@@ -778,7 +796,7 @@ class ExternalPrintStore:
 
     def _mutate(self, index: int, **changes) -> Optional[ExternalPrint]:
         with self._lock:
-            items = self.load()
+            items = self.load(force=True)
             if not (0 <= int(index) < len(items)):
                 return None
             item = items[int(index)]

@@ -289,6 +289,78 @@ win._stack_flush_worker = None
 win._stack.clear()
 
 # ============================================================
+# ③b 纸叠来源：StackEntry 的任务快照在 tasks（没有 jobs 属性）
+# ============================================================
+print("\n=== ③b 纸叠来源判定（task snapshot / tab_key / 可找回 jobs）===")
+win._worker = None
+win._stack_wait = []
+win._scheduled_orders = {}
+win._config.tabs = {}
+
+_ent_cloud = ds.StackEntry(
+    seq=1, page_count=2, sheet_count=1, rotate=True,
+    file_plans=[{"label": "a", "pages": [1, 2], "duplex": True}],
+    tasks=[{"task_id": 7001, "order_id": 0}])
+win._stack.entries = [_ent_cloud]
+_r = win._local_queue_rows()
+check("tasks snapshot with task_id -> cloud source",
+      len(_r) == 1 and _r[0]["source"] == "云端自动",
+      f"{[(x.get('state'), x.get('source')) for x in _r]}")
+
+win._stack.entries = [ds.StackEntry(
+    seq=1, page_count=2, sheet_count=1, rotate=True, order_id=777,
+    file_plans=[{"label": "s", "pages": [1, 2], "duplex": True}],
+    tasks=[{"task_id": 0, "order_id": 777}])]
+win._scheduled_orders = {777: {"target_ts": 0, "ready": {}, "pending": {},
+                               "tab_key": "1", "printed": False}}
+_r = win._local_queue_rows()
+check("tasks snapshot with scheduled order_id -> scheduled source",
+      bool(_r) and _r[0].get("active") is True and _r[0]["source"] == "预约",
+      f"{[(x.get('state'), x.get('source')) for x in _r]}")
+win._scheduled_orders = {}
+
+_tab_job = make_job("tab-source.pdf", task_id=7002, order_id=0)
+win._config.tabs["t1"] = gui.TabSettings(jobs=[_tab_job])
+win._stack.entries = [ds.StackEntry(
+    seq=1, tab_key="t1", page_count=2, sheet_count=1, rotate=True,
+    file_plans=[{"label": "t", "pages": [1, 2], "duplex": True}],
+    tasks=[])]
+_r = win._local_queue_rows()
+check("legacy entry without tasks falls back to tab_key jobs -> cloud source",
+      len(_r) == 1 and _r[0]["source"] == "云端自动",
+      f"{[(x.get('state'), x.get('source')) for x in _r]}")
+
+_lookup_path = os.path.join(_SANDBOX, "lookup-scheduled.pdf")
+_lookup_job = PrintJob(file_path=_lookup_path, copies=1, duplex="on",
+                       page_range="", page_count=2, orientation="portrait",
+                       engine="pdf", display_name="lookup-scheduled.pdf",
+                       task_id=0, order_id=888)
+win._config.tabs["t3"] = gui.TabSettings(jobs=[_lookup_job])
+win._scheduled_orders = {888: {"target_ts": 0, "ready": {}, "pending": {},
+                               "tab_key": "t3", "printed": False}}
+win._stack.entries = [ds.StackEntry(
+    seq=1, tab_key="renamed-tab", page_count=2, sheet_count=1, rotate=True,
+    file_plans=[{"label": "l", "pages": [1, 2], "duplex": True}],
+    tasks=[{"task_id": 0, "order_id": 0, "file_path": _lookup_path,
+            "display_name": "lookup-scheduled.pdf"}])]
+_r = win._local_queue_rows()
+check("tasks entry recovers live job by path -> scheduled source",
+      bool(_r) and _r[0].get("active") is True and _r[0]["source"] == "预约",
+      f"{[(x.get('state'), x.get('source')) for x in _r]}")
+
+win._scheduled_orders = {}
+win._config.tabs = {}
+win._stack.entries = [ds.StackEntry(
+    seq=1, page_count=2, sheet_count=1, rotate=True,
+    file_plans=[{"label": "l", "pages": [1, 2], "duplex": True}],
+    tasks=[{"task_id": 0, "order_id": 0}])]
+_r = win._local_queue_rows()
+check("local task snapshot -> local-click source",
+      len(_r) == 1 and _r[0]["source"] == "本机点击",
+      f"{[(x.get('state'), x.get('source')) for x in _r]}")
+win._stack.clear()
+
+# ============================================================
 # ④ 底栏按钮读数
 # ============================================================
 print("\n=== ④ 底栏按钮读数 ===")

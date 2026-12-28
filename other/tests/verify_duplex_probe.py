@@ -376,11 +376,23 @@ check("★ print_plan_pass(第 2 趟)：逆序 + 全部旋转 180°，且开头�
 
 rec = Rec()
 restore = install_fakes(rec, n_pages=5, driver_reverts=False)
+plan5_norot = md.plan_passes([md.FilePlan("X", [1, 2, 3, 4, 5])],
+                             second_rotate_180=False)
 try:
-    ok, msg = pp.print_plan_pass(plan5, tmp5, "Fake Printer", 2, second_rotate_180=False)
+    ok, msg = pp.print_plan_pass(plan5_norot, tmp5, "Fake Printer", 2)
 finally:
     restore()
-check("print_plan_pass(第 2 趟, second_rotate_180=False)：不旋转（短边/其它机型）",
+check("print_plan_pass(第 2 趟)：plan 逐面标志为 False 时不旋转（短边/其它机型）",
+      ok and rec.pages == ["blank", "p3", "p1"], f"{rec.pages}")
+
+rec = Rec()
+restore = install_fakes(rec, n_pages=5, driver_reverts=False)
+try:
+    ok, msg = pp.print_plan_pass(plan5_norot, tmp5, "Fake Printer", 2,
+                                second_rotate_180=True)
+finally:
+    restore()
+check("plan 自带逐面标志时 second_rotate_180 只是兜底（不覆盖成旋转）",
       ok and rec.pages == ["blank", "p3", "p1"], f"{rec.pages}")
 
 if os.path.isfile(tmp5):

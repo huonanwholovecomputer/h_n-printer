@@ -1371,6 +1371,27 @@ def resolve_ppt_print_options(default_task_options, job_options) -> dict | None:
     return merged
 
 
+def resolve_office_layout_options(file_path_or_ext, default_task_options,
+                                  xlsx_options=None, ppt_options=None):
+    """解析 Office 文件生效版式，返回 `(print_options, ppt_options)`。
+
+    表格（.xls/.xlsx/.et）→ `(resolve_xlsx_print_options(...), None)`；
+    演示文稿（.ppt/.pptx）→ `(None, resolve_ppt_print_options(...))`；
+    其它格式 → `(None, None)`。
+
+    云端页数分析（`cloud_client._analyze_and_report_page_count`）与打印兜底转换
+    （`PrintWorker.run` 未命中缓存时）共用这一份解析，保证两边用同一套引擎/版式，
+    页数计费与实际出纸不再错位。
+    """
+    s = str(file_path_or_ext or "").strip().lower()
+    ext = s if s.startswith(".") else os.path.splitext(s)[1].lower()
+    if ext in (".xls", ".xlsx", ".et"):
+        return resolve_xlsx_print_options(default_task_options, xlsx_options), None
+    if ext in (".ppt", ".pptx"):
+        return None, resolve_ppt_print_options(default_task_options, ppt_options)
+    return None, None
+
+
 # xlsx 引擎认得的版式键（与 task-5 契约一致；面板只写这一套，读配置时也只留这一套）。
 # worksheet（选哪张工作表）是 2026-11-03 新加的第 14 个键；值为 "" 表示"跟随文件上次
 # 保存的活动工作表"。selection（选定区域的 A1 地址）是 2026-11-06 重新加回的第 15 个键。

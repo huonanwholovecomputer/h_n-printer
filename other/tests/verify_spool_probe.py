@@ -1,4 +1,4 @@
-"""verify_spool_probe.py — 「打印作业体积观测」验收（只读，2026-12-08）。
+r"""verify_spool_probe.py — 「打印作业体积观测」验收（只读，2026-12-08）。
 
 背景：M232 打 220 页图文混排那次的「单作业约 950MB」一直只是推算。spooler 的
 JOB_INFO_2.Size 就是 spool 文件的真实字节数，`EnumJobs(level 2)` 不需要提权就能读；

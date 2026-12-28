@@ -294,8 +294,12 @@ def main() -> int:
 
     pages = max(1, args.pages)
     copies = max(1, args.copies)
-    plan = md.plan_single(list(range(1, pages + 1)), copies=copies,
-                          first=first, reverse_second=reverse_second)
+    # 逐面旋转标志随计划走（print_plan_pass 只认 plan.pass_rotate；整趟参数只是兜底）。
+    # 校准要验证的正是“这一档旋转补偿”，所以把它写进 FilePlan / 计划默认。
+    plan = md.plan_passes(
+        [md.FilePlan("", list(range(1, pages + 1)), True, bool(args.second_rotate))],
+        copies=copies, first=first, reverse_second=reverse_second,
+        second_rotate_180=bool(args.second_rotate))
 
     # ── 只写档案（分两次校准后的收尾，或补记参数）──
     if args.save_only:
@@ -335,8 +339,7 @@ def main() -> int:
             if args.only_pass == 0:
                 print("\n▶ 第 1 趟：进纸盒放空白纸（{0} 张以上），回车开始...".format(plan.sheet_count))
                 input()
-            ok1, msg1 = pp.print_plan_pass(plan, pdf_path, args.printer, 1,
-                                           second_rotate_180=bool(args.second_rotate))
+            ok1, msg1 = pp.print_plan_pass(plan, pdf_path, args.printer, 1)
             print(f"  第 1 趟: {'✓ ' if ok1 else '✗ '}{msg1}")
             if not ok1:
                 print("✗ 第 1 趟失败，校准中止（先解决打印问题）")
@@ -353,8 +356,7 @@ def main() -> int:
                 show_flip_instructions()
                 input("\n▶ 翻好纸后回车，开始第 2 趟...")
             print("\n▶ 第 2 趟（补打另一面）...")
-            ok2, msg2 = pp.print_plan_pass(plan, pdf_path, args.printer, 2,
-                                           second_rotate_180=bool(args.second_rotate))
+            ok2, msg2 = pp.print_plan_pass(plan, pdf_path, args.printer, 2)
             print(f"  第 2 趟: {'✓ ' if ok2 else '✗ '}{msg2}")
             if not ok2:
                 return 1

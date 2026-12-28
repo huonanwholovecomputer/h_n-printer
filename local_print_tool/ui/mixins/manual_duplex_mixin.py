@@ -110,28 +110,40 @@ class ManualDuplexMixin:
         dlg.raise_()
         dlg.activateWindow()
 
-    def _find_jobs_for_remedy(self, rec: dict) -> list:
-        """按台账 items 找回**当前还在列表里**的那些任务（可能已被删/被取消）。
+    def _find_remedy_matches(self, rec: dict) -> list:
+        """按台账 items 逐条找回 job → [(item, job_or_None), ...]。
 
         items 只存了快照（tab_key + 名字/路径），job 对象重启后是新造的 ⇒ 必须按
-        同一套标识重新定位：优先 file_path（暂存副本路径稳定），其次显示名。
+        同一套标识重新定位：优先 tab_key 那一页，找不到再搜全部标签页（页号被重排/
+        改名也能找回）；每个 job 最多被领一次（同一单多份文件不会重复回报）。
         """
         out = []
         if not isinstance(rec, dict):
             return out
         tabs = self._config.tabs or {}
+        used: set[int] = set()
         for it in (rec.get("items") or []):
             if not isinstance(it, dict):
                 continue
             tk = str(it.get("tab_key") or "")
             fp = str(it.get("file_path") or "")
             nm = str(it.get("display_name") or "")
-            tid = int(it.get("task_id") or 0)
-            oid = int(it.get("order_id") or 0)
-            cand_tabs = ([tabs[tk]] if tk in tabs else list(tabs.values()))
+            try:
+                tid = int(it.get("task_id") or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            try:
+                oid = int(it.get("order_id") or 0)
+            except (TypeError, ValueError):
+                oid = 0
+            own = tabs.get(tk) if tk in tabs else None
+            cand_tabs = ([own] if own is not None else []) + [
+                t for t in tabs.values() if t is not own]
+            hit = None
             for tab in cand_tabs:
-                hit = None
                 for job in (getattr(tab, "jobs", None) or []):
+                    if id(job) in used:
+                        continue
                     if tid and int(getattr(job, "task_id", 0) or 0) == tid:
                         hit = job
                         break
@@ -141,10 +153,56 @@ class ManualDuplexMixin:
                     if nm and (str(getattr(job, "display_name", "") or "") == nm):
                         hit = job
                         break
-                if hit is not None and (oid == 0 or int(getattr(hit, "order_id", 0) or 0) in (0, oid)):
-                    out.append(hit)
+                if hit is not None:
                     break
+            if hit is not None and (oid == 0 or int(getattr(hit, "order_id", 0) or 0) in (0, oid)):
+                used.add(id(hit))
+                out.append((it, hit))
+            else:
+                out.append((it, None))
         return out
+
+    def _find_jobs_for_remedy(self, rec: dict) -> list:
+        """按台账 items 找回**当前还在列表里**的那些任务（可能已被删/被取消）。"""
+        return [job for _it, job in self._find_remedy_matches(rec) if job is not None]
+
+    def _report_remedy_item_fallback(self, item: dict, ok: bool, message: str) -> bool:
+        """找不到原 job 时按台账 items 快照收尾（口径同攒批 `_finish_stack_entries`）。
+
+        · 云端任务（task_id>0）：直接 report_success / report_fail，订单不会吊在旧状态；
+        · 本地单失败：走 /api/local_order_status（含离线 -L 单的 print_failed 标记）；
+        · 本地单成功：没有可写的云端状态（启动打印时已上报 sent），只留日志。
+        返回 True 表示已经做过一次回报/收尾（用于日志计数，不代表网络成功）。
+        """
+        if not isinstance(item, dict):
+            return False
+        try:
+            tid = int(item.get("task_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+        if tid:
+            client = self._cloud_client
+            if client is None:
+                return False
+            if ok:
+                cfg = {
+                    "copies": int(item.get("copies") or 1),
+                    "duplex": item.get("duplex") or "off",
+                    "page_range": item.get("page_range") or "",
+                    "page_count": int(item.get("page_count") or 0),
+                    "is_admin_print": bool(item.get("is_admin_print", False)),
+                }
+                if item.get("owner_name"):
+                    cfg["owner_name"] = item.get("owner_name")
+                client.report_success(tid, cfg)
+            else:
+                client.report_fail(tid, message)
+            return True
+        order_number = str(item.get("order_number") or "").strip()
+        if not ok and order_number:
+            self._report_local_order_failed(order_number, message)
+            return True
+        return False
 
     def _remedy_busy_reason(self) -> str:
         """补救也要用同一台打印机与同一个出纸槽，忙的时候不能插队。"""
@@ -265,7 +323,8 @@ class ManualDuplexMixin:
             pass
         self._log(("✓ " if ok else "✗ ") + message)
         rec = _GUI.duplex_remedy.get(rid) if rid else None
-        jobs = self._find_jobs_for_remedy(rec) if rec else []
+        matches = self._find_remedy_matches(rec) if rec else []
+        jobs = [job for _it, job in matches if job is not None]
         if ok:
             _GUI.duplex_remedy.resolve(rid, note=message)
             for job in jobs:
@@ -274,9 +333,16 @@ class ManualDuplexMixin:
                 self._save_config()
             # 补救完成的这一单现在才算真的打完：走正常成功回报
             # （云端的 print_success 覆盖任何终态；本地单本来就是 sent）。
-            for job in jobs:
-                self._report_job_result(job, True, message)
-                self._log(f"✓ 任务已补完：{getattr(job, 'display_name', '') or ''}")
+            for _it, job in matches:
+                if job is not None:
+                    self._report_job_result(job, True, message)
+                    self._log(f"✓ 任务已补完：{getattr(job, 'display_name', '') or ''}")
+                elif self._report_remedy_item_fallback(_it, True, message):
+                    self._log(f"✓ 已按台账快照回报云端任务：{_it.get('task_id')}")
+                elif not int(_it.get("task_id") or 0):
+                    self._log(f"⚠ 补救成功：本地任务记录不在列表里"
+                              f"（{_it.get('display_name') or _it.get('order_number') or '—'}），"
+                              f"无法自动标成已完成（启动打印时已上报 sent）")
             # v7.28：补打成功 ⇒ 清掉「第 N 趟被跳过」的中间态；若这一单曾被判 failed
             # （操作员作废后又反悔补打），restore=true 把它修回 sent（结算页回到「已完成」）。
             for _num in self._remedy_order_numbers(rec):
@@ -344,7 +410,8 @@ class ManualDuplexMixin:
                 "只在这个半成品已经没用（客户取消了 / 纸已丢弃）时才作废。继续？",
                 _GUI.QMessageBox.Yes | _GUI.QMessageBox.No, _GUI.QMessageBox.No) != _GUI.QMessageBox.Yes:
             return
-        jobs = self._find_jobs_for_remedy(rec)
+        matches = self._find_remedy_matches(rec)
+        jobs = [job for _it, job in matches if job is not None]
         _GUI.duplex_remedy.abandon(rid, note="操作员在「半成品补救」窗作废")
         for job in jobs:
             job.remedy_pending = ""
@@ -354,12 +421,16 @@ class ManualDuplexMixin:
         _msg = "手动双面未完成：第二趟被跳过（第 1 趟已打出，操作员作废半成品）"
         for job in jobs:
             self._report_job_result(job, False, _msg)
+        _n_fallback = 0
+        for _it, job in matches:
+            if job is None and self._report_remedy_item_fallback(_it, False, _msg):
+                _n_fallback += 1
         # 结算页状态列显示「第二趟被跳过」（status 仍是 failed，金额口径不变）
         for _num in self._remedy_order_numbers(rec):
             self._report_order_stage(
                 _num, "pass2_skipped",
                 "第二趟被跳过（第 1 趟已打出，操作员在「半成品补救」窗作废）")
-        self._log(f"✖ 已作废半成品 {rid}（{len(jobs)} 个任务按失败收尾）")
+        self._log(f"✖ 已作废半成品 {rid}（{len(jobs) + _n_fallback} 个任务按失败收尾）")
         self._refresh_remedy_action_text()
         dlg = getattr(self, '_remedy_dialog', None)
         if dlg is not None:
@@ -377,15 +448,21 @@ class ManualDuplexMixin:
         """
         try:
             alive = {str(r.get("id") or "") for r in _GUI.duplex_remedy.pending()}
+            _status_fn = getattr(_GUI.duplex_remedy, "load_status", None)
+            _ledger = _status_fn() if callable(_status_fn) else {}
         except Exception:
             return 0
+        _damaged = bool((_ledger or {}).get("damaged"))
         fixed = 0
         for tab in (self._config.tabs or {}).values():
             for job in (getattr(tab, "jobs", None) or []):
                 mark = str(getattr(job, "remedy_pending", "") or "")
-                if mark and mark not in alive:
+                if mark and mark not in alive and not _damaged:
                     job.remedy_pending = ""
                     fixed += 1
+        if _damaged:
+            self._log("⚠ 半成品补救台账损坏：保留所有任务的 remedy_pending 标记"
+                      "（不把台账当成已结清；已备份原文件为 .bad-*）")
         for rid in alive:
             rec = _GUI.duplex_remedy.get(rid)
             if not rec:
@@ -407,6 +484,20 @@ class ManualDuplexMixin:
         except Exception as e:
             self._log(f"⚠ 半成品台账读取失败：{type(e).__name__}: {e}")
             return
+        _status_fn = getattr(_GUI.duplex_remedy, "load_status", None)
+        _ledger = _status_fn() if callable(_status_fn) else {}
+        if (_ledger or {}).get("damaged"):
+            _backup = str((_ledger or {}).get("backup") or "")
+            self._log("⚠ 半成品补救台账损坏，原文件已备份"
+                      + (f"为 {_backup}" if _backup else "")
+                      + "；为防止半成品被当成已结清重打，本次不会清除任何 remedy_pending"
+                        "，请人工核对纸叠/路径后再处理")
+            try:
+                self._status_bar.showMessage(
+                    "⚠ 半成品补救台账损坏：已保留任务的补救标记，请人工核对后再处理台账",
+                    30000)
+            except (AttributeError, RuntimeError):
+                pass
         self._reconcile_remedy_marks()
         self._refresh_remedy_action_text()
         if not recs:
@@ -554,7 +645,11 @@ class ManualDuplexMixin:
         离线/取号失败时的 `-L` 临时号跳过（云端没有这笔单，换正式号后由同步流程补报；
         离线期间的失败目前**不会**补报——离线库没有状态列，这一点已知并记录在文档里）。
         """
-        order_number = str(getattr(job, "order_number", "") or "").strip()
+        # job 可以是 PrintJob，也可以是台账快照里的订单号字符串（原 job 已找不到时）。
+        if isinstance(job, str):
+            order_number = job.strip()
+        else:
+            order_number = str(getattr(job, "order_number", "") or "").strip()
         client = self._cloud_client
         if not order_number or client is None:
             return
@@ -807,6 +902,14 @@ class ManualDuplexMixin:
             except Exception:
                 _GUI.logger.debug("演示文稿版式默认值变化后作废旧 PDF 失败", exc_info=True)
             self._save_config()
+            # 云端页数分析也要按同一份版式换算（管理员上传的表格/演示文稿）⇒ 配置
+            # 一改就同步到正在跑的 CloudClient，避免分析与打印兜底各用一套默认。
+            try:
+                if getattr(self, "_cloud_client", None) is not None:
+                    self._cloud_client.set_default_task_options(
+                        self._config.default_task_options or {})
+            except Exception:
+                _GUI.logger.debug("同步默认任务参数到 CloudClient 失败", exc_info=True)
             # 双面模式也念出来：旧版在这里只念「双面/单面」，用户看不出翻转轴被钉成了什么，
             # 而"横向文件走了长边翻转"正是这个字段的现场问题（2026-12-02）。
             _dm_label = {"long-edge": "长边翻转", "short-edge": "短边翻转"}.get(

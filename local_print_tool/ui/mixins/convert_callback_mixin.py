@@ -678,10 +678,10 @@ class ConvertCallbackMixin:
         _cache_identity_known = bool(cache_engine)
         _skip_cache_for_com = (_com_allowed and ext in (".doc", ".docx")
                                and not _cache_identity_known)
-        # 演示文稿不走通用 MD5 预查：缓存 key 带引擎+版式签名，云端任务又没有每任务
+        # 演示文稿/表格不走通用 MD5 预查：缓存 key 带引擎+版式签名，云端任务又没有每任务
         # 版式且引擎可能被锁 LibreOffice ⇒ 这里保守不命中，让后续按生效版式重转/查带签名缓存。
         if (source_md5 and self._cloud_client and not _skip_cache_for_com
-                and ext not in (".ppt", ".pptx")):
+                and ext not in (".ppt", ".pptx", ".xls", ".xlsx", ".et")):
             cached_pdf, cached_meta = self._cloud_client._get_cached_pdf(
                 source_md5, getattr(task, 'image_orientation', 'auto'), cache_engine)
             if cached_pdf and cached_meta:

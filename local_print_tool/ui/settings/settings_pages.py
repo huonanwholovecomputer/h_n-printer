@@ -656,11 +656,14 @@ class CloudSettingsPage(SettingsPage):
             except Exception as e:      # noqa: BLE001
                 err = str(e)
             if tok:
-                # 服务端签发即轮换（旧 token 当场失效），而明文只返回这一次 ⇒
-                # 先落盘再回界面：用户这期间关掉设置窗，新 token 也不会丢。
+                # 服务端签发即轮换（旧 token 当场失效），而明文只返回这一次 ⇒ 必须先落盘
+                # 再回界面（窗口在请求期间被关掉也不会丢）。落盘走 MainWindow 的唯一入口
+                # _save_config(sync_ui=False)：它内部持有 _config_save_lock 且不读 QWidget
+                # （后台线程价格同步/成员同步也走这条），不再直调 PrinterConfig.save。
                 try:
                     self._win._config.cloud_device_token = tok
-                    self._win._config.save(self._win._config_path)
+                    if self._win._save_config(sync_ui=False) is False and not err:
+                        err = "保存本机 token 失败"
                 except Exception as e:  # noqa: BLE001
                     err = f"保存本机 token 失败：{e}"
             # 2026-12-02 现场：这里原用 QTimer.singleShot(0, _done) 排队回 GUI，

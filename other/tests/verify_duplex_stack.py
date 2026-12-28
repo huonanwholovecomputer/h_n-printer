@@ -326,9 +326,40 @@ try:
     check("往返后页序仍一致（清单是续打的唯一依据）",
           [(s.label, s.page) for s in back.build_plan().second_pass]
           == [(s.label, s.page) for s in stx.build_plan().second_pass])
-    check("往返后单内文件计划完整（label/pages/duplex）",
-          back.entries[0].file_plans == stx.entries[0].file_plans,
+    _bfp = back.entries[0].file_plans[0]
+    _sfp = stx.entries[0].file_plans[0]
+    check("往返后单内文件计划完整（label/pages/duplex + second_rotate 归一为 None）",
+          _bfp.get("label") == _sfp.get("label")
+          and _bfp.get("pages") == _sfp.get("pages")
+          and _bfp.get("duplex") == _sfp.get("duplex")
+          and _bfp.get("second_rotate") is None
+          and "second_rotate" not in _sfp,
           f"{back.entries[0].file_plans}")
+
+    # 三态 second_rotate（True/False/None）必须原样往返：丢了 False 会让混合装订方向
+    # 续打时全部按整叠默认值（True）压平，短边文件的背面整体倒置。
+    _mix_plans = [
+        {"label": "L", "pages": [1, 2], "duplex": True, "second_rotate": False},
+        {"label": "M", "pages": [3, 4], "duplex": True, "second_rotate": True},
+        {"label": "O", "pages": [5, 6], "duplex": True},
+    ]
+    _mix_entry = ds.StackEntry(seq=1, title="mix", page_count=6, sheet_count=3,
+                               rotate=True, pdf="mix.pdf", file_plans=_mix_plans)
+    _mix_rt = ds.StackEntry.from_dict(_mix_entry.to_dict())
+    _vals = [fp.get("second_rotate", "MISSING") for fp in _mix_rt.file_plans]
+    check("StackEntry.from_dict 保留 second_rotate 三态（False/True/None 不丢）",
+          _vals == [False, True, None], f"{_vals}")
+    _mix_st = ds.DuplexStack(capacity=42)
+    _mix_st.new_batch("batch_mix_rotate")
+    _mix_st.add(_mix_entry)
+    _mix_root = os.path.join(sandbox, "mixroot")
+    _mix_bdir = ds.batch_dir(_mix_root, _mix_st.batch_id)
+    check("混合方向清单落盘成功", ds.save_manifest(_mix_bdir, _mix_st))
+    _mix_back = ds.load_manifest(_mix_bdir)
+    _mix_flags = list(_mix_back.build_plan().pass_rotate(2)) if _mix_back else []
+    check("清单续打 build_plan().pass_rotate(2) 保留逐文件差异（非全 True）",
+          _mix_flags == [True, True, False], f"{_mix_flags}")
+    ds.discard_batch(_mix_bdir)
 
     # 坏 JSON / 空目录 / 无 entries 的清单
     bad_dir = os.path.join(sandbox, "batch_broken")

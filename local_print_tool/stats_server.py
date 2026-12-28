@@ -268,27 +268,30 @@ def set_external_order_status(store, order_id, status, by: str = "", at: str = "
         return (False, "bad_order_id",
                 "外部订单号格式非法（应为 ext:<作业号>:<检测时间>）", {})
     job_id, detected_at = parsed
-    items = store.load(force=True)       # 强制读盘：监视进程可能刚往账本里写过
-    for idx, item in enumerate(items):
-        if int(getattr(item, "job_id", 0) or 0) != job_id:
-            continue
-        if str(getattr(item, "detected_at", "") or "") != detected_at:
-            continue
-        if str(getattr(item, "status", "") or "") != _pw.STATUS_CONFIRMED:
-            return (False, "not_confirmed",
-                    "该作业还没被确认为已处理，不能订正订单状态", {})
-        previous = str(getattr(item, "manual_status", "") or "") or "sent"
-        updated = store.set_manual_status(idx, st, by=by, at=str(at or "") or _iso_now())
-        if updated is None:              # 理论上不可能（刚 load 过），兜个底别 500
-            return (False, "not_found", "账本里找不到该订单", {})
-        return (True, "", "", {
-            "order_id": "ext:%d:%s" % (job_id, detected_at),
-            "status": st,
-            "previous_status": previous,
-            "manual_status_by": str(getattr(updated, "manual_status_by", "") or ""),
-            "manual_status_at": str(getattr(updated, "manual_status_at", "") or ""),
-        })
-    return (False, "not_found", "账本里找不到该订单（可能已被清理）", {})
+    # 2026-12-28 审查 Y9：读取-定位-订正-落盘必须全程持有共享账本锁（RLock 可重入），
+    # 否则监视线程在定位与写回之间 append 的新记录会被旧快照整份覆盖。
+    with store._lock:
+        items = store.load(force=True)       # 强制读盘：监视进程可能刚往账本里写过
+        for idx, item in enumerate(items):
+            if int(getattr(item, "job_id", 0) or 0) != job_id:
+                continue
+            if str(getattr(item, "detected_at", "") or "") != detected_at:
+                continue
+            if str(getattr(item, "status", "") or "") != _pw.STATUS_CONFIRMED:
+                return (False, "not_confirmed",
+                        "该作业还没被确认为已处理，不能订正订单状态", {})
+            previous = str(getattr(item, "manual_status", "") or "") or "sent"
+            updated = store.set_manual_status(idx, st, by=by, at=str(at or "") or _iso_now())
+            if updated is None:              # 理论上不可能（刚 load 过），兜个底别 500
+                return (False, "not_found", "账本里找不到该订单", {})
+            return (True, "", "", {
+                "order_id": "ext:%d:%s" % (job_id, detected_at),
+                "status": st,
+                "previous_status": previous,
+                "manual_status_by": str(getattr(updated, "manual_status_by", "") or ""),
+                "manual_status_at": str(getattr(updated, "manual_status_at", "") or ""),
+            })
+        return (False, "not_found", "账本里找不到该订单（可能已被清理）", {})
 
 
 def set_external_order_meta(store, order_id, owner=None, order_type=None) -> tuple:
@@ -316,26 +319,27 @@ def set_external_order_meta(store, order_id, owner=None, order_type=None) -> tup
         return (False, "bad_order_id",
                 "外部订单号格式非法（应为 ext:<作业号>:<检测时间>）", {})
     job_id, detected_at = parsed
-    items = store.load(force=True)       # 强制读盘：监视进程可能刚往账本里写过
-    for idx, item in enumerate(items):
-        if int(getattr(item, "job_id", 0) or 0) != job_id:
-            continue
-        if str(getattr(item, "detected_at", "") or "") != detected_at:
-            continue
-        if str(getattr(item, "status", "") or "") != _pw.STATUS_CONFIRMED:
-            return (False, "not_confirmed",
-                    "该作业还没被确认为已处理，不能调整用户/类型", {})
-        updated = store.set_manual_meta(
-            idx, owner=(str(owner).strip()[:32] if has_owner else None),
-            order_type=(str(order_type).strip() if has_type else None))
-        if updated is None:              # 理论上不可能（刚 load 过），兜个底别 500
-            return (False, "not_found", "账本里找不到该订单", {})
-        return (True, "", "", {
-            "order_id": "ext:%d:%s" % (job_id, detected_at),
-            "owner_name": str(getattr(updated, "manual_owner", "") or ""),
-            "order_type": str(getattr(updated, "manual_type", "") or ""),
-        })
-    return (False, "not_found", "账本里找不到该订单（可能已被清理）", {})
+    with store._lock:
+        items = store.load(force=True)       # 强制读盘：监视进程可能刚往账本里写过
+        for idx, item in enumerate(items):
+            if int(getattr(item, "job_id", 0) or 0) != job_id:
+                continue
+            if str(getattr(item, "detected_at", "") or "") != detected_at:
+                continue
+            if str(getattr(item, "status", "") or "") != _pw.STATUS_CONFIRMED:
+                return (False, "not_confirmed",
+                        "该作业还没被确认为已处理，不能调整用户/类型", {})
+            updated = store.set_manual_meta(
+                idx, owner=(str(owner).strip()[:32] if has_owner else None),
+                order_type=(str(order_type).strip() if has_type else None))
+            if updated is None:              # 理论上不可能（刚 load 过），兜个底别 500
+                return (False, "not_found", "账本里找不到该订单", {})
+            return (True, "", "", {
+                "order_id": "ext:%d:%s" % (job_id, detected_at),
+                "owner_name": str(getattr(updated, "manual_owner", "") or ""),
+                "order_type": str(getattr(updated, "manual_type", "") or ""),
+            })
+        return (False, "not_found", "账本里找不到该订单（可能已被清理）", {})
 
 
 def load_external_prices():

@@ -2030,9 +2030,10 @@ def print_plan_pass(
         → 第 2 趟内容旋转 180°，操作员照 HP 弹窗"不改变方向、原样放回"即得长边/书本式；
       · False → 不旋转，操作员需把整叠在平面内转 180° 再放（短边/便签式）。
       该值随打印机型号的纸路径而不同，用 tools/print_duplex_calibration.py 实测确定。
-      ⚠ 2026-10-27 起：真正逐面生效的是**计划里每张纸自带的 rotate**（plan.pass_rotate），
-      本参数退化为"整趟默认/兜底"（传 False = 这一趟整体不转）。这样同一批次里长边/短边
-      可以混排，不必再拆成两批各翻一次纸。
+       ⚠ 2026-10-27 起：真正逐面生效的是**计划里每张纸自带的 rotate**（plan.pass_rotate），
+       本参数只在计划**没有逐面标志**（缺 pass_rotate / 表为空 / 长度对不上）时作默认。
+       计划带了逐面标志就一律以 plan.pass_rotate() 为准，本参数不再覆盖/清空它 ——
+       否则长边/短边混排的计划会被一个整趟开关整体压平（2026-12-28 审查）。
     landscape_fill：横向页整页转 90° 铺满纸张（见 plan_page_draw），随打印机档案走。
     paper：纸张大小（"A4"/"A3"/…/""=打印机默认），见 print_pdf。
     scale_mode / scale_percent：打印缩放（见 SCALE_FIT）。两趟必须同口径，否则同一张纸
@@ -2041,13 +2042,10 @@ def print_plan_pass(
     which = 2 if int(which) == 2 else 1
     slots = plan.pass_page_indices(which)
     # 逐面 180° 补偿表：计划里每张纸自己带着"要不要转"（同一批可长边/短边混排）。
-    # 调用方传 second_rotate_180=False = 这一趟整体不转（旧口径，例如攒批档案里实测不需要），
-    # 那就把表全清空，别让计划里的值把它顶掉。
+    # 计划带了逐面表就以它为准；second_rotate_180 只作为“没有逐面表”时的整趟默认值。
     rotate_slots: Optional[list[bool]] = None
     flags = [bool(x) for x in getattr(plan, "pass_rotate", lambda _w: [])(which)]
     if flags and len(flags) == len(slots):
-        if which == 2 and not second_rotate_180:
-            flags = [False] * len(flags)
         rotate_slots = flags
     return print_pdf(
         pdf_path, printer_name, copies=1, duplex="off",

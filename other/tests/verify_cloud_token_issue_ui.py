@@ -137,9 +137,9 @@ def main() -> int:
         "_cloud_printer_state_cache" in hint_slot and "_fill_claim_hint()" in hint_slot)
 
     print("\n== B. token 明文只返回一次：先落盘，再通知界面 ==")
-    save_at = issue_src.find("self._win._config.save(self._win._config_path)")
+    save_at = issue_src.find("self._win._save_config(sync_ui=False)")
     emit_at = issue_src.find("self.token_issued.emit(")
-    chk("B1 worker 里先把 token 写进配置", save_at >= 0)
+    chk("B1 worker 里先通过统一保存入口写 token", save_at >= 0, issue_src[:200])
     chk("B2 落盘发生在 emit 之前（窗口关掉也不丢）", 0 <= save_at < emit_at,
         f"save@{save_at} emit@{emit_at}")
 
@@ -296,10 +296,16 @@ def main() -> int:
             cfg = PrinterConfig()
             cfg.cloud_enabled = True
             client = _Client()
+            cfg_path = os.path.join(tmp, "print_config.json")
+
+            def _save_cfg(sync_ui=None):
+                cfg.save(cfg_path)
+                return True
+
             win = types.SimpleNamespace(
                 _theme_manager=None, _config=cfg, _cloud_client=client,
                 _cloud_printer_state_cache={},
-                _config_path=os.path.join(tmp, "print_config.json"))
+                _config_path=cfg_path, _save_config=_save_cfg)
             page = _gui.CloudSettingsPage(win)
             app.processEvents()
 

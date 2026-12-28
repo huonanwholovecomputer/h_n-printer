@@ -107,6 +107,7 @@ from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZE
                             normalize_md_engine, effective_md_engine,
                             resolve_task_options, resolve_xlsx_print_options,
                             resolve_ppt_print_options,
+                            resolve_office_layout_options,
                             task_options_to_print_options,
                             task_options_to_ppt_options,
                             _coerce_ppt_options,
@@ -2259,5 +2260,4 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
             logger.warning(f"清除运行标记失败: {e}")
         self._close_done = True
         super().closeEvent(event)
-
 

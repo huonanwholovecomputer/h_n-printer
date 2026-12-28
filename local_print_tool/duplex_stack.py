@@ -95,9 +95,18 @@ def _plan_rotate(fp: dict):
 
     None = 旧批次清单（2026-10-27 之前落盘的，没有这个字段）⇒ 让 `plan_passes` 用整叠
     默认值（`DuplexStack.rotate`）兜底，老清单照样能打对。
+    其它非 bool 的脏值按 duplex_remedy._normalize_file_plan 同口径转 bool（None 仍保留）。
     """
     v = (fp or {}).get("second_rotate", None)
-    return bool(v) if isinstance(v, bool) else None
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return False
 REASON_EMPTY = "empty"           # 没什么可打的
 
 STATE_PRINTING = "pass1_printing"   # 第 1 趟正在打（崩溃后状态未知 → 需要人工确认）
@@ -607,7 +616,10 @@ class StackEntry:
                 continue
             one = {"label": str(fp.get("label", "") or ""),
                    "pages": pages,
-                   "duplex": bool(fp.get("duplex", True))}
+                   "duplex": bool(fp.get("duplex", True)),
+                   # 三态（True/False/None）必须原样落回清单：None 才代表“旧清单没记，
+                   # 按整叠默认值兜底”。丢了它之后混合装订方向的单续打会按整叠默认统一压平。
+                   "second_rotate": _plan_rotate(fp)}
             # 显示用的「本文件自己的页号」（见 plan_own_pages）。只有长度与 pages 一致才收：
             # 长度对不上的话攒批列表会按错位的页号去数纸，比不显示更糟。
             try:

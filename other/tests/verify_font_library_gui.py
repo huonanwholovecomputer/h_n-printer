@@ -164,12 +164,17 @@ check("安装：只装可装的行（子集/冒充跳过）", len(res["installed
       and dl_calls and dl_calls[0][0] == "f_kaiti", str(res))
 check("安装：下载目录被透传", dl_calls and dl_calls[0][1] == _SANDBOX, str(dl_calls))
 
-stop = {"n": 0}
+stop = {"after_first": False}
 
 
 def should_stop():
-    stop["n"] += 1
-    return stop["n"] > 1
+    return stop["after_first"]
+
+
+def fake_installer_then_stop(paths, **kw):
+    rep = fake_installer(paths, **kw)
+    stop["after_first"] = True
+    return rep
 
 
 dl_calls.clear()
@@ -177,7 +182,7 @@ rows2 = [dict(r) for r in rows if r["key"] == k_kaiti]
 rows2.append(dict(rows2[0], key="k2", family="第二字体",
                   font=dict(rows2[0]["font"], id="f2")))
 res = cfd.install_rows(rows2, {k_kaiti, "k2"}, None, download_dir=_SANDBOX,
-                       downloader=fake_downloader, installer=fake_installer,
+                       downloader=fake_downloader, installer=fake_installer_then_stop,
                        should_stop=should_stop)
 check("安装：取消不回滚已装", len(res["installed"]) == 1 and res["cancelled"] == 1, str(res))
 

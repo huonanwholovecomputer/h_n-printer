@@ -18,7 +18,7 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEventLoop, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -193,6 +193,10 @@ def install_rows(rows, keys, client, *, download_dir: str = "", installer=None,
                 path = downloader(r["font"], download_dir)
             else:
                 path = client.download(r["font"], download_dir)
+            # 关闭窗口时已请求取消：下载刚返回也不再安装，取消不回滚已装好的行。
+            if should_stop is not None and should_stop():
+                res["cancelled"] += 1
+                continue
             rep = installer([path])
             ok = bool(rep.get("installed"))
             err = ""
@@ -218,9 +222,16 @@ class _Worker(QThread):
 
     done = Signal(object)
 
-    def __init__(self, fn, parent=None):
+    def __init__(self, fn, parent=None, cancel_event=None):
         super().__init__(parent)
         self._fn = fn
+        self._cancel = cancel_event if cancel_event is not None else threading.Event()
+
+    def stop(self):
+        self._cancel.set()
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
 
     def run(self):
         try:
@@ -244,15 +255,162 @@ class _InstallWorker(QThread):
         self._stop.set()
 
     def run(self):
-        res = install_rows(self._args[0], self._args[1], self._args[2],
-                           download_dir=self._args[3],
-                           installer=self._installer, downloader=self._downloader,
-                           on_result=lambda r, ok, msg: self.row_done.emit(r, ok, msg),
-                           should_stop=self._stop.is_set)
+        try:
+            res = install_rows(self._args[0], self._args[1], self._args[2],
+                               download_dir=self._args[3],
+                               installer=self._installer, downloader=self._downloader,
+                               on_result=lambda r, ok, msg: self.row_done.emit(r, ok, msg),
+                               should_stop=self._stop.is_set)
+        except Exception as e:  # 绝不让子线程异常逃出 QThread.run
+            res = {"installed": [], "failed": [], "cancelled": 0,
+                   "error": str(e)}
         self.all_done.emit(res)
 
 
-class CloudFontDialog(QDialog):
+class _TrackedDialog(QDialog):
+    """跟踪所有后台 QThread；关闭时先请求取消，等待/延迟到线程结束再销毁。
+
+    2026-12 审查：worker 以 self 为 parent，旧 ``_on_close`` 只 stop() 就 accept()，
+    窗口随即被销毁时 QThread 仍在运行 → ``QThread: Destroyed while thread is
+    still running``。这里统一处理拒绝/关闭/Esc/按钮四种出口：先请求取消，
+    在不冻结界面的前提下等待一小段（泵事件 + 分片 wait）；仍未结束就挂起关闭、
+    等所有 worker 的 finished 信号到齐后再真正 accept/reject。
+    """
+
+    CLOSE_WAIT_MS = 300
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._workers = []
+        self._pending_close = None
+        self._close_done = False
+        self._finishing_close = False
+
+    def _track_worker(self, worker):
+        self._workers.append(worker)
+        worker.finished.connect(lambda _w=worker: self._on_worker_finished(_w))
+        return worker
+
+    def _tracked_workers(self):
+        return list(self._workers)
+
+    def _running_workers(self):
+        out = []
+        for w in self._tracked_workers():
+            try:
+                if w.isRunning():
+                    out.append(w)
+            except RuntimeError:
+                pass
+        return out
+
+    def _stop_all_workers(self):
+        for w in self._tracked_workers():
+            try:
+                if not w.isRunning():
+                    continue
+                stop = getattr(w, "stop", None)
+                if callable(stop):
+                    stop()
+            except (RuntimeError, AttributeError):
+                pass
+
+    def _on_worker_finished(self, worker):
+        self._workers = [w for w in self._workers if w is not worker]
+        self._maybe_finish_close()
+
+    def _wait_for_workers(self, timeout_ms=None):
+        """泵事件 + 分片 wait，最多等 timeout_ms；返回是否已全部结束。"""
+        if timeout_ms is None:
+            timeout_ms = self.CLOSE_WAIT_MS
+        deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
+        while True:
+            if not self._running_workers():
+                return True
+            try:
+                QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            except Exception:
+                pass
+            if self._close_done:
+                return True
+            workers = self._running_workers()
+            if not workers:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            for w in workers:
+                try:
+                    w.wait(max(1, int(min(25, remaining * 1000))))
+                except (RuntimeError, TypeError, AttributeError):
+                    pass
+            time.sleep(0.01)
+            if time.monotonic() >= deadline:
+                return not self._running_workers()
+
+    def _request_close(self, action):
+        if self._close_done or self._finishing_close:
+            return True
+        self._pending_close = action
+        self._stop_all_workers()
+        # 先泵一轮事件：已完成但信号还在排队的 done/finished 先跑完。
+        try:
+            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+        except Exception:
+            pass
+        if self._close_done:
+            return True
+        if not self._running_workers():
+            self._finish_close()
+            return True
+        self._wait_for_workers(self.CLOSE_WAIT_MS)
+        if self._close_done:
+            return True
+        if not self._running_workers():
+            self._finish_close()
+            return True
+        self._on_close_waiting()
+        return False
+
+    def _maybe_finish_close(self):
+        if self._close_done or self._finishing_close:
+            return
+        if self._pending_close is None or self._running_workers():
+            return
+        self._finish_close()
+
+    def _finish_close(self):
+        if self._close_done or self._finishing_close:
+            return
+        self._finishing_close = True
+        action = self._pending_close or "reject"
+        self._pending_close = None
+        try:
+            if action == "accept":
+                QDialog.accept(self)
+            else:
+                QDialog.reject(self)
+            self._close_done = True
+        finally:
+            self._finishing_close = False
+
+    def _on_close_waiting(self):
+        """子类钩子：关闭被延后时禁用可触发新后台任务的控件。"""
+
+    def accept(self):
+        self._request_close("accept")
+
+    def reject(self):
+        self._request_close("reject")
+
+    def closeEvent(self, event):
+        if self._request_close("reject"):
+            event.accept()
+        else:
+            event.ignore()
+
+
+class CloudFontDialog(_TrackedDialog):
     """云端字体库主窗。"""
 
     def __init__(self, parent=None, names=None, client=None, catalog=None,
@@ -269,7 +427,6 @@ class CloudFontDialog(QDialog):
         self._downloader = downloader
         self._rows = []
         self._updating = False
-        self._workers = []
         self._install_worker = None
         self.installed_any = False
         self.recheck_requested = False
@@ -434,16 +591,19 @@ class CloudFontDialog(QDialog):
                               % (len(rows), "，".join(parts) if parts else "都已在云端"))
 
     def reload(self, force: bool = False):
+        if self._pending_close is not None:
+            return
         self.status.setText("正在读取云端清单…")
         self.btn_reload.setEnabled(False)
         client = self._client
         w = _Worker(lambda: client.catalog(force=force), self)
         w.done.connect(self._on_catalog)
-        self._workers.append(w)
+        self._track_worker(w)
         w.start()
 
     def _on_catalog(self, result):
-        self.btn_reload.setEnabled(True)
+        if self._pending_close is None:
+            self.btn_reload.setEnabled(True)
         if isinstance(result, Exception):
             self.status.setText("读取失败：%s" % result)
             return
@@ -523,6 +683,8 @@ class CloudFontDialog(QDialog):
 
     # ── 安装 ────────────────────────────────────────────────────────────
     def install_checked(self):
+        if self._pending_close is not None:
+            return
         keys = self.checked_keys()
         if not keys:
             self.status.setText("先勾选可一键安装的字体。")
@@ -542,6 +704,7 @@ class CloudFontDialog(QDialog):
         w.row_done.connect(self._on_row_done)
         w.all_done.connect(self._on_install_done)
         self._install_worker = w
+        self._track_worker(w)
         w.start()
 
     def _on_row_done(self, row, ok, msg):
@@ -569,8 +732,9 @@ class CloudFontDialog(QDialog):
     def _on_install_done(self, res):
         self._install_worker = None
         self.progress.setVisible(False)
-        self.btn_install.setEnabled(True)
-        self.btn_check_all.setEnabled(True)
+        if self._pending_close is None:
+            self.btn_install.setEnabled(True)
+            self.btn_check_all.setEnabled(True)
         n = len(res.get("installed") or [])
         m = len(res.get("failed") or [])
         c = int(res.get("cancelled") or 0)
@@ -601,6 +765,8 @@ class CloudFontDialog(QDialog):
 
     # ── 上报 / 上传 ─────────────────────────────────────────────────────
     def report_missing(self):
+        if self._pending_close is not None:
+            return
         missing = [r["raw"] for r in self._rows
                    if r["status"] in (font_cloud.MISSING, font_cloud.SUBSET, font_cloud.MISMATCH)]
         if not missing:
@@ -613,7 +779,7 @@ class CloudFontDialog(QDialog):
 
         w = _Worker(work, self)
         w.done.connect(self._on_reported)
-        self._workers.append(w)
+        self._track_worker(w)
         w.start()
         self.status.setText("正在上报 %d 个缺失字体…" % len(missing))
 
@@ -636,12 +802,31 @@ class CloudFontDialog(QDialog):
             self.reload(force=True)
 
     def _on_close(self):
-        if self._install_worker is not None:
-            self._install_worker.stop()
-        self.accept()
+        self._request_close("accept")
+
+    def _tracked_workers(self):
+        out = super()._tracked_workers()
+        w = getattr(self, "_install_worker", None)
+        if w is not None and all(x is not w for x in out):
+            out.append(w)
+        return out
+
+    def _on_worker_finished(self, worker):
+        if getattr(self, "_install_worker", None) is worker:
+            self._install_worker = None
+        super()._on_worker_finished(worker)
+
+    def _on_close_waiting(self):
+        try:
+            self.status.setText("正在等待后台任务结束…")
+            for b in (self.btn_reload, self.btn_install, self.btn_check_all,
+                      self.btn_report, self.btn_upload, self.btn_close):
+                b.setEnabled(False)
+        except RuntimeError:
+            pass
 
 
-class UploadFontsDialog(QDialog):
+class UploadFontsDialog(_TrackedDialog):
     """上传向导：只允许「我自己设备之间同步」，系统字体不列（设计稿 7.3）。"""
 
     def __init__(self, parent=None, client=None, catalog=None, theme_manager=None):
@@ -652,7 +837,6 @@ class UploadFontsDialog(QDialog):
         self._catalog = catalog or {}
         self._theme_manager = theme_manager
         self._files = []
-        self._workers = []
         self.uploaded_any = False
         self._build_ui()
 
@@ -689,6 +873,7 @@ class UploadFontsDialog(QDialog):
         row2.addWidget(self.btn_upload)
         b = QPushButton("关闭")
         b.clicked.connect(self.reject)
+        self.btn_close = b
         row2.addWidget(b)
         lay.addLayout(row2)
 
@@ -740,21 +925,28 @@ class UploadFontsDialog(QDialog):
         self.btn_upload.setEnabled(bool(self._files) and self.auth.isChecked())
 
     def _upload(self):
+        if self._pending_close is not None:
+            return
         if not self.auth.isChecked():
             self.status.setText("请先勾选「仅自己设备之间同步」的授权。")
             return
         self.btn_upload.setEnabled(False)
         files = list(self._files)
         client = self._client
+        cancel_event = threading.Event()
 
         def work():
             results = []
             for f in files:
+                if cancel_event.is_set():
+                    break
                 try:
                     sha = hashlib.sha256(open(f["path"], "rb").read()).hexdigest()
                 except OSError as e:
                     results.append((f["family"], False, "读文件失败：%s" % e))
                     continue
+                if cancel_event.is_set():
+                    break
                 aliases = []
                 for v in (f["family"], f["names"].get(4), f["names"].get(6)):
                     if v:
@@ -771,6 +963,8 @@ class UploadFontsDialog(QDialog):
                         "status": "subset" if f["subset"] else "ok",
                         "license": "unknown", "want_keys": f["wants"], "source": "manual"}
                 res = client.upload(f["path"], meta)
+                if cancel_event.is_set():
+                    break
                 ok = bool(res.get("success"))
                 msg = str(res.get("message") or "")
                 if ok and res.get("dedup"):
@@ -778,23 +972,33 @@ class UploadFontsDialog(QDialog):
                 results.append((f["family"], ok, msg))
             return results
 
-        w = _Worker(work, self)
+        w = _Worker(work, self, cancel_event=cancel_event)
         w.done.connect(self._on_uploaded)
-        self._workers.append(w)
+        self._track_worker(w)
         w.start()
         self.status.setText("正在上传 %d 个文件…" % len(files))
 
     def _on_uploaded(self, results):
         if isinstance(results, Exception):
             self.status.setText("上传失败：%s" % results)
-            self.btn_upload.setEnabled(True)
+            if self._pending_close is None:
+                self.btn_upload.setEnabled(True)
             return
         ok = sum(1 for _f, o, _m in results if o)
         self.uploaded_any = ok > 0
         lines = ["%s：%s" % (fam, ("✓ " + (msg or "已上传")) if o else ("✗ " + (msg or "失败")))
                  for fam, o, msg in results]
         self.status.setText("上传完成：成功 %d / %d。\n%s" % (ok, len(results), "\n".join(lines[:8])))
-        self.btn_upload.setEnabled(True)
+        if self._pending_close is None:
+            self.btn_upload.setEnabled(True)
+
+    def _on_close_waiting(self):
+        try:
+            self.status.setText("正在等待上传任务结束…")
+            self.btn_upload.setEnabled(False)
+            self.btn_close.setEnabled(False)
+        except RuntimeError:
+            pass
 
 
 def origin_is_system(path: str) -> bool:

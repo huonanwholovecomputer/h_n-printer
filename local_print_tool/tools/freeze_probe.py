@@ -84,13 +84,21 @@ def ping(hwnd: int) -> bool:
 
 
 def pyspy_exe() -> str | None:
+    """查找 py-spy：环境变量（HN_PYSPY / PY_SPY / PYSPY）→ PATH → 当前解释器 Scripts。"""
+    for env_name in ("HN_PYSPY", "PY_SPY", "PYSPY"):
+        raw = (os.environ.get(env_name) or "").strip().strip('"')
+        if not raw:
+            continue
+        cand = shutil.which(raw) or (raw if os.path.isfile(raw) else "")
+        if cand:
+            return cand
     exe = shutil.which("py-spy")
     if exe:
         return exe
     for cand in (
         os.path.join(sys.prefix, "Scripts", "py-spy.exe"),
         os.path.join(os.path.dirname(sys.executable), "Scripts", "py-spy.exe"),
-        r"C:\Users\Administrator\AppData\Local\Programs\Python\Python312\Scripts\py-spy.EXE",
+        os.path.join(sys.prefix, "bin", "py-spy"),
     ):
         if os.path.isfile(cand):
             return cand

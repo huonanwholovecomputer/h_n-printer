@@ -53,6 +53,10 @@ class _FakeDoc:
         self.closed = 0
 
     def ExportAsFixedFormat(self, *a, **k):
+        # 2026-12-28 Y15：池现在先导出到唯一临时文件再原子替换；假引擎也要真的产出文件
+        target = a[0] if a else k.get("OutputFileName")
+        with open(target, "wb") as f:
+            f.write(b"%PDF-1.4 fake pool output")
         return None
 
     def Close(self, **k):

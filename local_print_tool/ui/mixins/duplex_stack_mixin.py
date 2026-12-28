@@ -1384,20 +1384,62 @@ class DuplexStackMixin:
         """这批任务的来源：预约 / 云端自动 / 本机点击（按 job 上的归属字段判定）。"""
         jobs = list(jobs or [])
         sched = getattr(self, "_scheduled_orders", None) or {}
+
+        def _val(item, name, default=0):
+            # jobs 是 PrintJob；台账任务快照是 dict —— 两种都认，别再因空列表误判来源。
+            if isinstance(item, dict):
+                return item.get(name, default)
+            return getattr(item, name, default)
+
         for j in jobs:
             try:
-                oid = int(getattr(j, "order_id", 0) or 0)
+                oid = int(_val(j, "order_id", 0) or 0)
             except Exception:
                 oid = 0
             if oid and oid in sched:
                 return "预约"
         for j in jobs:
             try:
-                if int(getattr(j, "task_id", 0) or 0) > 0:
+                if int(_val(j, "task_id", 0) or 0) > 0:
                     return "云端自动"
             except Exception:
                 pass
         return "本机点击"
+
+    def _stack_entries_source(self, entries) -> str:
+        """纸叠（StackEntry）的来源：任务快照在 entry.tasks，不在不存在的 entry.jobs。
+
+        先尽量找回活的 job（旧写法恒取 getattr(e, "jobs", None)
+        ⇒ 永远空列表 ⇒ 云端单/预约单全显示「本机点击」）；找不到 job 时退回入口的
+        tasks 快照本身（含 task_id/order_id）；旧清单连 tasks 都没有时按 tab_key 找
+        当前标签页里的 jobs，仍找不到就只剩 entry.order_id 可判预约。
+        """
+        hints = []
+        tabs = getattr(self._config, "tabs", None) or {}
+        for e in entries or []:
+            tasks = [t for t in (getattr(e, "tasks", None) or []) if isinstance(t, dict)]
+            if tasks:
+                used: set[int] = set()
+                for t in tasks:
+                    job = None
+                    try:
+                        job = self._find_job_for_stack_task(e, t, used=used)
+                    except Exception:
+                        job = None
+                    if job is not None:
+                        used.add(id(job))
+                        hints.append(job)
+                    else:
+                        hints.append(t)
+                continue
+            tk = str(getattr(e, "tab_key", "") or "")
+            tab = tabs.get(tk) if tk else None
+            found = list(getattr(tab, "jobs", None) or []) if tab is not None else []
+            if found:
+                hints.extend(found)
+            else:
+                hints.append({"task_id": 0, "order_id": getattr(e, "order_id", 0) or 0})
+        return self._local_queue_source(hints)
 
     def _local_queue_content(self, jobs) -> str:
         """「内容」列：单个文件给文件名，多个给「N 个文件」。"""
@@ -1523,8 +1565,7 @@ class DuplexStackMixin:
             present = _GUI._stack_present_sheet_count(stack)
             rows.append({
                 "state": "等待翻纸",
-                "source": self._local_queue_source(
-                    [j for e in entries for j in (getattr(e, "jobs", None) or [])]),
+                "source": self._stack_entries_source(entries),
                 "content": f"整叠 {len(entries)} 单 / {present} 张纸（翻纸后打第 2 趟）",
                 "sheets": str(present) if present else "—",
                 "eta": "—",

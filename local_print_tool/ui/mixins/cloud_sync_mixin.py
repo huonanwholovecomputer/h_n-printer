@@ -112,6 +112,7 @@ class CloudSyncMixin:
             client_id=client_id,
             device_token=self._config.cloud_device_token,
             parent=self,
+            default_task_options=self._config.default_task_options or {},
         )
 
         # 连接信号

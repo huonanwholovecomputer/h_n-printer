@@ -33,6 +33,7 @@
 
 用法: PYTHONPATH= PYTHONUTF8=1 <python> tests/verify_order_status_edit.py   （exit 0 = 全绿）
 """
+import ast
 import io
 import os
 import re
@@ -62,8 +63,56 @@ def chk(name, cond, detail=""):
 
 html = open(HTML, encoding="utf-8").read()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _source_loader import read_backend_tree_text  # noqa: E402
+from _source_loader import load_function_source, read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()
+
+
+def _load_function(path, name):
+    try:
+        return load_function_source(path, name)
+    except LookupError:
+        return ""
+
+
+def _called_names(src):
+    """返回函数源码里所有调用表达式的被调名（Name / Attribute 取末段）。"""
+    if not src:
+        return []
+    names = []
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                names.append(fn.id)
+            elif isinstance(fn, ast.Attribute):
+                names.append(fn.attr)
+    return names
+
+
+def _string_get_keys(src, func_name):
+    """取 func_name(...) 实参里形如 `<expr>.get("常量")` 的键，用来钉接线传参。"""
+    if not src:
+        return []
+    keys = []
+    for node in ast.walk(ast.parse(src)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == func_name):
+            continue
+        for arg in node.args:
+            if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "get" and arg.args
+                    and isinstance(arg.args[0], ast.Constant)
+                    and isinstance(arg.args[0].value, str)):
+                keys.append(arg.args[0].value)
+    return keys
+
+
+FINANCE_BP = os.path.join(SRC, "blueprints", "finance_bp.py")
+ADMIN_BP = os.path.join(SRC, "blueprints", "admin_bp.py")
+ORDERS_SERVICE = os.path.join(SRC, "services", "orders.py")
+fin_view_src = _load_function(FINANCE_BP, "admin_order_status")
+mobile_view_src = _load_function(ADMIN_BP, "admin_mobile_order_status")
+core_src = _load_function(ORDERS_SERVICE, "_apply_manual_order_status")
 
 # ============================================================================
 print("=== A. 静态接线 ===")
@@ -217,12 +266,49 @@ chk("后端接口存在且需 printer token",
     re.search(r"def admin_order_status\(\):[\s\S]{0,2500}?_get_printer_token\(\)[\s\S]{0,300}?"
               r"(?:token != PRINTER_TOKEN|_printer_token_ok\(token\)|_authenticate_printer\(token\))",
               app_src) is not None)
-chk("父订单与全部子任务在**同一个事务**里改写（BEGIN IMMEDIATE）",
-    # F8b 同款：窗口也随后端 docstring/函数体增长（本批 F1 在 BEGIN 之前加了「收集归属设备」
-    # 一段，`def → BEGIN IMMEDIATE` 实测已涨到 2724，旧窗口 {0,2000} 直接假红）。
-    # 判据没变：同一个函数里 BEGIN IMMEDIATE → 改 order_files → 改 orders 的顺序。
-    re.search(r"def admin_order_status\(\):[\s\S]{0,4000}?BEGIN IMMEDIATE[\s\S]{0,2500}?"
-              r"UPDATE order_files SET status = \?[\s\S]{0,400}?UPDATE orders SET status = \?", app_src.replace("_APP.", "")) is not None)
+# Y5（2026-12-28）：桌面结算页与移动端管理接口共用同一份 `_apply_manual_order_status`。
+# 判据用 AST 看**真实调用了谁、传了哪三个实参**，不再只拿函数名/中文文案做文本匹配；
+# 同时钉死路由函数体内不再留第二份事务/SQL/通知。
+_fin_calls = _called_names(fin_view_src)
+chk("桌面 admin_order_status 实际调用共享核心 _apply_manual_order_status（AST 调用节点）",
+    _fin_calls.count("_apply_manual_order_status") == 1, _fin_calls)
+chk("桌面路由把 data 的 order_id/status/by 原样交给共享核心（by 可选，缺省兼容老前端）",
+    _string_get_keys(fin_view_src, "_apply_manual_order_status")
+    == ["order_id", "status", "by"],
+    _string_get_keys(fin_view_src, "_apply_manual_order_status"))
+chk("桌面路由不再复制事务/SQL/设备通知（唯一实现在 services/orders.py）",
+    "BEGIN IMMEDIATE" not in fin_view_src
+    and "UPDATE order_files" not in fin_view_src
+    and "UPDATE orders" not in fin_view_src
+    and "_notify_order_no_longer_printable" not in fin_view_src
+    and "_manual_fix_reject_reason" not in fin_view_src)
+chk("移动端管理接口也调用同一共享核心 _apply_manual_order_status（AST 调用节点）",
+    _called_names(mobile_view_src).count("_apply_manual_order_status") == 1)
+_core_defs = []
+for _root, _dirs, _files in os.walk(SRC):
+    _dirs[:] = [d for d in _dirs if d != "__pycache__"]
+    for _fn in _files:
+        if not _fn.endswith(".py"):
+            continue
+        _path = os.path.join(_root, _fn)
+        try:
+            _tree = ast.parse(open(_path, encoding="utf-8").read())
+        except SyntaxError:
+            continue
+        for _node in _tree.body:
+            if isinstance(_node, ast.FunctionDef) and _node.name == "_apply_manual_order_status":
+                _core_defs.append(os.path.relpath(_path, SRC).replace("\\", "/"))
+chk("共享核心唯一实现：全后端仅 services/orders.py 定义 _apply_manual_order_status",
+    _core_defs == ["services/orders.py"], _core_defs)
+chk("父订单与全部子任务在**同一个事务**里改写（共享核心：BEGIN IMMEDIATE → order_files → orders）",
+    bool(core_src) and re.search(
+        r"def _apply_manual_order_status\([\s\S]*?BEGIN IMMEDIATE[\s\S]{0,2500}?"
+        r"UPDATE order_files SET status = \?[\s\S]{0,400}?UPDATE orders SET status = \?",
+        core_src.replace("_APP.", "")) is not None)
+chk("共享核心承载非终态 409 拒绝与非可打印终态的设备通知（桌面/移动同一份）",
+    bool(core_src) and ", 409" in core_src
+    and "_manual_fix_reject_reason(" in core_src
+    and "_notify_order_no_longer_printable(" in core_src)
 chk("子任务改写同时清空 locked_at（终态不再被超时/孤儿回收盯上）",
     "UPDATE order_files SET status = ?, locked_at = '' WHERE order_id = ?" in app_src)
 chk("无子任务的历史老单也会把父订单改成目标状态（UPDATE orders 独立执行）",
@@ -241,8 +327,8 @@ chk("order_id 只认规范十进制（纯数字、无前后空白、无前导零
     re.search(r's_id = raw_id if isinstance\(raw_id, str\) else str\(raw_id\)\s*\n\s*if not re\.fullmatch'
               r'\(r"\[0-9\]\+", s_id\) or \(len\(s_id\) > 1 and s_id\[0\] == "0"\)', app_src) is not None)
 chk("status 也做类型守卫（非字符串一律拒绝，不靠 str() 兜底）",
-    re.search(r'raw_status = data\.get\("status"\)\s*\n\s*new_status = raw_status\.strip\(\) if isinstance\(raw_status, str\) else ""',
-              app_src) is not None)
+    re.search(r'new_status = raw_status\.strip\(\) if isinstance\(raw_status, str\) else ""',
+              core_src) is not None)
 chk("前端 applyOrderStatus 的守卫与模板同源（_orderStatusEditable：含本地模式判据）",
     re.search(r"function applyOrderStatus\(oid, status\) \{\s*\n\s*closeOrderStatusMenu\(\);\s*\n\s*if \(!_orderStatusEditable\(oid\)\)",
               html) is not None)

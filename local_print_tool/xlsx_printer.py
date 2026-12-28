@@ -967,36 +967,19 @@ def find_cached_pdf(source_md5: str, image_orientation: str = "",
 
 
 def upsert_cache_index(cache_dir: str, key: str, meta: dict) -> None:
-    """把一条索引写进 `pdf_cache/index.json`（原子写）。
+    """把一条索引写进 `pdf_cache/index.json`（共享锁 + 原子写，见 pdf_cache_index）。
 
     为什么必须写：`retention.sweep_pdf_cache` 会把"磁盘上有、索引里没有"的 .pdf 当孤儿删掉。
     按引擎身份命名的缓存文件如果不在索引里，下次启动就被清空 ⇒ 每单都重转（Excel 一单 2 秒）。
+    2026-12-28 审查 G2：与 CloudClient 的读写共用同一把目录锁，不再用同名 `index.json.tmp`。
     """
     if not cache_dir or not key:
         return
-    idx_path = os.path.join(cache_dir, "index.json")
-    idx: dict = {}
-    if os.path.isfile(idx_path):
-        try:
-            import json as _json  # noqa: PLC0415
-            with open(idx_path, "r", encoding="utf-8") as f:
-                loaded = _json.load(f)
-            if isinstance(loaded, dict):
-                idx = loaded
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"读取 pdf_cache 索引失败（按空索引继续）: {e}")
-            idx = {}
-    idx[key] = dict(meta or {})
     try:
-        import json as _json  # noqa: PLC0415
-        os.makedirs(cache_dir, exist_ok=True)
-        tmp = idx_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            _json.dump(idx, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, idx_path)
+        import pdf_cache_index as _pci  # noqa: PLC0415
+        _pci.upsert(cache_dir, key, meta)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"写入 pdf_cache 索引失败: {e}")
-
 
 # ============================================================
 # 文件预检（密码保护 / 损坏 / 受保护视图）
@@ -1239,6 +1222,30 @@ def _harden_excel(app, label: str) -> dict[str, bool]:
         logger.info(f"{label} COM 安全设置（部分属性该版本不支持）: "
                     + ", ".join(f"{k}={'✓' if v else '✗'}" for k, v in applied.items()))
     return applied
+
+
+_USER_APP_ATTRS = ("Visible", "DisplayAlerts", "EnableEvents", "Interactive",
+                   "AskToUpdateLinks", "AutomationSecurity")
+
+
+def _snapshot_user_app(app) -> dict:
+    """复用用户已开的 Excel/WPS（owned=False）前快照会被 `_harden_excel` 改掉的全局属性。"""
+    state = {}
+    for attr in _USER_APP_ATTRS:
+        try:
+            state[attr] = getattr(app, attr)
+        except Exception:  # noqa: BLE001 —— 版本不支持该属性
+            pass
+    return state
+
+
+def _restore_user_app(app, state: dict, label: str) -> None:
+    """恢复用户实例的窗口/交互状态（2026-12-28 审查 G3：复用开关曾把用户 Excel 改坏不还原）。"""
+    for attr, value in (state or {}).items():
+        try:
+            setattr(app, attr, value)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"{label}: 恢复用户实例属性 {attr} 失败: {e}")
 
 
 def _open_workbook(app, abs_src: str):
@@ -1513,10 +1520,14 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
     owned = False
     pid = 0
     wb = None
+    user_state: dict = {}
     applied: dict[str, bool] = {}
     try:
         app, owned = _dispatch_app(engine)
         pid = _pid_of_app(app)
+        if not owned:
+            # 复用的用户实例：先把会被 _harden_excel 改掉的属性存起来，finally 无条件恢复
+            user_state = _snapshot_user_app(app)
         applied = _harden_excel(app, label)
         # 2026-12 审计 M-3：云端内容遇到缺 AutomationSecurity=3 的老 WPS/Excel 必须 fail-closed
         # （由调用方降级到 LibreOffice），不能退化成只靠本机信任中心。
@@ -1641,6 +1652,7 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
                         f"{label} 实例退出超时（PID {pid} / {_img or '进程名未知'}），"
                         f"进程名对不上，不做强制结束，请手工检查任务管理器")
         elif app is not None and not owned:
+            _restore_user_app(app, user_state, label)
             logger.info(f"表格引擎: 复用的用户实例不做 Quit（owned=False）")
         try:
             import converter  # noqa: PLC0415
@@ -1680,6 +1692,9 @@ def _export_with_libreoffice(abs_src: str, abs_out: str, print_options=None) -> 
     converter._convert_office_via_libreoffice(abs_src, abs_out)
     if not os.path.isfile(abs_out) or os.path.getsize(abs_out) <= 0:
         raise XlsxExportError(f"LibreOffice 没有生成 PDF: {os.path.basename(abs_src)}")
+    # 2026-12-28 审查 G1：LO 退出码 0 但产物损坏/非 PDF 时也必须视为失败并继续降级，
+    # 与 COM 分支（export_to_pdf 的 `_verify_product(out)`）同口径。
+    _verify_product(abs_out)
     return ExportResult(engine="libreoffice", pdf_path=abs_out, fallback=True,
                         print_options=dict(options or {}), options_applied={})
 

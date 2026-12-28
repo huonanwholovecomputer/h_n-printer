@@ -82,12 +82,114 @@ STAGES = (STAGE_PASS1_DONE, STAGE_PASS2_PARTIAL)
 ROTATE_PER_FILE = "per_file"
 ROTATE_FIXED = "fixed"
 
+# load() / load_status() 的读取状态：用于区分「损坏」「文件不存在」「确实是空台账」。
+# 损坏是粘性的（damaged=True）：同一个进程里一次损坏后，后续因文件已被改名成 .bad-*
+# 而读到 missing，也不能把任务上的 remedy_pending 当成“已结清”去清掉。
+LOAD_UNKNOWN = "unknown"
+LOAD_OK = "ok"
+LOAD_EMPTY = "empty"
+LOAD_MISSING = "missing"
+LOAD_CORRUPT = "corrupt"
+LOAD_STATES = (LOAD_UNKNOWN, LOAD_OK, LOAD_EMPTY, LOAD_MISSING, LOAD_CORRUPT)
+
 # 半个批次最多记这么多任务/文件计划；超出说明记录被人手改坏了，宁可按"不可补打"处理。
 MAX_ITEMS = 200
 MAX_FILE_PLANS = 400
 
 _lock = threading.RLock()
 logger = logging.getLogger(__name__)
+_load_state = {
+    "state": LOAD_UNKNOWN,
+    "path": "",
+    "error": "",
+    "backup": "",
+    "damaged": False,
+    "damaged_at": "",
+    "damaged_path": "",
+}
+
+
+class RemedyLedgerError(RuntimeError):
+    """strict=True 时台账损坏/不可读会抛这个（默认 load 仍返回 [] 兼容旧调用方）。"""
+
+    def __init__(self, message: str, *, path: str = "", backup: str = ""):
+        super().__init__(message)
+        self.path = path
+        self.backup = backup
+
+
+def load_status() -> dict:
+    """最近一次 load 的结果 + 本进程是否见过损坏（只读快照，供 GUI 对账/启动提示用）。"""
+    with _lock:
+        return dict(_load_state)
+
+
+def ledger_damaged() -> bool:
+    """本进程是否读到过损坏的台账（粘性）。损坏后不得把 remedy_pending 当已结清。"""
+    with _lock:
+        return bool(_load_state.get("damaged"))
+
+
+def _note_corrupt(path: str, err: Exception) -> str:
+    """记录一次损坏：改名留证、logger.warning、置粘性 damaged 标记。返回备份路径。"""
+    backup = ""
+    try:
+        if os.path.isfile(path):
+            backup = path + time.strftime(".bad-%Y%m%d%H%M%S")
+            os.replace(path, backup)
+    except OSError as e:
+        logger.warning("补救台账损坏且改名留证失败: %s (%s)", path, e)
+        backup = ""
+    detail = f"{type(err).__name__}: {err}"
+    with _lock:
+        _load_state.update({
+            "state": LOAD_CORRUPT,
+            "path": path,
+            "error": detail,
+            "backup": backup,
+            "damaged": True,
+            "damaged_at": _now(),
+            "damaged_path": path,
+        })
+    logger.warning("补救台账损坏（保留任务上的 remedy_pending，不按已结清处理）："
+                   "%s；%s；备份=%s", path, detail, backup or "(未改名)")
+    return backup
+
+
+def _latest_backup(path: str) -> str:
+    """同目录里最新的 .bad-* 备份（存在即说明这份台账曾损坏，跨重启也不能当已结清）。"""
+    d = os.path.dirname(path) or "."
+    prefix = os.path.basename(path) + ".bad-"
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return ""
+    backs = [os.path.join(d, n) for n in names
+             if n.startswith(prefix) and os.path.isfile(os.path.join(d, n))]
+    if not backs:
+        return ""
+    try:
+        backs.sort(key=lambda p: os.path.getmtime(p))
+    except OSError:
+        backs.sort()
+    return backs[-1]
+
+
+def _remember_backup(path: str, backup: str) -> None:
+    """有 .bad-* 备份时置 damaged（跨重启粘性）；只在首次发现时补一条 warning。"""
+    if not backup:
+        return
+    was_damaged = bool(_load_state.get("damaged"))
+    _load_state.update({
+        "damaged": True,
+        "backup": backup,
+        "damaged_path": path,
+    })
+    if not _load_state.get("damaged_at"):
+        _load_state["damaged_at"] = _now()
+    if not was_damaged:
+        logger.warning("补救台账存在损坏备份（保留任务上的 remedy_pending，不按已结清处理）："
+                       "%s", backup)
 
 
 # ─────────────────────── 路径与基础工具 ───────────────────────
@@ -260,27 +362,40 @@ def _normalize(raw) -> dict | None:
 
 # ─────────────────────── 读写（原子 + 失败自愈） ───────────────────────
 
-def load(include_done: bool = False) -> list[dict]:
-    """读清单。任何异常都返回 []（绝不抛给调用方）；坏文件会被改名留证。
+def load(include_done: bool = False, strict: bool = False) -> list[dict]:
+    """读清单。默认任何异常都返回 []（绝不抛给调用方）；坏文件会被改名留证。
 
     include_done=False（默认）只返回 state=pending 的记录 —— 界面/判据都只关心这个。
+    损坏时会 logger.warning，并由 load_status()/ledger_damaged() 标出（与文件不存在、
+    文件中确实是 0 条记录区分）。strict=True 时损坏/形状不对改为抛 RemedyLedgerError
+    （默认兼容旧调用方的 [] 返回值；后台对账用状态判断，不需要改所有调用方）。
     """
     with _lock:
         path = manifest_path()
         if not os.path.isfile(path):
+            _load_state["state"] = LOAD_MISSING
+            _load_state["path"] = path
+            _remember_backup(path, _latest_backup(path))
             return []
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except Exception:
+        except Exception as e:
             # 坏清单：改名留证（别覆盖，用户可能想手工救），本次按"没有待补救"处理。
-            try:
-                os.replace(path, path + time.strftime(".bad-%Y%m%d%H%M%S"))
-            except OSError:
-                pass
+            # 注意：损坏与“没有文件/空台账”不是同一件事，任务标记必须保留。
+            backup = _note_corrupt(path, e)
+            if strict:
+                raise RemedyLedgerError(
+                    f"补救台账损坏: {type(e).__name__}: {e}",
+                    path=path, backup=backup) from e
             return []
         raw_records = data.get("records") if isinstance(data, dict) else data
         if not isinstance(raw_records, list):
+            e = ValueError("manifest has no records list")
+            backup = _note_corrupt(path, e)
+            if strict:
+                raise RemedyLedgerError(
+                    f"补救台账形状不对: {e}", path=path, backup=backup) from e
             return []
         out: list[dict] = []
         for raw in raw_records:
@@ -290,6 +405,9 @@ def load(include_done: bool = False) -> list[dict]:
             if not include_done and rec["state"] != STATE_PENDING:
                 continue
             out.append(rec)
+        _remember_backup(path, _latest_backup(path))
+        _load_state["state"] = LOAD_EMPTY if not raw_records else LOAD_OK
+        _load_state["path"] = path
         return out
 
 

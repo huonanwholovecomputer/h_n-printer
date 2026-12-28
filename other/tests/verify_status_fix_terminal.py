@@ -16,7 +16,8 @@
 
 判据
 ----
-A. 静态：app.py 的 admin_order_status 里有「当前状态必须是终态」的 409 分支；
+A. 静态：桌面路由接线到共享核心 `_apply_manual_order_status`，核心里有「当前状态必须是终态」
+   的 409 分支（Y5：不再在 finance_bp 里复制第二份事务/SQL/通知）；
 B. 行为（真实 Flask + 真实 SQLite，复制一份后端到临时目录）：
    B1 八种活跃态父订单 → 409，且父/子状态、locked_at 一个字节都没变；
    B2 父订单终态但子任务活跃（单独一个 / 混在别的终态里）→ 409，子任务不变；
@@ -26,6 +27,7 @@ B. 行为（真实 Flask + 真实 SQLite，复制一份后端到临时目录）�
 用法：PYTHONPATH= PYTHONIOENCODING=utf-8 PYTHONUTF8=1 python other/tests/verify_status_fix_terminal.py
 exit 0 = 全绿。
 """
+import ast
 import io
 import os
 import re
@@ -52,30 +54,64 @@ def chk(name, cond, detail=""):
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _source_loader import read_backend_tree_text  # noqa: E402
+from _source_loader import load_function_source, read_backend_tree_text  # noqa: E402
 app_src = read_backend_tree_text()
+
+
+def _load_function(path, name):
+    try:
+        return load_function_source(path, name)
+    except LookupError:
+        return ""
+
+
+def _call_count(src, name):
+    if not src:
+        return 0
+    count = 0
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if ((isinstance(fn, ast.Name) and fn.id == name)
+                or (isinstance(fn, ast.Attribute) and fn.attr == name)):
+            count += 1
+    return count
+
+
+fin_view_src = _load_function(
+    os.path.join(SRC, "blueprints", "finance_bp.py"), "admin_order_status")
+core_src = _load_function(
+    os.path.join(SRC, "services", "orders.py"), "_apply_manual_order_status")
 
 TERMINAL = ("sent", "failed", "abandoned", "canceled", "rejected", "timeout")
 ACTIVE = ("queued", "printing", "waiting", "downloading", "scheduled", "accepted",
           "offline_unknown", "reserved")
 
 # ============================================================================
-print("=== A. 静态：admin_order_status 必须有「当前状态是终态」前置 ===")
+print("=== A. 静态：终态前置在共享核心，桌面路由接线到共享核心 ===")
 
-_i = app_src.find("def admin_order_status():")
-_body = app_src[_i:_i + 8000] if _i >= 0 else ""
-chk("A1 admin_order_status 存在", _i >= 0)
-chk("A2 函数体里有 409 分支（拒绝活跃态订正）",
-    re.search(r"\), 409", _body) is not None)
-chk("A3 函数体里读了父订单当前状态并判定「不是终态」",
-    re.search(r"(not in (?:_APP\.)?MANUAL_FIX_STATUSES|_TERMINAL)", _body) is not None
-    and "终态" in _body)
-chk("A4 函数体里连子任务状态一起读（status 列 + FROM order_files WHERE order_id）",
+chk("A1 桌面 admin_order_status 存在", bool(fin_view_src))
+chk("A2 桌面路由实际调用共享核心 _apply_manual_order_status（AST 调用节点，不是文案）",
+    _call_count(fin_view_src, "_apply_manual_order_status") == 1)
+chk("A3 共享核心有 409 分支（拒绝活跃态订正）",
+    re.search(r"\}, 409", core_src) is not None)
+chk("A4 共享核心读了父订单当前状态并判定「不是终态」后 409 返回拒绝原因",
+    re.search(r'not in _APP\.MANUAL_FIX_STATUSES:[\s\S]{0,200}?'
+              r'_manual_fix_reject_reason\([\s\S]{0,300}?'
+              r'return \{[\s\S]{0,300}?\}, 409', core_src) is not None)
+chk("A5 共享核心连子任务状态一起读（status 列 + FROM order_files WHERE order_id）",
     re.search(r"SELECT[^;]*\bstatus\b[^;]*FROM order_files[\s\S]{0,80}?WHERE order_id",
-              _body) is not None)
-chk("A5 MANUAL_FIX_STATUSES 含 timeout（v7.19：超时单可订正）",
+              core_src) is not None)
+chk("A6 MANUAL_FIX_STATUSES 含 timeout（v7.19：超时单可订正）",
     re.search(r'MANUAL_FIX_STATUSES = \("sent", "failed", "abandoned", "canceled",\s*'
               r'"rejected", "timeout"\)', app_src) is not None)
+chk("A7 桌面路由不再复制事务/SQL/设备通知（唯一实现留在共享核心）",
+    "BEGIN IMMEDIATE" not in fin_view_src
+    and "UPDATE order_files" not in fin_view_src
+    and "UPDATE orders" not in fin_view_src
+    and "_notify_order_no_longer_printable" not in fin_view_src
+    and "_manual_fix_reject_reason" not in fin_view_src)
 
 # ============================================================================
 print("\n=== B. 行为验收（真实 Flask + 真实 SQLite）===")

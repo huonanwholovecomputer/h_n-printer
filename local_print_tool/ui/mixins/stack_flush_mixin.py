@@ -177,6 +177,14 @@ class StackFlushMixin:
                     _it.setdefault("tab_key", str(getattr(_e, "tab_key", "") or ""))
                     items.append(_it)
             _papers = {str(getattr(_e, "paper", "") or "") for _e in entries}
+            _file_plans = self._stack.file_plans()
+            # 2026-12-28 审查：本叠已逐文件记录 second_rotate，补救台账不能再写 fixed。
+            # 只有整份清单都没有逐文件标志（旧清单）时才退回整叠固定值；有逐文件标志时
+            # 用 per_file，缺失的那几条由 second_rotate_180 兜底。
+            _has_plan_rotate = any(
+                getattr(_fp, "second_rotate", None) is not None for _fp in _file_plans)
+            _rotate_fallback = (True if getattr(self._stack, "rotate", None) is None
+                                else bool(self._stack.rotate))
             rec = _GUI.duplex_remedy.make_record(
                 # stage 由调用方按「第 2 趟有没有真出过纸」判（见 _on_stack_flush_done）；
                 # 没给就按 reason 里的 PARTIAL_MARKER 兜底 —— 有 marker = 真出过纸
@@ -190,15 +198,15 @@ class StackFlushMixin:
                 paper=(_papers.pop() if len(_papers) == 1 else ""),
                 scale_mode=self._config.print_scale()[0],
                 scale_percent=self._config.print_scale()[1],
-                rotate_mode=(_GUI.duplex_remedy.ROTATE_PER_FILE if self._stack.rotate is None
+                rotate_mode=(_GUI.duplex_remedy.ROTATE_PER_FILE if _has_plan_rotate
                              else _GUI.duplex_remedy.ROTATE_FIXED),
-                rotate=bool(self._stack.rotate),
+                rotate=_rotate_fallback,
                 first=self._stack.first,
                 reverse_second=self._stack.reverse_second,
-                second_rotate_180=True,
+                second_rotate_180=_rotate_fallback,
                 sheet_count=plan.sheet_count,
                 total_sides=plan.total_sides,
-                file_plans=self._stack.file_plans(),
+                file_plans=_file_plans,
                 items=items,
                 pdf=pdf_copy,
             )

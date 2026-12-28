@@ -410,7 +410,7 @@ def find_cached_pdf(source_md5: str, image_orientation: str = "",
 
 
 def upsert_cache_index(cache_dir: str, key: str, meta: dict) -> None:
-    """把一条索引写进 `pdf_cache/index.json`（原子写）。
+    """把一条索引写进 `pdf_cache/index.json`（共享锁 + 原子写，见 pdf_cache_index）。
 
     为什么必须写：`retention.sweep_pdf_cache` 会把“磁盘上有、索引里没有”的 PDF
     当孤儿删掉。演示文稿的产物按 `cache_key`（引擎 + 版式签名）命名，索引也必须写
@@ -419,27 +419,11 @@ def upsert_cache_index(cache_dir: str, key: str, meta: dict) -> None:
     """
     if not cache_dir or not key:
         return
-    idx_path = os.path.join(cache_dir, "index.json")
-    idx: dict = {}
-    if os.path.isfile(idx_path):
-        try:
-            with open(idx_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                idx = loaded
-        except Exception as e:  # noqa: BLE001
-            logger.warning("读取 pdf_cache 索引失败（按空索引继续）: %s", e)
-            idx = {}
-    idx[key] = dict(meta or {})
     try:
-        os.makedirs(cache_dir, exist_ok=True)
-        tmp = idx_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(idx, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, idx_path)
+        import pdf_cache_index as _pci  # noqa: PLC0415
+        _pci.upsert(cache_dir, key, meta)
     except Exception as e:  # noqa: BLE001
         logger.warning("写入 pdf_cache 索引失败: %s", e)
-
 
 # ============================================================
 # 元数据：谁做的这份演示文稿（选首选引擎）

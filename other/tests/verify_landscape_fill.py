@@ -346,8 +346,42 @@ try:
     pp.print_plan_pass(plan, os.path.join(tmp, "x.pdf"), "P", 2, second_rotate_180=False)
 finally:
     pp.print_pdf = _orig_print
-check("★ 调用方传 second_rotate_180=False（整趟不转）时，逐面表被清成全 False",
-      seen.get("rotate_slots") == [False] * 4, str(seen.get("rotate_slots")))
+check("★ plan 自带逐面表时，second_rotate_180=False 不得清掉它（混排仍按各自方向）",
+      seen.get("rotate_slots") == plan.pass_rotate(2),
+      f"{seen.get('rotate_slots')} / {plan.pass_rotate(2)}")
+
+
+class _NoFlagPlan:
+    """最小计划桩：没有逐面标志（缺 pass_rotate / 空表）→ 才用整趟默认值。"""
+
+    def pass_page_indices(self, which):
+        return [0, 2] if int(which) == 1 else [1]
+
+    def pass_rotate(self, which):
+        return []
+
+
+seen.clear()
+pp.print_pdf = _spy
+try:
+    pp.print_plan_pass(_NoFlagPlan(), os.path.join(tmp, "x.pdf"), "P", 2,
+                       second_rotate_180=False)
+finally:
+    pp.print_pdf = _orig_print
+check("无逐面标志时 second_rotate_180=False 作整趟默认（rotate_slots=None, rotate_180=False）",
+      seen.get("rotate_slots") is None and seen.get("rotate_180") is False,
+      f"slots={seen.get('rotate_slots')} rot={seen.get('rotate_180')}")
+
+seen.clear()
+pp.print_pdf = _spy
+try:
+    pp.print_plan_pass(_NoFlagPlan(), os.path.join(tmp, "x.pdf"), "P", 2,
+                       second_rotate_180=True)
+finally:
+    pp.print_pdf = _orig_print
+check("无逐面标志时 second_rotate_180=True 作整趟默认",
+      seen.get("rotate_slots") is None and seen.get("rotate_180") is True,
+      f"slots={seen.get('rotate_slots')} rot={seen.get('rotate_180')}")
 
 seen.clear()
 pp.print_pdf = _spy

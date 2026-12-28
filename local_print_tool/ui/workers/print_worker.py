@@ -2289,7 +2289,7 @@ class PrintWorker(QThread):
         return (self._split_ask_reply or ""), bool(self._split_ask_remember)
 
     def _blank_split_decision(self, pending: list, deferred: list):
-        """空白页率判定：None = 不拆；否则 (单面组 recs, 其余任务号集合, Stat)。
+        """空白页率判定：None = 不拆；否则 (单面组 recs, 其余任务号集合, 全量 Stat, 单面组 Stat)。
 
         「单面组」= 生效双面值为 off 的文件（整份只用正面）。「其余」= 需要背面的文件
         （双面 / 混排）+ 已经在 deferred 里的手动双面批次文件。**两边都得有**才谈得上拆
@@ -2372,14 +2372,21 @@ class PrintWorker(QThread):
             return None
         singles = [rec for rec in pending if rec["idx"] in single_ids]
         rest_ids = all_ids - single_ids
-        _single_labels = _GUI.blank_split.summarize(
+        # 单面组只含 `single_ids` 对应的 entries：全量 stat 里的 `simplex_sheets` 会把
+        # 混在「带双面的集合」里、没被拆出去的单面文件也算进去（例：A 2 张 + 集合
+        # {S 2 张单面, D 3 页双面} 实际只先打 A 的 2 张，全量 stat 却是 4 张）⇒ 取纸
+        # 提示/扣账/日志必须用这组自己的 summarize()。
+        _single_stat = _GUI.blank_split.summarize(
             [e for e, own in zip(entries, owners) if own[1] in single_ids])
+        _rest_stat = _GUI.blank_split.summarize(
+            [e for e, own in zip(entries, owners) if own[1] not in single_ids])
         self.log_message.emit(
             f"  ⇄ 拆成两次打印：先打 {len(singles)} 个只需单面的文件"
-            f"（{_single_labels.simplex_sheets} 张）→ 取走 → 再打 {len(stat.duplex_labels)} 个"
-            f"需要双面的文件（{stat.duplex_sheets} 张）"
+            f"（{_single_stat.simplex_sheets} 张）→ 取走 → 再打 "
+            f"{len(_rest_stat.simplex_labels) + len(_rest_stat.duplex_labels)} 个"
+            f"其余文件（{_rest_stat.sheets} 张）"
             + ("；双面那叠打完要翻一次纸" if manual else "；自动双面，不用翻纸"))
-        return singles, rest_ids, stat
+        return singles, rest_ids, stat, _single_stat
 
     def _wait_split_output(self, sheets: int) -> dict:
         """单面组**真的出纸**之后再请操作员取纸（队列排空 + 一小段出纸余量）。
@@ -2651,18 +2658,14 @@ class PrintWorker(QThread):
                     # 这里会按引擎默认版式重转，用户选的表格/演示文稿版式静默失效）。
                     _layout_kwargs = {}
                     try:
-                        if ext in (".xls", ".xlsx", ".et"):
-                            _xo = _GUI.resolve_xlsx_print_options(
-                                self._default_task_options,
-                                getattr(job, "xlsx_options", {}) or {})
-                            if _xo:
-                                _layout_kwargs["print_options"] = _xo
-                        elif ext in (".ppt", ".pptx"):
-                            _po = _GUI.resolve_ppt_print_options(
-                                self._default_task_options,
-                                getattr(job, "ppt_options", {}) or {})
-                            if _po:
-                                _layout_kwargs["ppt_options"] = _po
+                        _xo, _po = _GUI.resolve_office_layout_options(
+                            ext, self._default_task_options,
+                            getattr(job, "xlsx_options", {}) or {},
+                            getattr(job, "ppt_options", {}) or {})
+                        if _xo:
+                            _layout_kwargs["print_options"] = _xo
+                        elif _po:
+                            _layout_kwargs["ppt_options"] = _po
                     except Exception as _e:  # noqa: BLE001 —— 版式解析失败不阻断转换
                         _GUI.logger.warning("兜底转换解析版式失败（按默认版式）: %s", _e)
                     temp_pdf = self._converter.convert(
@@ -2767,7 +2770,7 @@ class PrintWorker(QThread):
             pending = self._apply_block_order(pending, deferred)
             _dec = self._blank_split_decision(pending, deferred)
             if _dec:
-                _singles, _rest_ids, _split_stat = _dec
+                _singles, _rest_ids, _full_split_stat, _split_stat = _dec
                 offset_sides, total_sides, _ok_s, _fail_s = self._print_grouped(
                     _singles, offset_sides, total_sides)
                 success_count += _ok_s

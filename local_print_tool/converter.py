@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from typing import Callable
 from urllib.parse import unquote
 
@@ -303,58 +304,28 @@ def _harden_office_com_app(app, label: str, quiet: bool = False) -> dict[str, bo
 
 
 def start_word_warmup() -> None:
-    """
-    后台线程预热 Word COM — 启动 WINWORD.EXE 并保持存活。
-    后续所有 COM Dispatch 不再冷启动，显著加速页数统计和打印。
+    """预热 Word **转换实例池**（默认关闭；`HN_WARM_OFFICE=1` 才启用）。
 
-    ⚠ 默认**不启用**（需 `HN_WARM_OFFICE=1`）：预热会在后台常驻一个 Office 进程，
-    对"只是开一下工具"的用户是纯资源消耗；而且隔离沙箱/测试环境里更不该自动拉起
-    Office。预热用 `DispatchEx` 私有实例，不碰用户已打开的 Word。
+    2026-12-28 审查 G3：旧实现另起线程建一个只睡不解的私有实例，转换路径又因
+    `_warm_word_running=True` 跳过自己实例的 Quit ⇒ 每份文件泄漏一个 WORD.EXE，
+    预热实例却从未参与转换。现在预热改为让转换实例池（同一线程创建/复用）提前建好
+    实例，转换直接复用；池关闭（HN_CONVERT_POOL=0）时不预热，不再有无用的常驻实例。
     """
-    global _warm_word_thread, _warm_word_running
+    global _warm_word_running
     if _warm_word_running:
         return
     if _engine_probe_disabled() or (os.environ.get("HN_WARM_OFFICE") or "").strip() != "1":
         logger.info("Office 预热未启用（默认关闭；需要时设置 HN_WARM_OFFICE=1）")
         return
-
+    if not _convert_pool_enabled():
+        logger.info("Office 预热跳过：转换实例池已关闭（HN_CONVERT_POOL=0）")
+        return
     _warm_word_running = True
-
-    def _warm_worker() -> None:
-        global _warm_word_running
-        import pythoncom
-        import win32com.client
-
-        pythoncom.CoInitialize()
-        try:
-            word = _dispatch_ex("Word.Application")
-            # S1-04：预热实例也会被后续转换复用 ⇒ 现在就把宏/弹窗/链接收紧
-            _harden_office_com_app(word, "Word(预热)")
-            logger.info("Word COM 已预热（后台常驻）")
-
-            # 保持存活，等待外部信号
-            while _warm_word_running:
-                time.sleep(1)
-
-            try:
-                word.Quit()
-            except Exception:
-                pass
-            logger.info("Word COM 预热进程已退出")
-        except Exception as e:
-            logger.warning(f"Word COM 预热失败（系统可能未安装 Word）: {e}")
-            _warm_word_running = False
-        finally:
-            pythoncom.CoUninitialize()
-
-    _warm_word_thread = threading.Thread(
-        target=_warm_worker, daemon=True, name="word-warmup"
-    )
-    _warm_word_thread.start()
+    warm_office_pool("word")
 
 
 def stop_word_warmup() -> None:
-    """停止 Word COM 预热实例。"""
+    """清除 Word 预热标记（实际实例由 shutdown_office_pools 收尾）。"""
     global _warm_word_running
     _warm_word_running = False
 
@@ -365,61 +336,22 @@ _warm_wps_running = False
 
 
 def start_wps_warmup() -> None:
-    """后台线程预热 WPS COM — 启动 wps.exe 并保持存活（默认不启用，同 Word 预热）。"""
-    global _warm_wps_thread, _warm_wps_running
+    """预热 WPS **转换实例池**（默认关闭；同 Word 预热，见 start_word_warmup）。"""
+    global _warm_wps_running
     if _warm_wps_running:
         return
     if _engine_probe_disabled() or (os.environ.get("HN_WARM_OFFICE") or "").strip() != "1":
         logger.info("WPS 预热未启用（默认关闭；需要时设置 HN_WARM_OFFICE=1）")
         return
-
+    if not _convert_pool_enabled():
+        logger.info("WPS 预热跳过：转换实例池已关闭（HN_CONVERT_POOL=0）")
+        return
     _warm_wps_running = True
-
-    def _warm_worker() -> None:
-        global _warm_wps_running
-        import pythoncom
-        import win32com.client
-
-        pythoncom.CoInitialize()
-        try:
-            # 先检测 WPS ProgID
-            for pid in ["WPS.Application", "KWPS.Application"]:
-                try:
-                    wps = _dispatch_ex(pid)
-                    global _wps_progid
-                    _wps_progid = pid
-                    break
-                except Exception:
-                    continue
-            else:
-                raise RuntimeError("WPS COM ProgID 未注册")
-
-            # S1-04：WPS 侧的宏/弹窗/链接收紧（属性缺失时记录实际生效项，不谎报）
-            _harden_office_com_app(wps, "WPS(预热)")
-            logger.info(f"WPS COM 已预热（后台常驻, ProgID={_wps_progid}）")
-
-            while _warm_wps_running:
-                time.sleep(1)
-
-            try:
-                wps.Quit()
-            except Exception:
-                pass
-            logger.info("WPS COM 预热进程已退出")
-        except Exception as e:
-            logger.warning(f"WPS COM 预热失败（系统可能未安装 WPS）: {e}")
-            _warm_wps_running = False
-        finally:
-            pythoncom.CoUninitialize()
-
-    _warm_wps_thread = threading.Thread(
-        target=_warm_worker, daemon=True, name="wps-warmup"
-    )
-    _warm_wps_thread.start()
+    warm_office_pool("wps")
 
 
 def stop_wps_warmup() -> None:
-    """停止 WPS COM 预热实例。"""
+    """清除 WPS 预热标记（实际实例由 shutdown_office_pools 收尾）。"""
     global _warm_wps_running
     _warm_wps_running = False
 
@@ -788,8 +720,8 @@ def _convert_via_word_com(file_path: str, output_pdf: str,
         doc.Close(SaveChanges=0)
         doc = None
 
-        if not _warm_word_running:
-            word.Quit()
+        # 本函数拿到的是私有实例（转换实例或池关闭时的直连），与预热标记无关，必须退出
+        word.Quit()
         word = None
 
         logger.info(f"Word COM → PDF 完成: {output_pdf}")
@@ -805,8 +737,7 @@ def _convert_via_word_com(file_path: str, output_pdf: str,
                 pass
         if word is not None:
             try:
-                if not _warm_word_running:
-                    word.Quit()
+                word.Quit()
             except Exception:
                 pass
         # P1: 无条件配对反初始化（CoInitialize 返回 None，比较 0 的旧写法恒不成立）
@@ -869,8 +800,7 @@ def _convert_via_wps_com(file_path: str, output_pdf: str,
         doc.Close(SaveChanges=0)
         doc = None
 
-        if not _warm_wps_running:  # P1-6: 不杀预热线程维持的 WPS 实例
-            wps.Quit()
+        wps.Quit()
         wps = None
 
         logger.info(f"WPS COM → PDF 完成: {output_pdf}")
@@ -885,8 +815,7 @@ def _convert_via_wps_com(file_path: str, output_pdf: str,
                 pass
         if wps is not None:
             try:
-                if not _warm_wps_running:
-                    wps.Quit()
+                wps.Quit()
             except Exception:
                 pass
         # P1: 无条件配对反初始化（CoInitialize 返回 None，`== 0` 恒 False）
@@ -964,7 +893,8 @@ class _PoolJob:
     坏文档不重投（重投一次也还是坏，白等一轮）。
     """
 
-    __slots__ = ("src", "dst", "done", "error", "retries", "from_cloud")
+    __slots__ = ("src", "dst", "done", "error", "retries", "from_cloud",
+                 "timed_out", "cancelled")
 
     def __init__(self, src: str, dst: str, from_cloud: bool = False):
         self.src = src
@@ -973,6 +903,9 @@ class _PoolJob:
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.retries = 0
+        # 2026-12-28 审查 Y15：调用方超时返回后，迟到的 worker 不得再覆盖目标文件。
+        self.timed_out = False
+        self.cancelled = False
 
 
 # 队列里的两种哨兵：停止（收尾）/ 预热（只建实例，不转文件）
@@ -1053,6 +986,9 @@ class _ComPoolWorker(threading.Thread):
         """转一份文件。**必须在 Open 之前重新收紧实例**（宏在 Open 期间就会跑）。"""
         app = self._app
         temp_input = _copy_to_temp(job.src)
+        # 先导出到唯一临时文件，确认未超时/取消后再原子替换目标：否则降级引擎已写出
+        # 可用 PDF 后，卡死的 Word/WPS 解冻完成会把同一路径覆盖成迟到产物。
+        temp_out = f"{job.dst}.pool-{uuid.uuid4().hex}.tmp.pdf"
         try:
             _applied = _harden_office_com_app(app, self.label, quiet=True)
             if job.from_cloud and not _applied.get("AutomationSecurity=3"):
@@ -1061,13 +997,24 @@ class _ComPoolWorker(threading.Thread):
             doc = app.Documents.Open(os.path.abspath(temp_input), ReadOnly=True)
             try:
                 # ExportFormat=17 = wdExportFormatPDF
-                doc.ExportAsFixedFormat(os.path.abspath(job.dst), ExportFormat=17)
+                doc.ExportAsFixedFormat(os.path.abspath(temp_out), ExportFormat=17)
             finally:
                 try:
                     doc.Close(SaveChanges=0)
                 except Exception:  # noqa: BLE001
                     pass
+            if job.timed_out or job.cancelled:
+                logger.warning(
+                    f"{self.label} 转换迟到返回（调用方已超时/取消），丢弃临时产物，"
+                    f"不覆盖目标文件")
+                return
+            os.replace(temp_out, job.dst)
         finally:
+            if os.path.isfile(temp_out):
+                try:
+                    os.remove(temp_out)
+                except OSError:
+                    pass
             if os.path.isfile(temp_input):
                 try:
                     os.remove(temp_input)
@@ -1175,6 +1122,8 @@ class _ComPool:
         deadline = time.monotonic() + _POOL_JOB_TIMEOUT
         while not job.done.wait(0.2):
             if time.monotonic() > deadline:
+                # 先置位再返回：worker 即使之后才解冻完成，也会在原子替换前看到它并丢弃产物。
+                job.timed_out = True
                 worker.mark_hung()
                 raise RuntimeError(f"{self.label} 转换超时（{_POOL_JOB_TIMEOUT:.0f} 秒）")
         if job.error is not None:
@@ -1190,7 +1139,8 @@ class _ComPool:
 
     def shutdown(self, timeout: float = 3.0) -> None:
         with self._lock:
-            workers = [w for w in self._workers if w.usable()]
+            # 包含 hung 但仍在运行的 worker：它可能正卡在 Office 调用里，仍要收到 STOP 并尝试 join
+            workers = [w for w in self._workers if w.is_alive()]
             self._workers = []
         for w in workers:
             w.submit(_STOP)
@@ -1553,206 +1503,6 @@ def _read_office_last_editor(file_path: str) -> str | None:
     if ext == ".ppt":
         return _read_ppt_last_editor(file_path)
     return None
-
-
-# ============================================================
-# COM 快速页数获取 (Word / WPS ComputeStatistics + 批量)
-# ============================================================
-
-def _get_com_page_counts_batch(
-    file_paths: list[str],
-    prefer_engine: str = "word",
-) -> dict[str, int]:
-    """
-    一次 COM 会话批量获取多个 Word 文件的页数。
-    比逐个调用 _get_word_page_count() 快 N 倍（只启动一次 COM 进程）。
-
-    Args:
-        file_paths: Word 文件路径列表
-        prefer_engine: 首选引擎 "word" | "wps"
-
-    Returns:
-        {file_path: page_count}，失败的条目不会出现在结果中
-    """
-    if not file_paths:
-        return {}
-
-    results: dict[str, int] = {}
-
-    def _batch_via_engine(prog_id: str, label: str) -> list[str]:
-        """用指定引擎批量处理，返回未成功的文件列表。"""
-        import pythoncom
-        import win32com.client
-
-        remaining: list[str] = []
-        pythoncom.CoInitialize()  # P1: 返回值恒为 None，finally 里无条件配对反初始化
-
-        app = None
-        try:
-            if prog_id == "Word.Application":
-                app = _safe_word_dispatch()
-            else:
-                app = _safe_wps_dispatch()
-            # S1-04：批量数页同样要打开文档 ⇒ 打开前收紧（宏/弹窗/外链更新）
-            _harden_office_com_app(app, label)
-
-            for fp in file_paths:
-                doc = None
-                temp_fp: str | None = None
-                try:
-                    # 复制到临时文件，避免文件锁冲突
-                    temp_fp = _copy_to_temp(fp)
-                    doc = app.Documents.Open(os.path.abspath(temp_fp), ReadOnly=True)
-                    results[fp] = int(doc.ComputeStatistics(2))  # 2 = wdStatisticPages
-                    doc.Close(SaveChanges=0)
-                    doc = None
-                    logger.info(f"{label} 页数: {os.path.basename(fp)} → {results[fp]} 页")
-                except Exception as e:
-                    logger.warning(f"{label} 页数获取失败 ({os.path.basename(fp)}): {e}")
-                    remaining.append(fp)
-                    if doc is not None:
-                        try:
-                            doc.Close(SaveChanges=0)
-                        except Exception:
-                            pass
-                finally:
-                    if temp_fp and os.path.isfile(temp_fp):
-                        try:
-                            os.remove(temp_fp)
-                        except OSError:
-                            pass
-
-            # P1-6: 不要杀预热线程维持的进程 — 按实际引擎（label）分别对应各自预热变量
-            warm_running = _warm_word_running if label == "Word" else _warm_wps_running
-            if not warm_running:
-                try:
-                    app.Quit()
-                except Exception:
-                    pass
-            app = None
-        except Exception as e:
-            logger.warning(f"{label} 批量页数初始化失败: {e}")
-            remaining = list(file_paths)
-        finally:
-            if app is not None:
-                warm_running = _warm_word_running if label == "Word" else _warm_wps_running
-                if not warm_running:
-                    try:
-                        app.Quit()
-                    except Exception:
-                        pass
-            # P1: 无条件配对反初始化（CoInitialize 返回 None，`== 0` 恒 False）
-            _com_uninitialize_quietly()
-
-        return remaining
-
-    # 首选引擎
-    first_choice = prefer_engine
-    if first_choice == "word":
-        remaining = _batch_via_engine("Word.Application", "Word")
-        if remaining:
-            _batch_via_engine(_wps_progid or "WPS.Application", "WPS")
-    elif first_choice == "wps":
-        remaining = _batch_via_engine(_wps_progid or "WPS.Application", "WPS")
-        if remaining:
-            _batch_via_engine("Word.Application", "Word")
-
-    return results
-
-
-def _get_word_page_count(file_path: str) -> int:
-    """
-    使用 Microsoft Word COM ComputeStatistics 快速获取页数。
-    不生成 PDF，秒级响应。操作临时副本，不干扰原文件。
-    """
-    import pythoncom
-    import win32com.client
-
-    temp_fp = _copy_to_temp(file_path)
-    pythoncom.CoInitialize()  # P1: 返回值恒为 None，finally 里无条件配对反初始化
-    word = None
-    doc = None
-    try:
-        word = _safe_word_dispatch()
-        # S1-04：打开前收紧（宏/弹窗/外链）
-        _harden_office_com_app(word, "Word")
-
-        doc = word.Documents.Open(os.path.abspath(temp_fp), ReadOnly=True)
-        # 2 = wdStatisticPages
-        page_count = doc.ComputeStatistics(2)
-        doc.Close(SaveChanges=0)
-        doc = None
-        if not _warm_word_running:
-            word.Quit()
-        word = None
-
-        logger.info(f"Word COM 页数: {os.path.basename(file_path)} → {page_count} 页")
-        return int(page_count)
-    finally:
-        if doc is not None:
-            try:
-                doc.Close(SaveChanges=0)
-            except Exception:
-                pass
-        if word is not None:
-            try:
-                if not _warm_word_running:
-                    word.Quit()
-            except Exception:
-                pass
-        # P1: 无条件配对反初始化（CoInitialize 返回 None，`== 0` 恒 False）
-        _com_uninitialize_quietly()
-        if os.path.isfile(temp_fp):
-            try:
-                os.remove(temp_fp)
-            except OSError:
-                pass
-
-
-def _get_wps_page_count(file_path: str) -> int:
-    """
-    使用 WPS Office COM ComputeStatistics 快速获取页数。
-    """
-    global _wps_progid
-    import pythoncom
-    import win32com.client
-
-    abs_input = os.path.abspath(file_path)
-    prog_id = _wps_progid
-
-    pythoncom.CoInitialize()  # P1: 返回值恒为 None，finally 里无条件配对反初始化
-    wps = None
-    doc = None
-    try:
-        wps = _safe_wps_dispatch()
-        # S1-04：WPS 打开前同样收紧（宏/弹窗/外链）
-        _harden_office_com_app(wps, "WPS")
-
-        doc = wps.Documents.Open(abs_input, ReadOnly=True)
-        # 2 = wdStatisticPages (WPS 兼容此常量)
-        page_count = doc.ComputeStatistics(2)
-        doc.Close(SaveChanges=0)
-        doc = None
-        if not _warm_wps_running:  # P1-6: 不杀预热线程维持的 WPS 实例
-            wps.Quit()
-        wps = None
-
-        logger.info(f"WPS COM 页数: {os.path.basename(file_path)} → {page_count} 页")
-        return int(page_count)
-    finally:
-        if doc is not None:
-            try:
-                doc.Close(SaveChanges=0)
-            except Exception:
-                pass
-        if wps is not None:
-            try:
-                if not _warm_wps_running:
-                    wps.Quit()
-            except Exception:
-                pass
-        # P1: 无条件配对反初始化（CoInitialize 返回 None，`== 0` 恒 False）
-        _com_uninitialize_quietly()
 
 
 # ============================================================
@@ -2577,11 +2327,15 @@ def _find_pandoc() -> str:
 
 
 def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> None:
-    """Pandoc：Markdown → **自包含 HTML** → wkhtmltopdf → PDF。
+    """Pandoc：Markdown → HTML → 本地安全管线 → wkhtmltopdf → PDF。
 
     为什么不直接 `pandoc -o x.pdf`：那要求本机再有 LaTeX（或 xelatex）引擎，而门店机器
-    上只有打印工具的既有依赖。`--embed-resources` 把图片/样式全部内联进 HTML，
-    与 `_inline_local_images` 的 data: URI 思路一致，转换过程不访问外网。
+    上只有打印工具的既有依赖。
+
+    2026-12-28 审查 Y11：**不能再让 pandoc 自己 `--embed-resources` / `--resource-path=src_dir`** —
+    那会在净化之前抓取远程图片、读取输入目录之外的本地资源。现在 pandoc 只做 Markdown→HTML
+    （不取任何资源），产出的 HTML 统一走 `_scan_unsafe_html` + `_inline_local_images`
+    （仅允许输入文件目录内） + `_convert_html_to_pdf`（剥离远程引用）这条既有安全管线。
     """
     pandoc = _find_pandoc()
     if not pandoc:
@@ -2597,9 +2351,6 @@ def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> Non
             src_md,
             "-t", "html5",
             "--standalone",
-            "--embed-resources",
-            # 相对图片按**源文件所在目录**解析（我们把 md 复制到了临时目录）
-            f"--resource-path={src_dir}",
             "--metadata", f"title={os.path.basename(file_path)}",
             "-o", html_out,
         ]
@@ -3336,6 +3087,17 @@ def _convert_office_via_libreoffice(file_path: str, output_pdf: str) -> None:
 
     # P1-5: 每次调用使用独立输出子目录（唯一），避免并发转换同名 basename 互相覆盖
     work_dir = tempfile.mkdtemp(prefix="hn_lo_")
+    # 2026-12-28 审查 Y13：主 LibreOffice 路径也必须与用户已打开的 LO / 并发转换隔离：
+    # 独立 UserInstallation + 隔离 HOME + 首次运行不交互，否则共享默认配置会互相抢锁。
+    profile_dir = os.path.join(work_dir, "profile")
+    env = dict(os.environ)
+    env["HOME"] = work_dir
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+        from pathlib import Path as _Path
+        profile_uri = _Path(profile_dir).resolve().as_uri()
+    except Exception:  # noqa: BLE001 —— profile 建不出来时仍按旧命令尝试，至少不中断转换
+        profile_uri = "file:///" + profile_dir.replace("\\", "/").lstrip("/")
 
     # P2-5: 超时随文件大小放大（60s 起步，5s/MB，上限 600s）
     file_size_mb = os.path.getsize(abs_input) / (1024 * 1024)
@@ -3344,6 +3106,12 @@ def _convert_office_via_libreoffice(file_path: str, output_pdf: str) -> None:
     cmd = [
         libreoffice,
         "--headless",
+        "--norestore",
+        "--nologo",
+        "--nodefault",
+        "--nolockcheck",
+        "--nofirststartwizard",
+        f"-env:UserInstallation={profile_uri}",
         "--convert-to", "pdf",
         "--outdir", work_dir,
         abs_input,
@@ -3352,20 +3120,39 @@ def _convert_office_via_libreoffice(file_path: str, output_pdf: str) -> None:
     logger.info(f"执行 LibreOffice 转换: {' '.join(cmd)} (超时 {lo_timeout}s)")
 
     try:
+        proc = None
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=lo_timeout,
-            )
+            popen_kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+                            "text": True, "errors": "replace", "env": env}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            try:
+                _stdout, _stderr = proc.communicate(timeout=lo_timeout)
+            except subprocess.TimeoutExpired:
+                # 超时不能只结束包装进程：Windows 上 soffice.exe 会派生 soffice.bin 继续占 profile/输出目录
+                if os.name == "nt":
+                    try:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                       capture_output=True, timeout=30)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    proc.communicate(timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise RuntimeError(f"LibreOffice 转换超时（{lo_timeout} 秒）")
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"LibreOffice 转换超时（{lo_timeout} 秒）")
         except FileNotFoundError:
             raise RuntimeError(f"LibreOffice 可执行文件未找到: {libreoffice}")
 
-        if result.returncode != 0:
-            raise RuntimeError(f"LibreOffice 转换失败 (rc={result.returncode}): {result.stderr}")
+        if proc.returncode != 0:
+            raise RuntimeError(f"LibreOffice 转换失败 (rc={proc.returncode}): {_stderr}")
 
         # LibreOffice 输出的 PDF 文件名 = 原始文件名（改扩展名 .pdf）
         base_name = os.path.splitext(os.path.basename(file_path))[0]

@@ -153,32 +153,11 @@ def statistics_my():
 def admin_order_status():
     """收支清算页人工订正订单状态（需 printer token 认证）。
 
-    为什么父订单与子任务一起改：`aggregate_order_status()` 才是状态的权威口径
-    （订单明细展示的也是聚合值），只改 orders.status 会被下一次聚合/回报刷回去 ——
-    把全部子任务一并写成目标终态，聚合结果就等于目标状态（无子任务的历史老单直接改父订单）。
-
-    locked_at 一并清空：终态不该再被 3 分钟反馈超时 / 孤儿回收 / 保活逻辑盯上。
-    子任务里已 sent 的也照改（订正的是账目口径，与 abandon_order「只动非终态、语义是打印机放弃」不同）。
-
-    **五终态不都是"最终裁决"**（2026-10-18 审查 🟡 + 用户口径）：
-      · canceled / abandoned / rejected = 「云端不再主动让它打印」⇒ 提交成功后**必须通知设备端**
-        （`_notify_order_no_longer_printable` 复用 order_canceled 链路，真的清掉在线设备侧在飞队列）。
-        ⚠ 但它**不是**对设备的最终裁决：设备离线时收不到通知、照旧把纸打出来并如实回报成功的话，
-        `on_print_success` 会按回报把它记成 sent（**打印这张单的机器说了算**，纸出来了账就要算）。
-      · failed = 「本轮没成功」：设备迟到的 print_success 同样会把它救回 sent
-        （2026-09 已为"迟到的成功回报被白名单挡掉 ⇒ 订单永久失败"付过代价）。
-        前端订正为 failed 后不要假设库内恒为 failed，页面刷新/切口径会重新拉数。
-      · sent 天然不会再被改动（除非设备真的又回报一次成功，那也是 sent）。
-      · 反向不成立：设备报**失败**不会把人工终态改掉（`on_print_fail` 的白名单不含这三态与 sent）——
-        那是「被取消后剩余任务回报失败」的副产物，放行只会把「已取消」标签弄成「打印失败」，与钱无关。
-
-    畸形请求体（JSON 数组/字符串/数字/布尔）必须 fail-closed：请求体解析一次并做 dict 守卫，
-    不能让鉴权表达式自己崩成 500（未认证也能 500 属可用性缺陷）。
-    **深嵌套请求体**（depth ≥ 1000）会让 json.loads 抛 RecursionError —— 它不是 ValueError，
-    `silent=True` 挡不住，所以解析本身也要包住（2026-10-18 审查 🟡）。
-    order_id 只认**规范十进制**（纯 ASCII 数字、无前后空白、无前导零）：SQLite 的 INTEGER
-    亲和性会把 '1.0' / '01' / '+1' / ' 1 ' / '1e0' 都折算成 id=1 并**真的改写订单 1**，
-    「id 写错」绝不能命中另一张单。
+    本路由只负责保留桌面端既有鉴权/请求体解析契约；参数校验、终态前置、父子订单同事务改写、
+    locked_at 清空与设备通知统一调用 `_apply_manual_order_status`，与移动端管理接口共用唯一实现
+    （硬规矩 6）。畸形请求体（JSON 数组/字符串/数字/布尔）必须 fail-closed：请求体解析一次并做
+    dict 守卫，不能让鉴权表达式自己崩成 500；深嵌套请求体（depth ≥ 1000）会让 json.loads 抛
+    RecursionError —— 它不是 ValueError，`silent=True` 挡不住，所以解析本身也要包住。
     """
     try:
         data = request.get_json(silent=True)
@@ -191,120 +170,10 @@ def admin_order_status():
     if not _APP._authenticate_printer(token):
         return jsonify({"success": False, "message": "token 无效"}), 403
 
-    raw_id = data.get("order_id")
-    if raw_id is None or raw_id == "":
-        return jsonify({"success": False, "message": "缺少 order_id"}), 400
-    if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
-        return jsonify({"success": False, "message": "order_id 不合法"}), 400
-    # 只认**规范十进制**（纯 ASCII 数字、无前后空白、无前导零）：
-    # '1.0' / '+1' / '1e0' / ' 1 ' 一律拒绝，'01' 还要单独挡 ——
-    # SQLite 的 INTEGER 亲和性会把它们都折成 id=1，从而改错单（id 写错绝不能命中另一张单）。
-    s_id = raw_id if isinstance(raw_id, str) else str(raw_id)
-    if not re.fullmatch(r"[0-9]+", s_id) or (len(s_id) > 1 and s_id[0] == "0"):
-        return jsonify({"success": False, "message": "order_id 不合法"}), 400
-    order_id = s_id
-    raw_status = data.get("status")
-    new_status = raw_status.strip() if isinstance(raw_status, str) else ""
-    if new_status not in _APP.MANUAL_FIX_STATUSES:
-        return jsonify({"success": False, "message": "不允许改为该状态"}), 400
-    # 2026-11：订正人留痕（可选字段 by，≤32 字符）。空/缺省 = ''（不记录操作者，
-    # 兼容老版本前端只发 {order_id, status} 的请求体）。超长直接截断而不是 400 ——
-    # 昵称类字段不值得为长度把整次订正打回。
-    raw_by = data.get("by")
-    by = raw_by.strip()[:32] if isinstance(raw_by, str) else ""
-    fixed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    files_updated = 0
-    old_status = ""
-    task_ids = []
-    owner_clients = set()
-    target_client = ""
-    with _APP.db_lock:
-        conn = _APP.get_db_conn()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT status, target_client FROM orders WHERE id = ?", (order_id,)
-            ).fetchone()
-            if not row:
-                return jsonify({"success": False, "message": "订单不存在"}), 404
-            old_status = row["status"]
-            target_client = (row["target_client"] or "").strip()
-            # v7.19（L1-2）：人工订正**只对已经结束的单开放** —— 前置判据是「当前状态是终态」，
-            # 终态集就是 MANUAL_FIX_STATUSES（两份清单同源，不再另立第三份）。
-            # 活跃态（排队中 / 打印中 / 等待打印 / 文件传输中 / 预约 / 待添加 / 断线未知…）意味着
-            # 任务分发（push/pull）或预约调度还会把这张单捡起来打印、设备可能正把纸打出来；
-            # 这时改状态等于「页面说已结束，机器还在出纸」——钱按终态算、纸照样出。
-            # 设备是订单的最终裁决者（硬规矩 6），人工只能补它已经报过的结果，不能抢跑。
-            if (old_status or "").strip() not in _APP.MANUAL_FIX_STATUSES:
-                conn.rollback()
-                return jsonify({
-                    "success": False,
-                    "error": _APP._manual_fix_reject_reason(old_status),
-                    "message": _APP._manual_fix_reject_reason(old_status),
-                    "current_status": old_status or "",
-                }), 409
-            # 通知设备用的目标清单（在改写之前收集）：谁摸过这单 + 这单的目标设备。
-            # 改写只动 status/locked_at，不碰 operator_client/last_operator_client，先后无差别。
-            # 子任务的状态一并读出来：父单是终态、但还有一个子任务在活跃态时同样不许订正 ——
-            # 聚合状态是刷出来的（aggregate_order_status），子任务还在跑就是「这单还在跑」。
-            _active_files = []
-            for r in conn.execute(
-                "SELECT id, operator_client, last_operator_client, status FROM order_files"
-                " WHERE order_id = ?",
-                (order_id,),
-            ).fetchall():
-                task_ids.append(r["id"])
-                if (r["status"] or "").strip() not in _APP.MANUAL_FIX_STATUSES:
-                    _active_files.append(((r["status"] or "").strip(), r["id"]))
-                for cid in (r["operator_client"], r["last_operator_client"]):
-                    cid = (cid or "").strip()
-                    if cid:
-                        owner_clients.add(cid)
-            if _active_files:
-                conn.rollback()
-                return jsonify({
-                    "success": False,
-                    "error": _APP._manual_fix_reject_reason(old_status, _active_files),
-                    "message": _APP._manual_fix_reject_reason(old_status, _active_files),
-                    "current_status": old_status or "",
-                    "active_task_ids": [str(t) for _s, t in _active_files],
-                }), 409
-            cur = conn.execute(
-                "UPDATE order_files SET status = ?, locked_at = '' WHERE order_id = ?",
-                (new_status, order_id),
-            )
-            files_updated = cur.rowcount or 0
-            # 订单级人工订正留痕（2026-11）：谁、什么时候把这单订正成了终态。
-            # 与子任务 status 同事务写入 —— 半截成功（改了状态没记人）在审计上更糟。
-            conn.execute(
-                "UPDATE orders SET status = ?, manual_status_by = ?, manual_status_at = ?"
-                " WHERE id = ?",
-                (new_status, by, fixed_at, order_id),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-    print(f"  [FIX] 订单 #{order_id} 状态人工订正: {old_status} → {new_status}"
-          f"（子任务 {files_updated} 个，操作者：{by or '未记录'}）")
-    if new_status in _APP.NO_LONGER_PRINTABLE_STATUSES:
-        # 「这单不该再有纸出来」⇒ 必须通知设备端清掉在飞队列（否则照打、账是终态、零日志）
-        _APP._notify_order_no_longer_printable(order_id, new_status, task_ids,
-                                          owner_clients, target_client)
-    return jsonify({
-        "success": True,
-        "message": "订单状态已订正",
-        "order_id": order_id,
-        "status": new_status,
-        "previous_status": old_status,
-        "files_updated": files_updated,
-        "manual_status_by": by,
-        "manual_status_at": fixed_at,
-    })
+    payload, code = _APP._apply_manual_order_status(
+        data.get("order_id"), data.get("status"), data.get("by")
+    )
+    return jsonify(payload), code
 
 
 def admin_order_type():

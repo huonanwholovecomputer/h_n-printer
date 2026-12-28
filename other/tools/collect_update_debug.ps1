@@ -142,15 +142,6 @@ try {
     } catch {}
     $net += $text
 } catch { $net += "清单 GET 失败: $($_.Exception.Message)" }
-try {
-    $u = "https://hn-printer-updates-1324480550.cos.ap-guangzhou.myqcloud.com/h_n-printer_setup_4.9.0.exe"
-    $r2 = Invoke-WebRequest -Uri $u -Method Head -UseBasicParsing -TimeoutSec 20
-    $net += "COS 安装包 HEAD: HTTP $($r2.StatusCode)（200/206 才正常；403 说明桶已私有，不是本机网络问题）"
-} catch {
-    $code = ""
-    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-    $net += "COS 安装包 HEAD: 失败 HTTP $code（403 属预期：桶是私有的）"
-}
 Add-Text "05_network.txt" ($net -join "`r`n")
 
 # ── 打包 ──────────────────────────────────────────────────────

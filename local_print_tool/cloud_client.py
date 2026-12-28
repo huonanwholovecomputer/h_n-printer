@@ -207,6 +207,9 @@ _CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx", ".wps", ".rtf")
 # 演示文稿的缓存 key 还额外带版式签名（见 `ppt_printer.cache_key`），与上面只按
 # 引擎隔离的 Word 格式不同：云端按纯 MD5 的通用预查拿不到引擎/版式，必须保守跳过。
 _PPT_PDF_EXTS = (".ppt", ".pptx")
+# 表格的缓存 key 带表格引擎 + 版式签名（见 `xlsx_printer.cache_key`），分析侧同样
+# 不能按纯 MD5 通用缓存命中，否则用户配的版式在页数分析阶段被旧产物顶掉。
+_XLSX_PDF_EXTS = (".xls", ".xlsx", ".et")
 # Markdown 的 PDF 产物也随引擎变化（wkhtmltopdf 与 Chromium 的折行、断页、
 # 中文字体回退都不一样）⇒ 缓存 key 必须带引擎身份（Phase 0.3）。
 _CACHE_MD_EXTS = (".md", ".markdown", ".mdown", ".mkd")
@@ -253,6 +256,34 @@ def resolve_task_md_engine(md_engine) -> str:
     if e in ("auto", "wkhtmltopdf", "browser", "pandoc"):
         return e
     return local_default_md_engine() or "auto"
+
+
+class _LayoutAwareConverter:
+    """给 converter.convert 叠加 Office 生效版式参数的薄代理（页数分析内部用）。
+
+    保持分析路径只有一处转换调用、且参数仍是 temp_dl / from_cloud / allow_cloud_com 的
+    既有形态（安全验收按它核对来源/COM 闸门），版式参数由代理合并进 kwargs，不改变
+    调用点本身。
+    """
+
+    def __init__(self, converter, layout_kwargs):
+        self._converter = converter
+        self._layout_kwargs = dict(layout_kwargs or {})
+
+    def convert(self, *args, **kwargs):
+        merged = dict(kwargs)
+        for key, value in self._layout_kwargs.items():
+            merged.setdefault(key, value)
+        return self._converter.convert(*args, **merged)
+
+
+def _cache_index_guard_ctx(obj):
+    """取缓存索引共享锁；验收存根只 stub _load/_save_index 时退化为无锁空上下文。"""
+    fn = getattr(obj, "_cache_index_guard", None)
+    if fn is None:
+        from contextlib import nullcontext
+        return nullcontext()
+    return fn()
 
 
 def cache_engine_for(source_ext_or_path: str, engine: str, md_engine: str = "") -> str:
@@ -640,11 +671,16 @@ class CloudClient(QObject):
         device_name: str = "",
         device_token: str = "",
         parent=None,
+        default_task_options: dict | None = None,
     ):
         super().__init__(parent)
         self.api_url = api_url
         self.ws_url = ws_url
         self.token = token
+        # 本机「默认任务参数」：页数分析解析 Office 生效版式的来源，由 GUI 注入并与
+        # 打印兜底转换同源（见 `PrinterConfig.default_task_options`）。
+        self.default_task_options: dict = (
+            dict(default_task_options) if isinstance(default_task_options, dict) else {})
         # S1-01：本机专用 token（优先于全局 token 使用）。为空 ⇒ 启动时尝试用全局 token 自签；
         # 保存位置与全局 token 分开，全局 token 仍留作迁移/紧急通道（吊销本机 token 后可回退）。
         self.device_token = device_token
@@ -737,7 +773,8 @@ class CloudClient(QObject):
         # 页数分析取消标记：file_id → True（后端 cancel_page_analysis 事件置位，
         # 分析线程在下载/转换各阶段检查后中止且不回报）
         self._analysis_abort: dict[str, bool] = {}
-        self._cache_index_lock = threading.Lock()
+        # 2026-12-28 审查 G2：索引锁按缓存目录共享（与 xlsx_printer/ppt_printer 的
+        # upsert_cache_index 共用同一把 RLock），见 pdf_cache_index.lock_for。
         # 从本地持久化文件加载上次的保留时间（避免每次启动都从 7 天开始）
         self._load_retention()
         # 接单状态（2026-11）：True = 本机启用接单（唯一接管者，由 GUI 配置并同步后端）。
@@ -2517,10 +2554,12 @@ class CloudClient(QObject):
         # 下载后判断，避免命中旧引擎（如 Word 渲染 WPS 页脚文本框页码）的错误缓存。
         if task.source_md5:
             _dl_ext = os.path.splitext(task.file_name)[1].lower()
-            # `.ppt/.pptx` 的产物随引擎+版式签名变化（`ppt_printer.cache_key`），
-            # 下载前既拿不到任务版式、也可能因云端强制 LibreOffice 而不同于本地引擎缓存
-            # ⇒ 不按纯 MD5 预查，保守下载后按真实任务选项转换/查带签名缓存。
-            if _dl_ext not in _CACHE_ENGINE_ISOLATED_EXTS and _dl_ext not in _PPT_PDF_EXTS:
+            # `.ppt/.pptx` / 表格的产物随引擎+版式签名变化（`ppt_printer`/`xlsx_printer`
+            # cache_key），下载前既拿不到任务版式、也可能因云端强制 LibreOffice 而不同于
+            # 本地引擎缓存 ⇒ 不按纯 MD5 预查，保守下载后按真实任务选项转换/查带签名缓存。
+            if (_dl_ext not in _CACHE_ENGINE_ISOLATED_EXTS
+                    and _dl_ext not in _PPT_PDF_EXTS
+                    and _dl_ext not in _XLSX_PDF_EXTS):
                 # 2026-12：`.md` 的产物随 md_engine 变化 —— 查缓存必须带引擎标签，
                 # 否则 md_engine=browser 的任务会命中 auto 引擎留下的旧 PDF。
                 _dl_cache_engine = cache_engine_for(
@@ -2781,35 +2820,18 @@ class CloudClient(QObject):
     def _cache_index_path(self) -> str:
         return os.path.join(self._cache_dir, "index.json")
 
+    def _cache_index_guard(self):
+        import pdf_cache_index as _pci  # noqa: PLC0415
+        return _pci.lock_for(self._cache_dir)
+
     def _load_cache_index(self) -> dict:
-        with self._cache_index_lock:
-            path = self._cache_index_path()
-            if not os.path.exists(path):
-                return {}
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return {}
+        import pdf_cache_index as _pci  # noqa: PLC0415
+        return _pci.read_index(self._cache_dir)
 
     def _save_cache_index(self, index: dict):
-        # 写入临时文件后原子重命名，避免截断式写入导致 JSON 损坏
-        with self._cache_index_lock:
-            path = self._cache_index_path()
-            tmp = path + ".tmp"
-            try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(index, f, ensure_ascii=False, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
-            except Exception:
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-                raise
+        # 共享目录锁 + 唯一临时文件原子写（见 pdf_cache_index.write_index）
+        import pdf_cache_index as _pci  # noqa: PLC0415
+        _pci.write_index(self._cache_dir, index)
 
     def _compute_md5_file(self, file_path: str) -> str:
         md5 = hashlib.md5()
@@ -2916,10 +2938,11 @@ class CloudClient(QObject):
                     os.remove(pdf_path)
                 except OSError:
                     pass
-                index = self._load_cache_index()
-                if key in index:
-                    del index[key]
-                    self._save_cache_index(index)
+                with _cache_index_guard_ctx(self):
+                    index = self._load_cache_index()
+                    if key in index:
+                        del index[key]
+                        self._save_cache_index(index)
                 return None, None
             index = self._load_cache_index()
             meta = index.get(key, {})
@@ -2937,11 +2960,12 @@ class CloudClient(QObject):
                 os.remove(pdf_path)
             except OSError:
                 pass
-        index = self._load_cache_index()
-        if key in index:
-            del index[key]
-            self._save_cache_index(index)
-            self.status_message.emit(f"📦 已清理缓存: {key[:8]}...")
+        with _cache_index_guard_ctx(self):
+            index = self._load_cache_index()
+            if key in index:
+                del index[key]
+                self._save_cache_index(index)
+                self.status_message.emit(f"📦 已清理缓存: {key[:8]}...")
 
     def _save_pdf_to_cache(self, md5: str, pdf_path: str, original_name: str, source_ext: str,
                            page_count: int = 0, image_orientation: str = "", engine: str = ""):
@@ -2953,15 +2977,16 @@ class CloudClient(QObject):
             tmp = dest + ".tmp"
             shutil.copy2(pdf_path, tmp)
             os.replace(tmp, dest)
-        index = self._load_cache_index()
-        index[key] = {
-            "original_name": original_name,
-            "source_ext": source_ext,
-            "page_count": page_count,
-            "engine": engine,
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        self._save_cache_index(index)
+        with _cache_index_guard_ctx(self):
+            index = self._load_cache_index()
+            index[key] = {
+                "original_name": original_name,
+                "source_ext": source_ext,
+                "page_count": page_count,
+                "engine": engine,
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            self._save_cache_index(index)
         self.status_message.emit(f"📦 PDF 已缓存: {original_name} (MD5={md5[:8]}...)")
         self._schedule_cache_cleanup()
 
@@ -2999,16 +3024,18 @@ class CloudClient(QObject):
         "永不过期"的旧口径已废弃）；扫描时机也从"只在写新缓存后"扩展到 start() 启动扫描
         （DS-06 实测：旧实现重启后不跑，184 h 的条目仍在）。
         """
-        index = self._load_cache_index()
-        stale_removed = self._purge_stale_engine_entries(index)
-        # 用 getattr 取原始值再夹紧：验收存根（tests/audit_2026_12/verify_local_tool.py）
-        # 直接借用本方法、只提供 _CACHE_RETENTION_HOURS，不实现 cache_retention_hours。
-        hours = retention.effective_hours(
-            getattr(self, "_CACHE_RETENTION_HOURS", retention.DEFAULT_RETENTION_HOURS))
-        removed, index, freed = retention.sweep_pdf_cache(
-            self._cache_dir, index, hours=hours)
-        if removed > 0 or stale_removed > 0:
-            self._save_cache_index(index)   # 过期条目与脏条目一次落盘
+        # 整个“读索引 → 清文件 → 写索引”在共享目录锁内，避免与 xlsx/ppt upsert 交错丢条目。
+        with _cache_index_guard_ctx(self):
+            index = self._load_cache_index()
+            stale_removed = self._purge_stale_engine_entries(index)
+            # 用 getattr 取原始值再夹紧：验收存根（tests/audit_2026_12/verify_local_tool.py）
+            # 直接借用本方法、只提供 _CACHE_RETENTION_HOURS，不实现 cache_retention_hours。
+            hours = retention.effective_hours(
+                getattr(self, "_CACHE_RETENTION_HOURS", retention.DEFAULT_RETENTION_HOURS))
+            removed, index, freed = retention.sweep_pdf_cache(
+                self._cache_dir, index, hours=hours)
+            if removed > 0 or stale_removed > 0:
+                self._save_cache_index(index)   # 过期条目与脏条目一次落盘
         if removed > 0:
             self.status_message.emit(f"📦 已清理 {removed} 个过期缓存 PDF（保留期 {hours}h）")
             logger.info("PDF 缓存保留期清理：%d 个文件 / %.1f MB（保留期 %dh）",
@@ -3042,6 +3069,10 @@ class CloudClient(QObject):
 
     # ── 页数分析 ──
 
+    def set_default_task_options(self, options) -> None:
+        """注入本机「默认任务参数」（页数分析解析 Office 生效版式用，与打印侧同源）。"""
+        self.default_task_options = dict(options) if isinstance(options, dict) else {}
+
     def _spawn_analysis_thread(self, file_id: str, download_url: str, file_name: str,
                                source_md5: str = "", allow_cloud_com: bool = False,
                                md_engine: str = ""):
@@ -3074,6 +3105,7 @@ class CloudClient(QObject):
         ext = os.path.splitext(file_name)[1].lower()
         _md_ext = ext in _CACHE_MD_EXTS
         _ppt_ext = ext in _PPT_PDF_EXTS
+        _xlsx_ext = ext in _XLSX_PDF_EXTS
         # 2026-12：空 ⇒ 跟随本机默认 task_options["md_engine"]；显式 auto 就是 auto
         _md_engine = resolve_task_md_engine(md_engine) if _md_ext else ""
         # `.doc` / `.docx` 的缓存 key 带引擎身份（`cache_engine_for`）。分析侧要**先下载**才能
@@ -3096,9 +3128,9 @@ class CloudClient(QObject):
             #    `.doc` / `.docx` 除外：转换引擎取决于文档内容（作者程序），未下载无法确定 ⇒
             #    一律下载后判断（与 _download_file_inner 同一设计，避免命中错引擎的缓存）。
             if source_md5 and ext not in _CACHE_ENGINE_ISOLATED_EXTS:
-                # 演示文稿也不能按纯 MD5 预查：缓存 key 带引擎+版式签名，分析请求
-                # 没有每任务版式，云端引擎还可能被锁 LibreOffice ⇒ 保守重下重转。
-                if not _ppt_ext:
+                # 演示文稿/表格也不能按纯 MD5 预查：缓存 key 带引擎+版式签名，分析
+                # 请求没有每任务版式，云端引擎还可能被锁 LibreOffice ⇒ 保守重下重转。
+                if not _ppt_ext and not _xlsx_ext:
                     _pre_engine = cache_engine_for(ext, "", _md_engine) if _md_ext else ""
                     cached_pdf, cached_meta = self._get_cached_pdf(source_md5, "", _pre_engine)
                     if cached_pdf and cached_meta:
@@ -3139,9 +3171,10 @@ class CloudClient(QObject):
                 _cache_engine = cache_engine_for(temp_dl, "", _md_engine)
             else:
                 _cache_engine = self._infer_cache_engine(temp_dl, ext)
-            if _ppt_ext:
-                # 演示文稿的缓存 key 带引擎+版式签名（ppt_printer.cache_key）；分析请求
-                # 没有任务版式，跳过通用缓存（绝不再按纯 MD5 命中），按转换链重新数页。
+            if _ppt_ext or _xlsx_ext:
+                # 演示文稿/表格的缓存 key 带引擎+版式签名（ppt_printer/xlsx_printer
+                # cache_key）；分析请求没有任务版式，跳过通用缓存（绝不再按纯 MD5
+                # 命中），按转换链重新数页。
                 cached_pdf, cached_meta = "", {}
             elif bool(allow_cloud_com) and ext in _CACHE_ENGINE_ISOLATED_EXTS and not _cache_engine:
                 self.status_message.emit(
@@ -3177,7 +3210,23 @@ class CloudClient(QObject):
                 self.status_message.emit(f"☁ 页数分析: 转换 {file_name} → PDF ...")
                 try:
                     from converter import get_converter
+                    from printer_config import resolve_office_layout_options
                     converter = get_converter()
+                    # 版式必须与打印兜底转换走同一份解析（默认任务参数 → 引擎口径）。
+                    # 否则管理员上传的表格/演示文稿会在这里按引擎默认版式数页，
+                    # 打印却按用户配置的整簿/讲义版式出纸，页数计费与实际出纸不一致。
+                    _layout_kwargs = {}
+                    try:
+                        _xo, _po = resolve_office_layout_options(
+                            ext, getattr(self, "default_task_options", {}) or {}, {}, {})
+                        if _xo:
+                            _layout_kwargs["print_options"] = _xo
+                        elif _po:
+                            _layout_kwargs["ppt_options"] = _po
+                    except Exception as _le:  # noqa: BLE001 —— 版式解析失败不阻断转换
+                        logger.warning("页数分析解析版式失败（按默认版式）: %s", _le)
+                    if _layout_kwargs:
+                        converter = _LayoutAwareConverter(converter, _layout_kwargs)
                     # 顾客上传的内容不可信：不给 Word/WPS COM 机会执行宏；
                     # 管理员上传（后端 uploader_is_admin）才放行 COM，仍带宏/弹窗/外链硬化。
                     temp_pdf = converter.convert(temp_dl, from_cloud=True, allow_cloud_com=bool(allow_cloud_com))
@@ -3369,7 +3418,8 @@ class CloudClient(QObject):
         _md_eff = resolve_task_md_engine(getattr(task, "md_engine", ""))
         _md_eng = _md_eff if _md_eff in ("wkhtmltopdf", "browser", "pandoc") else ""
         if ((ext in OFFICE_EXTS or ext in _CACHE_MD_EXTS)
-                and getattr(task, "source_md5", "") and ext not in _PPT_PDF_EXTS):
+                and getattr(task, "source_md5", "")
+                and ext not in _PPT_PDF_EXTS and ext not in _XLSX_PDF_EXTS):
             # 借打印/页数分析留下的转换缓存（zip 里只有 PDF 才能光栅化）；
             # 缓存里没有就交给服务端自己渲 —— 绝不在这里起 Word/WPS/LibreOffice 抢实例池。
             try:

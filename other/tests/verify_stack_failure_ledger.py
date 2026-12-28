@@ -185,6 +185,62 @@ check("③-i 两条都落盘了（pending 共 +2）",
       len(duplex_remedy.pending()) == _before + 2,
       f"{_before} -> {len(duplex_remedy.pending())}")
 
+print("── ③b 补救台账按逐文件旋转落盘（mixed directions 不被 fixed 压平）──")
+st_mix = duplex_stack.DuplexStack()
+st_mix.new_batch("testbatch_mixrot")
+_bdir_mix = duplex_stack.batch_dir(paths.duplex_stack_dir(), st_mix.batch_id)
+os.makedirs(_bdir_mix, exist_ok=True)
+_pm1 = make_pdf(os.path.join(_bdir_mix, "entry_0001.pdf"), 4)
+_pm2 = make_pdf(os.path.join(_bdir_mix, "entry_0002.pdf"), 2)
+_em1 = duplex_stack.StackEntry(
+    seq=1, title="L", tab_key="1", page_count=4, sheet_count=2,
+    state=duplex_stack.STATE_PRINTING, rotate=True, pdf=os.path.basename(_pm1),
+    file_plans=[{"label": "L", "pages": [1, 2, 3, 4], "duplex": True,
+                 "second_rotate": False}],
+    tasks=[{"task_id": 31, "order_id": 0, "tab_key": "1", "file_path": _pm1,
+            "display_name": "L"}])
+_em2 = duplex_stack.StackEntry(
+    seq=2, title="M", tab_key="1", page_count=2, sheet_count=1,
+    state=duplex_stack.STATE_PRINTING, rotate=True, pdf=os.path.basename(_pm2),
+    file_plans=[{"label": "M", "pages": [1, 2], "duplex": True,
+                 "second_rotate": True}],
+    tasks=[{"task_id": 32, "order_id": 0, "tab_key": "1", "file_path": _pm2,
+            "display_name": "M"}])
+st_mix.add(_em1)
+st_mix.add(_em2)
+win._stack = st_mix
+_rec_mix = win._keep_stack_stall([_em1, _em2], _bdir_mix, "整叠第 2 趟失败：matrix")
+check("③b-a mixed 清单落成 ROTATE_PER_FILE（不得再写 fixed）",
+      bool(_rec_mix) and _rec_mix.get("rotate_mode") == duplex_remedy.ROTATE_PER_FILE,
+      (_rec_mix or {}).get("rotate_mode"))
+_mix_flags = (list(duplex_remedy.build_plan(_rec_mix).pass_rotate(2))
+              if _rec_mix else [])
+check("③b-b 补打重建保留逐文件旋转（mixed，不是全 True）",
+      _mix_flags == [True, False, False], f"{_mix_flags}")
+
+st_old = duplex_stack.DuplexStack()
+st_old.new_batch("testbatch_oldrot")
+_bdir_old = duplex_stack.batch_dir(paths.duplex_stack_dir(), st_old.batch_id)
+os.makedirs(_bdir_old, exist_ok=True)
+_po1 = make_pdf(os.path.join(_bdir_old, "entry_0001.pdf"), 2)
+_eo1 = duplex_stack.StackEntry(
+    seq=1, title="OLD", tab_key="1", page_count=2, sheet_count=1,
+    state=duplex_stack.STATE_PRINTING, rotate=False, pdf=os.path.basename(_po1),
+    file_plans=[{"label": "OLD", "pages": [1, 2], "duplex": True}],
+    tasks=[{"task_id": 33, "order_id": 0, "tab_key": "1", "file_path": _po1,
+            "display_name": "OLD"}])
+st_old.add(_eo1)
+win._stack = st_old
+_rec_old = win._keep_stack_stall([_eo1], _bdir_old, "整叠第 2 趟失败：legacy")
+_old_flags = (list(duplex_remedy.build_plan(_rec_old).pass_rotate(2))
+              if _rec_old else [])
+check("③b-c 旧清单缺 second_rotate ⇒ 回退 ROTATE_FIXED 且沿用 stack.rotate",
+      bool(_rec_old)
+      and _rec_old.get("rotate_mode") == duplex_remedy.ROTATE_FIXED
+      and _rec_old.get("rotate") is False
+      and _old_flags == [False], f"{_rec_old and _rec_old.get('rotate_mode')} {_old_flags}")
+win._stack = st
+
 print("── ④ 运行期：第 2 趟失败 → 不再按失败上报、批次目录保留 ──")
 # 造一个能找回 job 的标签页：把 tab_key 设成 1，并把 job 放进配置
 job = gui.PrintJob(file_path="", display_name="A-OK", copies=1)
