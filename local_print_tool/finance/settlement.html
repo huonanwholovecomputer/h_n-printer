@@ -254,13 +254,33 @@ main { width: 100%; max-width: var(--content-max); margin: 0 auto; padding: 18px
 .fold-group-head::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .member-dot-lbl { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: .84rem; white-space: nowrap; }
 .member-dot-lbl i { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
-.entry-score-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 6px; }
+.entry-score-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-top: 6px; }
+.score-item-row { display: flex; gap: 6px; align-items: center; }
+.score-type-sel { padding: 4px 6px; font-size: .76rem; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--card); color: var(--text); flex: 0 0 auto; }
+.score-auto-hint { font-size: .71rem; margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; line-height: 1.45; }
+.score-auto-hint.ok { color: var(--muted); }
+.score-auto-hint.miss { color: var(--orange); font-weight: 600; }
+.score-sync-btn {
+  border: 1px solid var(--primary); background: var(--primary-soft); color: var(--primary);
+  border-radius: 6px; padding: 1px 6px; font-size: .7rem; font-weight: 600; cursor: pointer; font-family: inherit;
+}
+.score-sync-btn:hover { background: var(--primary); color: #fff; }
+.score-rubric-box { max-width: 660px !important; width: 92vw !important; max-height: 84vh; overflow-y: auto; text-align: left; }
+.score-rubric-box h3 { margin: 0 0 10px; font-size: 1.05rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.score-rubric-sec { margin: 10px 0; padding: 10px 12px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--border); font-size: .82rem; line-height: 1.65; }
+.score-rubric-sec h4 { margin: 0 0 5px; font-size: .86rem; color: var(--text); }
+.score-rubric-sec ul { margin: 4px 0 0 18px; padding: 0; }
+.score-rubric-sec li { margin: 2px 0; }
 .entry-score-card {
   background: var(--card-2); border: 1px solid var(--border); border-radius: 12px;
   padding: 14px; display: flex; flex-direction: column; gap: 8px;
 }
-.entry-score-card table { font-size: .82rem; }
-.entry-score-card th, .entry-score-card td { padding: 6px 8px; }
+.entry-score-card table { font-size: .82rem; width: 100%; }
+.entry-score-card th, .entry-score-card td { padding: 6px 5px; }
+.entry-score-card th:first-child, .entry-score-card td:first-child { padding-left: 2px; }
+.entry-score-card th:last-child, .entry-score-card td:last-child { padding-right: 2px; }
+.entry-score-card tr.has-score-hint td { border-bottom: none; padding-bottom: 2px; }
+.entry-score-card tr.score-hint-tr td { padding-top: 0; padding-bottom: 8px; }
 .cov-split-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 14px; margin-top: 12px; }
 @media (max-width: 900px) { .cov-split-grid { grid-template-columns: 1fr; } }
 .cov-panel {
@@ -1421,6 +1441,45 @@ img, button { -webkit-user-drag: none; }
 .cov-file-grid.cov-sub-row { font-size: .78rem; color: var(--muted); border-top: 1px dashed var(--border); }
 .ptl-note { font-size: .75rem; color: var(--muted); line-height: 1.7; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
 .ptl-empty { text-align: center; color: var(--muted); font-size: .84rem; padding: 20px 8px; line-height: 1.7; }
+/* ==================== v7.51：纸库管理 & 订单批量转移 ==================== */
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.pp-card {
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px 16px; border-top: 3px solid var(--pp-c, var(--primary));
+  display: flex; flex-direction: column; gap: 8px;
+}
+.pp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pp-card-name { font-weight: 800; font-size: .95rem; display: inline-flex; align-items: center; gap: 6px; }
+.pp-card-num { font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.pp-card-meta { font-size: .76rem; color: var(--muted); line-height: 1.6; }
+.pp-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+  font-size: .73rem; font-weight: 600; white-space: nowrap;
+  background: var(--card-2); border: 1px solid var(--border-strong); color: var(--text);
+}
+.pp-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; display: inline-block; }
+.pp-batch-bar {
+  position: sticky; top: 8px; z-index: 25;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+  padding: 10px 14px; border-radius: 10px; margin-bottom: 10px;
+  background: var(--card); border: 1.5px solid var(--primary); box-shadow: var(--shadow-sm);
+  font-size: .82rem;
+}
+.pp-sel-banner {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 7px 12px; margin-bottom: 8px; border-radius: 8px; font-size: .8rem;
+  background: rgba(79, 110, 247, .09); border: 1px dashed rgba(79, 110, 247, .35); color: var(--text);
+}
+.pp-chk { width: 15px; height: 15px; cursor: pointer; accent-color: var(--primary); vertical-align: middle; }
+tr.pp-row-sel { background: rgba(79, 110, 247, .09) !important; }
+.pp-mem-chips { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.pp-mem-chips label { display: inline-flex; align-items: center; gap: 4px; font-size: .78rem; cursor: pointer; white-space: nowrap; }
+.pp-priority-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 10px 12px; margin-bottom: 12px; border-radius: 10px;
+  background: var(--card-2); border: 1px solid var(--border); font-size: .8rem;
+}
+.pp-priority-bar label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600; }
 </style>
 <script>
 /* 首帧前定主题（防闪）：判定规则必须与页面尾部 effectiveTheme()/applyTheme() 一致。
@@ -1466,6 +1525,7 @@ img, button { -webkit-user-drag: none; }
       <button data-tab="timeline" title="打印时段"><span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><span class="nav-lbl">打印时段</span></button>
       <button data-tab="coverage" title="覆盖率与耗材"><span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg></span><span class="nav-lbl">覆盖率与耗材</span></button>
       <button data-tab="printers" title="打印机折旧"><span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg></span><span class="nav-lbl">打印机折旧</span></button>
+      <button data-tab="paper" title="纸库管理"><span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg></span><span class="nav-lbl">纸库管理</span></button>
 
       <div class="nav-group-label">资源与归档</div>
       <button data-tab="fonts" id="tabBtnFonts" style="display:none" title="字体库"><span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg></span><span class="nav-lbl">字体库</span></button>
@@ -1478,7 +1538,7 @@ img, button { -webkit-user-drag: none; }
     </nav>
     <div class="sidebar-foot">
       <span class="sidebar-ver-lbl">HN Print Finance</span>
-      <span class="sidebar-ver" id="sidebarVer">v7.48</span>
+      <span class="sidebar-ver" id="sidebarVer">v7.53</span>
     </div>
   </aside>
 
@@ -1505,6 +1565,7 @@ img, button { -webkit-user-drag: none; }
       <div class="tab" id="tab-timeline"></div>
       <div class="tab" id="tab-coverage"></div>
       <div class="tab" id="tab-printers"></div>
+      <div class="tab" id="tab-paper"></div>
       <div class="tab" id="tab-fonts"></div>
       <div class="tab" id="tab-history"></div>
       <div class="tab" id="tab-auth"></div>
@@ -1526,7 +1587,7 @@ img, button { -webkit-user-drag: none; }
   if (!fromUrl) {
     try { tab = sessionStorage.getItem('finance_last_tab'); } catch (e2) {}
   }
-  var valid = ['dash', 'entry', 'cloud', 'timeline', 'coverage', 'printers', 'fonts', 'history', 'auth', 'settings', 'about'];
+  var valid = ['dash', 'entry', 'cloud', 'timeline', 'coverage', 'printers', 'paper', 'fonts', 'history', 'auth', 'settings', 'about'];
   if (!tab || valid.indexOf(tab) === -1) tab = 'dash';
   // FINANCE_MODE 此时还没赋值，这里按同样规则解析一次（仅用于本地模式隐藏授权入口的判定）
   var mode = '__FINANCE_MODE__';
@@ -1906,6 +1967,36 @@ function mergeStores(localStore, cloudStore) {
         put(cc.orderPrinterMap); put(lc.orderPrinterMap);
         return out;
       })(),
+      /* v7.51：纸库台账与订单→纸库人工转移表 —— 同打印机口径：按 id / key 并集，云端优先。 */
+      paperPools: (function () {
+        var map = {}, order = [];
+        var put = function (list) {
+          (list || []).forEach(function (p) {
+            if (!p || typeof p !== 'object') return;
+            var id = safeId(p.id);
+            if (!id) return;
+            if (!map[id]) order.push(id);
+            map[id] = JSON.parse(JSON.stringify(p));
+          });
+        };
+        put(lc.paperPools); put(cc.paperPools);
+        return order.map(function (id) { return map[id]; });
+      })(),
+      orderPaperPoolMap: (function () {
+        var out = {};
+        var put = function (src) {
+          Object.keys(src || {}).forEach(function (k) {
+            if (!k || out[k]) return;
+            var pid = safeId(src[k]);
+            if (pid) out[k] = pid;
+          });
+        };
+        put(cc.orderPaperPoolMap); put(lc.orderPaperPoolMap);
+        return out;
+      })(),
+      paperPoolPriority: (cloudHasCfg && (cc.paperPoolPriority === 'member' || cc.paperPoolPriority === 'device'))
+        ? cc.paperPoolPriority
+        : (lc.paperPoolPriority === 'device' ? 'device' : 'member'),
     },
     records: {
       expenses: unionById((localStore && localStore.records && localStore.records.expenses) || [], (cloudStore && cloudStore.records && cloudStore.records.expenses) || []),
@@ -1938,7 +2029,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.48';
+var APP_VER = 'v7.53';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -2017,6 +2108,11 @@ function migrateConfig(data) {
       var _pid = safeId(e.printer_id);
       if (_pid) e.printer_id = _pid; else delete e.printer_id;
     } else delete e.printer_id;
+    /* v7.51：A4纸「所属纸库」—— 旧数据无此字段，存在纸库时自动归入兜底纸库；未配置纸库时走旧口径。 */
+    if (e.paper_pool_id != null && e.paper_pool_id !== '') {
+      var _ppid = safeId(e.paper_pool_id);
+      if (_ppid) e.paper_pool_id = _ppid; else delete e.paper_pool_id;
+    } else delete e.paper_pool_id;
   });
   /* v7.10：废纸人工值 —— 按「月 × 成员」记，0 = 明确没有废纸，缺格 = 用失败单自动预估。
      非月份 / 非对象 / 负数 / 非数字一律清掉（脏数据不能变成一张算不清的纸）。 */
@@ -2062,12 +2158,38 @@ function migrateConfig(data) {
     if (!pid || !String(k || '').trim()) delete c.orderPrinterMap[k];
     else c.orderPrinterMap[k] = pid;
   });
+  /* v7.51：纸库台账（paperPools）与订单→纸库人工转移表（orderPaperPoolMap） */
+  if (!Array.isArray(c.paperPools)) c.paperPools = [];
+  var _seenPoolIds = {}, _hasFbPool = false;
+  c.paperPools = c.paperPools.filter(function (p) {
+    if (!p || typeof p !== 'object') return false;
+    normalizePaperPool(p);
+    if (!p.id || !p.name || _seenPoolIds[p.id]) return false;
+    _seenPoolIds[p.id] = true;
+    if (p.is_fallback) {
+      if (_hasFbPool) p.is_fallback = false;
+      else _hasFbPool = true;
+    }
+    return true;
+  });
+  if (!c.orderPaperPoolMap || typeof c.orderPaperPoolMap !== 'object' || Array.isArray(c.orderPaperPoolMap)) c.orderPaperPoolMap = {};
+  Object.keys(c.orderPaperPoolMap).forEach(function (k) {
+    var pid = safeId(c.orderPaperPoolMap[k]);
+    if (!pid || !String(k || '').trim()) delete c.orderPaperPoolMap[k];
+    else c.orderPaperPoolMap[k] = pid;
+  });
+  c.paperPoolPriority = (c.paperPoolPriority === 'device') ? 'device' : 'member';
   /* v7.38：硒鼓「实测页数」（覆盖 / 实测对比额定）—— 只有硒鼓行有意义 */
   (data.records.expenses || []).forEach(function (e) {
     if (e.actual_pages == null || e.actual_pages === '') { return; }
     var n = Math.round(+e.actual_pages || 0);
     if (expenseKind(e) === 'toner' && n > 0) e.actual_pages = n;
     else delete e.actual_pages;
+  });
+  /* v7.52：评分记录的 score_type 归一（'print' | 'purchase' | 'custom'） */
+  (data.records.scores || []).forEach(function (s) {
+    if (!s || typeof s !== 'object') return;
+    if (s.score_type !== 'print' && s.score_type !== 'purchase' && s.score_type !== 'custom') delete s.score_type;
   });
   if (!data.notes) data.notes = {};
   // 乐观锁版本号：多设备并发编辑冲突检测用
@@ -2106,8 +2228,10 @@ function sanitizeStore(data) {
       var owner = safeId(r[OWNER_KEY[k]]);
       if (!owner || !memberWhitelist[owner]) { console.warn('导入：跳过非成员的流水记录', r.id, owner); return false; }
       r[OWNER_KEY[k]] = owner;
-      if (k === 'scores') r.score = +r.score || 0;
-      else r.amount = Math.round((+r.amount || 0) * 100) / 100;
+      if (k === 'scores') {
+        r.score = +r.score || 0;
+        if (r.score_type !== 'print' && r.score_type !== 'purchase' && r.score_type !== 'custom') delete r.score_type;
+      } else r.amount = Math.round((+r.amount || 0) * 100) / 100;
       /* v7.9：长期耗材类型 / 数量净化 —— 类型只留三个合法值（不认识就删掉，交给
          expenseKind() 按项目名自动识别）；数量必须是非负整数。 */
       if (k === 'expenses') {
@@ -2119,6 +2243,8 @@ function sanitizeStore(data) {
         /* v7.10：导入的「所属打印机」同样走 safeId 白名单（非法就删 = 未指定） */
         var _ip = safeId(r.printer_id);
         if (_ip) r.printer_id = _ip; else delete r.printer_id;
+        var _ipp = safeId(r.paper_pool_id);
+        if (_ipp) r.paper_pool_id = _ipp; else delete r.paper_pool_id;
       }
       return true;
     });
@@ -2164,6 +2290,30 @@ function sanitizeStore(data) {
       }
       return true;
     });
+  }
+  if (data && data.config && Array.isArray(data.config.paperPools)) {
+    var _seenPP = {}, _fbFound = false;
+    data.config.paperPools = data.config.paperPools.filter(function (p) {
+      if (!p || typeof p !== 'object') return false;
+      normalizePaperPool(p);
+      if (!p.id || !p.name || _seenPP[p.id]) return false;
+      _seenPP[p.id] = true;
+      if (p.is_fallback) {
+        if (_fbFound) p.is_fallback = false;
+        else _fbFound = true;
+      }
+      return true;
+    });
+  }
+  if (data && data.config && data.config.orderPaperPoolMap && typeof data.config.orderPaperPoolMap === 'object') {
+    Object.keys(data.config.orderPaperPoolMap).forEach(function (k) {
+      var pid = safeId(data.config.orderPaperPoolMap[k]);
+      if (!pid || !String(k || '').trim()) delete data.config.orderPaperPoolMap[k];
+      else data.config.orderPaperPoolMap[k] = pid;
+    });
+  }
+  if (data && data.config && data.config.paperPoolPriority !== 'device') {
+    if (data.config.paperPoolPriority != null) data.config.paperPoolPriority = 'member';
   }
   if (data && data.config && data.config.purchaseBasis !== 'usage') data.config.purchaseBasis = 'equal';
   return data;
@@ -2246,6 +2396,160 @@ var NORMAL_EXCLUDED_STATUSES = { canceled: 1, rejected: 1, abandoned: 1, reserve
    这里不校验机器是否还在 —— 被删/改名的机器由 consumableAmort 按「未指定」摊，
    并在摊销区块里显式提示，绝不让它悄悄摊成 0。 */
 function expensePrinterId(e) { return e ? safeId(e.printer_id) : ''; }
+/* ==================== v7.51：纸库（多独立 A4 纸池）====================
+   将 A4 纸从单一全队桶扩展为可自由增建、并行运行的多个独立纸库：
+     · 纸库定义存 STORE.config.paperPools = [{ id, name, color, default_members, default_clients,
+       effective_from, is_fallback, status, note }]；
+     · 订单人工批量转移存 STORE.config.orderPaperPoolMap = { '<orderKey>': '<poolId>' }；
+     · A4 纸采购行带可选 paper_pool_id（缺省在有纸库时归入兜底纸库；未配置纸库时 100% 走旧口径）；
+     · 订单默认归属遵循「人工转移 > 成员默认纸库(满足生效日) > 接单设备/所有者兜底 > 兜底纸库」，
+       通过 effective_from 保护切换日前的历史月份一分不改。 */
+var PAPER_POOL_COLORS = ['#ED7D31', '#548235', '#4472C4', '#8b5cf6', '#0ea5e9', '#ec4899', '#14b8a6'];
+function normalizePaperPool(p) {
+  if (!p || typeof p !== 'object') return p;
+  p.id = safeId(p.id) || uid();
+  p.name = String(p.name == null ? '' : p.name).trim().slice(0, 32);
+  p.color = sanitizeColor(p.color || '#4472C4');
+  var seenM = {};
+  p.default_members = (Array.isArray(p.default_members) ? p.default_members : []).map(safeId).filter(function (id) {
+    if (!id || seenM[id]) return false;
+    seenM[id] = true; return true;
+  });
+  var seenC = {};
+  p.default_clients = (Array.isArray(p.default_clients) ? p.default_clients : []).map(function (c) {
+    return String(c == null ? '' : c).trim();
+  }).filter(function (c) {
+    if (!c || seenC[c]) return false;
+    seenC[c] = true; return true;
+  });
+  p.effective_from = isDateStr(p.effective_from) ? normDateStr(p.effective_from) : '';
+  p.is_fallback = !!p.is_fallback;
+  p.status = (p.status === 'archived') ? 'archived' : 'active';
+  p.note = String(p.note == null ? '' : p.note).trim().slice(0, 120);
+  return p;
+}
+function getPaperPools() {
+  return (STORE && STORE.config && Array.isArray(STORE.config.paperPools)) ? STORE.config.paperPools : [];
+}
+function getActivePaperPools() {
+  return getPaperPools().filter(function (p) { return p && p.status !== 'archived'; });
+}
+function hasPaperPools() { return getPaperPools().length > 0; }
+function paperPoolById(id) {
+  var k = safeId(id);
+  if (!k) return null;
+  var list = getPaperPools();
+  for (var i = 0; i < list.length; i++) { if (list[i].id === k) return list[i]; }
+  return null;
+}
+function paperPoolNameOf(id) { var p = paperPoolById(id); return p ? p.name : ''; }
+function fallbackPaperPool() {
+  var list = getPaperPools();
+  if (!list.length) return null;
+  for (var i = 0; i < list.length; i++) { if (list[i].is_fallback && list[i].status !== 'archived') return list[i]; }
+  for (var j = 0; j < list.length; j++) { if (list[j].is_fallback) return list[j]; }
+  var act = getActivePaperPools();
+  return act.length ? act[0] : list[0];
+}
+function expensePaperPoolId(e) { return e ? safeId(e.paper_pool_id) : ''; }
+/* 采购行生效的纸库 ID：未配置任何纸库时返回 ''（保持全队旧口径）；配置了纸库时显式值优先，
+   历史老采购无 paper_pool_id 则自然归入兜底纸库。 */
+function effectiveExpensePaperPoolId(e) {
+  if (!e || expenseKind(e) !== 'paper' || !hasPaperPools()) return '';
+  var explicit = expensePaperPoolId(e);
+  if (explicit) return explicit;
+  var fb = fallbackPaperPool();
+  return fb ? fb.id : '';
+}
+function _poolEffectiveOn(p, day) {
+  if (!p || p.status === 'archived') return false;
+  if (!p.effective_from || !day) return true;
+  return day >= p.effective_from;
+}
+function _pickBestMatchingPool(candidates) {
+  if (!candidates || !candidates.length) return null;
+  /* 同一人/设备若同时命中「无生效日的老公用库」与「带生效日的新专属库」，生效日更晚者优先；
+     同生效日时，专属库（非兜底）优先于兜底库，确保切换日当天精准切入新纸库。 */
+  candidates.sort(function (a, b) {
+    var fa = a.effective_from || '', fb = b.effective_from || '';
+    if (fa !== fb) return fa > fb ? -1 : 1;
+    if (!!a.is_fallback !== !!b.is_fallback) return a.is_fallback ? 1 : -1;
+    return a.id < b.id ? -1 : 1;
+  });
+  return candidates[0];
+}
+function _matchPoolByMember(mid, day) {
+  if (!mid) return null;
+  var hits = getActivePaperPools().filter(function (p) {
+    return _poolEffectiveOn(p, day) && (p.default_members || []).indexOf(mid) >= 0;
+  });
+  return _pickBestMatchingPool(hits);
+}
+function _matchPoolByClient(cid, day) {
+  if (!cid) return null;
+  var hits = getActivePaperPools().filter(function (p) {
+    return _poolEffectiveOn(p, day) && (p.default_clients || []).indexOf(cid) >= 0;
+  });
+  return _pickBestMatchingPool(hits);
+}
+function getPaperPoolPriority() {
+  return (STORE && STORE.config && STORE.config.paperPoolPriority === 'device') ? 'device' : 'member';
+}
+/* 订单 → { pool, reason }（唯一归属真相）：
+   ① 人工转移（orderPaperPoolMap）最高优先，不受生效日与归档限制；
+   ② / ③ 按 STORE.config.paperPoolPriority（可切换）：
+      · 'member'（默认）：成员默认纸库（满足生效日） > 接单设备/所有者对应纸库；
+      · 'device'：接单设备/所有者对应纸库（满足生效日） > 成员默认纸库；
+   ④ 兜底纸库（历史老单或未分配成员的最终去向）。 */
+function paperPoolResolutionForOrder(o) {
+  if (!hasPaperPools()) return { pool: null, reason: '' };
+  var oid = _orderKeyOf(o);
+  var omap = (STORE.config && STORE.config.orderPaperPoolMap) || {};
+  if (oid && omap[oid]) {
+    var manualP = paperPoolById(omap[oid]);
+    if (manualP) return { pool: manualP, reason: 'manual' };
+  }
+  var day = _fmtDate(o && o.created_at) || '';
+  var mk = _orderMemberKey(o);
+  var mid = mk.indexOf('member:') === 0 ? mk.slice(7) : '';
+  var cid = String((o && o.received_client) || '').trim();
+  var tryMember = function () {
+    if (!mid) return null;
+    var p = _matchPoolByMember(mid, day);
+    return p ? { pool: p, reason: 'member' } : null;
+  };
+  var tryDevice = function () {
+    if (cid) {
+      var byCli = _matchPoolByClient(cid, day);
+      if (byCli) return { pool: byCli, reason: 'device' };
+    }
+    var devOwner = _deviceOwnerOfOrder(o);
+    if (devOwner) {
+      var om = memberOfName(devOwner);
+      if (om && om.id) {
+        var byOwner = _matchPoolByMember(om.id, day);
+        if (byOwner) return { pool: byOwner, reason: 'device' };
+      }
+    }
+    return null;
+  };
+  var pri = getPaperPoolPriority();
+  var first = (pri === 'device') ? tryDevice() : tryMember();
+  if (first) return first;
+  var second = (pri === 'device') ? tryMember() : tryDevice();
+  if (second) return second;
+  var fb = fallbackPaperPool();
+  if (fb) return { pool: fb, reason: 'fallback' };
+  return { pool: null, reason: '' };
+}
+function paperPoolForOrder(o) { return paperPoolResolutionForOrder(o).pool; }
+function _paperPoolReasonText(reason, name) {
+  if (reason === 'manual') return '人工转移至：' + name;
+  if (reason === 'member') return '按订单归属成员默认匹配：' + name;
+  if (reason === 'device') return '按接单设备/所有者兜底匹配：' + name;
+  if (reason === 'fallback') return '历史或未匹配订单归入兜底纸库：' + name;
+  return String(name || '');
+}
 function expenseKind(e) {
   if (!e) return 'other';
   if (e.kind === 'paper' || e.kind === 'toner' || e.kind === 'other') return e.kind;
@@ -3010,11 +3314,15 @@ function allMonthKeys() {
   var set = {};
   ['expenses', 'income', 'scores'].forEach(function (k) {
     (STORE.records[k] || []).forEach(function (r) {
-      /* 🔴-F3：只收**合法月份键**。旧写法 `if (r.date) set[monthKeyOf(r.date)] = true` 把
-         date 前 7 个字符直接当月键 ⇒ 'unknown' → 'unknow'、'' 之外的任何脏值都会冒出一个
+      /* 🔴-F3：只收**合法月份键**。旧写法直接拿 date 前 7 个字符当月键 ⇒ 'unknown' → 'unknow'、
+         '' 之外的任何脏值都会冒出一个
          label = 'NaN年NaN月' 的幽灵月份（下拉里能选中、点进去全空）。这里兜住**所有**
          载入路径（导入 / 云端拉取 / 本地文件），不只是 sanitizeStore。 */
-      var mk = monthKeyOf(r.date);
+      /* v7.53：归月必须走 periodOf（与 monthFromRecords / monthRecordCount / delMonth 同一口径）。
+         旧写法按自然月归集 ⇒ 9 月区间 08-24~10-06 里 08-24 的评分会把
+         「2026年8月」永远留在下拉里（点进去暂无数据），删八月时又按 periodOf 只删八月的账
+         （那条评分属九月）⇒ 八月永远删不掉。2026-12-28 现场。 */
+      var mk = periodOf(r.date);
       if (isMonthKey(mk)) set[mk] = true;
       else if (r.date) console.warn('跳过无法归入任何月份的记录', r.id, r.date);
     });
@@ -3075,9 +3383,10 @@ function monthFromRecords(key) {
     ['actual_pages', 'rated_pages', 'rated_pages_source', 'ref_coverage', 'amountCents'].forEach(function (k) {
       if (r[k] != null) row[k] = r[k];
     });
+    if (r.paper_pool_id) row.paper_pool_id = safeId(r.paper_pool_id);
   });
   (STORE.records.income || []).forEach(function (r) { if (periodOf(r.date) === key) income[r.memberId] = (income[r.memberId] || 0) + (r.amount || 0); });
-  (STORE.records.scores || []).forEach(function (r) { if (periodOf(r.date) === key) (scMap[r.memberId] = scMap[r.memberId] || []).push({ id: r.id, date: r.date, item: r.item, score: r.score }); });
+  (STORE.records.scores || []).forEach(function (r) { if (periodOf(r.date) === key) (scMap[r.memberId] = scMap[r.memberId] || []).push({ id: r.id, date: r.date, memberId: r.memberId, item: r.item, score: r.score, score_type: r.score_type }); });
   /* 实际转账按「结算月份」归属，不存日期：转账常常在下个月才付，但它是**这个月**的账，
      让付款时间决定归属会把结算搬到下个月（旧版按 date 归月的 bug）。 */
   (STORE.records.transfers || []).forEach(function (r) { if (r.month === key) transfers.push({ id: r.id, month: r.month, from: r.from, to: r.to, amount: r.amount, note: r.note || '' }); });
@@ -3157,7 +3466,9 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
               /* v7.10：硒鼓按「所属打印机」分桶摊销后多出来的两块 —— 单机桶摊不掉的量、
                  以及每台机自己的本月摊销额（给区块文案用）。旧数据全在 team 桶里，
                  这两块是空的，渲染侧一律 (x || {}) 容错。 */
-              uncoveredPrinter: {}, tonersByPrinter: {} };
+              uncoveredPrinter: {}, tonersByPrinter: {},
+              /* v7.51：A4纸按「所属纸库」独立分桶摊销 —— 单纸库超用量与各纸库本月汇总 */
+              uncoveredPool: {}, papersByPool: {} };
   if (!isMonthKey(targetKey)) return res;
   var lots = [];
   (purchases || []).forEach(function (e) {
@@ -3183,8 +3494,9 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
                 refCoverage: expenseRefCoverage(e),
                 estimatedUnits: 0, measuredUnits: 0,
                 /* v7.10：这支硒鼓是给哪台打印机买的（空 = 未指定，走全队页数 = 旧口径）。
-                   A4纸没有「属于哪台机」这回事，一律不带归属。 */
+                   v7.51：A4纸配置纸库后按 paperPoolId 分桶（未配置纸库时恒空 = 全队旧口径）。 */
                 printerId: kind === 'toner' ? safeId(e.printer_id) : '',
+                paperPoolId: kind === 'paper' ? effectiveExpensePaperPoolId(e) : '',
                 remaining: kind === 'toner' ? expenseTonerPages(e) : units, consumed: 0, perMonth: {}, months: {}, order: lots.length });
   });
   if (!lots.length) return res;
@@ -3210,8 +3522,18 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
       if (!u || !isMonthKey(mk) || mk > targetKey) return;
       var dm = {};
       if (kind === 'paper') {
-        var raw = u[CONSUMABLE_KIND[kind].field] || {};
-        Object.keys(raw).forEach(function (d1) { dm[d1] = (dm[d1] || 0) + (+raw[d1] || 0); });
+        if (printerId && paperPoolById(printerId)) {
+          /* v7.51：单纸库桶只读该纸库自己的逐日张数（绝不回落到全队张数，防跨库串联） */
+          var rawPool = u.sheetsByDayPool || {};
+          Object.keys(rawPool).forEach(function (k) {
+            var d = keyDay(k);
+            if (!d || periodOf(d) !== mk) return;
+            dm[d] = (dm[d] || 0) + (+rawPool[k] || 0);
+          });
+        } else {
+          var raw = u[CONSUMABLE_KIND[kind].field] || {};
+          Object.keys(raw).forEach(function (d1) { dm[d1] = (dm[d1] || 0) + (+raw[d1] || 0); });
+        }
       } else {
         var eqKey = printerId ? 'equivByDayPrinter' : 'equivByDay';
         var estKey = printerId ? 'equivEstimatedByDayPrinter' : 'equivEstimatedByDay';
@@ -3263,21 +3585,26 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
     var list = lots.filter(function (l) { return l.kind === kind; })
       .sort(function (a, b) { return a.date === b.date ? (a.order - b.order) : (a.date < b.date ? -1 : 1); });
     if (!list.length) return;
-    /* v7.10 分桶：硒鼓按「所属打印机」各算各的（FIFO 只在同一台机的鼓之间滚动），
-       未指定 + A4纸 一起走全队桶（'' 桶）= 旧口径。 */
+    /* v7.10/v7.51 分桶：硒鼓按「所属打印机」分桶，A4纸配置纸库后按「所属纸库」分桶；
+       未指定（无归属 / 未建纸库）走全队桶（'' 桶）= 旧口径。 */
     var buckets = {}, order = [];
     list.forEach(function (lot) {
-      var pid = lot.printerId || '';
-      if (!buckets[pid]) { buckets[pid] = []; order.push(pid); }
-      buckets[pid].push(lot);
+      var bKey = lot.printerId || lot.paperPoolId || '';
+      if (!buckets[bKey]) { buckets[bKey] = []; order.push(bKey); }
+      buckets[bKey].push(lot);
     });
     order.forEach(function (pid) {
       var list = buckets[pid];
-      /* 机器被删（或 ID 指向不存在的记录）⇒ 按「未指定」用全队页数摊，并在 lots / 区块里
-         显式提示。绝不按 0 页摊：那会让这支鼓永远摊不出去、账上凭空多一笔"库存"。 */
+      var isPaperPool = (kind === 'paper' && !list[0].printerId);
+      /* 机器/纸库被删（或 ID 指向不存在的记录）⇒ 按「未指定」用全队量摊，并在 lots / 区块里
+         显式提示。绝不按 0 摊：那会让库存永远摊不出去。 */
       var gone = !!pid && !printerById(pid);
+      if (isPaperPool) gone = !!pid && !paperPoolById(pid);
       var scope = gone ? '' : pid;
-      var pName = pid ? (printerNameOf(pid) || ('已删除的打印机 #' + pid)) : '';
+      var pName = pid
+        ? (isPaperPool ? (paperPoolNameOf(pid) || ('已删除的纸库 #' + pid))
+                       : (printerNameOf(pid) || ('已删除的打印机 #' + pid)))
+        : '';
       var dayUsage = usageDayMap(kind, scope);
       var dayMap = dayUsage.total, estMap = dayUsage.estimated || {};
       var firstDate = list[0].date;
@@ -3300,9 +3627,12 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
           if (self.estimatedEquiv != null && kind === 'toner') self.estimatedEquiv += Math.min(take, estTake);
           lot.perMonth[mk] = (lot.perMonth[mk] || 0) + take;
         }
-        /* 摊不掉的量：全队桶记老的 uncovered（区块提示照旧），单机桶单独记 uncoveredPrinter */
+        /* 摊不掉的量：全队桶记老的 uncovered，单机桶记 uncoveredPrinter，单纸库桶记 uncoveredPool */
         if (need > 0 && !scope) self.uncovered[kind][mk] = (self.uncovered[kind][mk] || 0) + need;
-        else if (need > 0) {
+        else if (need > 0 && isPaperPool) {
+          var pbag = self.uncoveredPool[scope] = self.uncoveredPool[scope] || {};
+          pbag[mk] = (pbag[mk] || 0) + need;
+        } else if (need > 0) {
           var bag = self.uncoveredPrinter[scope] = self.uncoveredPrinter[scope] || {};
           bag[mk] = (bag[mk] || 0) + need;
         }
@@ -3331,10 +3661,13 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
         var unitText = (kind === 'toner') ? '等效页 @5%' : unit;
         if (tm.cents > 0) {
           var item = label + '摊销（本月 ' + tm.units + ' ' + unitText + '）';
-          if (scope) item = label + '摊销（按 ' + pName + ' 本月 ' + tm.units + ' ' + unitText + '）';
+          if (scope && isPaperPool) item = label + '摊销（' + pName + ' 本月 ' + tm.units + ' ' + unitText + '）';
+          else if (scope) item = label + '摊销（按 ' + pName + ' 本月 ' + tm.units + ' ' + unitText + '）';
+          else if (gone && isPaperPool) item = label + '摊销（本月 ' + tm.units + ' ' + unitText + ' · 原所属纸库已删除，按全队）';
           else if (gone) item = label + '摊销（本月 ' + tm.units + ' ' + unitText + ' · 原所属打印机已删除，按全队）';
           self.rows.push({ id: 'amort:' + lot.id, kind: lot.kind, lotId: lot.id, payer: lot.payer,
-                           printerId: scope, printerMissing: gone,
+                           printerId: isPaperPool ? '' : scope, printerMissing: isPaperPool ? false : gone,
+                           paperPoolId: isPaperPool ? scope : '', poolMissing: isPaperPool ? gone : false,
                            item: item, cents: tm.cents, units: tm.units, purchaseItem: lot.item });
         }
         self.lots.push({ id: lot.id, kind: lot.kind, label: label,
@@ -3349,10 +3682,16 @@ function consumableAmort(purchases, usageByMonth, targetKey) {
                          remainingCents: Math.max(0, lot.priceCents - prevCents),
                          remainingUnits: Math.max(0, denom - tm.cumUnits),
                          monthUnits: tm.units, monthCents: tm.cents,
-                         printerId: scope, printerRequested: pid || '',
-                         printerMissing: gone, printerName: pName,
-                         scope: scope ? 'printer' : 'team' });
-        if (scope) {
+                         printerId: isPaperPool ? '' : scope, printerRequested: isPaperPool ? '' : (pid || ''),
+                         printerMissing: isPaperPool ? false : gone, printerName: isPaperPool ? '' : pName,
+                         paperPoolId: isPaperPool ? scope : '', paperPoolRequested: isPaperPool ? (pid || '') : '',
+                         poolMissing: isPaperPool ? gone : false, paperPoolName: isPaperPool ? pName : '',
+                         scope: scope ? (isPaperPool ? 'pool' : 'printer') : 'team' });
+        if (scope && isPaperPool) {
+          var pb = self.papersByPool[scope];
+          if (!pb) pb = self.papersByPool[scope] = { id: scope, name: pName, lots: 0, monthUnits: 0, monthCents: 0 };
+          pb.lots += 1; pb.monthUnits += tm.units; pb.monthCents += tm.cents;
+        } else if (scope) {
           var b = self.tonersByPrinter[scope];
           if (!b) b = self.tonersByPrinter[scope] = { id: scope, name: pName, lots: 0, monthUnits: 0, monthCents: 0 };
           b.lots += 1; b.monthUnits += tm.units; b.monthCents += tm.cents;
@@ -3438,10 +3777,11 @@ function calcMonth(m, opts) {
     exps = exps.filter(function (e) { return !isAmortizableExpense(e); });
     (amort.rows || []).forEach(function (a) {
       if (!(a.cents > 0)) return;
-      /* v7.26：摊销行带上「所属打印机」—— 硒鼓的分摊要按那台机自己的用量，不能拿全队页数 */
+      /* v7.26/v7.51：摊销行带上「所属打印机 / 所属纸库」—— 硒鼓按该机页数、A4纸按该纸库张数分摊 */
       var _ve = { id: a.id, date: m.key + '-01', item: a.item, amount: a.cents / 100,
                   amountCents: a.cents, payer: a.payer, virtual: true, kind: a.kind, units: a.units };
       if (a.printerId) _ve.printer_id = a.printerId;
+      if (a.paperPoolId) _ve.paper_pool_id = a.paperPoolId;
       exps.push(_ve);
     });
   }
@@ -3529,14 +3869,49 @@ function calcMonth(m, opts) {
       (usageByPrinter[pid] = usageByPrinter[pid] || {})[mid] = n;
     });
   }
+  /* v7.51：每个纸库「各成员在该纸库上的出纸张数」。配置纸库后，每笔 A4 纸采购/摊销
+     只按该纸库内各人实际张数分摊（未用该纸库的人应摊 ¥0.00）。 */
+  var usageByPool = {};
+  if (usage && usage.sheetsByMemberPool) {
+    Object.keys(usage.sheetsByMemberPool).forEach(function (k) {
+      var bar = k.indexOf('|');
+      if (bar <= 0) return;
+      var mid = k.slice(0, bar), ppid = k.slice(bar + 1);
+      var n = Math.max(0, Math.round(+usage.sheetsByMemberPool[k] || 0));
+      if (!(n > 0)) return;
+      (usageByPool[ppid] = usageByPool[ppid] || {})[mid] = n;
+    });
+  }
   /* 一笔采购按什么分摊？返回 { unit, weights }（weights 与 members 同序）；null = 没有任何用量可言。
-        A4 纸        → 各人本月出纸张数（纸按张买，双面也只一张）
-        指定机器的硒鼓 → 各人在**那台机**上的出纸页数
+        A4 纸（配置纸库）→ 各人在**该纸库**的出纸张数（没用该纸库的人不摊）
+        A4 纸（未建纸库）→ 各人本月全队出纸张数（纸按张买，双面也只一张）
+        指定机器的硒鼓  → 各人在**那台机**上的出纸页数
         未指定的硒鼓 / 其它 → 全队出纸页数
      再都没有 ⇒ 该类在该笔上均摊（不摊成 0 元）。 */
   function _weightsFor(e) {
     var kind = expenseKind(e);
     var pid = kind === 'toner' ? expensePrinterId(e) : '';
+    var ppid = kind === 'paper' ? effectiveExpensePaperPoolId(e) : '';
+    if (kind === 'paper' && ppid) {
+      var pbag = usageByPool[ppid];
+      if (pbag) {
+        var ptot = 0;
+        members.forEach(function (mem) { ptot += (pbag[mem.id] || 0); });
+        if (ptot > 0) {
+          return { unit: 'sheetsInPool', paperPoolId: ppid,
+                   weights: members.map(function (mem) { return pbag[mem.id] || 0; }) };
+        }
+      }
+      /* 纸库本月无成员正常出纸（例如整笔非摊销直录或仅含废纸）：按该纸库默认成员均分，绝不跨库乱摊 */
+      var pObj = paperPoolById(ppid);
+      if (pObj && (pObj.default_members || []).length) {
+        var dmSet = {};
+        pObj.default_members.forEach(function (id) { dmSet[id] = true; });
+        var dmTot = 0;
+        var dmW = members.map(function (mem) { var w = dmSet[mem.id] ? 1 : 0; dmTot += w; return w; });
+        if (dmTot > 0) return { unit: 'sheetsInPool', paperPoolId: ppid, weights: dmW };
+      }
+    }
     if (kind === 'paper' && sheetsTotal > 0) {
       return { unit: 'sheets', weights: members.map(function (mem) { return usageSheets[mem.id] || 0; }) };
     }
@@ -3694,6 +4069,7 @@ function calcMonth(m, opts) {
       id: e.id, item: e.item || '', kind: expenseKind(e), payer: e.payer,
       amount: expenseAmountCents(e), unit: unit,
       printerId: unit === 'pagesOnPrinter' ? expensePrinterId(e) : '',
+      paperPoolId: unit === 'sheetsInPool' ? effectiveExpensePaperPoolId(e) : '',
       alloc: members.map(function (mem, i) {
         return { id: mem.id, w: unit === 'equal' ? 0 : (weights ? (weights[i] || 0) : 0),
                  share: part[mem.id] || 0 };
@@ -4455,6 +4831,7 @@ var TAB_META = {
   timeline: { title: '打印时段',     sub: '按日分布时间轴与逐单打印时长明细' },
   coverage: { title: '覆盖率与耗材', sub: '页面墨量覆盖率统计、等效页折算与硒鼓余量' },
   printers: { title: '打印机折旧',   sub: '设备台账管理、寿命损耗计提与订单归属' },
+  paper:    { title: '纸库管理',     sub: '多纸库独立库存、成员/设备归属规则与订单批量转移' },
   fonts:    { title: '字体库',       sub: '云端字体资产、下载热度统计与待补需求管理' },
   history:  { title: '历史记录',     sub: '跨月累计经营概览与各成员实际盈亏对比' },
   auth:     { title: '授权',         sub: '本机设备状态、云端设备双面能力与下载码' },
@@ -4683,6 +5060,7 @@ function switchTab(name) {
     else if (name === 'entry') renderEntry();
     else if (name === 'cloud') { if (FINANCE_MODE === 'local') renderCloud(); else { renderCloud(); ensureCloudMonths(); } }
     else if (name === 'printers') { renderPrinters(); if (FINANCE_MODE !== 'local') ensureCloudMonths(); }
+    else if (name === 'paper') { renderPaperPools(); if (FINANCE_MODE !== 'local') ensureCloudMonths(); }
     else if (name === 'fonts') { renderFonts(); _fontsEnterStats(); }
     else if (name === 'history') renderHistory();
     else if (name === 'settings') renderSettings();
@@ -4698,13 +5076,14 @@ function renderCurrent() {
   else if (currentTab === 'entry') renderEntry();
   else if (currentTab === 'cloud') renderCloud();
   else if (currentTab === 'printers') renderPrinters();
+  else if (currentTab === 'paper') renderPaperPools();
   else if (currentTab === 'fonts') renderFonts();
   else if (currentTab === 'history') renderHistory();
   else if (currentTab === 'settings') renderSettings();
   else if (currentTab === 'auth') renderAuth();
   else if (currentTab === 'about') renderAbout();
 }
-function renderAll() { renderDash(); renderTimeline(); renderCoverage(); renderEntry(); renderCloud(); renderPrinters(); renderHistory(); renderSettings(); renderAuth(); renderAbout(); }
+function renderAll() { renderDash(); renderTimeline(); renderCoverage(); renderEntry(); renderCloud(); renderPrinters(); renderHistory(); renderSettings(); renderAuth(); renderAbout(); renderPaperPools(); }
 
 /* ==================== 月份选择器 ==================== */
 function monthSelectHTML(id, selected) {
@@ -4816,6 +5195,9 @@ function _fmtDate(d) { return (d || '').substring(0, 10); }
 /* v5 通用小工具 */
 function prevMonthKey(month) { var p = String(month).split('-'); var y = +p[0], m = +p[1]; return m === 1 ? (y - 1) + '-12' : y + '-' + String(m - 1).padStart(2, '0'); }
 function fmtInt(n) { return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+/* v7.50：评分支持两位小数后，浮点累加会出现 12.399999999999999 这类尾数；
+   显示统一收口到两位小数（不改 STORE 原值，也不改 calcMonth 的权重口径）。 */
+function fmtScore(n) { return String(Math.round((+n || 0) * 100) / 100); }
 function _shortDay(d) { var p = String(d || '').split('-'); return p.length === 3 ? (+p[1]) + '/' + (+p[2]) : d; }
 function cssVar(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
 
@@ -5354,6 +5736,7 @@ function onScopeSelectAll(which, selectAll) {
    （_scopeTime/_scopeMembers/_scopeSources/_cloudData），谁在前台就只重绘谁。 */
 function _renderScopeViews() {
   if (currentTab === 'printers') renderPrinters();
+  else if (currentTab === 'paper') renderPaperPools();
   else if (currentTab === 'coverage') renderCoverage();   /* v7.40：覆盖率页的「本周」卡要看 _cloudData */
   else renderCloud();
 }
@@ -7383,6 +7766,12 @@ document.addEventListener('keydown', function (e) {
   if (document.querySelector('#fpViewer.fpv-on, #modalRoot .modal-backdrop, #fPrevMenu, #priceMenu, .st-menu')) return;
   setOrdersFullscreen(false);
 });
+function toggleCloudPaperBatchMode() {
+  if (!hasPaperPools()) { toast('请先在「纸库管理」中创建纸库', 'error'); return; }
+  _cloudPaperBatchMode = !_cloudPaperBatchMode;
+  if (!_cloudPaperBatchMode) { _ppSelected = {}; _ppLastClickedKey = ''; }
+  _rerenderOrdersOnly();
+}
 /* 订单明细完整区块（h2 + 状态筛选 + 分页 + 表格），renderCloud 与局部刷新共用 */
 function _renderOrderListHTML() {
   closeOrderStatusMenu();
@@ -7400,16 +7789,21 @@ function _renderOrderListHTML() {
      腾出的宽度由 _orderColWidths() 补给 时间/开始打印/接单设备（见该函数说明） */
   var typeUsed = _typeSlotsUsed(pageOrders);
   var colW = _orderColWidths(typeUsed);
+  var _ppMode = !!(_cloudPaperBatchMode && hasPaperPools());
 
   var h = '<div class="section' + (_ordersFullscreen ? ' orders-fullscreen' : '') + '" id="cloud-orders"><h2>'
     + '<div class="orders-head-row"><span>📋 订单明细</span> <span class="hint">' + total + ' 条，时间倒序 · 自打/放弃/取消/打回/失败/⏳离线未同步/⚠️云端拒收订单金额仅展示、不计入收益 · 带 <b>*</b> 的金额含未计入收益的部分</span>'
     + _ordersFsBtnHTML() + '</div>';
-  /* v7.15：h2 右侧工具条 = 搜索（文件名/备注，输入即筛）+ 标记人（随订正提交）+ 状态筛选。
+  /* v7.15：h2 右侧工具条 = 搜索（文件名/备注，输入即筛）+ 标记人（随订正提交）+ 批量转纸库 + 状态筛选。
      搜索只影响下面这张表（_currentOrderList），KPI/趋势/图表/页脚仍走 filteredOrders，口径不动。 */
   h += '<span class="orders-tools">';
   h += '<span class="orders-search">🔍<input id="ordersSearchInput" type="search" placeholder="搜文件名 / 备注" value="' + esc(_ordersSearch) + '" oninput="onOrdersSearch(this.value)">';
   if (_ordersSearch) h += '<button type="button" class="clr" title="清空搜索" onclick="onOrdersSearch(\'\')">✕</button>';
   h += '</span>';
+  if (hasPaperPools()) {
+    h += '<button type="button" class="btn sm' + (_ppMode ? ' pri' : '') + '" onclick="toggleCloudPaperBatchMode()" title="多选订单批量转移用纸到目标纸库">'
+      + (_ppMode ? '✕ 退出转纸库' : '📦 批量转纸库') + '</button>';
+  }
   if (FINANCE_MODE !== 'local') h += '<span class="st-by">标记人' + _manualBySelectHTML() + '</span>';
   h += '<select onchange="onCloudStatusFilter(this.value)" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--card);color:var(--text);font-size:.8rem">';
   h += '<option value="all"' + (_cloudStatusFilter === 'all' ? ' selected' : '') + '>全部状态</option>';
@@ -7423,12 +7817,25 @@ function _renderOrderListHTML() {
   if (!statusCount.timeout) h += '<option value="timeout"' + (_cloudStatusFilter === 'timeout' ? ' selected' : '') + '>超时 (0)</option>';
   h += '</select></span></h2>';
   h += _ordersPagerHTML(_ordersPage, totalPages, total, true);
+  if (_ppMode) {
+    h += _ppBatchBarHTML(listOrders, 'cloud');
+    var _allPgSelC = pageOrders.length > 0 && pageOrders.every(function (o) { var k = _orderKeyOf(o); return k && !!_ppSelected[k]; });
+    var _allFiltSelC = total > 0 && listOrders.every(function (o) { var k = _orderKeyOf(o); return k && !!_ppSelected[k]; });
+    if (_allPgSelC && !_allFiltSelC && total > pageOrders.length) {
+      h += '<div class="pp-sel-banner">已选中当前页全部 <b>' + pageOrders.length + '</b> 单。'
+        + '<button type="button" class="btn sm pri" onclick="ppSelectAllFiltered(\'cloud\')">全选当前筛选的全部 ' + total + ' 单</button></div>';
+    }
+  }
   if (!pageOrders.length) {
     h += '<div class="empty" style="padding:20px"><p>无匹配订单</p></div>';
   } else {
     /* 表头由 ORDER_FIXED_COLS（固定 9 列）+ 动态 4 列拼出，列宽即表格的唯一真相；
        「状态」列表头额外挂订单状态订正的锁定开关（v7.0，默认 🔒） */
-    var hcols = ORDER_FIXED_COLS.map(function (c) {
+    var _allPgC = _ppMode && pageOrders.length > 0 && pageOrders.every(function (o) { var k = _orderKeyOf(o); return k && !!_ppSelected[k]; });
+    var hcols = (_ppMode
+      ? '<th style="width:34px"><input type="checkbox" class="pp-chk"' + (_allPgC ? ' checked' : '')
+        + ' title="全选/取消本页" onchange="ppToggleSelectPage(this.checked,\'cloud\')"></th>'
+      : '') + ORDER_FIXED_COLS.map(function (c) {
       return '<th style="width:' + c[1] + 'px">' + c[0] +
         (c[2] === 'status' ? _orderStatusLockHTML() : '') +
         (c[2] === 'user' ? _orderUserLockHTML() : '') + '</th>';
@@ -7436,7 +7843,7 @@ function _renderOrderListHTML() {
     hcols += '<th style="width:' + colW.type + 'px">类型' + _orderTypeLockHTML() +
              '</th><th style="width:' + colW.time + 'px">时间</th>' +
              '<th style="width:' + colW.print + 'px">开始打印</th><th style="width:' + colW.device + 'px">接单设备</th>';
-    h += '<div class="table-wrap"><table class="order-table" style="min-width:' + colW.minWidth + 'px"><thead><tr>' + hcols + '</tr></thead><tbody>';
+    h += '<div class="table-wrap"><table class="order-table" style="min-width:' + (colW.minWidth + (_ppMode ? 34 : 0)) + 'px"><thead><tr>' + hcols + '</tr></thead><tbody>';
     pageOrders.forEach(function (o) {
       // v7.3：外部监视订单的 id 是 ext:<job_id>:<detected_at>（含冒号/空格），不能进内联事件，
       // 行 key 用安全派生值；云端订单仍走 safeId（十进制白名单）。
@@ -7500,7 +7907,13 @@ function _renderOrderListHTML() {
       }
       var _amtTip = _tipParts.join(' · ');
       var addr = _orderAddr(o);
-      h += '<tr class="order-row st-bar' + (isExp ? ' expanded' : '') + '" data-order="' + oidS + '" style="--row-stc:' + _statusColor(o.status) + '"' + (oidS ? ' onclick="_toggleOrderExpand(\'' + oidS + '\')"' : '') + '>';
+      var _ppRowKey = _ppMode ? _orderKeyOf(o) : '';
+      var _ppSel = !!(_ppRowKey && _ppSelected[_ppRowKey]);
+      h += '<tr class="order-row st-bar' + (isExp ? ' expanded' : '') + (_ppSel ? ' pp-row-sel' : '') + '" data-order="' + oidS + '" style="--row-stc:' + _statusColor(o.status) + '"' + (oidS ? ' onclick="_toggleOrderExpand(\'' + oidS + '\')"' : '') + '>';
+      if (_ppMode) {
+        h += '<td onclick="event.stopPropagation()"><input type="checkbox" class="pp-chk"' + (_ppSel ? ' checked' : '')
+          + ' onclick="event.stopPropagation();ppToggleOrderSelect(\'' + esc(_ppRowKey) + '\',this.checked,event,\'cloud\')"></td>';
+      }
       h += '<td><span class="expand-icon">▶</span></td>';
       h += '<td class="l ell" style="font-family:monospace;font-size:.8rem">' + esc(o.order_number || '#' + o.order_id) + '</td>';
       h += '<td style="white-space:nowrap"><span class="' + srcCls + '"' +
@@ -7537,7 +7950,11 @@ function _renderOrderListHTML() {
       h += '<td>' + o.files_count + '</td>';
       h += '<td title="有效打印页数（按页码范围折算，已含份数）">' + (_orderPages(o) || 0) + '</td>';
       var _osheets = _orderSheets(o);
-      h += '<td title="有效纸张张数（按页码范围折算，已含份数）· 单面 ' + _osheets.single + ' 张 · 双面 ' + _osheets.duplex + ' 张">' + (_osheets.total || 0) + '</td>';
+      var _ppResCell = _ppMode ? paperPoolResolutionForOrder(o) : null;
+      h += '<td title="有效纸张张数（按页码范围折算，已含份数）· 单面 ' + _osheets.single + ' 张 · 双面 ' + _osheets.duplex + ' 张">'
+        + (_osheets.total || 0)
+        + (_ppResCell && _ppResCell.pool ? '<div style="margin-top:2px">' + _ppPoolBadgeHTML(_ppResCell.pool, _ppResCell.reason, true) + '</div>' : '')
+        + '</td>';
       h += '<td style="font-size:.76rem;line-height:1.9" title="' + esc(addr) + '">' + _orderTypeTags(o, money, typeUsed) + '</td>';
       h += '<td class="ell" style="font-size:.76rem;color:var(--muted)">' + esc((o.created_at || '').substring(0, 19)) + '</td>';
       // 开始打印：无则显示 —；有则显示时间，悬停展示后端计算的等待时长
@@ -7550,7 +7967,7 @@ function _renderOrderListHTML() {
         (o.received_label ? esc(o.received_label) : '—') + '</td>';
       h += '</tr>';
       if (o.files && o.files.length) {
-        h += '<tr class="file-expand' + (isExp ? ' open' : '') + '" data-suborder="' + oidS + '"><td colspan="13" class="file-expand-cell"><div class="file-expand-body"><div class="file-expand-inner">';
+        h += '<tr class="file-expand' + (isExp ? ' open' : '') + '" data-suborder="' + oidS + '"><td colspan="' + (_ppMode ? 14 : 13) + '" class="file-expand-cell"><div class="file-expand-body"><div class="file-expand-inner">';
         if (o.remark) {
           h += '<div class="order-remark" title="订单备注">📝 备注：' + _hlText(o.remark, _ordersSearchQuery()) + '</div>';
         }
@@ -9364,6 +9781,9 @@ function _usageEmpty(key) {
            equivPages: 0, equivByPrinter: {}, equivByMember: {},
            waste: 0, wasteOrders: 0, wasteByMember: {}, wasteUnattributed: 0,
            wasteSheets: {}, wasteTotal: 0, wasteManualCount: 0, wasteUnattributedSheets: 0,
+           /* v7.51：纸库维度用量 —— 配置纸库后填充，未配置时全空对象（零回归） */
+           sheetsByPool: {}, sheetsByDayPool: {}, sheetsByMemberPool: {},
+           wasteByPool: {}, wasteByMemberPool: {}, wastePoolOfMember: {}, wasteFinalByPool: {},
            /* v7.39「打印时段」：逐单 { s,w,t,n,p,d,st,no,mid,c } —— 只给时间轴用，
               不参与任何金额/页数计算（失败单也要画在时间轴上，所以挂在正常用量之外）。 */
            sessions: [],
@@ -9455,11 +9875,19 @@ function _usageFromOrders(orders) {
     var nu = _orderNormalUsage(o);
     var pages = nu.pages, sheets = nu.sheets, nf = nu.files;
     /* ⚠ 废纸必须在下面 `if (!pages && !sheets) return;` 之前算完：取消单通常一个 sent 文件都没有 */
+    var ppObj = hasPaperPools() ? paperPoolForOrder(o) : null;
     if (waste > 0) {
       u.waste += waste;
       u.wasteOrders += 1;
       if (mid) u.wasteByMember[mid] = (u.wasteByMember[mid] || 0) + waste;
       else u.wasteUnattributed += waste;
+      if (ppObj) {
+        u.wasteByPool[ppObj.id] = (u.wasteByPool[ppObj.id] || 0) + waste;
+        if (mid) {
+          var wpk = mid + '|' + ppObj.id;
+          u.wasteByMemberPool[wpk] = (u.wasteByMemberPool[wpk] || 0) + waste;
+        }
+      }
     }
     /* 2026-11-15 用户口径（现场原话：「把失败单的页数也算进硒鼓磨损，鼓确实被磨了，
        只是没出合格纸；取消的和放弃的这种不需要管」）：
@@ -9549,6 +9977,18 @@ function _usageFromOrders(orders) {
     } else {
       u.unattributedPages += pages;
       u.unattributedSheets += sheets;
+    }
+    /* v7.51：按纸库累加正常出纸张数（逐日 + 按成员） */
+    if (ppObj && sheets > 0) {
+      u.sheetsByPool[ppObj.id] = (u.sheetsByPool[ppObj.id] || 0) + sheets;
+      if (day) {
+        var ppdk = ppObj.id + '|' + day;
+        u.sheetsByDayPool[ppdk] = (u.sheetsByDayPool[ppdk] || 0) + sheets;
+      }
+      if (mid) {
+        var ppmk = mid + '|' + ppObj.id;
+        u.sheetsByMemberPool[ppmk] = (u.sheetsByMemberPool[ppmk] || 0) + sheets;
+      }
     }
     var bound = printerForOrder(o);
     var p = bound;
@@ -9642,8 +10082,18 @@ function _applyWasteToUsage(u, key) {
       if (!u.sheetsByDay[u._wasteAddDay]) delete u.sheetsByDay[u._wasteAddDay];
     }
   }
+  if (u._wastePoolAdd && typeof u._wastePoolAdd === 'object') {
+    Object.keys(u._wastePoolAdd).forEach(function (k) {
+      var prevN = +u._wastePoolAdd[k] || 0;
+      if (prevN > 0 && u.sheetsByDayPool && u.sheetsByDayPool[k] != null) {
+        u.sheetsByDayPool[k] = Math.max(0, u.sheetsByDayPool[k] - prevN);
+        if (!u.sheetsByDayPool[k]) delete u.sheetsByDayPool[k];
+      }
+    });
+  }
   u._wasteAdd = 0;
   u._wasteAddDay = '';
+  u._wastePoolAdd = null;
   var members = getMembers();
   var manual = 0, total = 0;
   u.wasteSheets = {};
@@ -9725,6 +10175,78 @@ function _applyWasteToUsage(u, key) {
       u.sheetsByDay[lastDay] = (u.sheetsByDay[lastDay] || 0) + total;
       u._wasteAdd = total;
       u._wasteAddDay = lastDay;
+    }
+  }
+  /* v7.51：将废纸同步扣入对应纸库（留空自动预估 → 各失败单精准落入其所属纸库；
+     人工填报 → 扣入该成员本月主用纸库，无正常出纸则取月末默认纸库，再退兜底库）。 */
+  u.wastePoolOfMember = {};
+  u.wasteFinalByPool = {};
+  if (hasPaperPools()) {
+    var rangeP = _usageMonthRange(key);
+    var lastDayP = rangeP ? rangeP.end : '';
+    var fbP = fallbackPaperPool();
+    var fbPid = fbP ? fbP.id : '';
+    var poolWasteAdd = {};
+    var knownMemSet = {};
+    members.forEach(function (mem) { knownMemSet[mem.id] = true; });
+    var _memberDominantPool = function (mid) {
+      var best = '', bestN = 0;
+      Object.keys(u.sheetsByMemberPool || {}).forEach(function (k) {
+        var bar = k.indexOf('|');
+        if (bar <= 0 || k.slice(0, bar) !== mid) return;
+        var pid = k.slice(bar + 1), n = +u.sheetsByMemberPool[k] || 0;
+        if (n > bestN || (n === bestN && n > 0 && (!best || pid < best))) { best = pid; bestN = n; }
+      });
+      if (best) return best;
+      var defP = _matchPoolByMember(mid, lastDayP);
+      return defP ? defP.id : fbPid;
+    };
+    members.forEach(function (mem) {
+      var domPid = _memberDominantPool(mem.id);
+      if (domPid) u.wastePoolOfMember[mem.id] = domPid;
+      var manualV = wasteManualOf(key, mem.id);
+      if (manualV === null) {
+        /* 留空 = 预估：逐纸库精确累加该成员失败单废纸 */
+        var addedAny = false;
+        Object.keys(u.wasteByMemberPool || {}).forEach(function (k) {
+          var bar = k.indexOf('|');
+          if (bar <= 0 || k.slice(0, bar) !== mem.id) return;
+          var pid = k.slice(bar + 1), n = Math.max(0, Math.round(+u.wasteByMemberPool[k] || 0));
+          if (n > 0) { poolWasteAdd[pid] = (poolWasteAdd[pid] || 0) + n; addedAny = true; }
+        });
+        if (!addedAny && domPid) {
+          var estFallback = wasteEstimateOf(u, mem.id);
+          if (estFallback > 0) poolWasteAdd[domPid] = (poolWasteAdd[domPid] || 0) + estFallback;
+        }
+      } else if (manualV > 0 && domPid) {
+        poolWasteAdd[domPid] = (poolWasteAdd[domPid] || 0) + manualV;
+      }
+    });
+    /* 未归属 / 已删成员的废纸按各自纸库补入 */
+    var knownByPool = {};
+    Object.keys(u.wasteByMemberPool || {}).forEach(function (k) {
+      var bar = k.indexOf('|');
+      if (bar <= 0) return;
+      var mid = k.slice(0, bar), pid = k.slice(bar + 1);
+      if (knownMemSet[mid]) knownByPool[pid] = (knownByPool[pid] || 0) + Math.max(0, Math.round(+u.wasteByMemberPool[k] || 0));
+    });
+    Object.keys(u.wasteByPool || {}).forEach(function (pid) {
+      var totP = Math.max(0, Math.round(+u.wasteByPool[pid] || 0));
+      var remP = Math.max(0, totP - (knownByPool[pid] || 0));
+      if (remP > 0) poolWasteAdd[pid] = (poolWasteAdd[pid] || 0) + remP;
+    });
+    u.wasteFinalByPool = poolWasteAdd;
+    if (lastDayP) {
+      u.sheetsByDayPool = u.sheetsByDayPool || {};
+      var addedKeys = {};
+      Object.keys(poolWasteAdd).forEach(function (pid) {
+        var n = poolWasteAdd[pid] || 0;
+        if (!(n > 0)) return;
+        var dk = pid + '|' + lastDayP;
+        u.sheetsByDayPool[dk] = (u.sheetsByDayPool[dk] || 0) + n;
+        addedKeys[dk] = n;
+      });
+      if (Object.keys(addedKeys).length) u._wastePoolAdd = addedKeys;
     }
   }
   return u;
@@ -10088,10 +10610,8 @@ function _frozenBlock(what) {
      ① 月份栏的区间徽标 + 改区间（硬校验首尾相接，见 periodSeriesProblem）；
      ② 收支清算顶部的结算条：未结清 → 「结清并冻结」；已结清 → 冻结说明 + 重新开启 +
         「冻结后被改动过」横幅（frozenDriftOf 拿当前账面和快照逐项比）；
-     ③ 对账卡片：区间订单实收 / 登记代收 / 差额 / 未归属页张 / 无库存可摊 —— 帮人判断
-        「这个月的账是不是收全了」，不参与任何结算计算；
-     ④ 打印机页「只看未归属 + 多选批量指定」；
-     ⑤ 废纸磨损补差开关（默认沿用旧口径 = 开）。
+     ③ 打印机页「只看未归属 + 多选批量指定」；
+     ④ 废纸磨损补差开关（默认沿用旧口径 = 开）。
    铁律：这里只展示 calcMonth / 用量缓存的既有数字，绝不另算一份金额。 */
 
 /* ── ① 区间徽标 ── */
@@ -10202,47 +10722,7 @@ function freezeBarHTML(m) {
   return h;
 }
 
-/* ── ③ 对账卡片（只读展示，不参与任何计算） ── */
-function reconCardHTML(r, m) {
-  var key = m.key;
-  var u = (r && r.usage) || usageOfMonth(key) || null;
-  var ustate = usageStateOfMonth(key);
-  var revenue = (u && u.revenueCents) || 0;
-  var revenueN = (u && u.revenueOrders) || 0;
-  var cash = (r && r.totalInc) || 0;              // 记账页手填的代收合计（calcMonth 口径）
-  var gap = revenue - cash;
-  var unPages = (u && u.unattributedPages) || 0;
-  var unSheets = (u && u.unattributedSheets) || 0;
-  var am = (r && r.amort) || null;
-  var amReady = !!am && (am.state === 'ready' || am.state === 'none');
-  var noStockSheets = (am && am.uncovered && am.uncovered.paper && am.uncovered.paper[key]) || 0;
-  var noStockPages = (am && am.uncovered && am.uncovered.toner && am.uncovered.toner[key]) || 0;
-
-  var h = '<div class="section" id="reconCard"><h2>🧮 对账 '
-    + '<span class="hint">（' + esc(periodRangeOf(key).start + ' ~ ' + periodRangeOf(key).end) + ' · 只做核对，不参与结算）</span></h2>';
-  h += '<div class="table-wrap"><table><thead><tr><th class="l">项目</th><th>金额 / 数量</th><th class="l">说明</th></tr></thead><tbody>';
-  h += '<tr><td class="l">区间订单实收</td><td>' + (ustate === 'ready' ? RMB(revenue) : '—')
-    + (ustate === 'ready' ? ' <span style="color:var(--muted);font-size:.76rem">(' + fmtInt(revenueN) + ' 单)</span>' : '')
-    + '</td><td class="l" style="font-size:.78rem;color:var(--muted)">区间内<b>已完成</b>订单的已定稿实收（与订单页同一个数）</td></tr>';
-  h += '<tr><td class="l">登记代收</td><td>' + RMB(cash) + '</td>'
-    + '<td class="l" style="font-size:.78rem;color:var(--muted)">「记账 → 代收」里手填的合计（结算按它分钱）</td></tr>';
-  h += '<tr><td class="l">差额（实收 − 代收）</td><td' + (gap ? ' style="font-weight:700;color:' + (gap > 0 ? 'var(--orange)' : 'var(--neg)') + '"' : '') + '>'
-    + RMB(gap) + '</td><td class="l" style="font-size:.78rem;color:var(--muted)">'
-    + (gap === 0 ? '两边对上了' : (gap > 0 ? '订单收了钱但代收没登记全（少登记）' : '代收比订单实收多（多登记 / 含线下单）'))
-    + '</td></tr>';
-  h += '<tr><td class="l">未归属用量</td><td>' + (ustate === 'ready' ? (fmtInt(unPages) + ' 页 / ' + fmtInt(unSheets) + ' 张') : '—') + '</td>'
-    + '<td class="l" style="font-size:.78rem;color:var(--muted)">订单没绑定成员 ⇒ 这部分页/纸摊不到人'
-    + (unPages || unSheets ? '（<b>' + (r && r.basis === 'usage' && r.basisFallback ? '已临时退回均摊' : '按用量分摊会摊不到人') + '</b>）' : '') + '</td></tr>';
-  h += '<tr><td class="l">无库存可摊</td><td>' + (amReady ? (fmtInt(noStockSheets) + ' 张 / ' + fmtInt(noStockPages) + ' 页') : '—') + '</td>'
-    + '<td class="l" style="font-size:.78rem;color:var(--muted)">本月有用量但没有对应采购库存（没录采购 / 已用完）⇒ 这部分没摊销</td></tr>';
-  h += '</tbody></table></div>';
-  h += '<div style="margin-top:8px;font-size:.78rem;color:var(--muted)">'
-    + '这张卡只回答「钱和用量有没有收全 / 摊全」，<b>不改任何数字</b>；要修就去「记账」补代收、去「打印机」页把订单指定到机器或成员。'
-    + '</div></div>';
-  return h;
-}
-
-/* ── ④ 打印机页：只看未归属 + 多选批量指定 ── */
+/* ── ③ 打印机页：只看未归属 + 多选批量指定 ── */
 var _ordSel = {};                 // 订单键 → true
 var _ordOnlyUnassigned = false;   // 只看「成员未归属」
 var _ordRowIndex = {};            // 订单键 → { o, pages, dep, ... }（批量指定时反查）
@@ -10898,6 +11378,7 @@ function paperStatsSectionHTML(r, m) {
   } else if (!u) {
     h += '<div style="color:var(--orange);font-size:.85rem;margin-bottom:8px">⚠️ 未取到本月用量：正常出纸张数未知（废纸仍可手工填，会照常计入本月用纸量）。</div>';
   }
+  var _ppHas = hasPaperPools();
   h += '<div class="table-wrap"><table><thead><tr><th></th><th>正常用纸</th><th>废纸（可编辑）</th><th>合计</th><th>废纸来源</th></tr></thead><tbody>';
   var tn = 0, tw = 0;
   getMembers().forEach(function (mem) {
@@ -10906,15 +11387,19 @@ function paperStatsSectionHTML(r, m) {
     var est = wasteEstimateOf(u, mem.id);
     var waste = (manual === null) ? est : manual;
     tn += normal; tw += waste;
-    /* v7.32：`data-mid` + oninput + onblur 三件套 —— 见 updWastePaper / _wasteFocusSnapshot 的注释。
-       oninput 保证「边打边存」（重画不会把这格正在输入的字吞掉）；onblur 只负责收尾重算摊销；
-       data-mid 是重画后「找回同一个成员那一格」的唯一依据（行序会随成员增删变）。
-       这里刻意用 type="text" + inputmode="numeric" 而不是 type="number"：number 型**不支持
-       selection API**（selectionStart 恒 null、setSelectionRange 抛 InvalidStateError，且程序
-       设 value 后光标停在最前面），重画还原焦点后就变成「输 375 得到 537」；数字键位由
-       inputmode 负责，合法性由 updWastePaper 校验（不合法标红 + 提示，不清用户输入）。 */
+    var _poolSub = '';
+    if (_ppHas && u && u.sheetsByMemberPool) {
+      var _parts = [];
+      getPaperPools().forEach(function (pp) {
+        var n = Math.max(0, Math.round(+u.sheetsByMemberPool[mem.id + '|' + pp.id] || 0));
+        if (n > 0) _parts.push('<span class="pp-dot" style="background:' + sanitizeColor(pp.color) + ';margin-right:3px"></span>' + esc(pp.name) + ' ' + fmtInt(n));
+      });
+      if (_parts.length) _poolSub = '<div style="font-size:.71rem;color:var(--muted);margin-top:2px">' + _parts.join(' · ') + '</div>';
+    }
+    var _wPoolId = (_ppHas && u && u.wastePoolOfMember) ? u.wastePoolOfMember[mem.id] : '';
+    var _wPoolObj = _wPoolId ? paperPoolById(_wPoolId) : null;
     h += '<tr data-wmid="' + esc(mem.id) + '"><td style="font-weight:700;color:' + sanitizeColor(MC(mem.id)) + '">' + esc(mem.name) + '</td>';
-    h += '<td>' + fmtInt(normal) + ' 张</td>';
+    h += '<td>' + fmtInt(normal) + ' 张' + _poolSub + '</td>';
     /* v7.33：锁定态 = 只读 + 点一下就弹密码框（与订单明细"锁定态不给编辑入口"不同：
        这里点格子本身就是入口 —— 用户抱怨过"提示要解锁却找不到地方输密码"）。 */
     var _wl = _wasteLocked();
@@ -10927,7 +11412,9 @@ function paperStatsSectionHTML(r, m) {
       + 'onchange="updWastePaper(\'' + mem.id + '\', this.value, this)" '
       + 'onblur="_wasteFlushSoon()"></td>';
     h += '<td class="js-wsum" style="font-weight:700">正常 ' + fmtInt(normal) + ' + 废 ' + fmtInt(waste) + ' 张</td>';
-    h += '<td class="js-wover">' + (manual === null ? '<span class="tag b">预估</span>' : '<span class="tag g">人工</span>') + '</td></tr>';
+    h += '<td class="js-wover">' + (manual === null ? '<span class="tag b">预估</span>' : '<span class="tag g">人工</span>')
+      + (_wPoolObj ? '<div style="font-size:.7rem;color:var(--muted);margin-top:2px" title="手填废纸扣入该纸库；留空自动预估时按每单各自纸库精准扣减">扣：' + esc(_wPoolObj.name) + '</div>' : '')
+      + '</td></tr>';
   });
   /* 未归属：删除过成员 / 订单没绑定成员 —— 纸真的废了，但摊不到任何人头上 */
   var orphanWaste = 0, known = {};
@@ -10950,6 +11437,19 @@ function paperStatsSectionHTML(r, m) {
   h += '<tr class="tfoot"><td>合计</td><td>' + fmtInt(tn) + ' 张</td><td class="js-wtw">' + fmtInt(tw) + ' 张</td><td class="js-wfoot">正常 '
     + fmtInt(tn) + ' + 废 ' + fmtInt(tw) + ' 张</td><td></td></tr>';
   h += '</tbody></table></div>';
+  if (_ppHas && u) {
+    var _poolLines = getPaperPools().map(function (pp) {
+      var pn = Math.max(0, Math.round(+((u.sheetsByPool || {})[pp.id]) || 0));
+      var pw = Math.max(0, Math.round(+((u.wasteFinalByPool || {})[pp.id]) || 0));
+      if (!pn && !pw && pp.status === 'archived') return '';
+      return '<span class="pp-pill"><span class="pp-dot" style="background:' + sanitizeColor(pp.color) + '"></span>'
+        + esc(pp.name) + '：正常 ' + fmtInt(pn) + ' + 废 ' + fmtInt(pw) + ' = <b>' + fmtInt(pn + pw) + ' 张</b></span>';
+    }).filter(Boolean);
+    if (_poolLines.length) {
+      h += '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:.8rem">'
+        + '<span style="color:var(--muted)">📄 各纸库本月耗纸：</span>' + _poolLines.join(' ') + '</div>';
+    }
+  }
   var _manualCnt = getMembers().filter(function (mem) { return wasteManualOf(key, mem.id) !== null; }).length;
   h += '<div style="margin-top:8px;font-size:.8rem;color:var(--muted)">'
     + '「废纸」= 本月<b>没产出纸</b>的订单（失败 / 放弃打印 / 已取消）本该用掉的纸张数，按订单归属的成员计；'
@@ -11660,7 +12160,9 @@ function consumableAmortSectionHTML(r, m) {
     return h;
   }
   if (state === 'ready' && am && am.lots && am.lots.length) {
-    h += '<div class="table-wrap"><table><thead><tr><th>耗材</th><th>所属打印机</th><th>采购（日期 · 金额 · 采购人）</th><th>总量</th><th>单价</th><th>累计使用</th><th>已摊销</th><th>本月用量</th><th>本月摊销</th><th>剩余未摊销</th></tr></thead><tbody>';
+    var _amHasPools = hasPaperPools();
+    var _amOwnerTh = _amHasPools ? '<th>所属打印机 / 纸库</th>' : '<th>所属打印机</th>';
+    h += '<div class="table-wrap"><table><thead><tr><th>耗材</th>' + _amOwnerTh + '<th>采购（日期 · 金额 · 采购人）</th><th>总量</th><th>单价</th><th>累计使用</th><th>已摊销</th><th>本月用量</th><th>本月摊销</th><th>剩余未摊销</th></tr></thead><tbody>';
     am.lots.forEach(function (d) {
       var buyer = getMember(d.payer);
       var isToner = d.kind === 'toner';
@@ -11673,7 +12175,7 @@ function consumableAmortSectionHTML(r, m) {
       var avgPct = scopePages > 0 ? (scopeEquiv * 5 / scopePages) : 0;
       var pctUsed = (isToner && d.ratedPages > 0) ? (d.usedUnits / d.ratedPages * 100) : 0;
       h += '<tr><td style="font-weight:700">' + esc(d.label) + (d.item ? '<div style="font-size:.72rem;color:var(--muted);font-weight:400">' + esc(d.item) + '</div>' : '') + '</td>';
-      /* v7.10：这支耗材按哪台机的用量摊销（硒鼓）；A4纸 / 未指定硒鼓 = 全队用量（旧口径） */
+      /* v7.10/v7.51：硒鼓按所属打印机、A4纸配置纸库后按所属纸库摊销；未指定/未建纸库 = 全队用量（旧口径） */
       if (d.kind === 'toner' && d.scope === 'printer') {
         h += '<td style="font-size:.8rem;white-space:nowrap">🖨 ' + esc(d.printerName || d.printerId)
           + '<div style="font-size:.72rem;color:var(--muted)">按该机本月 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
@@ -11682,6 +12184,15 @@ function consumableAmortSectionHTML(r, m) {
           + '<div style="font-size:.72rem;color:var(--muted)">按全队 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
       } else if (d.kind === 'toner') {
         h += '<td style="font-size:.8rem;color:var(--muted);white-space:nowrap">未指定<div style="font-size:.72rem">按全队本月 ' + fmtInt(d.monthUnits) + ' 等效页摊</div></td>';
+      } else if (d.kind === 'paper' && d.scope === 'pool') {
+        var _pObj = paperPoolById(d.paperPoolId);
+        h += '<td style="font-size:.8rem;white-space:nowrap">'
+          + (_pObj ? '<span class="pp-dot" style="background:' + sanitizeColor(_pObj.color) + ';margin-right:5px"></span>' : '📄 ')
+          + esc(d.paperPoolName || d.paperPoolId)
+          + '<div style="font-size:.72rem;color:var(--muted)">按该纸库本月 ' + fmtInt(d.monthUnits) + ' 张摊</div></td>';
+      } else if (d.kind === 'paper' && d.poolMissing) {
+        h += '<td style="font-size:.8rem;color:var(--orange);white-space:nowrap">⚠ 原所属纸库已删除'
+          + '<div style="font-size:.72rem;color:var(--muted)">按全队 ' + fmtInt(d.monthUnits) + ' 张摊</div></td>';
       } else {
         h += '<td style="font-size:.8rem;color:var(--muted);white-space:nowrap">—<div style="font-size:.72rem">A4纸按全队 ' + fmtInt(d.monthUnits) + ' 张摊</div></td>';
       }
@@ -11711,6 +12222,8 @@ function consumableAmortSectionHTML(r, m) {
         h += '<div style="font-size:.72rem;color:var(--muted)">剩余 ≈ ' + fmtInt(_rem) + ' 等效页'
           + (avgPct > 0 ? ' ≈ ' + fmtInt(_sheetsLeft) + ' 张（按当前覆盖率 ' + avgPct.toFixed(2) + '%）' : '（还没有本月覆盖率数据）')
           + '</div>';
+      } else if (d.kind === 'paper' && d.remainingUnits > 0) {
+        h += '<div style="font-size:.72rem;color:var(--muted)">剩余 ' + fmtInt(d.remainingUnits) + ' 张</div>';
       }
       h += '</td></tr>';
     });
@@ -11744,6 +12257,29 @@ function consumableAmortSectionHTML(r, m) {
             return '<b>' + esc(b.name || pid) + '</b> 本月 ' + fmtInt(b.monthUnits) + ' 页 / ' + RMB(b.monthCents);
           }).join(' · ')
         + '<span style="color:var(--muted)">（硒鼓是按打印机买的：一台机买的鼓只按这台机打的页数摊）</span></div>';
+    }
+    /* v7.51：按纸库摊销汇总 + 单纸库超用/已删纸库提示 */
+    var _ppKeys = Object.keys(am.papersByPool || {});
+    if (_ppKeys.length) {
+      h += '<div style="margin-top:6px;font-size:.82rem">📄 按纸库摊销（各纸库独立 FIFO）：'
+        + _ppKeys.map(function (ppid) {
+            var b = am.papersByPool[ppid];
+            return '<b>' + esc(b.name || ppid) + '</b> 本月 ' + fmtInt(b.monthUnits) + ' 张 / ' + RMB(b.monthCents);
+          }).join(' · ')
+        + '<span style="color:var(--muted)">（每个纸库只扣归属到该纸库的订单用纸，互不串库）</span></div>';
+    }
+    var _ppNameOf = {};
+    am.lots.forEach(function (d) { if (d.paperPoolId) _ppNameOf[d.paperPoolId] = d.paperPoolName || d.paperPoolId; });
+    Object.keys(am.uncoveredPool || {}).forEach(function (ppid) {
+      var n = ((am.uncoveredPool[ppid] || {})[m.key]) || 0;
+      if (n > 0) {
+        h += '<div style="margin-top:6px;font-size:.8rem;color:var(--orange)">⚠ 纸库「' + esc(_ppNameOf[ppid] || paperPoolNameOf(ppid) || ppid) + '」本月有 '
+          + fmtInt(n) + ' 张用纸没有对应库存（采购未录入或已用完），这部分未计摊销。</div>';
+      }
+    });
+    if (am.lots.some(function (d) { return d.poolMissing; })) {
+      h += '<div style="margin-top:6px;font-size:.8rem;color:var(--orange)">⚠ 有 A4 纸采购的「所属纸库」已不在纸库台账中：'
+        + '这些批次已按全队张数摊销。请到 <b>「手动记账 → 采购支出」</b> 重新选择纸库。</div>';
     }
     /* 2026-11-15 用户口径：失败单的页数也算进硒鼓磨损。把这块显式说出来，
        否则「本月 N 页」会跟「用量统计」的页数对不上，像是算错了。 */
@@ -11873,10 +12409,9 @@ function renderDash() {
   }
   _destroyDashCharts();
 
-  /* v7.38：结算条（未结清 → 结清并冻结；已结清 → 冻结说明 / 重新开启 / 被改动横幅）
-     与对账卡片（钱和用量有没有收全、摊全）。两者都只展示，不另算金额。 */
+  /* v7.38：结算条（未结清 → 结清并冻结；已结清 → 冻结说明 / 重新开启 / 被改动横幅）。
+     （对账卡片已按需求移除；revenueCents/revenueOrders 仍留在用量摘要与漂移指纹里。） */
   h += freezeBarHTML(m);
-  h += reconCardHTML(r, m);
 
   /* v7.12：明细区一律折成「一行摘要」（点开才摊明细）。
      收起态就是这张表最该看的那两个数，扫一眼不必滚屏；展开态才是逐项可核对的表。
@@ -12056,7 +12591,7 @@ function _foldSums(r, m) {
     dep: (r.depTotal > 0 ? ('团队 −' + RMB(r.depTotal)) : '团队 ¥0.00')
       + ((r.wearTotal || 0) > 0 ? (' · 损耗费 ' + RMB(r.wearTotal)) : '')
       + ' · ' + (r.depByPrinter || []).length + ' 台机',
-    income: RMB(t.totalInc) + ' · 服务分 ' + fmtInt(r.totalScore || 0),
+    income: RMB(t.totalInc) + ' · 服务分 ' + fmtScore(r.totalScore || 0),
     incomeHint: '投资 ' + (r.rate * 100).toFixed(1) + '%',
     pl: sgn(t.totalPL),
     advance: '待收回 ' + RMB(advIn) + ' · 待补 ' + RMB(advOut),
@@ -12112,7 +12647,7 @@ function dashKpiHTML(r, totalPL, basisLabel, amortSub) {
   h += '<div class="kpi-card c-blue"><div class="kpi-ico">🧾</div><div class="num" data-count="' + r.totalExp + '" data-prefix="¥">0</div><div class="lbl">采购支出</div><div class="sub">' + basisLabel + amortSub + '</div></div>';
   h += '<div class="kpi-card c-green"><div class="kpi-ico">💵</div><div class="num" data-count="' + r.totalInc + '" data-prefix="¥">0</div><div class="lbl">代收总额</div><div class="sub">' + r.memberCount + ' 人均摊投资回报</div></div>';
   h += '<div class="kpi-card ' + (totalPL >= 0 ? 'c-green' : 'c-red') + '"><div class="kpi-ico">📈</div><div class="num" data-count="' + totalPL + '" data-prefix="¥">0</div><div class="lbl">本月盈亏</div><div class="sub">' + (totalPL >= 0 ? '盈利' : '亏损') + (r.depTotal > 0 ? ' · 已扣折旧 ' + RMB(r.depTotal) : '') + '</div></div>';
-  h += '<div class="kpi-card c-orange"><div class="kpi-ico">⭐</div><div class="num">' + r.totalScore + '</div><div class="lbl">服务总分</div><div class="sub">上限 ' + r.scoreCap + ' 分/项</div></div>';
+  h += '<div class="kpi-card c-orange"><div class="kpi-ico">⭐</div><div class="num">' + fmtScore(r.totalScore) + '</div><div class="lbl">服务总分</div><div class="sub">上限 ' + r.scoreCap + ' 分/项</div></div>';
   h += '</div>';
   return h;
 }
@@ -12187,7 +12722,7 @@ function dashShareHTML(r) {
   /* v7.11-C：行数据全部来自 calcMonth 的 view.share（权重 / 占比 / 应摊同一处算好），
      本函数只排版 —— 不再自己 Σ 权重、不再自己除比例。 */
   var v = r.view;
-  var _unitWord = { sheets: '张', pages: '页', pagesOnPrinter: '页' };
+  var _unitWord = { sheets: '张', sheetsInPool: '张', pages: '页', pagesOnPrinter: '页' };
   h += '<div style="font-weight:700;margin:16px 0 8px">按' + (r.useUsage ? '用量' : '人头') + '分摊到人</div>';
   /* ── v7.26：每一笔采购各摊各的（用户 2026-11-16 现场提问） ──
      以前只给「每人合计」一张表，看起来像「把纸和鼓加起来按纸的比例重分」。
@@ -12199,10 +12734,14 @@ function dashShareHTML(r) {
     });
     h += '<th>合计</th></tr></thead><tbody>';
     v.purchaseItems.forEach(function (it) {
-      var unitLabel = it.unit === 'sheets' ? '按张' : (it.unit === 'pagesOnPrinter' ? '按本机页' : (it.unit === 'pages' ? '按页' : '均摊'));
+      var unitLabel = it.unit === 'sheetsInPool' ? '按纸库张'
+        : (it.unit === 'sheets' ? '按张' : (it.unit === 'pagesOnPrinter' ? '按本机页' : (it.unit === 'pages' ? '按页' : '均摊')));
       if (it.unit === 'pagesOnPrinter' && it.printerId) {
         var pn = printerNameOf(it.printerId);
         if (pn) unitLabel += '·' + esc(pn);
+      } else if (it.unit === 'sheetsInPool' && it.paperPoolId) {
+        var ppn = paperPoolNameOf(it.paperPoolId);
+        if (ppn) unitLabel += '·' + esc(ppn);
       }
       h += '<tr><td>' + esc(it.item) + '</td>';
       h += '<td style="color:var(--muted)">' + unitLabel + '</td>';
@@ -12329,7 +12868,7 @@ function dashIncomeHTML(r) {
     h += '<tr>';
     h += '<td style="font-weight:700;color:' + sanitizeColor(MC(row.id)) + '">' + esc(MN(row.id)) + '</td>';
     h += '<td>' + RMB(row.invest) + '</td>';
-    h += '<td>' + (row.score || 0) + '</td>';
+    h += '<td>' + fmtScore(row.score || 0) + '</td>';
     h += '<td>' + (row.svcRatio * 100).toFixed(1) + '%</td>';
     h += '<td>' + RMB(row.svc) + '</td>';
     h += '<td style="font-weight:700">' + RMB(row.redist) + '</td>';
@@ -12531,15 +13070,24 @@ function playSettledEntrance(ustate, amortState) {
   if (trackDashShape()) _dashEntranceUntil = now + ENTRANCE_WINDOW_MS;   // 占位→卡片、成员载入、区块增减
   if (!_dashEntranceUntil || now > _dashEntranceUntil) return;
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  var nodes = $$('#tab-dash .kpi-card, #tab-dash .section, #tab-dash .settle-box');
+  /* v7.49：只给**顶层**卡片 / 折叠区块逐个入场。折叠块内部还嵌着 .section / .settle-box，
+     旧选择器把它们也当成动画节点：① 同一块被父、子各播一次；② 节点序号很快越过
+     12 的封顶 ⇒ 从「分配与损益」起所有块的 delay 都被钳成 540ms，看起来是一起出现。
+     现在排除 .cs-inner 里的嵌套节点与任何入场容器内部的节点，且不再封顶 delay。 */
+  var nodes = $$('#tab-dash .kpi-card, #tab-dash .section, #tab-dash .settle-box').filter(_dashEntranceTopNode);
   if (!nodes || !nodes.forEach) return;
   nodes.forEach(function (node, i) {
     if (!node.animate) return;             // 老 Safari 没有 WAAPI：直接就是终态，不影响读数
     node.animate(
       [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }],
-      { duration: 360, delay: Math.min(i, 12) * 45,
+      { duration: 360, delay: i * 45,
         easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' });
   });
+}
+function _dashEntranceTopNode(node) {
+  if (node.closest('.cs-inner')) return false;
+  var p = node.parentElement;
+  return !(p && p.closest && p.closest('.kpi-card, .section, .settle-box'));
 }
 
 /* 建议转账 vs 实际已转（渲染 + 就地刷新共用） */
@@ -13331,7 +13879,7 @@ function dashChartsHTML(r, m) {
 
   /* 6. 服务评分分配 */
   h += '<div class="dash-chart-card">'
-     + '<div class="dash-chart-head"><h3>⭐ 服务评分分配</h3><span class="dash-chart-badge">分红 ' + ratePct + '% · 总分 ' + fmtInt(r.totalScore || 0) + '</span></div>'
+      + '<div class="dash-chart-head"><h3>⭐ 服务评分分配</h3><span class="dash-chart-badge">分红 ' + ratePct + '% · 总分 ' + fmtScore(r.totalScore || 0) + '</span></div>'
      + '<div class="dash-chart-canvas"><canvas id="dash-chart-score"></canvas></div>'
      + '</div>';
 
@@ -13530,7 +14078,7 @@ function _renderDashCharts(r, m, noAnim) {
     _dashCharts.score = new Chart(c5, {
       type: 'bar',
       data: {
-        labels: byM.map(function (p) { return MN(p.id) + ' (' + fmtInt(p.score || 0) + '分)'; }),
+        labels: byM.map(function (p) { return MN(p.id) + ' (' + fmtScore(p.score || 0) + '分)'; }),
         datasets: [
           { label: '服务评分分配', data: byM.map(function (p) { return yuan(p.service); }), backgroundColor: byM.map(function (p) { return sanitizeColor(MC(p.id)); }), borderRadius: 6, maxBarThickness: 42 }
         ]
@@ -13753,7 +14301,7 @@ function dashCalcTraceHTML(r) {
         accS += cents;
         return { label: label, cents: cents, acc: accS, note: note };
       };
-      var scoreNote = '本人 ' + fmtInt(p.score || 0) + ' 分 / 全队 ' + fmtInt(st.scoreTotal || 0) + ' 分，按分加权（全队 0 分时均分）';
+      var scoreNote = '本人 ' + fmtScore(p.score || 0) + ' 分 / 全队 ' + fmtScore(st.scoreTotal || 0) + ' 分，按分加权（全队 0 分时均分）';
       var svcRows = [
         lineS('＋ 投资者分红', p.invest, '本月订单收入的 ' + ratePct + '%，成员之间均分（不受打分影响）'),
         lineS('＋ 服务评分分配', p.service, scoreNote),
@@ -13887,7 +14435,7 @@ function dashCalcTraceHTML(r) {
     };
     var tr = [
       line('＋ 投资者分红', p.invest, '本月订单收入的 ' + ratePct + '%，切出来在成员之间均分'),
-      line('＋ 服务评分分配', p.service, '本人 ' + fmtInt(p.score || 0) + ' 分 / 全队 ' + fmtInt(st.scoreTotal || 0) + ' 分，按分加权（全队 0 分时均分）'),
+      line('＋ 服务评分分配', p.service, '本人 ' + fmtScore(p.score || 0) + ' 分 / 全队 ' + fmtScore(st.scoreTotal || 0) + ' 分，按分加权（全队 0 分时均分）'),
       line('− A4 纸应摊', -(p.paper || 0), '他该承担的那份纸钱：按本月出纸张数摊，双面也只算一张纸'),
       line('− 硒鼓应摊', -(p.toner || 0), '按他在那台机器上的出纸页数摊（没指定机器的鼓按全队页数摊）'),
       line('− 其它采购应摊', -(p.other || 0), '运费 / 装订 / 杂项，按全队页数摊'),
@@ -14065,10 +14613,13 @@ function renderEntry() {
      填了就覆盖 rated_pages 当摊销分母（现场标称 11000 的鼓实际约 7053 等效页，
      只按标称摊会把每页成本记低）。A4纸没有这列（张数就是张数）。 */
   var hasToner = m.expenses.some(function (e) { return expenseKind(e) === 'toner'; });
-  h += '<div class="table-wrap"><table class="exp-table' + (hasConsumable ? ' has-qty' : '') + '"><thead><tr><th>日期</th><th class="l">项目</th><th>类型</th>'
+  var hasPaperPoolsNow = hasPaperPools();
+  var _expThead = '<thead><tr><th>日期</th><th class="l">项目</th><th>类型</th>'
     + (hasConsumable ? '<th>数量</th><th>所属打印机</th>' : '')
     + (hasToner ? '<th>实测页数</th>' : '')
-    + '<th>金额（元）</th><th>代付人</th><th></th></tr></thead><tbody>';
+    + '<th>金额（元）</th><th>代付人</th><th></th></tr></thead>';
+  if (hasConsumable && hasPaperPoolsNow) _expThead = _expThead.replace('<th>所属打印机</th>', '<th>所属打印机 / 纸库</th>');
+  h += '<div class="table-wrap"><table class="exp-table' + (hasConsumable ? ' has-qty' : '') + '">' + _expThead + '<tbody>';
   m.expenses.forEach(function (e, i) {
     var eid = safeId(e.id);
     if (!eid) return;   // 非法 ID 跳过该行（safeId 已 console.warn）
@@ -14160,7 +14711,10 @@ function renderEntry() {
   h += '</div>';
 
   /* ── 服务评分（多列成员卡片，压缩纵向高度并方便横向对比） ── */
-  h += '<div class="section"><h2>⭐ 服务贡献评分 <span class="hint">（CEO 每月评估，单项上限 ' + getScoreCap() + ' 分）</span>' + lockBadge('score') + '</h2>';
+  h += '<div class="section"><h2>⭐ 服务贡献评分 <span class="hint">（CEO 每月评估，单项上限 ' + getScoreCap() + ' 分）</span>'
+    + '<button type="button" class="btn sm" style="margin-left:6px" onclick="openScoreRubricModal()" title="查看打印业务 / 采购 / 研发评分准则速查">📖 评分准则</button>'
+    + (unlocked.score ? '<button type="button" class="btn sm" style="margin-left:6px" onclick="syncAllAutoScores()" title="按当月代收金额与采购支出重算所有「打印业务 / 采购」自动评分项">⚡ 一键更新自动分</button>' : '')
+    + lockBadge('score') + '</h2>';
   h += lockBarHTML('score');
   var disabledS = unlocked.score ? '' : ' disabled';
   var scoreCap = getScoreCap();
@@ -14171,17 +14725,30 @@ function renderEntry() {
     var sc = m.scores[memId] || [];
     var capped = memberScoreTotal(sc, scoreCap);
     h += '<div class="entry-score-card">';
-    h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span class="member-tag" style="background:' + sanitizeColor(mem.color) + '">' + esc(mem.name) + '</span> <span class="tag b" id="scoreTotal-' + memId + '">总分 ' + capped + '</span></div>';
-    h += '<div class="table-wrap"><table><thead><tr><th class="l">评分项目</th><th style="width:86px">得分</th><th style="width:36px"></th></tr></thead><tbody>';
+    h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span class="member-tag" style="background:' + sanitizeColor(mem.color) + '">' + esc(mem.name) + '</span> <span class="tag b" id="scoreTotal-' + memId + '">总分 ' + fmtScore(capped) + '</span></div>';
+    h += '<div class="table-wrap"><table><thead><tr><th class="l">评分项目</th><th style="width:82px">得分</th><th style="width:32px"></th></tr></thead><tbody>';
     sc.forEach(function (s) {
       var sid = safeId(s.id);
       if (!sid) return;   // 非法 ID 跳过该行（safeId 已 console.warn）
       var over = (s.score || 0) > scoreCap;
-      h += '<tr>';
-      h += '<td class="l"><input type="text" value="' + esc(s.item) + '" onchange="updScore(\'' + sid + '\',\'item\',this.value)" placeholder="服务项目" style="width:100%;min-width:120px"' + disabledS + '></td>';
-      h += '<td><input type="number" step="0.1" min="0" value="' + esc(s.score) + '" onchange="updScore(\'' + sid + '\',\'score\',+this.value)" style="width:68px;color:' + (over ? 'var(--neg)' : 'inherit') + '"' + disabledS + '>' + (over ? '<span style="color:var(--neg);font-size:.72rem"> ⚠</span>' : '') + '</td>';
+      var stype = scoreTypeOf(s);
+      var hintHtml = _scoreAutoHintHTML(s, currentKey);
+      h += '<tr class="score-main-tr' + (hintHtml ? ' has-score-hint' : '') + '">';
+      h += '<td class="l"><div class="score-item-row">'
+        + '<select class="score-type-sel" title="选择评分类型：打印业务按代收占比自动算分，采购按当月采购支出自动算分" onchange="updScoreType(\'' + sid + '\',this.value)"' + disabledS + '>'
+        + '<option value="custom"' + (stype === 'custom' ? ' selected' : '') + '>自定义</option>'
+        + '<option value="print"' + (stype === 'print' ? ' selected' : '') + '>打印业务</option>'
+        + '<option value="purchase"' + (stype === 'purchase' ? ' selected' : '') + '>采购</option>'
+        + '</select>'
+        + '<input type="text" value="' + esc(s.item) + '" onchange="updScore(\'' + sid + '\',\'item\',this.value)" placeholder="服务项目" style="width:100%;min-width:68px"' + disabledS + '>'
+        + '</div></td>';
+      /* v7.50：评分现在允许两位小数（step=0.01；旧 step=0.1 会被浏览器判 stepMismatch 并弹原生提示） */
+      h += '<td><input type="number" step="0.01" min="0" value="' + esc(s.score) + '" onchange="updScore(\'' + sid + '\',\'score\',+this.value)" style="width:74px;color:' + (over ? 'var(--neg)' : 'inherit') + '"' + disabledS + '>' + (over ? '<span style="color:var(--neg);font-size:.72rem"> ⚠</span>' : '') + '</td>';
       h += '<td><button class="btn danger sm" onclick="delScore(\'' + sid + '\')"' + disabledS + '>✕</button></td>';
       h += '</tr>';
+      if (hintHtml) {
+        h += '<tr class="score-hint-tr"><td colspan="3" class="l"><div id="scoreAutoHint-' + sid + '">' + hintHtml + '</div></td></tr>';
+      }
     });
     if (!sc.length) h += '<tr><td colspan="3" style="color:var(--muted)">暂无评分项</td></tr>';
     h += '</tbody></table></div>';
@@ -14240,6 +14807,7 @@ function updExp(id, field, val) {
   handleDateMove(r);
   /* v7.9：数量变化要刷新「单价 ¥x/张」提示（onchange 提交，重建表格不会影响输入） */
   if (field === 'units' && periodOf(r.date) === currentKey) renderEntry();
+  else refreshScoreAutoHints();
 }
 /* v7.9：切换采购类型（普通采购 / A4纸 / 硒鼓）。类型会改变列结构（多出「数量」列），
    所以改完直接重绘；切回普通采购时清掉数量，避免隐藏在数据里的旧值以后又被捡起来用。 */
@@ -14250,13 +14818,33 @@ function updExpType(id, val) {
   if (!r) return;
   r.kind = (val === 'paper' || val === 'toner') ? val : 'other';
   if (r.kind === 'other') delete r.units;
-  /* v7.10：所属打印机只对硒鼓有意义 —— 改成 A4纸 / 普通采购时清掉，避免旧值以后又被捡起来用 */
+  /* v7.10/v7.51：所属打印机只对硒鼓有意义，所属纸库只对 A4纸有意义 —— 切换类型时清掉旧字段 */
   if (r.kind !== 'toner') delete r.printer_id;
+  if (r.kind !== 'paper') delete r.paper_pool_id;
   save(); renderEntry();
 }
-/* v7.10：采购支出行的「所属打印机」格（只有耗材列存在时才渲染）。
-   硒鼓 = 下拉（未指定 / 台账里各台机）；A4纸 = 恒 —（纸不分机器）。 */
+/* v7.10/v7.51：采购支出行的「所属打印机 / 纸库」格（只有耗材列存在时才渲染）。
+   硒鼓 = 打印机下拉；A4纸在配置了纸库时 = 纸库下拉（未配置纸库时保持旧口径 — 按全队用纸量摊）。 */
 function expPrinterCellHTML(e, eid, kind, disabled) {
+  if (kind === 'paper' && hasPaperPools()) {
+    var ppid = expensePaperPoolId(e);
+    var fb = fallbackPaperPool();
+    var pObj = ppid ? paperPoolById(ppid) : null;
+    var goneP = !!ppid && !pObj;
+    var hp = '<td class="exp-qty"><select'
+      + (goneP ? ' style="border-color:var(--orange)"' : '')
+      + ' onchange="updExpPaperPool(\'' + eid + '\',this.value)" title="选择这批 A4 纸归入哪个纸库：每个纸库独立计库存与 FIFO 摊销"' + disabled + '>';
+    hp += '<option value=""' + (!ppid ? ' selected' : '') + '>默认（' + esc(fb ? fb.name : '兜底纸库') + '）</option>';
+    getPaperPools().forEach(function (pp) {
+      hp += '<option value="' + esc(pp.id) + '"' + (ppid === pp.id ? ' selected' : '') + '>'
+        + esc(pp.name) + (pp.status === 'archived' ? '（已归档）' : '') + '</option>';
+    });
+    if (goneP) hp += '<option value="' + esc(ppid) + '" selected>⚠ 原纸库已删除</option>';
+    hp += '</select>';
+    if (goneP) hp += '<div class="exp-qty-note" style="color:var(--orange)" title="台账里已无该纸库 → 暂按全队张数摊，请重新选">⚠ 纸库已删，按全队摊</div>';
+    else hp += '<div class="exp-qty-note" style="color:var(--muted)" title="按「' + esc(pObj ? pObj.name : (fb ? fb.name : '兜底纸库')) + '」本月用纸张数摊">按该纸库张数摊</div>';
+    return hp + '</td>';
+  }
   if (kind !== 'toner') {
     return '<td class="exp-qty" style="color:var(--muted)">—'
       + '<div class="exp-qty-note" title="' + (kind === 'paper' ? 'A4纸不分机器，恒按全队用纸量摊' : '只有耗材需要指定所属打印机') + '">'
@@ -14332,6 +14920,21 @@ function updExpPrinter(id, val) {
     return;
   }
   if (pid) r.printer_id = pid; else delete r.printer_id;
+  save(); renderEntry();
+}
+/* v7.51：改 A4 纸采购的所属纸库（空 = 归入兜底纸库）。 */
+function updExpPaperPool(id, val) {
+  if (_frozenBlock('改采购所属纸库')) return;
+  if (!unlocked.expense) { toast('🔒 请先解锁采购支出', 'error'); return; }
+  var r = STORE.records.expenses.find(function (x) { return x.id === id; });
+  if (!r) return;
+  var ppid = safeId(val);
+  if (ppid && !paperPoolById(ppid)) {
+    toast('⚠ 选的纸库不在台账里了，请重新选', 'error');
+    renderEntry();
+    return;
+  }
+  if (ppid) r.paper_pool_id = ppid; else delete r.paper_pool_id;
   save(); renderEntry();
 }
 /* ── v7.33：废纸格的锁（照「订单明细 → 状态」那把 🔒 做，2026-11-26 用户要求） ──────
@@ -14553,17 +15156,245 @@ function updInc(id, field, val) {
   if (!r) return;
   r[field] = field === 'amount' ? (+val || 0) : val;
   save(); handleDateMove(r);
+  refreshScoreAutoHints();
 }
 function delInc(id) {
   if (_frozenBlock('删代收')) return;
   STORE.records.income = STORE.records.income.filter(function (x) { return x.id !== id; });
   save(); renderEntry();
 }
+/* ==================== v7.52：服务贡献评分准则弹窗与自动算分 ====================
+   口径来源：服务贡献评分准则（2026-09 至 2026-12 实测验证）
+     ① 打印业务（score_type='print'）：满分 15 分（受单项上限 getScoreCap() 钳制），
+        个人得分 = 个人当月实际代收 ÷ 全队当月实际代收 × 15（四舍五入保留两位小数）；
+        实际代收取自账本「代收收入」（人工维护）：若全队代收为 0 或该成员尚未填写代收记录，
+        判为「数据缺失」并拒绝自动写分。
+     ② 采购（score_type='purchase'）：每人每月最高 0.50 分（同月多笔合并为一条）；
+        关键耗材（A4纸/硒鼓）直接 0.50 分；普通耗材多笔成批补货 0.50 分、单笔零星 0.10 分；
+        当月无有效采购记录时判为「数据缺失」，不记基础分。 */
+function scoreTypeOf(s) {
+  if (!s) return 'custom';
+  if (s.score_type === 'print' || s.score_type === 'purchase' || s.score_type === 'custom') return s.score_type;
+  var nm = String(s.item || '').trim();
+  if (/^(打印业务|打印服务)/.test(nm)) return 'print';
+  if (/^采购/.test(nm)) return 'purchase';
+  return 'custom';
+}
+function calcAutoPrintScore(monthKey, memberId) {
+  var members = getMembers();
+  var incRows = (STORE.records.income || []).filter(function (x) { return periodOf(x.date) === monthKey; });
+  var byMem = {}, hasRec = {}, totalCents = 0;
+  incRows.forEach(function (r) {
+    var mid = safeId(r.memberId);
+    if (!mid) return;
+    hasRec[mid] = true;
+    var c = parseCents(r.amount);
+    byMem[mid] = (byMem[mid] || 0) + c;
+    totalCents += c;
+  });
+  if (totalCents <= 0) {
+    return { ok: false, reason: 'missing_team_income', message: '数据缺失：本月尚未填写代收金额，无法自动计算打印业务分' };
+  }
+  if (!hasRec[memberId]) {
+    return { ok: false, reason: 'missing_member_income', message: '数据缺失：该成员本月尚未填写代收金额（若确为 ¥0，请先在「代收收入」中录入 0 元记录）' };
+  }
+  var memCents = byMem[memberId] || 0;
+  var fullScore = Math.min(15, getScoreCap());
+  var raw = (memCents / totalCents) * fullScore;
+  var score = Math.round(raw * 100) / 100;
+  var missingOthers = members.filter(function (mem) { return mem.id !== memberId && !hasRec[mem.id]; })
+    .map(function (mem) { return mem.name; });
+  return {
+    ok: true, score: score, memCents: memCents, totalCents: totalCents, fullScore: fullScore,
+    missingOthers: missingOthers,
+    basis: '代收 ' + RMB(memCents) + ' / ' + RMB(totalCents) + ' × ' + fullScore + ' = ' + fmtScore(score)
+  };
+}
+function calcAutoPurchaseScore(monthKey, memberId) {
+  var exps = (STORE.records.expenses || []).filter(function (e) {
+    return periodOf(e.date) === monthKey && e.payer === memberId
+      && !_isBlankExpense(e) && expenseAmountCents(e) > 0;
+  });
+  if (!exps.length) {
+    return { ok: false, reason: 'missing_expense', message: '数据缺失：该成员本月无采购支出记录，按准则不记采购分' };
+  }
+  var totalCents = exps.reduce(function (s, e) { return s + expenseAmountCents(e); }, 0);
+  var hasKey = exps.some(function (e) {
+    var k = expenseKind(e);
+    return k === 'paper' || k === 'toner';
+  });
+  if (hasKey) {
+    return {
+      ok: true, score: 0.5, count: exps.length, totalCents: totalCents, tier: 'key',
+      basis: '含关键耗材（A4纸/硒鼓，' + exps.length + ' 笔 ' + RMB(totalCents) + '）→ 满分 0.5'
+    };
+  }
+  if (exps.length >= 2) {
+    return {
+      ok: true, score: 0.5, count: exps.length, totalCents: totalCents, tier: 'batch',
+      basis: '普通耗材多笔补货（' + exps.length + ' 笔 ' + RMB(totalCents) + '）→ 建议 0.5（可微调）'
+    };
+  }
+  return {
+    ok: true, score: 0.1, count: 1, totalCents: totalCents, tier: 'single',
+    basis: '普通耗材单笔零星（1 笔 ' + RMB(totalCents) + '）→ 建议 0.1（0.1~0.5 可微调）'
+  };
+}
+function calcAutoScoreForRow(s, monthKey) {
+  var st = scoreTypeOf(s);
+  if (st === 'print') return calcAutoPrintScore(monthKey, s.memberId);
+  if (st === 'purchase') return calcAutoPurchaseScore(monthKey, s.memberId);
+  return null;
+}
+function _scoreAutoHintHTML(s, monthKey) {
+  var st = scoreTypeOf(s);
+  if (st !== 'print' && st !== 'purchase') return '';
+  var res = calcAutoScoreForRow(s, monthKey);
+  if (!res) return '';
+  var sid = safeId(s.id);
+  if (!res.ok) {
+    return '<div class="score-auto-hint miss" title="' + esc(res.message) + '">⚠ ' + esc(res.message) + '</div>';
+  }
+  var curVal = Math.round((+s.score || 0) * 100) / 100;
+  var diff = Math.abs(curVal - res.score) >= 0.005;
+  var warnOther = (res.missingOthers && res.missingOthers.length)
+    ? '<span style="color:var(--orange)" title="其余成员尚未录入代收，补齐后可重新同步">· 另有 ' + esc(res.missingOthers.join('、')) + ' 未填代收</span>'
+    : '';
+  return '<div class="score-auto-hint ok">'
+    + '<span>' + esc(res.basis) + '</span>'
+    + warnOther
+    + (diff && unlocked.score && sid
+        ? '<button type="button" class="score-sync-btn" onclick="applyAutoScore(\'' + sid + '\')" title="按当前公式自动填入 ' + fmtScore(res.score) + ' 分">↻ 填入 ' + fmtScore(res.score) + '</button>'
+        : '')
+    + '</div>';
+}
+function refreshScoreAutoHints() {
+  var m = monthFromRecords(currentKey);
+  getMembers().forEach(function (mem) {
+    (m.scores[mem.id] || []).forEach(function (s) {
+      var sid = safeId(s.id);
+      if (!sid) return;
+      var el = document.getElementById('scoreAutoHint-' + sid);
+      if (el) el.innerHTML = _scoreAutoHintHTML(s, currentKey);
+    });
+  });
+}
+function updScoreType(id, newType) {
+  if (_frozenBlock('改评分类型')) return;
+  if (!unlocked.score) { toast('🔒 请先解锁服务评估', 'error'); renderEntry(); return; }
+  var r = STORE.records.scores.find(function (x) { return x.id === id; });
+  if (!r) return;
+  var st = (newType === 'print' || newType === 'purchase') ? newType : 'custom';
+  r.score_type = st;
+  var curName = String(r.item || '').trim();
+  if (st === 'print') {
+    if (!curName || curName === '新服务项' || curName === '采购') r.item = '打印业务';
+    var pr = calcAutoPrintScore(currentKey, r.memberId);
+    if (pr.ok) {
+      r.score = pr.score;
+      save(); renderEntry();
+      toast('✅ 已按代收占比自动填入打印业务分：' + fmtScore(pr.score) + ' 分', 'success');
+    } else {
+      save(); renderEntry();
+      toast('⚠️ ' + pr.message, 'error');
+    }
+    return;
+  }
+  if (st === 'purchase') {
+    if (!curName || curName === '新服务项' || curName === '打印业务' || curName === '打印服务') r.item = '采购';
+    var pur = calcAutoPurchaseScore(currentKey, r.memberId);
+    if (pur.ok) {
+      r.score = pur.score;
+      save(); renderEntry();
+      toast('✅ 已按本月采购记录自动填入采购分：' + fmtScore(pur.score) + ' 分', 'success');
+    } else {
+      save(); renderEntry();
+      toast('⚠️ ' + pur.message, 'error');
+    }
+    return;
+  }
+  save(); renderEntry();
+}
+function applyAutoScore(id) {
+  if (_frozenBlock('自动填分')) return;
+  if (!unlocked.score) { toast('🔒 请先解锁服务评估', 'error'); return; }
+  var r = STORE.records.scores.find(function (x) { return x.id === id; });
+  if (!r) return;
+  var res = calcAutoScoreForRow(r, currentKey);
+  if (!res) return;
+  if (!res.ok) { toast('⚠️ ' + res.message, 'error'); return; }
+  r.score = res.score;
+  save(); renderEntry();
+  toast('✅ 已更新为 ' + fmtScore(res.score) + ' 分', 'success');
+}
+function syncAllAutoScores() {
+  if (_frozenBlock('批量更新自动评分')) return;
+  if (!unlocked.score) { toast('🔒 请先解锁服务评估', 'error'); return; }
+  var updated = 0, missing = 0;
+  (STORE.records.scores || []).forEach(function (s) {
+    if (periodOf(s.date) !== currentKey) return;
+    var st = scoreTypeOf(s);
+    if (st !== 'print' && st !== 'purchase') return;
+    var res = calcAutoScoreForRow(s, currentKey);
+    if (!res) return;
+    if (res.ok) { s.score = res.score; updated++; }
+    else missing++;
+  });
+  if (!updated && !missing) { toast('当前月份没有「打印业务 / 采购」类型的评分项'); return; }
+  if (updated) save();
+  renderEntry();
+  var msg = updated ? ('✅ 已自动更新 ' + updated + ' 项评分') : '未更新任何评分';
+  if (missing) msg += '（' + missing + ' 项因数据缺失跳过）';
+  toast(msg, updated ? 'success' : 'error');
+}
+function openScoreRubricModal() {
+  var cap = getScoreCap();
+  var old = document.getElementById('scoreRubricModal');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+  var wrap = document.createElement('div');
+  wrap.id = 'scoreRubricModal';
+  wrap.className = 'modal-backdrop';
+  wrap.onclick = function (e) { if (e.target === wrap) closeScoreRubricModal(); };
+  wrap.innerHTML = '<div class="modal-card score-rubric-box">'
+    + '<h3><span>📖 服务贡献评分准则（速查）</span><button type="button" class="btn sm" onclick="closeScoreRubricModal()">✕</button></h3>'
+    + '<div class="score-rubric-sec"><h4>一、总则</h4><ul>'
+    + '<li>按<b>结算周期</b>评估、按人按项目记分；单项目封顶 <b>' + cap + ' 分</b>（不是总分上限），<code>个人总分 = Σ min(单项得分, ' + cap + ')</code>。</li>'
+    + '<li>单项得分四舍五入保留<b>两位小数</b>，总分为各项直接相加。</li>'
+    + '</ul></div>'
+    + '<div class="score-rubric-sec"><h4>二、打印业务（可自动填分 · 满分 15 分）</h4><ul>'
+    + '<li>公式：<code>个人得分 = 个人当月实际代收 ÷ 当月全队实际代收 × 15</code>（保留两位小数）。</li>'
+    + '<li>「实际代收」取账本<b>「💵 代收收入」</b>中人为维护的当期实填金额（非订单收入或转账）；每人独立舍入，合计 14.99～15.01 属正常舍入差。</li>'
+    + '<li>若当月尚未填写代收金额（全队合计为 0 或该成员未录入代收记录），会标出<b>「数据缺失」</b>且不自动填分。</li>'
+    + '</ul></div>'
+    + '<div class="score-rubric-sec"><h4>三、采购（可自动填分 · 每人每月上限 0.5 分）</h4><ul>'
+    + '<li>记给当月实际付款的采购人；同月多笔采购<b>合并为 1 条</b>，不按笔数累加。</li>'
+    + '<li><b>关键耗材（A4 纸 / 硒鼓）</b>：只要包含关键耗材补货，直接给满分 <b>0.50 分</b>。</li>'
+    + '<li><b>普通耗材（订书机 / 订书钉 / 档案袋 / 风琴包等）</b>：多笔多品类成批补货给 <b>0.50 分</b>；单笔零星补一件给 <b>0.10 分</b>（规则允许 0.10～0.50 之间按实际投入微调）。</li>'
+    + '<li>当月无有效采购记录的成员显示<b>「数据缺失」</b>，不记采购分，不能给基础分。</li>'
+    + '</ul></div>'
+    + '<div class="score-rubric-sec"><h4>四、应用开发与维护（手动裁量）</h4><ul>'
+    + '<li><b>核心全栈开发与维护</b>：由负责人按当月实际开发投入、交付与维护工作量在 <b>1.5～3.0 分</b>之间按 0.5 档裁量。</li>'
+    + '<li><b>辅助研发</b>：有参与辅助开发的月份记 <b>0.5 分</b>，未参与不计。</li>'
+    + '</ul></div>'
+    + '<div class="modal-actions" style="margin-top:12px"><button type="button" class="btn pri" onclick="closeScoreRubricModal()">知道了</button></div>'
+    + '</div>';
+  document.body.appendChild(wrap);
+  requestAnimationFrame(function () { wrap.classList.add('in'); });
+  var _esc = function (ev) { if (ev.key === 'Escape') closeScoreRubricModal(); };
+  wrap._escHandler = _esc;
+  document.addEventListener('keydown', _esc);
+}
+function closeScoreRubricModal() {
+  var el = document.getElementById('scoreRubricModal');
+  if (!el) return;
+  if (el._escHandler) document.removeEventListener('keydown', el._escHandler);
+  if (el.parentNode) el.parentNode.removeChild(el);
+}
 function addScore(memberId) {
   if (_frozenBlock('新增评分')) return;
   if (!unlocked.score) { toast('🔒 请先解锁服务评估', 'error'); return; }
   if (!getMembers().length) { toast('👥 请先在「设置」中添加成员', 'error'); return; }
-  STORE.records.scores.push({ id: uid(), date: defaultDateFor(currentKey), memberId: memberId, item: '新服务项', score: 0 });
+  STORE.records.scores.push({ id: uid(), date: defaultDateFor(currentKey), memberId: memberId, item: '新服务项', score: 0, score_type: 'custom' });
   save(); renderEntry();
 }
 function updScore(id, field, val) {
@@ -14575,6 +15406,7 @@ function updScore(id, field, val) {
   /* v7.8：改完子项得分立刻重算该成员「总分」（用户要求：不再等切页/整表重绘才更新）。
      只改徽标文本、不整表重绘 —— 整表重绘会重建所有输入框，正在连续录入时会失焦。 */
   if (field === 'score') refreshScoreTotals();
+  refreshScoreAutoHints();
 }
 /* v7.8：按 STORE 重算每个成员的总分并就地更新「总分 N」徽标。
    口径 = memberScoreTotal（与 calcMonth / renderEntry 同一份封顶求和），不另写一套。 */
@@ -14586,7 +15418,7 @@ function refreshScoreTotals() {
     if (!memId) return;   // 非法成员 ID：renderEntry 也不会渲染它（safeId 已 console.warn）
     var el = document.getElementById('scoreTotal-' + memId);
     if (!el) return;      // 该成员区块不在当前 DOM（未渲染 / 已切到别的标签页）→ 静默跳过
-    el.textContent = '总分 ' + memberScoreTotal(m.scores[memId], cap);
+    el.textContent = '总分 ' + fmtScore(memberScoreTotal(m.scores[memId], cap));
   });
 }
 function delScore(id) {
@@ -15057,7 +15889,7 @@ function renderPrinters() {
 var _printerDevicesLoading = false;
 function _ensurePrinterDevices() {
   if (FINANCE_MODE === 'local' || _authDevices || _printerDevicesLoading) return;
-  if (currentTab !== 'printers') return;   // 不在本页就别替隐藏页打接口（renderAll 会把所有 tab 都画一遍）
+  if (currentTab !== 'printers' && currentTab !== 'paper') return;   // 不在本页就别替隐藏页打接口（renderAll 会把所有 tab 都画一遍）
   _printerDevicesLoading = true;
   fetch('/api/proxy/printer/devices', { headers: apiHeaders() })
     .then(function (r) { return r.json(); })
@@ -15069,7 +15901,747 @@ function _ensurePrinterDevices() {
     .then(function () {
       _printerDevicesLoading = false;
       if (currentTab === 'printers') renderPrinters();
+      else if (currentTab === 'paper') renderPaperPools();
     });
+}
+
+/* ==================== TAB: 纸库管理（v7.51） ==================== */
+var _ppSelected = {};         // { orderKey: true }，纸库页与订单明细批量转纸库共用
+var _ppLastClickedKey = '';   // Shift 区间连选锚点
+var _ppFilterPool = 'all';    // 'all' | 'manual' | '<poolId>'
+var _ppFilterStatus = 'all';  // 'all' | 'normal' | 'waste'
+var _ppSearch = '';
+var _ppPage = 1;
+var _ppPageSize = 20;
+var _ppBatchTargetId = '';
+var _cloudPaperBatchMode = false;   // 「云端数据 → 订单明细」是否处于批量转纸库勾选模式
+
+function _ppLocked() { return !unlocked.expense; }
+function _ppAskUnlock(afterCb) {
+  var _ppMod = 'expense';
+  requestPassword(_ppMod, MODULE_NAMES[_ppMod],
+    '纸库台账、A4 纸采购归属与订单批量转移与「采购支出」共用同一个密码（同属耗材采购与摊销）。'
+  ).then(function (ok) {
+    if (!ok) return;
+    if (typeof afterCb === 'function') afterCb();
+    else renderCurrent();
+  });
+}
+function _ppToggleLock() {
+  if (unlocked.expense) {
+    unlocked.expense = false;
+    unlocked.waste = false;
+    toast('🔒 采购支出 / 纸库编辑已锁定');
+    renderCurrent();
+    return;
+  }
+  _ppAskUnlock();
+}
+function _ppLockHTML() {
+  var on = !unlocked.expense;
+  return '<button type="button" class="st-lock' + (on ? '' : ' unlocked') + '" onclick="_ppToggleLock()" title="'
+    + (on ? '已锁定：点击输入「采购支出」密码解锁纸库配置与批量转移' : '已解锁（与采购支出共用密码）：点击重新锁定防误操作')
+    + '">' + (on ? '🔒' : '🔓') + '</button>';
+}
+function _ppKnownClients() {
+  var out = [], seen = {};
+  var add = function (cid, lbl) {
+    cid = String(cid || '').trim();
+    if (!cid || seen[cid]) return;
+    seen[cid] = true;
+    out.push({ client_id: cid, label: String(lbl || cid) });
+  };
+  (_authDevices || []).forEach(function (d) {
+    if (!d || !d.client_id) return;
+    var nm = (d.owner_name ? d.owner_name + '的设备' : (d.device_name || d.label || d.client_id));
+    add(d.client_id, nm + ' (' + d.client_id.slice(0, 12) + ')');
+  });
+  getPrinters().forEach(function (p) {
+    if (p && p.client_id) add(p.client_id, (p.name || p.client_id) + ' (' + p.client_id.slice(0, 12) + ')');
+  });
+  getPaperPools().forEach(function (pp) {
+    (pp.default_clients || []).forEach(function (cid) { add(cid, cid); });
+  });
+  return out;
+}
+function _ppPoolBadgeHTML(pool, reason, compact) {
+  if (!pool) return '<span style="color:var(--muted)">—</span>';
+  var tip = _paperPoolReasonText(reason, pool.name);
+  if (compact) {
+    return '<span class="pp-pill" style="padding:1px 6px;font-size:.68rem;margin-left:4px" title="' + esc(tip) + '">'
+      + '<span class="pp-dot" style="background:' + sanitizeColor(pool.color) + '"></span>'
+      + esc(pool.name) + (reason === 'manual' ? '·转' : '') + '</span>';
+  }
+  return '<span class="pp-pill" title="' + esc(tip) + '">'
+    + '<span class="pp-dot" style="background:' + sanitizeColor(pool.color) + '"></span>'
+    + esc(pool.name) + '</span>'
+    + (reason === 'manual'
+        ? ' <span class="tag b" style="font-size:.66rem" title="人工指定/转移，优先级最高">人工</span>'
+        : (reason === 'fallback'
+            ? ' <span class="tag y" style="font-size:.66rem" title="' + esc(tip) + '">兜底</span>'
+            : ''));
+}
+function _ppEnsureWrite(fn) {
+  if (_ppLocked()) { _ppAskUnlock(fn); return false; }
+  fn();
+  return true;
+}
+function setPaperPoolPriority(val) {
+  var v = (val === 'device') ? 'device' : 'member';
+  _ppEnsureWrite(function () {
+    STORE.config.paperPoolPriority = v;
+    save();
+    invalidateUsage();
+    renderPaperPools();
+    toast('✅ 默认纸库判定已切换为：' + (v === 'device' ? '按接单设备优先' : '按订单归属成员优先'), 'success');
+  });
+}
+function initDefaultPaperPools() {
+  _ppEnsureWrite(function () {
+    if (hasPaperPools()) { toast('已有纸库配置，无需重复初始化'); return; }
+    var members = getMembers();
+    var today = todayStr();
+    var p1 = normalizePaperPool({
+      id: 'pp_shared',
+      name: '公用纸库（历史兜底）',
+      color: PAPER_POOL_COLORS[0],
+      default_members: members.map(function (m) { return m.id; }),
+      default_clients: [],
+      effective_from: '',
+      is_fallback: true,
+      status: 'active',
+      note: '承接全部历史老采购与老订单；可按需取消独立成员的勾选'
+    });
+    STORE.config.paperPools = [p1];
+    save();
+    invalidateUsage();
+    renderAll();
+    toast('✅ 已创建「公用纸库（历史兜底）」，可继续点击「+ 新建纸库」拆分独立纸库（默认从 ' + today + ' 起生效）', 'success');
+  });
+}
+function addPaperPool() {
+  _ppEnsureWrite(function () {
+    var list = getPaperPools();
+    var isFirst = list.length === 0;
+    var color = PAPER_POOL_COLORS[list.length % PAPER_POOL_COLORS.length];
+    var p = normalizePaperPool({
+      id: uid(),
+      name: isFirst ? '公用纸库（历史兜底）' : ('纸库 ' + (list.length + 1)),
+      color: color,
+      default_members: isFirst ? getMembers().map(function (m) { return m.id; }) : [],
+      default_clients: [],
+      effective_from: isFirst ? '' : todayStr(),
+      is_fallback: isFirst,
+      status: 'active',
+      note: ''
+    });
+    STORE.config.paperPools = list.concat([p]);
+    save();
+    invalidateUsage();
+    renderPaperPools();
+    toast('✅ 已新增纸库「' + p.name + '」', 'success');
+  });
+}
+function updPaperPool(poolId, field, val) {
+  _ppEnsureWrite(function () {
+    var p = paperPoolById(poolId);
+    if (!p) return;
+    if (field === 'name') {
+      var nm = String(val || '').trim().slice(0, 32);
+      if (!nm) { toast('纸库名称不能为空', 'error'); renderPaperPools(); return; }
+      p.name = nm;
+    } else if (field === 'color') {
+      p.color = sanitizeColor(val);
+    } else if (field === 'effective_from') {
+      var s = String(val || '').trim();
+      p.effective_from = isDateStr(s) ? normDateStr(s) : '';
+    } else if (field === 'note') {
+      p.note = String(val || '').trim().slice(0, 120);
+    } else if (field === 'is_fallback') {
+      getPaperPools().forEach(function (x) { x.is_fallback = (x.id === p.id); });
+    } else if (field === 'status') {
+      p.status = (val === 'archived') ? 'archived' : 'active';
+    }
+    save();
+    invalidateUsage();
+    renderPaperPools();
+  });
+}
+function togglePaperPoolMember(poolId, memberId, checked) {
+  _ppEnsureWrite(function () {
+    var p = paperPoolById(poolId);
+    var mid = safeId(memberId);
+    if (!p || !mid) return;
+    var arr = (p.default_members || []).filter(function (x) { return x !== mid; });
+    if (checked) arr.push(mid);
+    p.default_members = arr;
+    save();
+    invalidateUsage();
+    renderPaperPools();
+  });
+}
+function togglePaperPoolClient(poolId, clientId, checked) {
+  _ppEnsureWrite(function () {
+    var p = paperPoolById(poolId);
+    var cid = String(clientId || '').trim();
+    if (!p || !cid) return;
+    var arr = (p.default_clients || []).filter(function (x) { return x !== cid; });
+    if (checked) arr.push(cid);
+    p.default_clients = arr;
+    save();
+    invalidateUsage();
+    renderPaperPools();
+  });
+}
+function _paperPoolRefCount(poolId) {
+  var expRefs = (STORE.records.expenses || []).filter(function (e) { return expensePaperPoolId(e) === poolId; }).length;
+  var mapRefs = Object.keys((STORE.config && STORE.config.orderPaperPoolMap) || {}).filter(function (k) {
+    return STORE.config.orderPaperPoolMap[k] === poolId;
+  }).length;
+  return { expenses: expRefs, orders: mapRefs };
+}
+function deletePaperPool(poolId) {
+  _ppEnsureWrite(function () {
+    var p = paperPoolById(poolId);
+    if (!p) return;
+    var refs = _paperPoolRefCount(poolId);
+    if (refs.expenses > 0 || refs.orders > 0) {
+      toast('⚠ 该纸库仍关联 ' + refs.expenses + ' 笔采购 / ' + refs.orders + ' 单转移记录，请改为「归档」以保护历史账目', 'error');
+      return;
+    }
+    STORE.config.paperPools = getPaperPools().filter(function (x) { return x.id !== poolId; });
+    if (STORE.config.paperPools.length && !STORE.config.paperPools.some(function (x) { return x.is_fallback; })) {
+      STORE.config.paperPools[0].is_fallback = true;
+    }
+    save();
+    invalidateUsage();
+    renderAll();
+    toast('已删除未使用的纸库「' + p.name + '」');
+  });
+}
+
+/* ── 订单多选与批量转移（纸库管理页 & 云端订单明细共用） ── */
+function _ppOrderSheetsOf(o) {
+  var st = String((o && o.status) || '');
+  if (WASTE_PAPER_STATUSES[st]) {
+    var w = 0;
+    (o.files || []).forEach(function (f) { if ((f.status || '') !== 'sent') w += _fileSheets(f); });
+    if (w > 0) return w;
+  }
+  return (_orderSheets(o).total || 0);
+}
+function _ppOrderByKeyMap(orders) {
+  var m = {};
+  (orders || []).forEach(function (o) {
+    var k = _orderKeyOf(o);
+    if (k) m[k] = o;
+  });
+  return m;
+}
+function _ppFilteredOrdersForTab() {
+  var orders = _cloudFilteredOrders();
+  var q = String(_ppSearch || '').trim().toLowerCase();
+  var omap = (STORE.config && STORE.config.orderPaperPoolMap) || {};
+  return orders.filter(function (o) {
+    var k = _orderKeyOf(o);
+    var res = paperPoolResolutionForOrder(o);
+    if (_ppFilterPool === 'manual') {
+      if (!(k && omap[k])) return false;
+    } else if (_ppFilterPool !== 'all') {
+      if (!res.pool || res.pool.id !== _ppFilterPool) return false;
+    }
+    var st = String((o && o.status) || '');
+    if (_ppFilterStatus === 'normal' && NORMAL_EXCLUDED_STATUSES[st]) return false;
+    if (_ppFilterStatus === 'waste' && !WASTE_PAPER_STATUSES[st]) return false;
+    if (q) {
+      var no = String(o.order_number || o.order_id || '').toLowerCase();
+      var rem = String(o.remark || '').toLowerCase();
+      var fnHit = (o.files || []).some(function (f) { return String(f.file_name || '').toLowerCase().indexOf(q) >= 0; });
+      if (no.indexOf(q) < 0 && rem.indexOf(q) < 0 && !fnHit) return false;
+    }
+    return true;
+  });
+}
+function _ppSelectionStats(orders) {
+  var map = _ppOrderByKeyMap(orders);
+  var keys = Object.keys(_ppSelected).filter(function (k) { return _ppSelected[k] && map[k]; });
+  var sheets = 0;
+  keys.forEach(function (k) { sheets += _ppOrderSheetsOf(map[k]); });
+  return { keys: keys, count: keys.length, sheets: sheets, map: map };
+}
+function ppClearSelection() {
+  _ppSelected = {};
+  _ppLastClickedKey = '';
+  if (currentTab === 'paper') renderPaperPools();
+  else if (currentTab === 'cloud') _rerenderOrdersOnly();
+}
+function ppToggleOrderSelect(orderKey, checked, ev, ctx) {
+  var k = String(orderKey || '');
+  if (!k) return;
+  var pageOrders = (ctx === 'cloud') ? _ppCloudPageOrders() : _ppTabPageOrders();
+  var pageKeys = pageOrders.map(_orderKeyOf).filter(Boolean);
+  if (ev && ev.shiftKey && _ppLastClickedKey && pageKeys.indexOf(_ppLastClickedKey) >= 0 && pageKeys.indexOf(k) >= 0) {
+    var a = pageKeys.indexOf(_ppLastClickedKey), b = pageKeys.indexOf(k);
+    var lo = Math.min(a, b), hi = Math.max(a, b);
+    for (var i = lo; i <= hi; i++) {
+      if (checked) _ppSelected[pageKeys[i]] = true;
+      else delete _ppSelected[pageKeys[i]];
+    }
+  } else {
+    if (checked) _ppSelected[k] = true;
+    else delete _ppSelected[k];
+  }
+  _ppLastClickedKey = k;
+  if (ctx === 'cloud') _rerenderOrdersOnly();
+  else renderPaperPools();
+}
+function _ppTabPageOrders() {
+  var list = _ppFilteredOrdersForTab();
+  var totalPages = Math.max(1, Math.ceil(list.length / _ppPageSize));
+  if (_ppPage > totalPages) _ppPage = totalPages;
+  if (_ppPage < 1) _ppPage = 1;
+  var start = (_ppPage - 1) * _ppPageSize;
+  return list.slice(start, start + _ppPageSize);
+}
+function _ppCloudPageOrders() {
+  var list = _currentOrderList();
+  var totalPages = Math.max(1, Math.ceil(list.length / _ordersPerPage));
+  var p = Math.max(1, Math.min(_ordersPage, totalPages));
+  var start = (p - 1) * _ordersPerPage;
+  return list.slice(start, start + _ordersPerPage);
+}
+function ppToggleSelectPage(checked, ctx) {
+  var pageOrders = (ctx === 'cloud') ? _ppCloudPageOrders() : _ppTabPageOrders();
+  pageOrders.forEach(function (o) {
+    var k = _orderKeyOf(o);
+    if (!k) return;
+    if (checked) _ppSelected[k] = true;
+    else delete _ppSelected[k];
+  });
+  if (ctx === 'cloud') _rerenderOrdersOnly();
+  else renderPaperPools();
+}
+function ppSelectAllFiltered(ctx) {
+  var all = (ctx === 'cloud') ? _currentOrderList() : _ppFilteredOrdersForTab();
+  all.forEach(function (o) {
+    var k = _orderKeyOf(o);
+    if (k) _ppSelected[k] = true;
+  });
+  if (ctx === 'cloud') _rerenderOrdersOnly();
+  else renderPaperPools();
+}
+function setSingleOrderPaperPool(orderKey, targetPoolId, orderDate) {
+  var k = String(orderKey || '');
+  if (!k) return;
+  var mk = periodOf(orderDate || '');
+  if (mk && isMonthSettled(mk)) {
+    toast('🔒 ' + labelOf(mk) + ' 已月结冻结，不能改动该月订单的纸库归属（需先在收支清算页重新开启）', 'error');
+    if (currentTab === 'paper') renderPaperPools();
+    return;
+  }
+  _ppEnsureWrite(function () {
+    STORE.config.orderPaperPoolMap = STORE.config.orderPaperPoolMap || {};
+    var tid = safeId(targetPoolId);
+    if (tid) {
+      if (!paperPoolById(tid)) { toast('目标纸库不存在', 'error'); return; }
+      STORE.config.orderPaperPoolMap[k] = tid;
+    } else {
+      delete STORE.config.orderPaperPoolMap[k];
+    }
+    save();
+    invalidateUsage();
+    if (currentTab === 'paper') renderPaperPools();
+    else if (currentTab === 'cloud') _rerenderOrdersOnly();
+    else if (currentTab === 'dash') renderDash();
+    toast(tid ? ('✅ 已将该订单用纸转移至「' + paperPoolNameOf(tid) + '」') : '✅ 已恢复该订单的默认纸库归属', 'success');
+  });
+}
+function batchSetOrderPaperPool(targetPoolId, ctx) {
+  var orders = (ctx === 'cloud') ? _currentOrderList() : _ppFilteredOrdersForTab();
+  var st = _ppSelectionStats(orders);
+  if (!st.count) { toast('请先勾选至少 1 条订单', 'error'); return; }
+  var tid = safeId(targetPoolId);
+  if (targetPoolId && (!tid || !paperPoolById(tid))) {
+    toast('请先选择有效的目标纸库', 'error');
+    return;
+  }
+  _ppEnsureWrite(function () {
+    STORE.config.orderPaperPoolMap = STORE.config.orderPaperPoolMap || {};
+    var moved = 0, movedSheets = 0, skippedFrozen = 0, frozenMonths = {};
+    st.keys.forEach(function (k) {
+      var o = st.map[k];
+      var mk = periodOf(o && o.created_at);
+      if (mk && isMonthSettled(mk)) {
+        skippedFrozen++;
+        frozenMonths[mk] = true;
+        return;
+      }
+      if (tid) STORE.config.orderPaperPoolMap[k] = tid;
+      else delete STORE.config.orderPaperPoolMap[k];
+      moved++;
+      movedSheets += _ppOrderSheetsOf(o);
+    });
+    if (!moved) {
+      toast('🔒 所选订单均在已月结冻结月份（' + Object.keys(frozenMonths).join('、') + '），未做修改', 'error');
+      return;
+    }
+    save();
+    invalidateUsage();
+    _ppSelected = {};
+    _ppLastClickedKey = '';
+    if (ctx === 'cloud') _rerenderOrdersOnly();
+    else renderPaperPools();
+    var msg = tid
+      ? ('✅ 已将 ' + moved + ' 单（共 ' + fmtInt(movedSheets) + ' 张纸）转移至「' + paperPoolNameOf(tid) + '」')
+      : ('✅ 已恢复 ' + moved + ' 单的默认纸库归属');
+    if (skippedFrozen > 0) msg += '（跳过 ' + skippedFrozen + ' 单已冻结月份订单）';
+    toast(msg, 'success');
+  });
+}
+function _ppBatchBarHTML(orders, ctx) {
+  var pools = getActivePaperPools();
+  var st = _ppSelectionStats(orders);
+  if (!st.count) return '';
+  if (!_ppBatchTargetId || !paperPoolById(_ppBatchTargetId)) {
+    _ppBatchTargetId = pools.length ? pools[0].id : '';
+  }
+  var h = '<div class="pp-batch-bar" data-pp-batch="' + esc(ctx) + '">';
+  h += '<span>已选 <b>' + st.count + '</b> 单 · 共 <b>' + fmtInt(st.sheets) + '</b> 张纸</span>';
+  if (pools.length) {
+    h += '<select onchange="_ppBatchTargetId=this.value" style="padding:5px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--card-2);color:var(--text);font-size:.8rem">';
+    pools.forEach(function (p) {
+      h += '<option value="' + esc(p.id) + '"' + (_ppBatchTargetId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
+    });
+    h += '</select>';
+    h += '<button type="button" class="btn pri sm" onclick="batchSetOrderPaperPool(_ppBatchTargetId,\'' + esc(ctx) + '\')">📦 批量转移到该纸库</button>';
+  }
+  h += '<button type="button" class="btn sm" onclick="batchSetOrderPaperPool(\'\',\'' + esc(ctx) + '\')">↩ 恢复默认归属</button>';
+  h += '<button type="button" class="btn sm" style="margin-left:auto" onclick="ppClearSelection()">清空选择</button>';
+  h += '</div>';
+  return h;
+}
+function onPpPoolFilter(val) { _ppFilterPool = val || 'all'; _ppPage = 1; renderPaperPools(); }
+function onPpStatusFilter(val) { _ppFilterStatus = val || 'all'; _ppPage = 1; renderPaperPools(); }
+function onPpSearch(val) { _ppSearch = String(val || ''); _ppPage = 1; renderPaperPools(); }
+function onPpPage(p, ps) { _ppPage = p; if (ps) _ppPageSize = ps; renderPaperPools(); }
+
+function paperPoolSummaryHTML(orders) {
+  var pools = getPaperPools();
+  if (!pools.length) return '';
+  var amKey = currentKey || currentMonthKey();
+  var amState = amortStateOfMonth(amKey);
+  if (amState === 'loading') {
+    kickAmortUsage(amKey, function () { if (currentTab === 'paper') renderPaperPools(); });
+  }
+  var r = calcMonthWithUsage(amKey);
+  var am = (r && r.amort) ? r.amort : null;
+  var lots = (am && am.lots) ? am.lots.filter(function (l) { return l.kind === 'paper'; }) : [];
+  /* 本口径（scope）订单按纸库汇总 */
+  var scopeCount = {}, scopeSheets = {}, scopeManual = {};
+  var omap = (STORE.config && STORE.config.orderPaperPoolMap) || {};
+  (orders || []).forEach(function (o) {
+    var res = paperPoolResolutionForOrder(o);
+    if (!res.pool) return;
+    var pid = res.pool.id;
+    scopeCount[pid] = (scopeCount[pid] || 0) + 1;
+    scopeSheets[pid] = (scopeSheets[pid] || 0) + _ppOrderSheetsOf(o);
+    if (omap[_orderKeyOf(o)]) scopeManual[pid] = (scopeManual[pid] || 0) + 1;
+  });
+
+  var h = '<div class="section"><h2>📦 纸库库存与用纸概览 <span class="hint">（库存进度按当前结算月 ' + esc(labelOf(amKey)) + ' 累计 FIFO 统计；右侧为当前筛选口径订单汇总）</span></h2>';
+  if (amState === 'loading') {
+    h += '<div style="font-size:.82rem;color:var(--muted);margin-bottom:10px"><span class="loading-spin"></span> 正在统计各月用纸以计算剩余库存…</div>';
+  }
+  h += '<div class="pp-grid">';
+  pools.forEach(function (p) {
+    var pLots = lots.filter(function (l) { return l.paperPoolId === p.id; });
+    var bought = 0, used = 0, rem = 0, monthU = 0, monthC = 0;
+    pLots.forEach(function (l) {
+      bought += (+l.units || 0);
+      used += (+l.usedUnits || 0);
+      rem += (+l.remainingUnits || 0);
+      monthU += (+l.monthUnits || 0);
+      monthC += (+l.monthCents || 0);
+    });
+    var uncov = (am && am.uncoveredPool && am.uncoveredPool[p.id] && am.uncoveredPool[p.id][amKey]) || 0;
+    var remColor = uncov > 0 ? 'var(--neg)' : (bought > 0 && rem <= 500 ? 'var(--orange)' : 'var(--pos)');
+    var memNames = (p.default_members || []).map(function (id) { return MN(id); }).filter(Boolean);
+    h += '<div class="pp-card" style="--pp-c:' + sanitizeColor(p.color) + (p.status === 'archived' ? ';opacity:.6' : '') + '">';
+    h += '<div class="pp-card-head">'
+      + '<span class="pp-card-name"><span class="pp-dot" style="background:' + sanitizeColor(p.color) + '"></span>' + esc(p.name) + '</span>'
+      + (p.is_fallback ? '<span class="tag y">兜底库</span>' : '')
+      + (p.status === 'archived' ? '<span class="tag">已归档</span>' : '')
+      + '</div>';
+    if (am && am.state === 'ready' && bought > 0) {
+      h += '<div class="pp-card-num" style="color:' + remColor + '">剩余 ' + fmtInt(rem) + ' 张'
+        + (uncov > 0 ? ' <span class="tag r" style="font-size:.7rem;vertical-align:middle">超用 ' + fmtInt(uncov) + ' 张</span>' : '')
+        + '</div>';
+      h += '<div class="pp-card-meta">累计购入 <b>' + fmtInt(bought) + '</b> 张 · 已用 <b>' + fmtInt(used) + '</b> 张'
+        + '<br>' + esc(labelOf(amKey)) + ' 摊销 <b>' + fmtInt(monthU) + ' 张</b>（' + RMB(monthC) + '）</div>';
+    } else {
+      h += '<div class="pp-card-num" style="color:var(--muted);font-size:1.05rem">' + (bought > 0 ? '库存统计中…' : '暂无 A4 纸采购批次') + '</div>';
+    }
+    h += '<div class="pp-card-meta">当前口径：<b>' + fmtInt(scopeCount[p.id] || 0) + '</b> 单 · <b>' + fmtInt(scopeSheets[p.id] || 0) + '</b> 张'
+      + (scopeManual[p.id] ? '（含人工转入 ' + scopeManual[p.id] + ' 单）' : '')
+      + '<br>默认成员：' + (memNames.length ? esc(memNames.join('、')) : '<span style="color:var(--muted)">未绑定</span>')
+      + (p.effective_from ? ' · 自 ' + esc(p.effective_from) + ' 起生效' : ' · 全部历史生效')
+      + '</div>';
+    h += '</div>';
+  });
+  h += '</div></div>';
+  return h;
+}
+
+function paperPoolAdminHTML() {
+  var pools = getPaperPools();
+  var members = getMembers();
+  var clients = _ppKnownClients();
+  var locked = _ppLocked();
+  var dis = locked ? ' disabled' : '';
+  var pri = getPaperPoolPriority();
+
+  var h = '<div class="section"><h2>📄 纸库台账' + _ppLockHTML()
+    + ' <span class="hint">（每个纸库独立计库存与 FIFO 摊销；未设生效日的兜底库自动承接历史老纸与老订单）</span></h2>';
+  h += lockBarHTML('expense');
+
+  /* 可切换的默认判定优先级 */
+  h += '<div class="pp-priority-bar">';
+  h += '<span style="color:var(--muted);font-weight:700">默认归属优先级：</span>';
+  h += '<label title="按订单归属成员先匹配纸库，缺成员时再看接单设备">'
+    + '<input type="radio" name="ppPriority" value="member"' + (pri === 'member' ? ' checked' : '') + dis
+    + ' onchange="setPaperPoolPriority(\'member\')"> 按订单归属成员优先</label>';
+  h += '<label title="按实际打印出纸的接单设备先匹配纸库，缺设备时再看成员">'
+    + '<input type="radio" name="ppPriority" value="device"' + (pri === 'device' ? ' checked' : '') + dis
+    + ' onchange="setPaperPoolPriority(\'device\')"> 按接单设备优先</label>';
+  h += '<span style="color:var(--muted);font-size:.76rem">当前规则：'
+    + (pri === 'device'
+        ? '人工转移 &gt; 接单设备(满足生效日) &gt; 成员默认纸库 &gt; 兜底纸库'
+        : '人工转移 &gt; 成员默认纸库(满足生效日) &gt; 接单设备兜底 &gt; 兜底纸库')
+    + '</span></div>';
+
+  if (!pools.length) {
+    h += '<div class="empty" style="padding:26px 16px"><div class="ico">📄</div>'
+      + '<h3>当前未启用多纸库（沿用全队共用 A4 纸口径）</h3>'
+      + '<p style="margin-top:6px;max-width:600px;margin-left:auto;margin-right:auto">当团队中有成员需要自购并独立核算 A4 纸时，先初始化「公用纸库（历史兜底）」承接以往采购与历史订单，再「+ 新建纸库」设定生效起始日即可平滑切分，历史账目一分不变。</p>'
+      + '<div style="display:flex;gap:10px;justify-content:center;margin-top:14px">'
+      + '<button type="button" class="btn pri" onclick="initDefaultPaperPools()">✨ 一键初始化公用纸库（承接历史老纸）</button>'
+      + '<button type="button" class="btn" onclick="addPaperPool()">+ 直接新建纸库</button>'
+      + '</div></div></div>';
+    return h;
+  }
+
+  h += '<div class="table-wrap"><table><thead><tr>'
+    + '<th class="l">纸库名称与颜色</th><th class="l">默认成员</th><th class="l">关联设备（可选）</th>'
+    + '<th>生效起始日</th><th>兜底库</th><th class="l">备注</th><th>操作</th>'
+    + '</tr></thead><tbody>';
+  pools.forEach(function (p) {
+    var pid = safeId(p.id);
+    if (!pid) return;
+    var archived = p.status === 'archived';
+    var refs = _paperPoolRefCount(pid);
+    h += '<tr' + (archived ? ' style="opacity:.6"' : '') + '>';
+    h += '<td class="l" style="white-space:nowrap">'
+      + '<input type="color" value="' + sanitizeColor(p.color) + '" style="width:26px;height:26px;padding:1px;border:1px solid var(--border-strong);border-radius:6px;vertical-align:middle;margin-right:6px"'
+      + ' onchange="updPaperPool(\'' + pid + '\',\'color\',this.value)"' + dis + '>'
+      + '<input type="text" value="' + esc(p.name) + '" style="width:148px"'
+      + ' onchange="updPaperPool(\'' + pid + '\',\'name\',this.value)"' + dis + '>'
+      + (archived ? ' <span class="tag">已归档</span>' : '')
+      + '</td>';
+    h += '<td class="l"><div class="pp-mem-chips">';
+    members.forEach(function (mem) {
+      var chk = (p.default_members || []).indexOf(mem.id) >= 0;
+      h += '<label><input type="checkbox" class="pp-chk"' + (chk ? ' checked' : '') + dis
+        + ' onchange="togglePaperPoolMember(\'' + pid + '\',\'' + esc(mem.id) + '\',this.checked)">'
+        + '<span style="color:' + sanitizeColor(mem.color) + ';font-weight:600">' + esc(mem.name) + '</span></label>';
+    });
+    h += '</div></td>';
+    h += '<td class="l"><div class="pp-mem-chips">';
+    if (!clients.length) {
+      h += '<span style="color:var(--muted);font-size:.76rem">无云端设备</span>';
+    } else {
+      clients.forEach(function (c) {
+        var chk = (p.default_clients || []).indexOf(c.client_id) >= 0;
+        h += '<label title="' + esc(c.client_id) + '"><input type="checkbox" class="pp-chk"' + (chk ? ' checked' : '') + dis
+          + ' onchange="togglePaperPoolClient(\'' + pid + '\',\'' + esc(c.client_id) + '\',this.checked)">'
+          + esc(c.label) + '</label>';
+      });
+    }
+    h += '</div></td>';
+    h += '<td><input type="date" value="' + esc(p.effective_from || '') + '" style="width:130px"'
+      + ' title="早于该日期的历史订单不自动匹配本纸库；留空表示对全部历史生效"'
+      + ' onchange="updPaperPool(\'' + pid + '\',\'effective_from\',this.value)"' + dis + '>'
+      + '<div style="font-size:.7rem;color:var(--muted);margin-top:2px">' + (p.effective_from ? '此日起自动匹配' : '全部历史生效') + '</div></td>';
+    h += '<td><input type="radio" name="ppFallback"' + (p.is_fallback ? ' checked' : '') + dis
+      + ' title="未标纸库的历史老采购、未匹配或早于生效日的订单全部归入兜底库"'
+      + ' onchange="updPaperPool(\'' + pid + '\',\'is_fallback\',true)"></td>';
+    h += '<td class="l"><input type="text" value="' + esc(p.note || '') + '" placeholder="备注（如供纸人）" style="width:140px"'
+      + ' onchange="updPaperPool(\'' + pid + '\',\'note\',this.value)"' + dis + '></td>';
+    h += '<td style="white-space:nowrap">'
+      + '<button type="button" class="btn sm" onclick="updPaperPool(\'' + pid + '\',\'status\',\'' + (archived ? 'active' : 'archived') + '\')"' + dis + '>'
+      + (archived ? '恢复启用' : '归档') + '</button>'
+      + (refs.expenses === 0 && refs.orders === 0
+          ? ' <button type="button" class="btn danger sm" onclick="deletePaperPool(\'' + pid + '\')"' + dis + ' title="未关联任何采购或转移记录，可删除">✕</button>'
+          : '')
+      + '</td>';
+    h += '</tr>';
+  });
+  h += '</tbody></table></div>';
+  h += '<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+    + '<button type="button" class="btn sm" onclick="addPaperPool()"' + dis + '>+ 新建纸库</button>'
+    + '<span style="font-size:.78rem;color:var(--muted)">新建独立纸库默认从今天起生效，不会改动以往月份的历史账单；到「手动记账 → 采购支出」录入新 A4 纸时即可选定对应纸库。</span>'
+    + '</div></div>';
+  return h;
+}
+
+function paperPoolOrdersHTML(allScopeOrders) {
+  var pools = getPaperPools();
+  if (!pools.length) return '';
+  var omap = (STORE.config && STORE.config.orderPaperPoolMap) || {};
+  /* 各筛选选项计数（基于当前口径全量订单） */
+  var poolCnt = {}, manualCnt = 0;
+  (allScopeOrders || []).forEach(function (o) {
+    var k = _orderKeyOf(o);
+    if (k && omap[k]) manualCnt++;
+    var res = paperPoolResolutionForOrder(o);
+    if (res.pool) poolCnt[res.pool.id] = (poolCnt[res.pool.id] || 0) + 1;
+  });
+  var filtered = _ppFilteredOrdersForTab();
+  var total = filtered.length;
+  var totalPages = Math.max(1, Math.ceil(total / _ppPageSize));
+  if (_ppPage > totalPages) _ppPage = totalPages;
+  if (_ppPage < 1) _ppPage = 1;
+  var start = (_ppPage - 1) * _ppPageSize;
+  var pageOrders = filtered.slice(start, start + _ppPageSize);
+  var allPageSel = pageOrders.length > 0 && pageOrders.every(function (o) { var k = _orderKeyOf(o); return k && !!_ppSelected[k]; });
+  var allFilteredSel = total > 0 && filtered.every(function (o) { var k = _orderKeyOf(o); return k && !!_ppSelected[k]; });
+  var locked = _ppLocked();
+
+  var h = '<div class="section" id="paperOrdersSection"><h2>📋 订单用纸归属与批量转移' + _ppLockHTML()
+    + ' <span class="hint">（共 ' + total + ' 单 · 勾选多条订单或按住 Shift 连选，可一键批量转移到目标纸库）</span></h2>';
+  h += '<div class="filter-bar" style="margin-bottom:10px;gap:8px">';
+  h += '<select onchange="onPpPoolFilter(this.value)" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--card);color:var(--text);font-size:.82rem">';
+  h += '<option value="all"' + (_ppFilterPool === 'all' ? ' selected' : '') + '>全部纸库 (' + (allScopeOrders || []).length + ')</option>';
+  h += '<option value="manual"' + (_ppFilterPool === 'manual' ? ' selected' : '') + '>仅人工转移 (' + manualCnt + ')</option>';
+  pools.forEach(function (p) {
+    h += '<option value="' + esc(p.id) + '"' + (_ppFilterPool === p.id ? ' selected' : '') + '>' + esc(p.name) + ' (' + (poolCnt[p.id] || 0) + ')</option>';
+  });
+  h += '</select>';
+  h += '<select onchange="onPpStatusFilter(this.value)" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--card);color:var(--text);font-size:.82rem">';
+  h += '<option value="all"' + (_ppFilterStatus === 'all' ? ' selected' : '') + '>全部状态</option>';
+  h += '<option value="normal"' + (_ppFilterStatus === 'normal' ? ' selected' : '') + '>正常出纸</option>';
+  h += '<option value="waste"' + (_ppFilterStatus === 'waste' ? ' selected' : '') + '>失败/取消（废纸）</option>';
+  h += '</select>';
+  h += '<span class="orders-search">🔍<input type="search" placeholder="搜单号 / 文件名 / 备注" value="' + esc(_ppSearch) + '" oninput="onPpSearch(this.value)">'
+    + (_ppSearch ? '<button type="button" class="clr" title="清空" onclick="onPpSearch(\'\')">✕</button>' : '')
+    + '</span>';
+  h += '</div>';
+
+  h += _ppBatchBarHTML(filtered, 'paper');
+  if (allPageSel && !allFilteredSel && total > pageOrders.length) {
+    h += '<div class="pp-sel-banner">已选中当前页全部 <b>' + pageOrders.length + '</b> 单。'
+      + '<button type="button" class="btn sm pri" onclick="ppSelectAllFiltered(\'paper\')">全选当前筛选的全部 ' + total + ' 单</button></div>';
+  }
+
+  if (!pageOrders.length) {
+    h += '<div class="empty" style="padding:20px"><p>当前筛选下无订单</p></div></div>';
+    return h;
+  }
+
+  var activePools = getActivePaperPools();
+  h += '<div class="table-wrap"><table><thead><tr>'
+    + '<th style="width:34px"><input type="checkbox" class="pp-chk"' + (allPageSel ? ' checked' : '')
+    + ' title="全选/取消本页" onchange="ppToggleSelectPage(this.checked,\'paper\')"></th>'
+    + '<th class="l">订单号</th><th>成员 / 用户</th><th>状态</th><th>用纸张数</th>'
+    + '<th class="l">所属纸库</th><th>时间</th><th class="l">接单设备</th>'
+    + '</tr></thead><tbody>';
+  pageOrders.forEach(function (o) {
+    var oid = _orderKeyOf(o);
+    var sel = !!(oid && _ppSelected[oid]);
+    var res = paperPoolResolutionForOrder(o);
+    var sh = _ppOrderSheetsOf(o);
+    var mk = _orderMemberKey(o);
+    var mid = mk.indexOf('member:') === 0 ? mk.slice(7) : '';
+    var mem = mid ? getMember(mid) : null;
+    var who = mem ? mem.name : (o.owner_name || o.nickname || '未归属');
+    var firstFile = (o.files && o.files[0] && o.files[0].file_name) ? o.files[0].file_name : '';
+    var mkPeriod = periodOf(o.created_at);
+    var isFrozen = !!(mkPeriod && isMonthSettled(mkPeriod));
+
+    h += '<tr class="' + (sel ? 'pp-row-sel' : '') + '">';
+    h += '<td><input type="checkbox" class="pp-chk"' + (sel ? ' checked' : '')
+      + ' onclick="ppToggleOrderSelect(\'' + esc(oid) + '\',this.checked,event,\'paper\')"></td>';
+    h += '<td class="l" style="font-family:monospace;font-size:.8rem" title="' + esc(firstFile + (o.remark ? ' · 备注：' + o.remark : '')) + '">'
+      + esc(o.order_number || ('#' + o.order_id))
+      + (firstFile ? '<div style="font-family:inherit;font-size:.72rem;color:var(--muted);max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(firstFile) + '</div>' : '')
+      + '</td>';
+    h += '<td>' + (mem ? '<span class="member-tag" style="background:' + sanitizeColor(mem.color) + ';font-size:.72rem;padding:2px 8px">' + esc(mem.name) + '</span>' : esc(who)) + '</td>';
+    h += '<td><span class="tag ' + esc(_orderStatusClass(o)) + '">' + esc(_orderStatusLabel(o)) + '</span></td>';
+    h += '<td style="font-weight:700">' + fmtInt(sh) + ' 张</td>';
+    h += '<td class="l" style="white-space:nowrap">';
+    if (locked || isFrozen) {
+      h += _ppPoolBadgeHTML(res.pool, res.reason, false);
+      if (isFrozen) h += ' <span class="tag" style="font-size:.66rem" title="该月已月结冻结">已冻结</span>';
+    } else {
+      var curId = res.pool ? res.pool.id : '';
+      var isMan = res.reason === 'manual';
+      h += '<select style="font-size:.78rem;padding:4px 8px;border-radius:7px;border:1px solid '
+        + (isMan ? 'var(--primary)' : 'var(--border-strong)') + ';background:var(--card-2);color:var(--text)" '
+        + 'title="' + esc(_paperPoolReasonText(res.reason, res.pool ? res.pool.name : '')) + '" '
+        + 'onchange="setSingleOrderPaperPool(\'' + esc(oid) + '\',this.value,\'' + esc(o.created_at || '') + '\')">';
+      h += '<option value=""' + (!isMan ? ' selected' : '') + '>默认（' + esc(res.pool ? res.pool.name : '未匹配') + '）</option>';
+      activePools.forEach(function (pp) {
+        h += '<option value="' + esc(pp.id) + '"' + (isMan && curId === pp.id ? ' selected' : '') + '>转移至：' + esc(pp.name) + '</option>';
+      });
+      if (isMan && res.pool && res.pool.status === 'archived') {
+        h += '<option value="' + esc(res.pool.id) + '" selected>转移至：' + esc(res.pool.name) + '（已归档）</option>';
+      }
+      h += '</select>';
+    }
+    h += '</td>';
+    h += '<td style="font-size:.76rem;color:var(--muted);white-space:nowrap">' + esc((o.created_at || '').substring(0, 16)) + '</td>';
+    h += '<td class="l" style="font-size:.76rem;color:var(--muted)">' + esc(o.received_label || o.received_client || '—') + '</td>';
+    h += '</tr>';
+  });
+  h += '</tbody></table></div>';
+  h += _simplePagerHTML(total, _ppPage, _ppPageSize, 'onPpPage');
+  h += '</div>';
+  return h;
+}
+
+function renderPaperPools() {
+  var el = $('#tab-paper');
+  if (!el) return;
+  var keys = cloudMonthKeys();
+  var cm = currentMonthKey();
+  if (!keys.includes(cm)) keys.unshift(cm);
+  if (!_scopeTime.month) _scopeTime.month = cm;
+  if (_scopeTime.mode === 'month' && keys.length && !keys.includes(_scopeTime.month)) _scopeTime.month = keys[0];
+
+  var h = _renderScopeBar(keys, '-pp');
+  var orders = _cloudData ? _cloudFilteredOrders() : [];
+  if (hasPaperPools()) h += paperPoolSummaryHTML(orders);
+  h += paperPoolAdminHTML();
+
+  if (hasPaperPools()) {
+    if (_cloudLoading) {
+      h += '<div class="section" style="text-align:center;padding:36px"><span class="loading-spin"></span> <span style="margin-left:6px;color:var(--muted)">正在加载订单列表…</span></div>';
+    } else if (FINANCE_MODE !== 'local' && !_cloudMonthsReady) {
+      h += '<div class="empty"><div class="ico">📡</div><h3>正在加载云端月份…</h3></div>';
+    } else if (!_cloudData) {
+      var rk = _scopeRange(), rkKey = rk ? (rk.start + '_' + rk.end) : '';
+      if (rk && _scopeFailedKey !== rkKey) {
+        if (!_cloudLoading && currentTab === 'paper') _fetchScope();
+        h += '<div class="section" style="text-align:center;padding:36px;color:var(--muted)"><span class="loading-spin"></span> <span style="margin-left:6px">正在拉取该口径的订单（用于纸库统计与批量转移）…</span></div>';
+      } else {
+        h += '<div class="empty"><div class="ico">📄</div><h3>未取到订单数据</h3>'
+          + '<button class="btn pri" style="margin-top:12px" onclick="' + (FINANCE_MODE === 'local' ? 'fetchLocalScopeData(true)' : 'fetchScopeData(true)') + '">🔍 重试查询</button></div>';
+      }
+    } else {
+      h += paperPoolOrdersHTML(orders);
+    }
+  }
+  el.innerHTML = _lz(h);
+  _ensurePrinterDevices();
 }
 
 function _renderServiceBar(canvasId, svc, svcRev) {
@@ -17291,6 +18863,7 @@ function loadAuthData(members) {
       setTimeout(function () {
         if (currentTab === 'auth') renderAuth();
         else if (currentTab === 'printers') renderPrinters();
+  else if (currentTab === 'paper') renderPaperPools();
       }, 0);
     }
     var box = $('#auth-local-device');
@@ -17976,6 +19549,36 @@ function renderAbout() {
     '③ <b>系统与归档体验统一</b>：收支清算 12 块折叠明细分为 3 组、分析页移除只读场景的删除本月按钮；' +
     '历史记录卡片化并补齐跨月累计 KPI，授权/设置未解锁态展示功能结构预览（授权页直出本机只读快照），' +
     '设置页增加子分区切换与 2 列密码网格，关于页默认折叠 v7.26 前历史并支持实时检索。全部账目与统计口径零改动。</p>' +
+    '<p style="margin-top:10px">v7.49：<b>收支清算明细区入场动画逐条进场修复</b> —— ' +
+    '① 现场：明细区只有「成本与用量」逐个淡入，「分配与损益」「资金清算」的折叠块几乎同时出现。' +
+    '根因：入场选择器把折叠块内部嵌套的 .section / .settle-box 也当成了动画节点，' +
+    '节点序号很快超过 12 的封顶，从第 13 个起 delay 一律被钳成 540ms；同一个块还会被父子各播一次。' +
+    '② 现在只给顶层 KPI 卡与折叠区块逐个入场（排除折叠块内部嵌套节点），并去掉 delay 封顶，' +
+    '所有块按 DOM 顺序各自递增 45ms。③ 账目、统计口径与折叠交互零改动。</p>' +
+    '<p style="margin-top:10px">v7.50：<b>服务贡献评分允许精确到小数点后两位</b> —— ' +
+    '① 现场：评分格输入 11.53 被浏览器判为无效值并弹出「两个最接近的有效值分别为 3.1 和 3.2」提示。' +
+    '根因是评分输入框写死了 step="0.1"（只允许一位小数）。' +
+    '② 现在改为 step="0.01"，输入 11.53 原样保存、不四舍五入，总分与结算按两位小数正常累加；' +
+    '③ 总分显示统一走 fmtScore 收口到两位小数（0.1+0.2 不再露出 0.30000000000000004 尾数）；' +
+    'min="0" 与单项封顶口径均不变。</p>' +
+    '<p style="margin-top:10px">v7.51：<b>多纸库管理、可切换归属优先级与多选订单批量转移</b> —— ' +
+    '① 新增侧边栏「📄 纸库管理」页，支持创建任意个独立运行的 A4 纸库（配置默认成员、关联设备、生效起始日与历史兜底库）；' +
+    '历史老采购与切换日前的订单自动归入兜底纸库，历史月份账目零变动；未建纸库时 100% 沿用旧全队口径。' +
+    '② 默认纸库判定支持在「按订单归属成员优先」与「按接单设备优先」之间自由切换（人工转移永远最高优先）。' +
+    '③ 支持在「纸库管理」页与「云端数据 → 订单明细（批量转纸库模式）」中多选订单（含 Shift 连选与全选筛选）一键批量转移用纸到目标纸库或恢复默认。' +
+    '④ 长期耗材摊销与逐笔按用量分摊升级为分纸库独立 FIFO 与按纸库张数分摊（自买自用 0 跨人转账，借纸转移自动补款）；' +
+    '废纸沿用轻量按人填报，留空自动预估时按每张失败单所属纸库精准扣减，手填扣入该成员当月主用/默认纸库。</p>' +
+    '<p style="margin-top:10px">v7.52：<b>服务贡献评分准则速查弹窗与打印业务/采购自动算分</b> —— ' +
+    '① 在「手动记账 → ⭐ 服务贡献评分」标题栏新增「📖 评分准则」弹窗，集中展示总则、打印业务公式、采购分档与研发裁量口径。' +
+    '② 每条评分项新增类型下拉（自定义 / 打印业务 / 采购）：选择「打印业务」按当月实际代收占比 × 15（保留两位小数）自动填分；' +
+    '选择「采购」按当月采购支出自动填分（A4纸/硒鼓关键耗材 0.50、普通耗材多笔 0.50、单笔零星 0.10）。' +
+    '③ 代收金额或采购记录未填写时显式提示「数据缺失」且不自动填分；代收/采购后续更新时支持单条「↻ 填入」与顶部「⚡ 一键更新自动分」。</p>' +
+    '<p style="margin-top:10px">v7.53：<b>修复结算月份下拉残留空月份（2026年8月删不掉）</b> —— ' +
+    '① 现场：下拉里有「2026年8月」，点进去显示暂无数据，点「🗑 删除本月」后它还在。' +
+    '根因：月份下拉按流水日期的<b>自然月</b>收集月份，而 9 月结算区间 08-24 ~ 10-06 把 08-24 的评分归到 9 月；' +
+    '这条评分的自然月 8 月于是被撑成一个空月份。删除只清按结算区间归属当月的流水，删不到这条属于 9 月的评分。' +
+    '② 现在月份下拉的流水归月改走 periodOf（与结算 / 统计 / 删除同一个口径），8/24 的评分只出现在 9 月；' +
+    '8 月不再出现在下拉里，删除本月对任何列出的月份都能删干净。③ 流水、金额、评分归属与统计口径零改动。</p>' +
     '</div>' +
     '</div>');
 }

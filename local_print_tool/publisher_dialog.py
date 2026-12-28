@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QSettings, QThread, QTime, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
@@ -272,8 +272,8 @@ class PublisherDialog(QDialog):
     def __init__(self, parent, config, client_id, store, initial_files=None):
         super().__init__(parent)
         self.setWindowTitle("☁ 云端下单工作台")
-        self.resize(1160, 700)
-        self.setMinimumSize(980, 600)
+        self.resize(1260, 720)
+        self.setMinimumSize(1100, 620)
         self.config = config
         self.client_id = client_id
         self.store = store
@@ -306,6 +306,11 @@ class PublisherDialog(QDialog):
         }
         self._tracked_orders = []
         self._track_filter = "all"
+        self._fee_total = 0.0
+        self._fee_extra = 0.0
+        self._fee_unknown_cnt = 0
+        self._fee_has_files = False
+        self._last_order_sig = ("", "")
 
         self.client = PublisherClient(
             getattr(config, "cloud_api_url", ""),
@@ -449,9 +454,9 @@ class PublisherDialog(QDialog):
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 48)
         self.table.setColumnWidth(2, 48)
-        self.table.setColumnWidth(3, 76)
+        self.table.setColumnWidth(3, 82)
         self.table.setColumnWidth(4, 82)
-        self.table.setColumnWidth(5, 114)
+        self.table.setColumnWidth(5, 128)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.filesDropped.connect(self._add_paths)
@@ -481,15 +486,40 @@ class PublisherDialog(QDialog):
         fbar.addWidget(b_all_sim)
         left.addLayout(fbar)
 
-        # 底部实时统计与预估费用条
+        # 底部实时统计与合计/复制条（与主窗口同口径）
         fee_bar = QHBoxLayout()
+        fee_bar.setSpacing(6)
         self.lbl_fee_summary = QLabel("共 0 页 · 0 张纸")
         self.lbl_fee_summary.setStyleSheet("font-size: 12px; opacity: 0.85; border: none;")
         fee_bar.addWidget(self.lbl_fee_summary)
         fee_bar.addStretch(1)
-        self.lbl_fee_total = QLabel("预估 ¥0.00")
-        self.lbl_fee_total.setStyleSheet("font-size: 15px; font-weight: 700; color: #16a34a; border: none;")
+        self.lbl_fee_total = QLabel("合计: ¥0.00")
+        self.lbl_fee_total.setObjectName("totalCostLabel")
+        self.lbl_fee_total.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         fee_bar.addWidget(self.lbl_fee_total)
+
+        self.btn_copy_total = QPushButton("📋 复制")
+        self.btn_copy_total.setFixedWidth(100)
+        self.btn_copy_total.setEnabled(False)
+        self.btn_copy_total.clicked.connect(self._on_copy_total)
+        fee_bar.addWidget(self.btn_copy_total)
+
+        self.btn_copy_detail = QPushButton("📋 复制计费明细")
+        self.btn_copy_detail.setVisible(False)
+        self.btn_copy_detail.setEnabled(False)
+        self.btn_copy_detail.clicked.connect(self._on_copy_detail)
+        fee_bar.addWidget(self.btn_copy_detail)
+
+        self.btn_detail_toggle = QPushButton("⏷")
+        self.btn_detail_toggle.setObjectName("detailToggleBtn")
+        self.btn_detail_toggle.setCheckable(True)
+        self.btn_detail_toggle.setToolTip("展开计费明细")
+        self.btn_detail_toggle.toggled.connect(self._on_toggle_detail)
+        fee_bar.addWidget(self.btn_detail_toggle)
+
+        self._copy_total_timer = QTimer(self)
+        self._copy_total_timer.setSingleShot(True)
+        self._copy_total_timer.timeout.connect(self._reset_copy_buttons)
         left.addLayout(fee_bar)
 
         cols.addWidget(left_card, 11)
@@ -499,7 +529,7 @@ class PublisherDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(450)
+        scroll.setMinimumWidth(510)
         right_wrap = QWidget()
         right = QVBoxLayout(right_wrap)
         right.setContentsMargins(0, 0, 8, 0)
@@ -590,14 +620,14 @@ class PublisherDialog(QDialog):
         row_at.setSpacing(6)
         self.cmb_day = QComboBox()
         self.cmb_day.setToolTip("只能选今天 / 明天 / 后天（按服务器日期）")
-        self.cmb_day.setMinimumWidth(116)
+        self.cmb_day.setMinimumWidth(140)
         self.cmb_day.addItems(day_option_labels(datetime.now()))
         self.cmb_day.currentIndexChanged.connect(self._on_day_changed)
         self.cmb_day.setEnabled(False)
         row_at.addWidget(self.cmb_day, 1)
         self.time_at = QTimeEdit(QTime.currentTime())
         self.time_at.setDisplayFormat("HH:mm")
-        self.time_at.setFixedWidth(84)
+        self.time_at.setMinimumWidth(128)
         self.time_at.setEnabled(False)
         self.time_at.timeChanged.connect(self._on_at_time_changed)
         row_at.addWidget(self.time_at)
@@ -610,25 +640,22 @@ class PublisherDialog(QDialog):
 
         gw.addWidget(self.rb_countdown, 3, 0)
         row_cd = QHBoxLayout()
-        row_cd.setSpacing(6)
+        row_cd.setSpacing(8)
         self.sp_days = QSpinBox()
         self.sp_days.setRange(0, 7)
         self.sp_days.setSuffix(" 天")
-        self.sp_days.setMaximumWidth(80)
         self.sp_hours = QSpinBox()
         self.sp_hours.setRange(0, 23)
         self.sp_hours.setSuffix(" 时")
-        self.sp_hours.setMaximumWidth(80)
         self.sp_mins = QSpinBox()
         self.sp_mins.setRange(0, 59)
         self.sp_mins.setSuffix(" 分")
-        self.sp_mins.setMaximumWidth(80)
         self.sp_mins.setValue(5)
         for sp in (self.sp_days, self.sp_hours, self.sp_mins):
+            sp.setMinimumWidth(114)
             sp.valueChanged.connect(self._refresh_countdown_label)
             sp.setEnabled(False)
-            row_cd.addWidget(sp)
-        row_cd.addStretch(1)
+            row_cd.addWidget(sp, 1)
         gw.addLayout(row_cd, 3, 1, 1, 2)
 
         self.lbl_countdown = QLabel("")
@@ -1272,12 +1299,152 @@ class PublisherDialog(QDialog):
 
         sum_txt = "共 %d 页 · %d 张纸" % (tot_pages, tot_sheets)
         if unknown_cnt:
-            sum_txt += "（另有 %d 份待目标端测页）" % unknown_cnt
+            sum_txt += "（另有 %d 份待测页）" % unknown_cnt
         if extra > 0:
             sum_txt += " · 含附加费 ¥%.2f" % extra
         self.lbl_fee_summary.setText(sum_txt)
-        tag = "接单预估" if self.rb_kind_receive.isChecked() else "内部参考"
-        self.lbl_fee_total.setText("%s ¥%.2f" % (tag, total))
+
+        self._fee_total = total
+        self._fee_extra = round(extra, 2)
+        self._fee_unknown_cnt = unknown_cnt
+        self._fee_has_files = bool(files)
+        prefix = "≈ " if unknown_cnt else ""
+        self.lbl_fee_total.setText("合计: %s¥%.2f" % (prefix, total))
+        self._sync_copy_buttons()
+
+    def _fee_fingerprint(self) -> str:
+        """当前文件与计费选项指纹：用于判断已提交的单号是否仍对应当前清单。"""
+        files = self.collect_files()
+        parts = [
+            "%s|%s|%s|%s|%s|%s" % (
+                f.get("file") or "", f.get("page_count") or 0, f.get("copies") or 1,
+                f.get("duplex") or "", f.get("page_range") or "", f.get("simplex_pages") or "",
+            )
+            for f in files
+        ]
+        if self._scenario == "standard":
+            parts.append("std|%s|%s|%s|%s" % (
+                int(self.chk_delivery.isChecked()),
+                self.cmb_delivery_loc.currentData() or "",
+                self.cmb_urgency.currentData() or "",
+                int(self.chk_cover.isChecked()),
+            ))
+        return "\n".join(parts)
+
+    def _current_order_number(self) -> str:
+        order_no, sig = getattr(self, "_last_order_sig", ("", ""))
+        if order_no and sig and sig == self._fee_fingerprint():
+            return order_no
+        return ""
+
+    def _copy_ready(self) -> bool:
+        return bool(getattr(self, "_fee_has_files", False)) and int(getattr(self, "_fee_unknown_cnt", 0)) == 0
+
+    def _sync_copy_buttons(self):
+        if not hasattr(self, "btn_copy_total"):
+            return
+        ready = self._copy_ready()
+        has_files = bool(getattr(self, "_fee_has_files", False))
+        cooling = bool(getattr(self, "_copy_total_timer", None) and self._copy_total_timer.isActive())
+        if not ready:
+            tip_t = "部分文件页数未确定，暂不可复制价格" if has_files else ""
+            tip_d = "部分文件页数未确定，暂不可复制计费明细" if has_files else ""
+            self.btn_copy_total.setEnabled(False)
+            self.btn_copy_total.setToolTip(tip_t)
+            self.btn_copy_detail.setEnabled(False)
+            self.btn_copy_detail.setToolTip(tip_d)
+        elif not cooling:
+            self.btn_copy_total.setEnabled(True)
+            self.btn_copy_total.setToolTip("复制合计金额")
+            self.btn_copy_detail.setEnabled(True)
+            self.btn_copy_detail.setToolTip("复制计费明细")
+
+    def _reset_copy_buttons(self):
+        if getattr(self, "_copy_total_timer", None) and self._copy_total_timer.isActive():
+            self._copy_total_timer.stop()
+        if hasattr(self, "btn_copy_total"):
+            self.btn_copy_total.setText("📋 复制")
+        if hasattr(self, "btn_copy_detail"):
+            self.btn_copy_detail.setText("📋 复制计费明细")
+        self._sync_copy_buttons()
+
+    def _on_toggle_detail(self, checked: bool):
+        self.btn_copy_detail.setVisible(checked)
+        self.btn_detail_toggle.setText("⏶" if checked else "⏷")
+        self.btn_detail_toggle.setToolTip("隐藏计费明细" if checked else "展开计费明细")
+
+    def _format_copy_total_text(self) -> str:
+        amount = "¥%.2f" % float(getattr(self, "_fee_total", 0.0))
+        order_no = self._current_order_number()
+        return ("%s — %s" % (order_no, amount)) if order_no else amount
+
+    def _format_copy_detail_text(self) -> str:
+        files = self.collect_files()
+        if not files:
+            return ""
+        p = self._pricing or {}
+        sp = float(p.get("simplex_price", 0.30) or 0.30)
+        dp = float(p.get("duplex_price", 0.40) or 0.40)
+        try:
+            from printer_config import calc_cost as _calc_cost
+        except Exception:
+            _calc_cost = None
+
+        lines = []
+        order_no = self._current_order_number()
+        if order_no:
+            lines.append("订单号: %s" % order_no)
+            lines.append("-" * 14)
+        lines.append("计费明细")
+        lines.append("-" * 14)
+        base_total = 0.0
+        for idx, f in enumerate(files, 1):
+            pg = int(f.get("page_count") or 0)
+            copies = max(1, int(f.get("copies") or 1))
+            prange = str(f.get("page_range") or "").strip()
+            spx = str(f.get("simplex_pages") or "").strip()
+            eff = _count_pages_in_range(prange, pg)
+            eff_dup = "off" if eff <= 1 else ("on" if f.get("duplex") == "on" else "off")
+            if _calc_cost is not None and pg > 0:
+                cost, formula = _calc_cost(pg, copies, eff_dup, sp, dp, prange, spx)
+            else:
+                _ep, sh, cost = _estimate_file_cost(pg, copies, eff_dup, prange, spx, sp, dp)
+                formula = "%d张" % sh if sh > 0 else ""
+            base_total += cost
+            lines.append("%d. %s" % (idx, f.get("file") or os.path.basename(f.get("path") or "")))
+            lines.append("   %dx %s 范围:%s" % (
+                copies, "双面" if eff_dup == "on" else "单面", prange or "全部"
+            ))
+            if cost > 0:
+                lines.append("   %s = ¥%.2f" % (formula, cost))
+        extra = float(getattr(self, "_fee_extra", 0.0) or 0.0)
+        if extra > 0:
+            lines.append("附加服务费: ¥%.2f" % extra)
+        lines.append("-" * 14)
+        lines.append("💰合计: ¥%.2f" % (round(base_total, 2) + extra))
+        return "\n".join(lines)
+
+    def _on_copy_total(self):
+        if not self._copy_ready():
+            return
+        text = self._format_copy_total_text()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.btn_copy_total.setText("✅ 已复制")
+        self.btn_copy_total.setEnabled(False)
+        self._copy_total_timer.start(5000)
+
+    def _on_copy_detail(self):
+        if not self._copy_ready():
+            return
+        text = self._format_copy_detail_text()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.btn_copy_detail.setText("✅ 已复制")
+        self.btn_copy_detail.setEnabled(False)
+        self._copy_total_timer.start(5000)
 
     # ---------------- 开始方式 / 预约 ----------------
     def _mode(self):
@@ -1544,6 +1711,14 @@ class PublisherDialog(QDialog):
     def _on_submitted(self, sid, order_id):
         self.btn_submit.setEnabled(True)
         self.btn_goto_track.setVisible(True)
+        order_no = ""
+        try:
+            sub = self.store.get_submission(sid) or {}
+            order_no = str(sub.get("order_number") or "").strip()
+        except Exception:
+            order_no = ""
+        if order_no:
+            self._last_order_sig = (order_no, self._fee_fingerprint())
         self.lbl_note.setText("提交成功：订单 #%s 已发往目标主机，可切到「已提交追踪」实时查看。" % order_id)
         self._refresh_hints()
         self._refresh_tracker_now()

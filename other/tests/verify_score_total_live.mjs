@@ -25,6 +25,8 @@
  *   ⑨ 全程零 JS 异常。
  *   ⑩ **变异自证**：把 refreshScoreTotals() 那一行删掉再跑同一套断言 —— ② 必须转红
  *      （证明 ② 抓的就是这次修的东西，而不是随随便便哪个变化）。
+ *   ⑪ **v7.50 两位小数**：评分输入框 step=0.01；填 9.53 不触发 stepMismatch、总分当场
+ *      12.53、输入原值保留；变异 'step-old' 退回 step=0.1 时 ②c 必须转红（② 仍绿）。
  *
  * 产物：截图存 截图展示/服务评分总分即时重算/。
  * 用法：node tests/verify_score_total_live.mjs
@@ -77,6 +79,12 @@ function makeHtml(mutate) {
     const out = SRC.replace(/\n[ \t]*if \(field === 'score'\) refreshScoreTotals\(\);/, '');
     if (out === SRC) throw new Error('变异失败：没找到 refreshScoreTotals() 的调用点（源码格式变了？）');
     return out;
+  }
+  if (mutate === 'step-old') {
+    /* 变异：评分输入框退回一位小数 step=0.1（v7.50 修前口径） */
+    const from = 'type="number" step="0.01" min="0" value="\' + esc(s.score) + \'"';
+    if (SRC.indexOf(from) < 0) throw new Error('变异失败：没找到评分输入框 step="0.01"（源码格式变了？）');
+    return SRC.replace(from, 'type="number" step="0.1" min="0" value="\' + esc(s.score) + \'"');
   }
   throw new Error('未知变异: ' + mutate);
 }
@@ -209,6 +217,40 @@ async function runScenario(mutate, withScreenshots) {
     await page.screenshot({ path: path.join(OUT_DIR, '02-改分后-总分立即重算.png'), fullPage: false });
   }
 
+  /* ②c v7.50：评分允许两位小数（step=0.01），9.53 不被浏览器判 stepMismatch，原值原样累计 */
+  const dec = await page.evaluate(() => {
+    const inp = [...document.querySelectorAll('input[onchange]')]
+      .find((i) => (i.getAttribute('onchange') || '').indexOf("updScore('s1','score'") === 0);
+    if (!inp) return { ok: false };
+    inp.value = '9.53';
+    const mismatch = inp.validity ? inp.validity.stepMismatch : null;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    const ma = document.getElementById('scoreTotal-ma');
+    return { ok: true, step: inp.getAttribute('step'), mismatch,
+             ma: ma ? ma.textContent.trim() : null, value: inp.value };
+  });
+  chk('②c v7.50 评分允许两位小数：step=0.01、9.53 不触发 stepMismatch、总分当场 12.53 且输入原值保留',
+    dec.ok && dec.step === '0.01' && dec.mismatch === false
+    && dec.ma === '总分 12.53' && dec.value === '9.53',
+    JSON.stringify(dec));
+  await setScore('s1', 9);   // 还原，后面的步骤仍从 9 开始算
+
+  /* ②d v7.50：两位小数累加的浮点尾数（0.1+0.2）不能在总分徽标里露出来 */
+  const fp = await page.evaluate(() => {
+    const pick = (sid) => [...document.querySelectorAll('input[onchange]')]
+      .find((i) => (i.getAttribute('onchange') || '').indexOf("updScore('" + sid + "','score'") === 0);
+    const s1 = pick('s1'), s2 = pick('s2');
+    if (!s1 || !s2) return { ok: false };
+    s1.value = '0.1'; s1.dispatchEvent(new Event('change', { bubbles: true }));
+    s2.value = '0.2'; s2.dispatchEvent(new Event('change', { bubbles: true }));
+    const ma = document.getElementById('scoreTotal-ma');
+    return { ok: true, ma: ma ? ma.textContent.trim() : null,
+             helper: typeof fmtScore === 'function' ? fmtScore(0.1 + 0.2) : null };
+  });
+  chk('②d v7.50 两位小数累加不露浮点尾巴（0.1+0.2 徽标显示 0.3，不是 0.30000000000000004）',
+    fp.ok && fp.ma === '总分 0.3' && fp.helper === '0.3', JSON.stringify(fp));
+  await setScore('s1', 9); await setScore('s2', 3);   // 还原后面的步骤依赖的基线
+
   /* 造一个「正在编辑、还没提交」的另一行内容：接下来的改分若整表重绘，它就会被冲掉 */
   await page.evaluate(() => {
     const s2Name = [...document.querySelectorAll('input[onchange]')]
@@ -315,6 +357,16 @@ const staticResults = [];
   const helperUses = (SRC.match(/memberScoreTotal\(/g) || []).length;
   chk('静态④ memberScoreTotal 被结算 / 徽标 / 即时重算三处复用（含定义共 ≥4 次）',
     helperUses >= 4, helperUses + ' 次');
+  chk('静态⑤ v7.50 评分输入框 step=0.01（允许两位小数），不再出现评分 step="0.1"',
+    /type="number" step="0\.01" min="0" value="' \+ esc\(s\.score\)/.test(SRC)
+    && !/step="0\.1" min="0"/.test(SRC),
+    'step=0.01 出现 ' + ((SRC.match(/step="0\.01"/g) || []).length));
+  chk('静态⑥ v7.50 总分显示统一走 fmtScore（徽标 / 即时重算 / KPI 三处）',
+    /function fmtScore\(n\)/.test(SRC)
+    && SRC.indexOf(">总分 ' + fmtScore(capped)") >= 0
+    && SRC.indexOf("'总分 ' + fmtScore(memberScoreTotal(") >= 0
+    && SRC.indexOf("+ fmtScore(r.totalScore)") >= 0,
+    'fmtScore 调用 ' + ((SRC.match(/fmtScore\(/g) || []).length) + ' 次');
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -322,6 +374,7 @@ const staticResults = [];
    ══════════════════════════════════════════════════════════════ */
 const normal = await runScenario(null, true);
 const mutated = await runScenario('no-live-refresh', false);
+const mutStep = await runScenario('step-old', false);
 
 await browser.close();
 server.close();
@@ -350,6 +403,14 @@ if (!okMut) bad++;
 console.log(`[${okMut ? 'PASS' : 'FAIL'}] 删掉 refreshScoreTotals() 后核心判据 ② 转红（实际 ${coreMut ? (coreMut[1] ? '仍绿' : '转红') : '缺失'}），`
   + `基线 ① 与结算侧 ⑦ 不受影响（${baseMut && baseMut[1] ? '绿' : '红'} / ${dashMut && dashMut[1] ? '绿' : '红'}）`);
 
+/* 变异自证：step 退回 0.1 ⇒ ②c 转红，② 核心仍绿（抓的就是小数位校验） */
+const stepRow = mutStep.find((r) => r[0].indexOf('②c') === 0);
+const coreStep = mutStep.find((r) => r[0].indexOf('② ★') === 0);
+const okStepMut = !!stepRow && stepRow[1] === false && !!coreStep && coreStep[1] === true;
+if (!okStepMut) bad++;
+console.log(`[${okStepMut ? 'PASS' : 'FAIL'}] 把评分 step 退回 0.1（修前行为）⇒ ②c 两位小数判据转红（实际 ${stepRow ? (stepRow[1] ? '仍绿' : '转红') : '缺失'}），`
+  + `② 总分即时重算仍绿（${coreStep && coreStep[1] ? '绿' : '红'}）`);
+
 console.log('\n' + '='.repeat(60));
-console.log(`已跑断言 ${staticResults.length + normal.length + 1} 项，失败 ${bad} 项`);
+console.log(`已跑断言 ${staticResults.length + normal.length + 2} 项，失败 ${bad} 项`);
 process.exit(bad ? 1 : 0);

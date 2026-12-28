@@ -4,6 +4,9 @@
  * 根因：config.periods['2026-07'] = 07-01 ~ 08-23 是它在 allMonthKeys() 里的唯一来源，
  * 旧 delMonth 只删流水/转账/备注 ⇒ 删完它照样留在下拉里。
  *
+ * v7.53 追加（2026-12-28 现场 2026年8月）：夹具里放一条 08-24 的评分——
+ *   它落在 9 月区间 08-24 ~ 09-30 里，绝不能把「2026-08」撑成下拉里的空月份（旧写法会）。
+ *
  * 验收（真实 settlement.html + 桩接口 + Playwright，绝不发外网）：
  *   ① 夹具里 2026-07 没有任何流水，仅凭自定义结算区间出现在月份下拉里；
  *   ② 月份栏「改区间」旁边有「🗑 删除本月」按钮，记账页的月份栏也有；
@@ -58,7 +61,9 @@ function makeStore() {
         { id: 'e1', date: '2026-06-15', item: '6月纸', kind: 'other', amount: 10, payer: 'ma' },
         { id: 'e2', date: '2026-09-05', item: '9月纸', kind: 'other', amount: 20, payer: 'mb' },
       ],
-      income: [], scores: [], transfers: [], settled: {},
+      /* v7.53：08-24 的评分按结算区间归 9 月，旧 allMonthKeys 按自然月会撑出「2026年8月」 */
+      income: [], scores: [{ id: 's1', date: '2026-08-24', memberId: 'ma', item: '服务', score: 2 }],
+      transfers: [], settled: {},
     },
     notes: {}, meta: { version: 1 },
   };
@@ -166,7 +171,7 @@ try {
     return { opts, btn: btn ? btn.textContent.trim() : null, edit: edit ? edit.textContent.trim() : null,
              sameRow: !!(btn && edit && btn.parentElement === edit.parentElement), hasPeriodWord };
   });
-  chk('① 夹具里 2026-07 没有任何流水，却凭自定义结算区间出现在下拉里（现象复现）',
+  chk('① 夹具里 2026-07 没有任何流水，却凭自定义结算区间出现在下拉里（现象复现）；08-24 的评分归 9 月、不撑出空 2026-08',
       initial.opts.indexOf('2026-07') >= 0 && initial.opts.indexOf('2026-08') < 0 && initial.hasPeriodWord === false,
       JSON.stringify(initial));
   chk('② 月份栏同时有「✏️ 改区间」与「🗑 删除本月」，并且在同一个控件行里',
@@ -199,6 +204,7 @@ try {
       periods: JSON.parse(JSON.stringify(window.STORE.config.periods || {})),
       waste: JSON.parse(JSON.stringify(window.STORE.config.waste_paper || {})),
       expenses: (window.STORE.records.expenses || []).map((r) => r.id + '@' + r.date),
+      scores: (window.STORE.records.scores || []).map((r) => r.id + '@' + r.date),
       settledKeys: Object.keys(window.STORE.records.settled || {}),
     };
   });
@@ -209,6 +215,10 @@ try {
       after.periods['2026-07'] === undefined && after.periods['2026-06'] && after.periods['2026-09']
       && after.waste['2026-07'] === undefined && after.waste['2026-09'] && after.waste['2026-09'].mb === 1
       && JSON.stringify(after.expenses) === JSON.stringify(['e1@2026-06-15', 'e2@2026-09-05']),
+      JSON.stringify(after));
+  chk('⑤b v7.53：08-24 的评分保留并归 9 月；删除 7 月后下拉里仍无空的 2026-08',
+      after.scores.length === 1 && after.scores[0] === 's1@2026-08-24'
+      && after.opts.indexOf('2026-09') >= 0 && after.opts.indexOf('2026-08') < 0,
       JSON.stringify(after));
   const lastPost = posts.length ? posts[posts.length - 1] : null;
   const posted = lastPost && lastPost.data ? lastPost.data : {};

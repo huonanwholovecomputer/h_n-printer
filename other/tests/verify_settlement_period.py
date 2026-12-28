@@ -47,8 +47,8 @@ js = "\n;\n".join(scripts)
 # ══════════════════════════════════════════════════════════════
 print("── A. 静态接线 ──")
 
-check("版本号已前进到 v7.48 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率 / 删除月份 / 覆盖率筛选 / 分项拆分 / 图表模式 / 冻结误报修复 / 全站翻新",
-      "var APP_VER = 'v7.48'" in src
+check("版本号已前进到 v7.53 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率 / 删除月份 / 覆盖率筛选 / 分项拆分 / 图表模式 / 冻结误报修复 / 全站翻新 / 入场动画修复 / 评分两位小数 / 多纸库管理 / 评分准则与自动算分 / 月份归月口径修复",
+      "var APP_VER = 'v7.53'" in src
       # 只钉「关于页多了这些条目」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
       and "v7.38：" in src
       and "v7.39：" in src
@@ -60,7 +60,12 @@ check("版本号已前进到 v7.48 且版本说明补了独立标签页 / 区间
       and "v7.45：" in src
       and "v7.46：" in src
       and "v7.47：" in src
-      and "v7.48：" in src,
+      and "v7.48：" in src
+      and "v7.49：" in src
+      and "v7.50：" in src
+      and "v7.51：" in src
+      and "v7.52：" in src
+      and "v7.53：" in src,
       "APP_VER 或 about 条目缺失")
 
 check("区间工具齐备：_periodsRaw / periodEntryOf / periodEntries / periodOf / addDaysStr / "
@@ -80,6 +85,11 @@ check("流水归月全部走 periodOf（expenses / income / scores 三处，切�
       and "if (periodOf(r.date) === key) income[r.memberId]" in mf
       and "if (periodOf(r.date) === key) (scMap[r.memberId]" in mf
       and "monthKeyOf(r.date)" not in mf)
+
+amk = js[js.index("function allMonthKeys() {"):js.index("function isMonthKey(")]
+check("月份下拉的流水归月同样走 periodOf（v7.53：不许再按自然月 monthKeyOf（r.date）收集，"
+      "否则跨月区间外的自然月会变成删不掉的空月份）",
+      "var mk = periodOf(r.date);" in amk and "monthKeyOf(r.date)" not in amk)
 
 am = js[js.index("function consumableAmort(purchases, usageByMonth, targetKey) {"):
         js.index("function consumableAmortSectionHTML(")]
@@ -151,16 +161,16 @@ check("云端合并保留 records.settled（否则另一台设备一保存，月
       and "out[mk] = JSON.parse(JSON.stringify(it));" in src
       and "put(cloudStore && cloudStore.records && cloudStore.records.settled);" in src)
 
-check("对账卡片数据齐备：区间订单实收由 _usageFromOrders 累计，卡片读它",
+check("区间订单实收仍由 _usageFromOrders 累计（供快照与漂移检测），对账卡片已按需求移除",
       "u.revenueCents = (u.revenueCents || 0) + _orderFinalCents(o);" in js
       and "revenueCents: 0, revenueOrders: 0," in js
-      and "function reconCardHTML(r, m) {" in js
-      and "revenueCents" in js)
+      and "function reconCardHTML(" not in js
+      and "id=\"reconCard\"" not in js)
 
-check("界面接线：区间徽标 / 冻结条 / 对账卡 / 批量指定 / 废纸开关都插在真实渲染里",
+check("界面接线：区间徽标 / 冻结条 / 批量指定 / 废纸开关都插在真实渲染里（对账卡已移除）",
       "h += periodBadgeHTML(currentKey);" in js
       and "h += freezeBarHTML(m);" in js
-      and "h += reconCardHTML(r, m);" in js
+      and "reconCardHTML(" not in js
       and "h += ordBulkBarHTML();" in js
       and "ordSelToggle(this.getAttribute(\\'data-okey\\'),this.checked)" in js
       and "!_ordOnlyUnassigned || !ordRowMember(row)" in js
@@ -313,6 +323,14 @@ P('B6a 已配置区间 / 已结清 / 转账月份都出现在月份列表里',
 P('B6b 流水按区间归月（9/3 的账归当月，不因区间起始在 8 月而错位）',
   keys.indexOf('2026-08') < 0, keys.join(','));
 P('B6c 当前月总在列表里（可以给新月份做账）', keys.indexOf('2026-12') >= 0, keys.join(','));
+/* v7.53：现场 2026-12-28 —— 9 月区间 08-24 ~ 10-06，08-24 的评分被归到 9 月，
+   但旧写法按自然月收集月份 ⇒ 下拉里永远留着一个空的「2026年8月」，且删不掉。
+   现在只收 periodOf 的结算月，8 月不能再被 08-24 的记录撑出来。 */
+S('STORE.records = { expenses: [], income: [], scores: [{ id: "s1", date: "2026-08-24", memberId: "ma", score: 1 }], transfers: [], settled: {} };');
+S('STORE.config.periods = { "2026-09": { start: "2026-08-24", end: "2026-09-24" } }; _periodSig = null; _periodListCache = [];');
+const keys2 = S('allMonthKeys()');
+P('B6d 区间跨月：08-24 的评分只撑 9 月，不产生空「2026年8月」（旧写法必现 8 月）',
+  keys2.indexOf('2026-08') < 0 && keys2.indexOf('2026-09') >= 0, keys2.join(','));
 
 /* ── B7 缓存签名：改配置后立即生效 ── */
 P('B7a periodEntries 按 start 排序',
@@ -374,6 +392,9 @@ MUTANTS = [
     ("_usageMonthRange 写死日历月（用量按自然月拉）",
      "  var p = periodEntryOf(key);\n  if (p) return { start: p.start, end: p.end };",
      "  var p = null;\n  if (p) return { start: p.start, end: p.end };"),
+    ("allMonthKeys 退回自然月归集（8/24 的评分撑出空八月 ⇒ 删不掉）",
+     "      var mk = periodOf(r.date);\n      if (isMonthKey(mk)) set[mk] = true;",
+     "      var mk = monthKeyOf(r.date);\n      if (isMonthKey(mk)) set[mk] = true;"),
 ]
 
 for name, old, new in MUTANTS:

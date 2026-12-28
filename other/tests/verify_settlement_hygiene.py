@@ -57,8 +57,8 @@ check("转账净化补齐后两条卫生规则（0 元 / 非成员收付方）",
       "if (t.amount === 0) {" in src
       and "if (!memberWhitelist[t.from] || !memberWhitelist[t.to]) {" in src)
 
-check("allMonthKeys 只收合法月份键（挡住幽灵月份，覆盖所有载入路径）",
-      "var mk = monthKeyOf(r.date);" in src and "if (isMonthKey(mk)) set[mk] = true;" in src
+check("allMonthKeys 只收合法月份键（挡住幽灵月份，覆盖所有载入路径；v7.53 起按 periodOf 的结算月归集）",
+      "var mk = periodOf(r.date);" in src and "if (isMonthKey(mk)) set[mk] = true;" in src
       and "if (r.date) set[monthKeyOf(r.date)] = true;" not in src)
 
 check("calcMonth 只结算「付款人仍是成员」的采购，并汇总 orphanPayerExp",
@@ -364,6 +364,27 @@ const sum = (o, ids) => ids.reduce((s, id) => s + (o[id] || 0), 0);
   results.push(['v7.43 ★ 只有结算区间撑着的月份（0 流水）删完立刻消失（现场 2026年7月的复现）',
     before && !after && Object.keys(sb.STORE.config.periods).length === 0,
     'before=' + before + ' after=' + after]);
+}
+/* ── v7.53：跨月区间让自然月变成「空月份」且删不掉（2026-12-28 现场 2026年8月） ── */
+{
+  const sb = makeSandbox();
+  vm.runInContext(fnBody('delMonth'), sb);
+  sb.confirmUnlockSettings = (fn) => fn();
+  sb.openConfirm = () => ({ then: (cb) => { cb(true); return { catch() {} }; } });
+  sb.save = () => {}; sb.renderAll = () => {}; sb.toast = () => {};
+  sb.currentKey = '2026-12';
+  sb.STORE = JUNE_STORE({
+    scores: [{ id: 's1', date: '2026-08-24', memberId: 'ma', item: '服务', score: 2 }],
+  });
+  sb.STORE.config.periods = { '2026-09': { start: '2026-08-24', end: '2026-10-06' } };
+  const before = sb.allMonthKeys();
+  sb.delMonth('2026-08');
+  const after = sb.allMonthKeys();
+  results.push(['v7.53 ★ 08-24 的评分归 9 月区间时，下拉不出现空的 2026-08，也删不到这条属于 9 月的评分',
+    before.includes('2026-09') && !before.includes('2026-08') && after.includes('2026-09')
+    && !after.includes('2026-08') && sb.STORE.records.scores.length === 1
+    && sb.STORE.config.periods['2026-09'].start === '2026-08-24',
+    before.join(',') + ' → ' + after.join(',')]);
 }
 {
   // 已结清冻结：删除被拦下（先重新开启），不弹密码/不弹确认/不动数据

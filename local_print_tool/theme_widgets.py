@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QCheckBox, QRadioButton, QStyle, QStyleOptionButton, QWidget
 
@@ -79,13 +79,18 @@ class ThemedRadioButton(QRadioButton):
             color = QColor("#6e6e6e") if dark else QColor("#9ca0b0")
         else:
             color = QColor("#4cc2ff") if dark else QColor("#1e66f5")
-        d = max(4, int(rect.height() * 0.46))
-        cx, cy = rect.center().x(), rect.center().y()
+        # 2026-12-28：QRect.center() 对偶数边长向下取整（18×18 ⇒ (8,8) 而不是 (9,9)），
+        # 叠加的圆点会偏左上约 1px，看起来没居中。圆心用浮点算，再以 QPointF 画椭圆。
+        # 2026-12-28：用户反馈蓝点偏小 —— 直径由 46% 提到 58%（18×18 下 8px → 10px），
+        # 圆环内侧仍留 3px 间距。
+        d = max(4, int(rect.height() * 0.58))
+        cx = rect.x() + rect.width() / 2.0
+        cy = rect.y() + rect.height() / 2.0
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.Antialiasing, True)
             painter.setPen(Qt.NoPen)
             painter.setBrush(color)
-            painter.drawEllipse(cx - d // 2, cy - d // 2, d, d)
+            painter.drawEllipse(QPointF(cx, cy), d / 2.0, d / 2.0)
         finally:
             painter.end()

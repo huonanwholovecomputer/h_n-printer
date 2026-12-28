@@ -342,6 +342,59 @@ _qss_light = open(os.path.join(LOCAL, "styles_light.qss"), encoding="utf-8").rea
 check("C6 两套主题都显式画单选圆环（不依赖平台原生指示器）",
       "QRadioButton::indicator" in _qss_dark and "QRadioButton::indicator" in _qss_light, "")
 
+# C6b（2026-12-28 用户截图）：选中的蓝点要画在指示器正中心 —— QRect.center() 对偶数
+# 边长向下取整（18×18 ⇒ (8,8) 而不是 (9,9)），旧写法画出的点偏左上约 1px。
+# 用户随后反馈蓝点偏小：直径由 46%（8px）提到 58%（10px），这里一并钉住尺寸。
+from theme_widgets import ThemedRadioButton  # noqa: E402
+
+
+class _RadioThemeStub:
+    def __init__(self, theme):
+        self.effective_theme = theme
+
+
+def _radio_dot_geom(theme, qss_name):
+    _app.setStyleSheet(open(os.path.join(LOCAL, qss_name), encoding="utf-8").read())
+    rb = ThemedRadioButton("", theme_manager=_RadioThemeStub(theme))
+    rb.setFixedSize(18, 18)
+    rb.setChecked(True)
+    rb.move(400, 400)        # 离光标远一点，避免悬停描边混进取色
+    rb.show()
+    _app.processEvents()
+    img = rb.grab().toImage()
+    rb.hide()
+    pts = []
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.blue() > 180 and c.blue() - c.red() > 100 and c.green() < 230 and c.red() < 140:
+                pts.append((x, y))
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return {
+        "cx": (min(xs) + max(xs) + 1) / 2.0,
+        "cy": (min(ys) + max(ys) + 1) / 2.0,
+        "w": max(xs) - min(xs) + 1,
+        "h": max(ys) - min(ys) + 1,
+    }
+
+
+_prev_qss = _app.styleSheet()
+try:
+    for _theme, _qss in (("dark", "styles_dark.qss"), ("light", "styles_light.qss")):
+        _dot = _radio_dot_geom(_theme, _qss)
+        check("C6 单选选中圆点位于圆环正中（%s 主题，18×18 指示器中心 9,9）" % _theme,
+              _dot is not None and abs(_dot["cx"] - 9.0) <= 0.5 and abs(_dot["cy"] - 9.0) <= 0.5,
+              str(_dot))
+        check("C6 单选选中圆点已放大（%s 主题，直径占 18px 指示器的 58%% ⇒ 10px）" % _theme,
+              _dot is not None and _dot["w"] >= 10 and _dot["h"] >= 10
+              and _dot["w"] <= 12 and _dot["h"] <= 12,
+              str(_dot))
+finally:
+    _app.setStyleSheet(_prev_qss)
+
 # ==================== C7 拖放添加文件 ====================
 print("\n=== C7. 文件表拖放添加 ===")
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl    # noqa: E402

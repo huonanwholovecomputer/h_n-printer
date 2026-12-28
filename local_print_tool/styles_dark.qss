@@ -174,17 +174,17 @@ QDoubleSpinBox:focus {
 QDoubleSpinBox:disabled {
     color: #6e6e6e;
 }
-QSpinBox {
+QSpinBox, QTimeEdit {
     background-color: #181818;
     color: #cccccc;
     border: 1px solid #2b2b2b;
     border-radius: 4px;
     padding: 4px 8px;
 }
-QSpinBox:focus {
+QSpinBox:focus, QTimeEdit:focus {
     border-color: #0078d4;
 }
-QSpinBox:disabled {
+QSpinBox:disabled, QTimeEdit:disabled {
     color: #6e6e6e;
 }
 

@@ -19,6 +19,8 @@
  *   ② 横幅文案不再用静态 ⏳（那是旧口径，一眼看不出死没死）；
  *   ③ 拿到结果那一次重画：KPI 卡与下方区块都被 animate() 播了入场（记录 klass 含 kpi-card /
  *      section，条数 ≥ 4），delay 逐条递增（stagger）；KPI 卡本身 4 张都在；
+ *      v7.49 加严：只给**顶层**卡片/折叠块播（4 张 KPI + 12 块折叠明细）且 delay 严格递增、
+ *      不再封顶 540ms；折叠块 .cs-inner 里嵌套的 .section / .settle-box 一条动画都不许有；
  *   ④ 不重复播：再调一次 renderAll()（状态 ready→ready），animate() 记录条数**不增加**；
  *   ⑤ prefers-reduced-motion: reduce 的上下文里一条入场动画都不播（无障碍口径）；
  *   ⑥ 全程零 JS 异常、零外网请求。
@@ -30,6 +32,8 @@
  *      · 'no-spin'：把横幅里的 loading-spin 换回「⏳ 」= 修前行为 ⇒ ① 必须红，③ 仍绿；
  *      · 'no-entrance'：让 playSettledEntrance 直接 return ⇒ ③ 必须红，① 仍绿；
  *      · 'no-shape'：结构跳变不开入场窗口（= 修前行为）⇒ ⑨⑩ 必须同时红。
+ *      · 'stagger-cap'：把 delay 改回 Math.min(i, 12) * 45（v7.49 修前口径）⇒ ⑤ 必须红；
+ *      · 'nested-entrance'：不过滤折叠块内部的嵌套节点 ⇒ ⑤b 必须红。
  *
  * 用法：node tests/verify_settlement_loading_ui.mjs
  * exit 0 = 全部通过。
@@ -116,6 +120,18 @@ function makeHtml(mutate) {
     if (SRC.indexOf(from) < 0) throw new Error('变异失败：没找到 playSettledEntrance 的守卫行（源码格式变了？）');
     return SRC.replace(from, '  if (true) return;');
   }
+  if (mutate === 'stagger-cap') {
+    /* 变异：delay 封顶退回 12*45ms（v7.49 修前口径 ⇒ 后面的组同时入场） */
+    const from = '      { duration: 360, delay: i * 45,';
+    if (SRC.indexOf(from) < 0) throw new Error('变异失败：没找到 delay: i * 45（源码格式变了？）');
+    return SRC.replace(from, '      { duration: 360, delay: Math.min(i, 12) * 45,');
+  }
+  if (mutate === 'nested-entrance') {
+    /* 变异：不再过滤嵌套节点（v7.49 修前口径 ⇒ 折叠块内部也被单独播一遍） */
+    const from = '.filter(_dashEntranceTopNode)';
+    if (SRC.indexOf(from) < 0) throw new Error('变异失败：没找到 .filter(_dashEntranceTopNode)（源码格式变了？）');
+    return SRC.replace(from, '.filter(function () { return true; })');
+  }
   throw new Error('未知变异: ' + mutate);
 }
 
@@ -169,7 +185,8 @@ const INIT = () => {
   Element.prototype.animate = function (kf, opts) {
     try {
       window.__anim.push({ cls: String(this.className || ''), delay: (opts && opts.delay) || 0,
-                           dur: (opts && opts.duration) || 0 });
+                           dur: (opts && opts.duration) || 0,
+                           fold: !!(this.closest && this.closest('.cs-inner')) });
     } catch (e) {}
     return orig.apply(this, arguments);
   };
@@ -249,12 +266,38 @@ async function runScenario(mutate, opts) {
     const anim = window.__anim || [];
     const kpis = anim.filter((a) => /kpi-card/.test(a.cls));
     const secs = anim.filter((a) => /(^|\s)section(\s|$)/.test(a.cls));
-    const delays = anim.map((a) => a.delay);
-    let inc = true;
-    for (let i = 1; i < Math.min(delays.length, 13); i++) if (!(delays[i] >= delays[i - 1])) inc = false;
+    /* 顶层节点判定（与页面 _dashEntranceTopNode 同一判据） */
+    const tops = [...document.querySelectorAll('#tab-dash .kpi-card, #tab-dash .section, #tab-dash .settle-box')]
+      .filter((n) => {
+        if (n.closest('.cs-inner')) return false;
+        const p = n.parentElement;
+        return !(p && p.closest && p.closest('.kpi-card, .section, .settle-box'));
+      });
+    const topInfo = tops.map((n) => {
+      const an = n.getAnimations ? n.getAnimations() : [];
+      const timing = an.length && an[0].effect ? an[0].effect.getTiming() : null;
+      return {
+        id: n.id || (n.classList.contains('kpi-card') ? 'kpi' : ''),
+        has: an.length > 0,
+        delay: timing && typeof timing.delay === 'number' ? timing.delay : null,
+      };
+    });
+    const topDelays = topInfo.map((x) => x.delay);
+    let increasing = topDelays.length >= 2;
+    for (let i = 1; i < topDelays.length; i++) {
+      if (topDelays[i] === null || topDelays[i] <= topDelays[i - 1]) increasing = false;
+    }
+    const nested = [...document.querySelectorAll('#tab-dash .cs-inner .section, #tab-dash .cs-inner .settle-box')];
+    const nestedAnims = nested.filter((n) => (n.getAnimations ? n.getAnimations().length : 0) > 0).length;
+    const byId = {};
+    topInfo.forEach((x) => { if (x.id) byId[x.id] = x.delay; });
     return {
-      total: anim.length, kpis: kpis.length, secs: secs.length, delays,
-      increasing: inc,
+      total: anim.length, kpis: kpis.length, secs: secs.length,
+      topCount: tops.length,
+      topAnimated: topInfo.filter((x) => x.has).length,
+      topDelays, increasing,
+      maxDelay: Math.max.apply(null, topDelays.filter((d) => typeof d === 'number').concat([0])),
+      nestedCount: nested.length, nestedAnims, byId,
       kpiNodes: document.querySelectorAll('#tab-dash .kpi-card').length,
       spinGone: !document.querySelector('#tab-dash .alert-banner .loading-spin'),
     };
@@ -263,8 +306,19 @@ async function runScenario(mutate, opts) {
     chk('④ 取数完成那一次重画给 KPI 卡与下方区块播了入场动画（animate 记录 ≥ 4 条，含 kpi-card 与 section）',
       settled && after.spinGone && after.total >= 4 && after.kpis >= 1 && after.secs >= 1,
       `settled=${settled}、记录 ${after.total}（kpi ${after.kpis} / section ${after.secs}）、KPI 节点 ${after.kpiNodes}`);
-    chk('⑤ 入场按顺序 stagger（delay 逐条不减，末尾封顶 12*45ms）', after.increasing && after.delays.length >= 2,
-      'delays=' + after.delays.slice(0, 14).join(','));
+    chk('⑤ 顶层 KPI 卡 + 折叠块逐个入场（每块都有动画、delay 严格递增且不封顶在 540ms）',
+      after.topCount >= 16 && after.topAnimated === after.topCount && after.increasing && after.maxDelay > 540,
+      `顶层 ${after.topCount} 个、带动画 ${after.topAnimated} 个、delays=${after.topDelays.join(',')}`);
+    chk('⑤b 折叠块内部嵌套的 .section / .settle-box 不单独播入场',
+      after.nestedCount >= 1 && after.nestedAnims === 0,
+      `嵌套 ${after.nestedCount} 个、带动画 ${after.nestedAnims} 个`);
+    const grpIds = ['cs-expense', 'cs-paper', 'cs-amort', 'cs-dep',
+      'cs-income', 'cs-pl', 'cs-advance',
+      'cs-formula', 'cs-calc', 'cs-redist', 'cs-transfer', 'cs-realpl'];
+    const grpDelays = grpIds.map((id) => after.byId[id]);
+    chk('⑤c 「分配与损益」「资金清算」各块 delay 互不相同（不是一组同时出现）',
+      grpDelays.every((d) => typeof d === 'number') && new Set(grpDelays).size === grpIds.length,
+      '组内 delays=' + grpDelays.join(','));
   } else {
     chk('⑤ prefers-reduced-motion: reduce ⇒ 一条入场动画都不播（无障碍口径）',
       settled && after.total === 0, `记录 ${after.total} 条（期望 0）`);
@@ -355,6 +409,8 @@ const mutSpin = await runScenario('no-spin');
 const mutEntr = await runScenario('no-entrance');
 const lateCfg = await runMembersLate();
 const mutShape = await runMembersLate('no-shape');
+const mutCap = await runScenario('stagger-cap');
+const mutNest = await runScenario('nested-entrance');
 
 await browser.close();
 server.close();
@@ -382,13 +438,21 @@ const okSpinMut = !!spinRow && spinRow[1] === false && !!spinEntrRow && spinEntr
 const okEntrMut = !!entrRow && entrRow[1] === false && !!entrSpinRow && entrSpinRow[1] === true;
 const shapePh = pick(mutShape, '⑨'), shapeCards = pick(mutShape, '⑩');
 const okShapeMut = !!shapePh && shapePh[1] === false && !!shapeCards && shapeCards[1] === false;
+const capRow = pick(mutCap, '⑤');
+const nestRow = pick(mutNest, '⑤b');
+const okCapMut = !!capRow && capRow[1] === false;
+const okNestMut = !!nestRow && nestRow[1] === false;
 if (!okSpinMut) bad++;
 if (!okEntrMut) bad++;
 if (!okShapeMut) bad++;
+if (!okCapMut) bad++;
+if (!okNestMut) bad++;
 console.log(`[${okSpinMut ? 'PASS' : 'FAIL'}] 把横幅换回静态 ⏳（修前行为）⇒ ① 转圈判据转红、④ 入场仍绿`);
 console.log(`[${okEntrMut ? 'PASS' : 'FAIL'}] 让 playSettledEntrance 直接 return ⇒ ④ 入场判据转红、① 转圈仍绿`);
 console.log(`[${okShapeMut ? 'PASS' : 'FAIL'}] 结构跳变不开入场窗口（修前行为）⇒ ⑨ 首屏占位、⑩ 成员载入两条判据同时转红`);
+console.log(`[${okCapMut ? 'PASS' : 'FAIL'}] 把 delay 改回封顶 12*45ms（修前行为）⇒ ⑤ 逐条递增判据转红`);
+console.log(`[${okNestMut ? 'PASS' : 'FAIL'}] 不过滤折叠块内部嵌套节点（修前行为）⇒ ⑤b 嵌套判据转红`);
 
 console.log('\n' + '='.repeat(60));
-console.log(`已跑断言 ${normal.length + lateCfg.length + reduced.length + 3} 项，失败 ${bad} 项`);
+console.log(`已跑断言 ${normal.length + lateCfg.length + reduced.length + 5} 项，失败 ${bad} 项`);
 process.exit(bad ? 1 : 0);

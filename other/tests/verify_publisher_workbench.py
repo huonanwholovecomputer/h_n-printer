@@ -141,6 +141,40 @@ dlg._on_server_loaded({
 check("默认情景为「直发打印主机」，且默认不勾选自动出纸（推入主机队列人工控）",
       dlg._scenario == "host" and not dlg.chk_auto.isChecked() and "推入目标主机队列" in dlg.btn_submit.text(),
       dlg.btn_submit.text())
+check("价格直接显示「合计: ¥x.xx」（不带内部参考/接单预估前缀）",
+      dlg.lbl_fee_total.text() == "合计: ¥3.50"
+      and "内部参考" not in dlg.lbl_fee_total.text()
+      and "接单预估" not in dlg.lbl_fee_total.text(),
+      dlg.lbl_fee_total.text())
+check("指定时间与倒计时控件留足宽度，避免截断",
+      dlg.time_at.minimumWidth() >= 120
+      and all(sp.minimumWidth() >= 108 and sp.maximumWidth() > 108
+              for sp in (dlg.sp_days, dlg.sp_hours, dlg.sp_mins)),
+      f"time={dlg.time_at.minimumWidth()}, sp={[sp.minimumWidth() for sp in (dlg.sp_days, dlg.sp_hours, dlg.sp_mins)]}")
+
+# 复制合计 & 复制计费明细按钮
+check("复制按钮初始可用，明细按钮默认收起可展开",
+      dlg.btn_copy_total.isEnabled()
+      and not dlg.btn_copy_detail.isVisible()
+      and dlg.btn_detail_toggle.text() == "⏷")
+dlg.btn_copy_total.click()
+_clip1 = _qt.clipboard().text()
+check("点击「复制」写入合计金额且按钮切换已复制",
+      _clip1 == "¥3.50" and "已复制" in dlg.btn_copy_total.text(),
+      f"{_clip1!r} / {dlg.btn_copy_total.text()!r}")
+dlg._reset_copy_buttons()
+dlg.btn_detail_toggle.setChecked(True)
+check("展开按钮切换「⏶」并显示「复制计费明细」",
+      dlg.btn_detail_toggle.text() == "⏶" and not dlg.btn_copy_detail.isHidden())
+dlg.btn_copy_detail.click()
+_clip2 = _qt.clipboard().text()
+check("点击「复制计费明细」写入逐文件明细与 💰合计: ¥3.50",
+      "计费明细" in _clip2 and "数据结构讲义.pdf" in _clip2 and "单页封面.png" in _clip2
+      and "💰合计: ¥3.50" in _clip2,
+      _clip2)
+dlg._reset_copy_buttons()
+dlg.btn_detail_toggle.setChecked(False)
+
 check("智能默认目标优先选中非本机的在线小型主机 MINI-HOST",
       dlg.cmb_target.currentData() == "MINI-HOST", dlg.cmb_target.currentData())
 check("1 页文件强制单面（硬规矩 1）",
