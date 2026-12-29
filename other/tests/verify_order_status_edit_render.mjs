@@ -555,14 +555,17 @@ try {
       size: m.offsetWidth + 'x' + m.offsetHeight,
       inside: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
       sentBg: sent ? getComputedStyle(sent).backgroundColor : '',
+      sentColor: sent ? getComputedStyle(sent).color : '',
       menuBg: getComputedStyle(m).backgroundColor,
       itemCount: m.querySelectorAll('.st-menu-item').length,
     };
   });
   chk('深色主题下菜单可见且 6 项齐全', dark.size !== '0x0' && dark.itemCount === 6, JSON.stringify(dark));
   chk('深色主题下菜单不越出视口（贴边翻转逻辑生效）', dark.inside, JSON.stringify(dark));
-  chk('深色主题下状态标签走深色配色（浅色 #E8F5E9 → 深色 rgba(129,199,132,.15)）',
-    dark.sentBg === 'rgba(129, 199, 132, 0.15)', JSON.stringify(dark));
+  chk('深色主题下状态标签走深色配色（干净文字态透明底 + #81C784 绿字，不再是浅色 #E8F5E9/#2E7D32）',
+    (dark.sentBg === 'rgba(129, 199, 132, 0.15)'
+     || (dark.sentBg === 'rgba(0, 0, 0, 0)' && dark.sentColor === 'rgb(129, 199, 132)')),
+    JSON.stringify(dark));
   chk('深色主题下菜单底色是深色卡片（不是白）',
     dark.menuBg !== 'rgb(255, 255, 255)', JSON.stringify(dark));
   await page.screenshot({ path: path.join(OUT_DIR, '07-深色主题-菜单.png') });

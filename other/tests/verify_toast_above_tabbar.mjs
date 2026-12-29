@@ -177,7 +177,14 @@ async function measure(safeBottomPx, extraCss) {
     document.getElementById('toast').classList.remove('show');
     showToast('设备离线，无法远程切换', 600000);
   }, { sb: safeBottomPx, extra: extraCss || '' });
-  await page.waitForTimeout(400);   // 等 0.25s 的位移过渡走完（隐藏态 translateY(16px) 会影响测量）
+  // 等 0.25s 的位移/透明度过渡真正走完（首帧冷启动合成器可能晚 300-600ms 才开始 tick，
+  // 写死 waitForTimeout(400) 会把尚未开跑的 transition 误量成 opacity=0 / translateY(16px)）
+  await page.waitForFunction(() => {
+    const el = document.getElementById('toast');
+    if (!el || !el.classList.contains('show')) return false;
+    const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    return parseFloat(getComputedStyle(el).opacity) > 0.99 && anims.length === 0;
+  }, null, { timeout: 5000 });
   const geo = await page.evaluate(() => {
     const t = document.getElementById('toast').getBoundingClientRect();
     const b = document.getElementById('tabBar').getBoundingClientRect();

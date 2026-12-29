@@ -56,7 +56,10 @@ class FileIntakeMixin:
             clipboard = _GUI.QApplication.clipboard()
             clipboard.setText(copy_text)
             if self._copy_total_btn:
-                self._copy_total_btn.setText("✅ 已复制")
+                self._copy_total_btn.setText("已复制")
+                if hasattr(self, "_is_dark_theme"):
+                    from ui.icons import icon_color_for_theme, make_icon
+                    self._copy_total_btn.setIcon(make_icon("check", icon_color_for_theme(self._is_dark_theme(), "success"), 15))
                 self._copy_total_btn.setEnabled(False)
             if self._copy_total_timer:
                 self._copy_total_timer.start(5000)
@@ -71,17 +74,19 @@ class FileIntakeMixin:
         has_jobs = bool(jobs)
         ready = has_jobs and not self._unknown_page_count_names(jobs)
         if self._copy_total_btn:
-            self._copy_total_btn.setText("📋 复制")
+            self._copy_total_btn.setText("复制")
             self._copy_total_btn.setEnabled(ready)
             self._copy_total_btn.setToolTip(
                 "页数统计完成后才能复制价格" if (has_jobs and not ready) else
                 ("复制合计金额（含订单号，快捷键 Ctrl+C）" if ready else ""))
         if self._copy_detail_btn:
-            self._copy_detail_btn.setText("📋 复制计费明细")
+            self._copy_detail_btn.setText("复制计费明细")
             self._copy_detail_btn.setEnabled(ready)
             self._copy_detail_btn.setToolTip(
                 "页数统计完成后才能复制计费明细" if (has_jobs and not ready) else
                 ("复制计费明细（含订单号，快捷键 Ctrl+Shift+C）" if ready else ""))
+        if hasattr(self, "_refresh_ui_icons"):
+            self._refresh_ui_icons()
 
     def _on_toggle_detail(self, checked: bool):
         """展开/收起计费明细复制按钮。"""

@@ -67,12 +67,30 @@ def sample_fg(widget) -> str:
     return best.name()
 
 
+# 各主题下预期颜色（深色：暗灰禁用 / 浅灰正文 / 时间标签次级灰；
+# 浅色：中性锌灰板 — 禁用 #9ca3af / 标题 #18181b / 次级值 #3f3f46 / 时间标签 #6b7280）
 THEMES = (
-    ("dark", "#6e6e6e", "#cccccc"),
-    ("light", "#9ca0b0", "#4c4f69"),
+    ("dark", "#6e6e6e", {
+        "delivery_label": "#cccccc",
+        "delivery_combo": "#cccccc",
+        "delivery_pct": "#cccccc",
+        "urgency": "#cccccc",
+        "cover": "#cccccc",
+        "first": "#9d9d9d",
+        "started": "#9d9d9d",
+    }),
+    ("light", "#9ca3af", {
+        "delivery_label": "#18181b",
+        "delivery_combo": "#18181b",
+        "delivery_pct": "#3f3f46",
+        "urgency": "#3f3f46",
+        "cover": "#3f3f46",
+        "first": "#6b7280",
+        "started": "#6b7280",
+    }),
 )
 
-for mode, disabled_hex, enabled_hex in THEMES:
+for mode, disabled_hex, enabled_map in THEMES:
     print(f"\n=== 主题：{mode} ===")
     with open(os.path.join(LOCAL_TOOL, f"styles_{mode}.qss"), encoding="utf-8") as f:
         app.setStyleSheet(f.read())
@@ -151,9 +169,9 @@ for mode, disabled_hex, enabled_hex in THEMES:
         "first": sample_fg(win._tab_created_label),
         "started": sample_fg(win._tab_started_label),
     }
-    check(f"启用/有数据实拍颜色全为 {enabled_hex}",
-          all(v == enabled_hex for v in fg_enabled.values()),
-          str(fg_enabled))
+    check("启用/有数据实拍颜色均符合该主题启用态且与禁用态区分",
+          all(fg_enabled[k] == enabled_map[k] and fg_enabled[k] != disabled_hex for k in fg_enabled),
+          f"got={fg_enabled} want={enabled_map}")
 
     # 切回禁用状态 + 直接调 _update_price_labels() 防回归
     win._delivery_onoff_combo.setCurrentIndex(0)

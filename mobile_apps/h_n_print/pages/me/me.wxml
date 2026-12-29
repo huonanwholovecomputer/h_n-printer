@@ -1,5 +1,5 @@
 <!--me.wxml-->
-<page-meta root-background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-top="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-bottom="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#98989D' : '#8E8E93'}};--tab-text-active:{{isDarkMode ? '#409CFF' : '#007AFF'}}"></page-meta>
+<page-meta root-background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#8B909D' : '#717684'}};--tab-text-active:{{isDarkMode ? '#0A84FF' : '#007AFF'}}"></page-meta>
 <navigation-bar title="我" back="{{false}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 
 <wxs module="scroll" src="../../utils/scroll.wxs"></wxs>
@@ -178,8 +178,7 @@
         <view class="empty-illustration">
           <text class="empty-icon">📋</text>
         </view>
-        <text class="empty-title">暂无任务</text>
-        <text class="empty-desc">快去打印你的第一份文件吧</text>
+        <text class="empty-title">暂无打印任务</text>
       </view>
 
       <!-- 分页控制栏（顶部） -->
@@ -383,7 +382,7 @@
       </view>
 
       <view wx:if="{{ordersCurrentPage >= ordersTotalPages && ordersTotalPages > 0 && orders.length > 0}}" class="end-hint">
-        <text class="end-hint-text">-- 没有更多内容啦 --</text>
+        <text class="end-hint-text">-- 已显示全部 --</text>
       </view>
 
     </view>

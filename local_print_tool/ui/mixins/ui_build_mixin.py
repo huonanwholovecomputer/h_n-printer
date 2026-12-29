@@ -9,9 +9,10 @@ from __future__ import annotations
 import os
 import threading
 import time
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QAction, QFont, QShortcut, QKeySequence
 from PySide6.QtWidgets import QWidget, QFrame, QVBoxLayout, QHBoxLayout, QSplitter, QHeaderView, QGroupBox, QLabel, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QSizePolicy, QPushButton, QProgressBar, QTextEdit, QPlainTextEdit, QAbstractItemView, QScrollArea, QStatusBar, QFormLayout
+from ui.icons import icon_color_for_theme, make_icon
 
 import sys as _sys
 _GUI = _sys.modules.get("gui")
@@ -35,17 +36,26 @@ class UiBuildMixin:
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(12, 8, 12, 12)
+        root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(0)
 
         # -- 菜单栏 --
         self._setup_menu()
 
+        # -- Python 版停止维护公告（4.9.2 起常驻）--
+        self._maintenance_notice = QLabel(_GUI.PYTHON_EOL_NOTICE)
+        self._maintenance_notice.setObjectName("maintenanceNotice")
+        self._maintenance_notice.setWordWrap(True)
+        self._maintenance_notice.setTextFormat(Qt.PlainText)
+        self._maintenance_notice.setAccessibleName("Python 版停止维护公告")
+        root.addWidget(self._maintenance_notice)
+        root.addSpacing(8)
+
         # -- 顶部：打印机信息 + 配置 --
         top_container = QWidget()
         top_layout = QVBoxLayout(top_container)
         top_layout.setContentsMargins(0, 0, 0, 0)
-        top_layout.setSpacing(8)
+        top_layout.setSpacing(10)
         self._setup_top_bar(top_layout)
 
         # -- 中部：文件列表 + 编辑面板（QSplitter） --
@@ -117,6 +127,43 @@ class UiBuildMixin:
         self._offline_badge_timer.setInterval(60000)   # 本地 SQLite 计数，不走网络
         self._offline_badge_timer.timeout.connect(self._refresh_offline_badge)
         self._offline_badge_timer.start()
+
+        # 主题化单色线性图标：首帧着色 + 主题切换时实时重绘
+        self._refresh_ui_icons()
+        if self._theme_manager is not None:
+            self._theme_manager.theme_changed.connect(lambda _t: self._refresh_ui_icons())
+
+    def _is_dark_theme(self) -> bool:
+        tm = getattr(self, "_theme_manager", None)
+        if tm is None:
+            return False
+        return getattr(tm, "effective_theme", "") == _GUI.MODE_DARK
+
+    def _refresh_ui_icons(self) -> None:
+        """按当前深浅主题统一着色所有主界面单色线性矢量图标。"""
+        dark = self._is_dark_theme()
+        c_def = icon_color_for_theme(dark, "default")
+        c_warn = icon_color_for_theme(dark, "warning")
+        sz = QSize(15, 15)
+        pairs = (
+            (getattr(self, "_btn_refresh_printers", None), "refresh", c_def),
+            (getattr(self, "_tab_btn_cleanup_empty", None), "trash", c_def),
+            (getattr(self, "_copy_total_btn", None), "copy", c_def),
+            (getattr(self, "_copy_detail_btn", None), "copy", c_def),
+            (getattr(self, "_btn_add_files", None), "folder_plus", c_def),
+            (getattr(self, "_btn_cloud_publish", None), "cloud_upload", c_def),
+        )
+        for btn, name, col in pairs:
+            if btn is not None:
+                btn.setIcon(make_icon(name, col, 15))
+                btn.setIconSize(sz)
+        btn_clear = getattr(self, "_btn_clear", None)
+        if btn_clear is not None:
+            if btn_clear.objectName() == "btnUndo":
+                btn_clear.setIcon(make_icon("undo", c_warn, 15))
+            else:
+                btn_clear.setIcon(make_icon("clear", c_def, 15))
+            btn_clear.setIconSize(sz)
 
     def _setup_menu(self):
         """设置菜单栏。"""
@@ -399,11 +446,12 @@ class UiBuildMixin:
         self._printer_combo.currentIndexChanged.connect(self._on_printer_selection_changed)
         layout.addWidget(self._printer_combo, 1)
 
-        btn_refresh = QPushButton("🔄")
+        btn_refresh = QPushButton("")
         btn_refresh.setObjectName("btnRefreshPrinters")
         btn_refresh.setToolTip("刷新打印机列表")
-        btn_refresh.setFixedSize(36, 36)
+        btn_refresh.setFixedSize(32, 32)
         btn_refresh.clicked.connect(self._on_refresh_printers)
+        self._btn_refresh_printers = btn_refresh
         layout.addWidget(btn_refresh)
 
         layout.addWidget(QLabel("保存转换副本到桌面："))
@@ -606,7 +654,7 @@ class UiBuildMixin:
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(8)
 
         # ── 标签页选择器：[-] [N] [+] [状态徽标] ──
         tab_row = QHBoxLayout()
@@ -651,7 +699,7 @@ class UiBuildMixin:
         self._tab_state_badge.setFont(font_badge)
         self._tab_state_badge.setToolTip("")
 
-        self._tab_btn_cleanup_empty = QPushButton("🗑 空")
+        self._tab_btn_cleanup_empty = QPushButton("空")
         self._tab_btn_cleanup_empty.setObjectName("tabBtnCleanupEmpty")
         self._tab_btn_cleanup_empty.setFixedHeight(_GUI.TAB_SWITCH_BTN)
         self._tab_btn_cleanup_empty.setToolTip("删除所有空标签页（不含当前）")
@@ -751,8 +799,9 @@ class UiBuildMixin:
         # ── 合计费用 ──
         total_row = QHBoxLayout()
         total_row.setContentsMargins(0, 0, 0, 0)
+        total_row.setSpacing(8)
         # F9: 当前标签页订单号
-        self._order_number_label = QLabel("📋 未分配订单号")
+        self._order_number_label = QLabel("未分配订单号")
         self._order_number_label.setObjectName("orderNumberLabel")
         total_row.addWidget(self._order_number_label)
         # 订单归属（v24）：订单号右侧 —— 归属管理员下拉 + 管理员自行打印勾选
@@ -789,8 +838,8 @@ class UiBuildMixin:
         self._total_label.setObjectName("totalCostLabel")
         self._total_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         total_row.addWidget(self._total_label)
-        self._copy_total_btn = QPushButton("📋 复制")
-        self._copy_total_btn.setFixedWidth(100)
+        self._copy_total_btn = QPushButton("复制")
+        self._copy_total_btn.setFixedWidth(96)
         self._copy_total_btn.clicked.connect(self._on_copy_total)
         self._copy_total_timer = _GUI.QTimer(self)
         self._copy_total_timer.setSingleShot(True)
@@ -807,7 +856,7 @@ class UiBuildMixin:
         self._pending_start_after_reconvert: dict | None = None
         # 每个 file_path 的自动重试次数（2026-11，见 _schedule_convert_retry）
         self._convert_retries: dict[str, int] = {}
-        self._copy_detail_btn = QPushButton("📋 复制计费明细")
+        self._copy_detail_btn = QPushButton("复制计费明细")
         self._copy_detail_btn.setVisible(False)
         self._copy_detail_btn.clicked.connect(self._on_copy_detail)
         total_row.addWidget(self._copy_detail_btn)
@@ -820,8 +869,10 @@ class UiBuildMixin:
         layout.addLayout(total_row)
 
         # ── 添加文件按钮 ──
-        btn_add = QPushButton("📂 添加文件")
+        btn_add = QPushButton("添加文件")
+        btn_add.setObjectName("btnAddFiles")
         btn_add.clicked.connect(self._on_add_files)
+        self._btn_add_files = btn_add
         layout.addWidget(btn_add)
 
         return container
@@ -831,9 +882,10 @@ class UiBuildMixin:
         """右侧：选中任务的参数编辑面板。"""
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(8, 0, 0, 0)
+        layout.setContentsMargins(10, 0, 0, 0)
+        layout.setSpacing(6)
 
-        title = QLabel("⚙ 任务参数")
+        title = QLabel("任务参数")
         title.setObjectName("sectionLabel")
         layout.addWidget(title)
 
@@ -909,7 +961,7 @@ class UiBuildMixin:
         _xl.setContentsMargins(0, 0, 0, 0)
         _xl.setSpacing(6)
 
-        self._label_xlsx = QLabel("表格版式（仅表格文件）")
+        self._label_xlsx = QLabel("表格版式")
         self._label_xlsx.setObjectName("sectionHint")
         self._label_xlsx.setWordWrap(True)
         _xl.addWidget(self._label_xlsx)
@@ -1068,10 +1120,10 @@ class UiBuildMixin:
         self._xlsx_follow_btn.clicked.connect(self._on_xlsx_follow_default)
         _xl.addWidget(self._xlsx_follow_btn)
 
-        self._xlsx_note = QLabel("改版式不会当场重导：点「⟳ 应用并重新转换」，或直接开始打印"
-                                 "（打印前自动按新参数重导一次，不改原文件）")
+        self._xlsx_note = QLabel("")
         self._xlsx_note.setObjectName("sectionHint")
         self._xlsx_note.setWordWrap(True)
+        self._xlsx_note.setVisible(False)
         _xl.addWidget(self._xlsx_note)
         gl.addWidget(self._xlsx_box)
 
@@ -1111,7 +1163,7 @@ class UiBuildMixin:
         _pl.setContentsMargins(0, 0, 0, 0)
         _pl.setSpacing(6)
 
-        self._label_ppt = QLabel("演示文稿版式（仅 PPT 文件）")
+        self._label_ppt = QLabel("演示文稿版式")
         self._label_ppt.setObjectName("sectionHint")
         self._label_ppt.setWordWrap(True)
         _pl.addWidget(self._label_ppt)
@@ -1172,12 +1224,10 @@ class UiBuildMixin:
         self._ppt_follow_btn.clicked.connect(self._on_ppt_follow_default)
         _pl.addWidget(self._ppt_follow_btn)
 
-        self._ppt_note = QLabel(
-            "改版式不会当场重导：点「⟳ 应用并重新转换」，或直接开始打印"
-            "（打印前自动按新参数重导一次，不改原文件）。\n"
-            "讲义/备注页由 PowerPoint 或 WPS 演示导出；LibreOffice 兜底只支持整页幻灯片。")
+        self._ppt_note = QLabel("")
         self._ppt_note.setObjectName("sectionHint")
         self._ppt_note.setWordWrap(True)
+        self._ppt_note.setVisible(False)
         _pl.addWidget(self._ppt_note)
         gl.addWidget(self._ppt_box)
 
@@ -1350,10 +1400,11 @@ class UiBuildMixin:
 
         scroll_layout.addWidget(gb)
 
-        # 当前选中文件信息
-        self._selected_file_label = QLabel("(未选中任务)")
+        # 当前选中文件信息（未选中时不占位置显示空态小字）
+        self._selected_file_label = QLabel("")
         self._selected_file_label.setObjectName("selectedFileLabel")
         self._selected_file_label.setWordWrap(True)
+        self._selected_file_label.setVisible(False)
         # 水平尺寸策略 Ignored：不因内容（长路径）撑宽右侧面板，宽度由布局/视口决定
         self._selected_file_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         scroll_layout.addWidget(self._selected_file_label)
@@ -1365,14 +1416,14 @@ class UiBuildMixin:
         remark_gb = QGroupBox("备注")
         remark_gl = QVBoxLayout(remark_gb)
         remark_gl.setContentsMargins(8, 8, 8, 8)
-        self._label_remark = QLabel("订单备注（选填，最多 100 字；云端订单自动同步）")
-        # 面板可以拖到 ~170px 宽，这行不换行就会被右侧裁掉半句（2026-11-03 现场截图），
-        # 换行后窄面板下也是完整一句话。
+        self._label_remark = QLabel("")
         self._label_remark.setWordWrap(True)
         self._label_remark.setObjectName("sectionHint")
+        self._label_remark.setVisible(False)
         remark_gl.addWidget(self._label_remark)
         self._edit_remark = QPlainTextEdit()
-        self._edit_remark.setPlaceholderText("给该订单添加备注（最多 100 字）")
+        self._edit_remark.setPlaceholderText("添加订单备注（选填，最多 100 字）")
+        self._edit_remark.setToolTip("订单备注（选填，最多 100 字；云端订单自动同步）")
         # 宽度修复：QPlainTextEdit 默认 sizeHint 有较大的最小宽度，会把右侧面板强制撑宽；
         # 设最小宽度 0 + 水平 Ignored（宽度完全由面板布局决定，与 selected_file_label 同策略）
         self._edit_remark.setMinimumWidth(0)
@@ -1433,8 +1484,9 @@ class UiBuildMixin:
     def _setup_button_bar(self) -> QHBoxLayout:
         """底部按钮栏。"""
         layout = QHBoxLayout()
+        layout.setSpacing(8)
 
-        self._btn_clear = QPushButton("✖ 清空列表")
+        self._btn_clear = QPushButton("清空列表")
         self._btn_clear.clicked.connect(self._on_clear_list)
         layout.addWidget(self._btn_clear)
 
@@ -1535,7 +1587,7 @@ class UiBuildMixin:
         layout.addWidget(self._btnbar_sep)
         layout.addSpacing(12)
 
-        self._btn_cloud_publish = QPushButton("☁ 发到云端/主机")
+        self._btn_cloud_publish = QPushButton("发到云端/主机")
         self._btn_cloud_publish.setToolTip(
             "打开云端下单工作台：将当前选中文件（未选则全部）直发到小型 Windows 主机，"
             "或像移动端一样提交标准云端订单"
@@ -1628,7 +1680,7 @@ class UiBuildMixin:
                 if j.order_number:
                     order_num = j.order_number
                     break
-            self._order_number_label.setText(f"📋 {order_num}" if order_num else "📋 未分配订单号")
+            self._order_number_label.setText(f"{order_num}" if order_num else "未分配订单号")
 
         # 初始加载后，用当前标签页的附加服务覆盖全局默认值
         tab = self._config.tabs.get(self._current_tab)

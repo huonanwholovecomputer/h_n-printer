@@ -953,6 +953,30 @@ class PrintQueueMixin:
             _GUI.logger.warning(f"晚到云端号改名失败（{fallback} → {cloud}）: {e}")
         try:
             _GUI.order_thumbs.rename_order(fallback, cloud)   # 缩略图目录跟着换号（2026-11-21）
+            # 换号完成后若已连云端，在单条后台线程里顺序读盘并补传本机已生成的缩略图：
+            # 1) 不在 GUI 主线程做磁盘读取与 PIL 缩放；2) 避免大订单并发起数十条线程撞 nginx limit_conn。
+            _client = getattr(self, "_cloud_client", None)
+            if _client and getattr(_client, "_connected", False):
+                _names = []
+                _seen = set()
+                for _j in list(jobs or []):
+                    if getattr(_j, "file_id", None):
+                        continue
+                    _nm = str(getattr(_j, "display_name", "") or os.path.basename(getattr(_j, "file_path", "") or "")).strip()
+                    if not _nm or _nm in _seen:
+                        continue
+                    _seen.add(_nm)
+                    _names.append(_nm)
+                if _names:
+                    def _late_thumb_worker(_c=_client, _num=cloud, _todo=tuple(_names)):
+                        for _fn in _todo:
+                            try:
+                                _pages = _GUI.order_thumbs.load_pages(_num, _fn)
+                                if _pages:
+                                    _c.upload_order_thumb_pages(_num, _fn, _pages, label=f"{_num}/{_fn}")
+                            except Exception as _e:  # noqa: BLE001
+                                _GUI.logger.debug("晚到云端号补传缩略图失败（可忽略）%s/%s: %s", _num, _fn, _e)
+                    threading.Thread(target=_late_thumb_worker, name="hn-late-thumb-up", daemon=True).start()
         except Exception as e:  # noqa: BLE001
             _GUI.logger.warning(f"晚到云端号改名时缩略图目录没跟上（{fallback} → {cloud}）: {e}")
         try:
@@ -1259,6 +1283,9 @@ class PrintQueueMixin:
             f"<h3>HN 本地打印工具 v{_GUI.APP_VERSION}</h3>"
             "<p>本地文件一键打印工具，支持多种文件格式。</p>"
             "<p>支持拖放添加、自动计费、浅色/深色主题切换。</p>"
+            "<hr>"
+            "<p><b>维护公告</b></p>"
+            f"<p>{_GUI.PYTHON_EOL_NOTICE}</p>"
             "<hr>"
             "<p>核心流程：文件 → PDF → Windows 原生 GDI 打印</p>"
             "<p>外部工具（可选）：LibreOffice | wkhtmltopdf | SumatraPDF</p>"

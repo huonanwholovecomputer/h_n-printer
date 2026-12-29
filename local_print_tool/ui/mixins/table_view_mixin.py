@@ -1274,9 +1274,10 @@ class TableViewMixin:
         shown_name = job.display_name or os.path.basename(job.file_path)
         shown_path = getattr(job, 'source_path', '') or job.file_path
         self._selected_file_label.setText(
-            f"📄 {_GUI._soft_wrap_text(shown_name)}\n"
-            f"路径: {_GUI._soft_wrap_text(shown_path)}"
+            f"{_GUI._soft_wrap_text(shown_name)}\n"
+            f"{_GUI._soft_wrap_text(shown_path)}"
         )
+        self._selected_file_label.setVisible(True)
 
     def _clear_edit_panel(self):
         """把编辑面板里的页输入清空（表格没有选中行 = 面板无主时用）。
@@ -1343,8 +1344,9 @@ class TableViewMixin:
         for w in self._edit_widgets:
             w.setEnabled(enabled)
         if not enabled:
-            self._selected_file_label.setText("(未选中任务)")
             self._set_scale_edit_enabled(False)
+            self._selected_file_label.setText("")
+            self._selected_file_label.setVisible(False)
 
     # ── 打印缩放（右侧面板那一行 + 选项菜单对话框，2026-11-18 用户需求）────────
     def _scale_panel_values(self) -> tuple[str, int]:

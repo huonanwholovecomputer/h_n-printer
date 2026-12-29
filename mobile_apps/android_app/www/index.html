@@ -13,7 +13,7 @@
        localStorage 的 hn_base_url 覆盖已在 S2-09 删除。
      · img-src 放行 https: 与 blob:（头像来自生产域名；预览用 objectURL）；
      · 保留 'self' 以便本地静态桩（tests/*.mjs，页面与桩 API 同源）能跑。 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://hn-space.cn; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://hn-space.cn; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>HN 云打印</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -194,7 +194,7 @@
           <!-- 管理员自行打印（仅管理员） -->
           <view class="admin-print-switch-row card-preload" id="adminPrintSection" style="display:none">
             <view class="admin-print-label">
-              <text class="admin-print-icon">🖨️</text>
+              <span class="admin-print-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg></span>
               <view>
                 <text class="admin-print-title">管理员自行打印</text>
                 <view class="admin-print-desc">自己的订单不计入收益，归属自己</view>
@@ -208,7 +208,7 @@
           <!-- 文件保留与隐私（S2-08 / 2026-10-26 用户要求）：告知只在首次使用弹一次并永久记住，
                不再常驻整张卡片、也不每单重新勾选；日常只留这一行低存在感入口 -->
           <div class="privacy-entry-row card-preload" id="privacyEntryRow">
-            <span class="privacy-entry-icon">🔒</span>
+            <span class="privacy-entry-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
             <span class="privacy-entry-label">文件保留</span>
             <span class="privacy-entry-value" id="retentionEntryValue">遵从服务器管理</span>
             <span class="privacy-entry-arrow">›</span>
@@ -289,7 +289,7 @@
             </view>
             <view class="license-card user-license-card">
               <view class="user-license-header">
-                <text class="license-status-icon">✅</text>
+                <span class="license-status-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11.2 14.2 15.5 9.8"/></svg></span>
                 <text class="license-status-text">您已获得打印许可</text>
               </view>
               <view class="user-license-detail" id="userLicenseDetail" style="display:none">
@@ -316,7 +316,7 @@
 
             <!-- S2-08（D-7）：我的文件 —— 查看保留期、删除自己的文件（接 S1-03 的 DELETE /api/file） -->
             <view class="myfiles-entry" onclick="openMyFiles()">
-              <text class="myfiles-entry-icon">🗂</text>
+              <span class="myfiles-entry-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
               <text class="myfiles-entry-text">我的文件</text>
               <text class="myfiles-entry-desc">查看保留期、删除自己的文件</text>
               <text class="myfiles-entry-arrow">›</text>
@@ -324,7 +324,7 @@
 
             <!-- P2：云端字体库（只读清单；字体文件仍只走桌面端 token 接口，故无下载入口） -->
             <view class="myfiles-entry" onclick="openFontsPage()">
-              <text class="myfiles-entry-icon">☁</text>
+              <span class="myfiles-entry-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg></span>
               <text class="myfiles-entry-text">云端字体库</text>
               <text class="myfiles-entry-desc">查看可安装/子集/名字对不上的字体</text>
               <text class="myfiles-entry-arrow">›</text>
@@ -351,8 +351,7 @@
             <view id="orderList"></view>
             <view class="empty-state" id="ordersEmpty" style="display:none">
               <view class="empty-illustration"><text class="empty-icon">📋</text></view>
-              <text class="empty-title">暂无任务</text>
-              <text class="empty-desc">快去打印你的第一份文件吧</text>
+              <text class="empty-title">暂无打印任务</text>
             </view>
 
             <!-- 底部分页 + 结束提示（对齐小程序 me 页） -->
@@ -364,7 +363,7 @@
               </view>
             </view>
             <view class="end-hint" id="ordersEndHint" style="display:none">
-              <text class="end-hint-text">-- 没有更多内容啦 --</text>
+              <text class="end-hint-text">-- 已显示全部 --</text>
             </view>
           </view>
 
@@ -386,7 +385,6 @@
               <text class="role-btn-icon">🔄</text>
               <view class="role-btn-text-wrap">
                 <text class="role-btn-text">检查更新</text>
-                <text class="role-btn-desc">在线下载新版本 APK</text>
               </view>
               <text class="role-btn-arrow">›</text>
             </button>

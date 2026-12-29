@@ -114,10 +114,12 @@ check("白名单只含终态（⊆ 终态集；排队中/打印中/预约/断线
       bool(fe) and fe <= _TERMINAL, str(sorted(fe)))
 check("applyOrderStatus 仍先过白名单校验", "ORDER_FIXABLE_STATUSES.indexOf(status) < 0" in src)
 _about = re.findall(r"<p\b[^>]*>((?:(?!</p>)[\s\S])*?v7\.19：(?:(?!</p>)[\s\S])*?)</p>", src)
-check("关于页只有一段 v7.19（版本号不许重复），且说明超时单可人工订正（纯文本、无星号）",
-      len(_about) == 1 and "超时" in _about[0] and "订正" in _about[0]
-      and "*" not in _about[0] and "不进人工订正白名单：只展示" not in _about[0],
-      (len(_about), _about[0][-160:] if _about else ""))
+_about_stage = re.findall(r"\{[^\n]*ver:\s*'v7\.18\s*[–-]\s*v7\.20'[^\n]*\}", src)
+_about_hits = _about or _about_stage
+check("关于页只有一段 v7.19（或 v7.18–v7.20 合并里程碑，版本号不许重复），且说明超时单可人工订正（纯文本、无星号）",
+      len(_about_hits) == 1 and "超时" in _about_hits[0] and "订正" in _about_hits[0]
+      and "*" not in _about_hits[0] and "不进人工订正白名单：只展示" not in _about_hits[0],
+      (len(_about_hits), _about_hits[0][-160:] if _about_hits else ""))
 
 print("== 6. 标记人（成员名单 / 记忆 / 空名单 / body） ==")
 sel = body("_manualBySelectHTML")

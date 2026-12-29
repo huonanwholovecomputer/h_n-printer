@@ -42,14 +42,21 @@ class SettingsWindow(QDialog):
         self.resize(1020, 780)
         self.setMinimumSize(880, 560)
         self.setStyleSheet("""
-            QWidget#settingsSidebar { background: rgba(127, 127, 127, 0.10); }
+            QWidget#settingsSidebar {
+                background: rgba(127, 127, 127, 0.06);
+                border-right: 1px solid rgba(127, 127, 127, 0.16);
+            }
             QListWidget#settingsNav { background: transparent; border: none; outline: none; }
-            QListWidget#settingsNav::item { padding: 9px 12px; border-radius: 6px; }
-            QListWidget#settingsNav::item:selected { background: rgba(127, 127, 127, 0.26); }
-            QListWidget#settingsNav::item:hover { background: rgba(127, 127, 127, 0.16); }
-            QLabel#settingsBrand { font-size: 20px; font-weight: 600; padding: 0 6px 8px 6px; }
-            QLabel#settingsTitle { font-size: 19px; font-weight: 600; }
-            QLabel#settingsHint { color: #8a8f98; font-size: 12px; }
+            QListWidget#settingsNav::item { padding: 8px 12px; border-radius: 6px; margin: 1px 0; }
+            QListWidget#settingsNav::item:selected {
+                background: rgba(59, 130, 246, 0.14);
+                color: #3b82f6;
+                font-weight: 600;
+            }
+            QListWidget#settingsNav::item:hover { background: rgba(127, 127, 127, 0.10); }
+            QLabel#settingsBrand { font-size: 18px; font-weight: 700; padding: 0 8px 8px 8px; }
+            QLabel#settingsTitle { font-size: 17px; font-weight: 600; }
+            QLabel#settingsHint { color: #8b909e; font-size: 12px; }
         """)
 
         root = QHBoxLayout(self)
@@ -58,10 +65,10 @@ class SettingsWindow(QDialog):
 
         side = QWidget()
         side.setObjectName("settingsSidebar")
-        side.setFixedWidth(232)
+        side.setFixedWidth(224)
         side_box = QVBoxLayout(side)
-        side_box.setContentsMargins(14, 18, 10, 12)
-        side_box.setSpacing(10)
+        side_box.setContentsMargins(12, 16, 12, 16)
+        side_box.setSpacing(8)
         brand = QLabel("设置")
         brand.setObjectName("settingsBrand")
         side_box.addWidget(brand)
@@ -72,15 +79,15 @@ class SettingsWindow(QDialog):
         for key, cls in _GUI._SETTINGS_PAGES:
             self._nav.addItem(cls.title)
         for row in range(self._nav.count()):
-            self._nav.item(row).setSizeHint(QSize(0, 40))
+            self._nav.item(row).setSizeHint(QSize(0, 36))
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         side_box.addWidget(self._nav, 1)
         root.addWidget(side)
 
         body = QWidget()
         body_box = QVBoxLayout(body)
-        body_box.setContentsMargins(28, 20, 24, 16)
-        body_box.setSpacing(12)
+        body_box.setContentsMargins(24, 20, 24, 16)
+        body_box.setSpacing(16)
         self._title = QLabel("")
         self._title.setObjectName("settingsTitle")
         body_box.addWidget(self._title)

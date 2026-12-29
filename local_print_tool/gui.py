@@ -154,7 +154,14 @@ import agent_ops  # 控制接口的 op 实现（建页/加文件/改参数/打�
 logger = logging.getLogger(__name__)
 
 # 应用版本号（与 HN打印工具.spec 引用的 version_info.txt 保持一致，升级时两处同步递增）
-APP_VERSION = "4.9.1"
+APP_VERSION = "4.9.2"
+
+# Python 版停止维护公告（4.9.2 起在桌面端主界面与「关于」对话框常驻展示，
+# 同时写入 GitHub Release 说明与更新清单 notes；期限自 2026-12-29 起一个月）
+PYTHON_EOL_NOTICE = (
+    "维护公告：Python 版（master 分支）将于 2027-01-29 终止维护。"
+    "此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。"
+)
 
 # 冻结预约单的本地自恢复等待秒数（🔴-B3）：后端只在 file_ready 那一瞬清 schedule_frozen，
 # 最后一次 file_ready 早于冻结置位时两侧会**永久冻结** ⇒ 到点后仍冻结就由本机自行解冻打印。
@@ -1307,6 +1314,12 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
             for _b in _rep["keep_expired"]:
                 self._log(f"⚠ 攒批批次 {_b} 的「人工保留」标记已超过 "
                           f"{retention.KEEP_MARKER_MAX_DAYS} 天，已自动解除（批次文件未删）")
+            try:
+                _th_rm = order_thumbs.prune_expired(_hours)
+                if _th_rm:
+                    self._log(f"🧹 已清理 {_th_rm} 个超过保留期（{_hours}h）的本地订单缩略图目录")
+            except Exception:
+                pass
         except Exception as e:
             logger.warning(f"启动清理本地副本失败: {e}")
 
@@ -2260,4 +2273,3 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
             logger.warning(f"清除运行标记失败: {e}")
         self._close_done = True
         super().closeEvent(event)
-

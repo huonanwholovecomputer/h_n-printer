@@ -978,6 +978,21 @@ class ConvertWorkerMixin:
                             # （/api/local_orders 只认"已完成"，没有失败分支）
                             if self._offline_sync.is_print_failed(new_num):
                                 self._report_order_failed_after_sync(new_num)
+                        # 离线单补报成功：把本机已存缩略图顺带回传云端，供跨电脑与移动端查看
+                        try:
+                            seen_fns = set()
+                            for fitem in (payload.get("files") or []):
+                                fn = str((fitem or {}).get("file_name") or "").strip()
+                                if not fn or fn in seen_fns:
+                                    continue
+                                seen_fns.add(fn)
+                                pages = _GUI.order_thumbs.load_pages(new_num, fn)
+                                if pages:
+                                    self._cloud_client.upload_order_thumb_pages(
+                                        new_num, fn, pages, label=f"{new_num}/{fn}"
+                                    )
+                        except Exception as e:
+                            _GUI.logger.debug("离线单缩略图回传失败（可忽略）: %s %s", new_num, e)
                     else:
                         # 🟡-E2：换号补报失败原来被 `except Exception: pass` 吞掉 ——
                         # 界面上这单还是"已换号"，云端却从没收到。至少要留一行能查的话。

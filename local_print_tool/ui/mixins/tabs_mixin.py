@@ -667,7 +667,7 @@ class TabsMixin:
                 if j.order_number:
                     order_num = j.order_number
                     break
-            self._order_number_label.setText(f"📋 {order_num}" if order_num else "📋 未分配订单号")
+            self._order_number_label.setText(f"{order_num}" if order_num else "未分配订单号")
 
         # 备注框：随标签页刷新加载订单备注（首个非空）；冻结时锁定编辑
         self._load_remark_editor(tab)

@@ -2100,7 +2100,7 @@ async function toggleStackMode(clientId) {
   const d = claimingDevices[idx];
   // 兜底：该机型不需要攒批（支持自动双面 / 能力未确认）—— 就算状态异常也不放行
   if (d.auto_duplex !== false) {
-    showToast('该设备支持自动双面（或双面能力未确认），不需要攒批模式', 2500);
+    showToast(d.auto_duplex === true ? '该设备支持自动双面，不需要攒批模式' : '该设备双面能力未确认，请先在桌面端盖章后再切换攒批模式', 2500);
     return;
   }
   const enable = stackDesiredOf(d) !== true;

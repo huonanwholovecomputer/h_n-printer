@@ -12,7 +12,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta
 
-from flask import g, request, jsonify
+from flask import g, request, jsonify, send_file
 
 
 # S3-04（DS-24）：文件访问审计（谁、读了哪个文件、何时）。
@@ -35,6 +35,52 @@ def admin_file_preview(file_id):
         return ctx
     return _APP._preview_page_response(file_id, ctx, openid="", actor="printer",
                                   engine=ctx.get("engine", ""))
+
+
+def admin_local_order_thumb():
+    """管理端跨机读取**本地单**的云端缩略图（鉴权同 admin_file_preview：printer token admin scope）。
+
+    GET /api/admin/local_order_thumb?order_number=<订单号>&name=<文件名>&page=N
+    用于 A 电脑本地打印上报的订单，在 B 电脑的收支清算页点击文件名时从云端拉取预览。
+    """
+    client_ip = (request.remote_addr or "unknown")[:64]
+    if not _APP._rate_limit(f"admin_local_thumb:{client_ip}", 180, 60):
+        return jsonify({"success": False, "code": "rate_limited", "message": "请求过于频繁，请稍后再试"}), 429
+    order_number = (request.args.get("order_number") or "").strip()[:64]
+    name = (request.args.get("name") or "").strip()[:200]
+    if not order_number or not name:
+        return jsonify({"success": False, "code": "bad_args", "message": "缺少 order_number 或 name"}), 400
+    try:
+        page_no = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page_no = 1
+    page_no = max(1, min(999, page_no))
+    pages = _APP._local_thumb_pages(order_number, name)
+    path = _APP._local_thumb_find(order_number, name, page_no)
+    if not path:
+        if page_no > 1 and pages > 0:
+            return jsonify({
+                "success": False, "code": "page_out_of_range", "pages": pages,
+                "message": f"第 {page_no} 页没有云端缩略图（云端仅保存了前 {pages} 页）",
+            }), 404
+        if _APP._local_order_row(order_number) is None:
+            return jsonify({
+                "success": False, "code": "order_not_found",
+                "message": "云端未找到该本地订单记录，无法获取缩略图",
+            }), 404
+        return jsonify({
+            "success": False, "code": "thumb_missing",
+            "message": "云端暂无该本地单缩略图（可能打印时该电脑离线、工具版本过旧未回传，或已按保留期自动/手动清理）",
+        }), 404
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    _APP._audit_file_access("local_order_thumb", "ok", file_id=order_number,
+                            openid="", actor="printer", ext=ext)
+    mime = _APP._PREVIEW_MIME["webp"] if path.lower().endswith(".webp") else _APP._PREVIEW_MIME["jpeg"]
+    resp = send_file(path, mimetype=mime, max_age=3600, conditional=True)
+    resp.headers["X-Preview-Page"] = str(int(page_no))
+    resp.headers["X-Preview-Pages"] = str(int(pages or page_no))
+    resp.headers["X-Thumb-Source"] = "cloud"
+    return resp
 
 
 def admin_file_audit():
@@ -1384,6 +1430,16 @@ def admin_storage():
                 except OSError as e:
                     print(f"  [DELETE-ALL] 删除失败 {_APP._rel_display(fpath)}: {type(e).__name__}")
 
+        # 清空 local_thumbs 下删空后的订单子目录（文件已由上面的 os.walk 一并清除）
+        if os.path.isdir(_APP.LOCAL_THUMB_DIR):
+            for _sub in os.listdir(_APP.LOCAL_THUMB_DIR):
+                _sp = os.path.join(_APP.LOCAL_THUMB_DIR, _sub)
+                if os.path.isdir(_sp):
+                    try:
+                        os.rmdir(_sp)
+                    except OSError:
+                        pass
+
         # 清空 MD5 索引
         _APP.save_md5_index({})
 
@@ -1893,6 +1949,7 @@ _EXPORT_NAMES = (
     "admin_device_pin_order",
     "admin_file_audit",
     "admin_file_preview",
+    "admin_local_order_thumb",
     "admin_mobile_order_status",
     "admin_recent_orders",
     "admin_recent_orders_limit",
@@ -1927,6 +1984,7 @@ _EXPORT_NAMES = (
 
 _ROUTES = (
     ('/api/admin/file_preview/<file_id>', 'admin_file_preview', ('GET',), ("_APP.require_printer_scope('admin')",)),
+    ('/api/admin/local_order_thumb', 'admin_local_order_thumb', ('GET',), ("_APP.require_printer_scope('admin')",)),
     ('/api/admin/file_audit', 'admin_file_audit', ('GET',), ('_APP.login_required',)),
     ('/api/publisher/upload', 'publisher_upload', ('POST',), ()),
     ('/api/publisher/orders', 'publisher_create_order', ('POST',), ()),

@@ -2176,8 +2176,13 @@ class CloudClient(QObject):
                     display = f"{new_hours}小时"
                 old_display = f"{old_hours // 24}天" if old_hours >= 24 and old_hours % 24 == 0 else f"{old_hours}小时"
                 self.status_message.emit(f"📦 缓存保留时间已同步: {old_display} → {display}")
-                # 立即按新规则清理
+                # 立即按新规则清理（PDF 缓存 + 本地单缩略图缓存）
                 self._cleanup_pdf_cache()
+                try:
+                    import order_thumbs as _ot
+                    _ot.prune_expired(new_hours)
+                except Exception:
+                    pass
 
         @sio.on("clear_local_cache")
         def _on_clear_local_cache(data):
@@ -2214,7 +2219,15 @@ class CloudClient(QObject):
                     os.remove(self._cache_index_path())
                 except OSError:
                     pass
-            self.status_message.emit(f"📦 已清空本地 PDF 缓存 ({removed} 个文件)")
+            # 同步清空本机本地单缩略图缓存（与云端文件/缓存保持一致策略）
+            thumb_removed = 0
+            try:
+                import order_thumbs as _ot
+                thumb_removed = _ot.clear_all()
+            except Exception:
+                pass
+            extra = f"、本地缩略图 {thumb_removed} 张" if thumb_removed else ""
+            self.status_message.emit(f"📦 已清空本地 PDF 缓存 ({removed} 个文件{extra})")
 
         @sio.on("order_canceled")
         def _on_order_canceled(data):
@@ -3554,27 +3567,39 @@ class CloudClient(QObject):
         url = (self.api_url or "").rstrip("/") + "/api/local/order_thumb"
         ok = 0
         for page_no, data, fmt in pages:
-            try:
-                headers = dict(self._auth_headers())
-                headers["Content-Type"] = "application/json"
-                resp = http_requests.post(url, headers=headers, timeout=30, json={
-                    "order_number": num,
-                    "name": str(name),
-                    "page": int(page_no),
-                    "fmt": fmt,
-                    "data": base64.b64encode(data).decode("ascii"),
-                })
-                good = False
+            payload = {
+                "order_number": num,
+                "name": str(name),
+                "page": int(page_no),
+                "fmt": fmt,
+                "data": base64.b64encode(data).decode("ascii"),
+            }
+            # 首页若遇到 404「订单不存在」，多半是 /api/local_orders 仍在并发上报中：
+            # 在后台缩略图线程里短暂退避重试 2 次（1.5s → 3s），避免竞态丢图。
+            delays = (1.5, 3.0) if int(page_no) == 1 else ()
+            attempt = 0
+            while True:
                 try:
-                    good = resp.status_code == 200 and bool((resp.json() or {}).get("success"))
-                except Exception:  # noqa: BLE001  非 JSON 响应（网关错误页）
+                    headers = dict(self._auth_headers())
+                    headers["Content-Type"] = "application/json"
+                    resp = http_requests.post(url, headers=headers, timeout=30, json=payload)
                     good = False
-                if good:
-                    ok += 1
-                else:
+                    try:
+                        good = resp.status_code == 200 and bool((resp.json() or {}).get("success"))
+                    except Exception:  # noqa: BLE001  非 JSON 响应（网关错误页）
+                        good = False
+                    if good:
+                        ok += 1
+                        break
+                    if resp.status_code == 404 and attempt < len(delays):
+                        time.sleep(delays[attempt])
+                        attempt += 1
+                        continue
                     logger.info(f"本地单缩略图回传未成功 {label} p{page_no}: HTTP {resp.status_code}")
-            except Exception as e:  # noqa: BLE001  网络问题不影响主流程
-                logger.info(f"本地单缩略图回传失败 {label} p{page_no}: {e}")
+                    break
+                except Exception as e:  # noqa: BLE001  网络问题不影响主流程
+                    logger.info(f"本地单缩略图回传失败 {label} p{page_no}: {e}")
+                    break
         if ok:
             logger.info(f"本地单缩略图已回传 {label}: {ok}/{len(pages)} 页")
         return ok

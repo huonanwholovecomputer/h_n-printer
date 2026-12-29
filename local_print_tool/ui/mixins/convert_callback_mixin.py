@@ -167,7 +167,10 @@ class ConvertCallbackMixin:
             return
         _GUI.QApplication.clipboard().setText(text)
         if self._copy_detail_btn:
-            self._copy_detail_btn.setText("✅ 已复制")
+            self._copy_detail_btn.setText("已复制")
+            if hasattr(self, "_is_dark_theme"):
+                from ui.icons import icon_color_for_theme, make_icon
+                self._copy_detail_btn.setIcon(make_icon("check", icon_color_for_theme(self._is_dark_theme(), "success"), 15))
             self._copy_detail_btn.setEnabled(False)
         if self._copy_total_timer:
             self._copy_total_timer.start(5000)
@@ -842,10 +845,12 @@ class ConvertCallbackMixin:
         self._update_total_cost()
         self._refresh_tab_display()
         self._sync_edit_enabled(False)
-        self._btn_clear.setText("↩ 撤回清空")
+        self._btn_clear.setText("撤回清空")
         self._btn_clear.setObjectName("btnUndo")
         self._btn_clear.style().unpolish(self._btn_clear)
         self._btn_clear.style().polish(self._btn_clear)
+        if hasattr(self, "_refresh_ui_icons"):
+            self._refresh_ui_icons()
         self._clear_undo_timer.start(5000)
         self._log(f"已清空标签页 {self._current_tab}（5秒内可撤回）")
 

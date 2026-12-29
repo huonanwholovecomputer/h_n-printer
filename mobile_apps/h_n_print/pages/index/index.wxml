@@ -1,6 +1,6 @@
 <!-- Apple-style Index Page — 提交打印 -->
 <import src="../me/preview-viewer.wxml" />
-<page-meta root-background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-top="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-bottom="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#98989D' : '#8E8E93'}};--tab-text-active:{{isDarkMode ? '#409CFF' : '#007AFF'}}"></page-meta>
+<page-meta root-background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#8B909D' : '#717684'}};--tab-text-active:{{isDarkMode ? '#0A84FF' : '#007AFF'}}"></page-meta>
 <navigation-bar title="提交打印" back="{{false}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 
 <wxs module="scroll" src="../../utils/scroll.wxs"></wxs>

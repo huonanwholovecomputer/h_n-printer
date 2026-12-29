@@ -585,6 +585,7 @@ def cleanup_expired_files():
         rows = []
         if not per_file_rows and not immediate_rows:
             conn.close()
+            _APP._prune_local_thumbs(force=True)
             return
     else:
         rows = conn.execute(
@@ -701,6 +702,9 @@ def cleanup_expired_files():
             print(f"  [CLEANUP] 已清理 {orphan_deleted} 个孤儿临时文件")
     except Exception as e:
         print(f"  [CLEANUP] 清理孤儿临时文件出错: {e}")
+
+    # 同步按全局保留期清理本地单云端缩略图（与上传文件/预览缓存遵循同一保留策略）
+    _APP._prune_local_thumbs(force=True)
 
 
 PREVIEW_MAX_PX = 1024                      # 长边像素上限（需求写的就是 1024×1024）
@@ -1663,9 +1667,17 @@ def _preview_page_response(file_id, ctx, openid="", actor="user", engine=""):
 def _local_thumb_order_dir(order_number: str, create: bool = False) -> str:
     """订单号 → 存储目录。订单号只留安全字符（与 order_thumbs._SAFE_ORDER_RE 同思路）。"""
     safe = _APP._LOCAL_THUMB_SAFE_RE.sub("_", str(order_number or ""))[:64]
-    if not safe:
+    # 拒绝 . / .. / 首尾点 / 含 ..，并校验真实路径必须严格位于 LOCAL_THUMB_DIR 之下
+    if not safe or safe.startswith(".") or safe.endswith(".") or ".." in safe:
         return ""
+    root = os.path.realpath(_APP.LOCAL_THUMB_DIR)
     d = os.path.join(_APP.LOCAL_THUMB_DIR, safe)
+    real_d = os.path.realpath(d)
+    try:
+        if real_d == root or os.path.commonpath([root, real_d]) != root:
+            return ""
+    except ValueError:
+        return ""
     if create:
         os.makedirs(d, exist_ok=True)
     return d
@@ -1716,21 +1728,26 @@ def _local_thumb_pages(order_number: str, name: str) -> int:
     return best
 
 
-def _prune_local_thumbs() -> int:
-    """删过期订单目录 + 总量封顶。最多一小时跑一次；失败只打日志。
+def _prune_local_thumbs(force: bool = False) -> int:
+    """按全局文件保留期清理本地单云端缩略图目录 + 总量封顶（与上传文件/预览缓存保持一致策略）。
 
-    本地单是一年 2000+ 张的流水，「订单永远不会被删」意味着缩略图目录只增不减。
-    这里按目录 mtime 删 45 天前的，再按 mtime 从旧到新删到只剩 _LOCAL_THUMB_MAX_ORDERS 个。
+    - retention_config 设为 > 0（days/hours）：删除 mtime 早于保留期的订单缩略图目录；
+    - retention_config 设为 0 天 0 小时（永不过期）：不按时间删，仅保留 _LOCAL_THUMB_MAX_ORDERS 安全封顶；
+    - force=True（由 cleanup_expired_files 定时任务或修改保留期后触发）跳过 1 小时节流立即生效。
     """
     now = time.time()
     with _APP._local_thumb_prune_lock:
-        if now - _APP._local_thumb_prune_ts < 3600:
+        if not force and now - _APP._local_thumb_prune_ts < 3600:
             return 0
         _APP._local_thumb_prune_ts = now
     removed = 0
     try:
         if not os.path.isdir(_APP.LOCAL_THUMB_DIR):
             return 0
+        cfg = _APP.load_retention_config() or {}
+        keep_days = int(cfg.get("days", 0) or 0)
+        keep_hours = int(cfg.get("hours", 0) or 0)
+        ttl_secs = keep_days * 86400 + keep_hours * 3600
         dirs = []
         for fn in os.listdir(_APP.LOCAL_THUMB_DIR):
             p = os.path.join(_APP.LOCAL_THUMB_DIR, fn)
@@ -1738,13 +1755,22 @@ def _prune_local_thumbs() -> int:
                 continue
             try:
                 mt = os.path.getmtime(p)
+                # 顺手清理空目录
+                if not os.listdir(p):
+                    os.rmdir(p)
+                    removed += 1
+                    continue
             except OSError:
                 continue
             dirs.append((mt, p))
         dirs.sort()                              # 最旧的排前面
-        cutoff = now - _APP._LOCAL_THUMB_KEEP_DAYS * 86400
-        drop = [p for mt, p in dirs if mt < cutoff]
-        keep = [p for mt, p in dirs if mt >= cutoff]
+        if ttl_secs > 0:
+            cutoff = now - ttl_secs
+            drop = [p for mt, p in dirs if mt < cutoff]
+            keep = [p for mt, p in dirs if mt >= cutoff]
+        else:
+            drop = []
+            keep = [p for _mt, p in dirs]
         overflow = max(0, len(keep) - _APP._LOCAL_THUMB_MAX_ORDERS)
         drop += keep[:overflow]
         for p in drop:
@@ -1754,7 +1780,8 @@ def _prune_local_thumbs() -> int:
             except OSError:
                 pass
         if removed:
-            print(f"  [LOCAL-THUMB] 清理了 {removed} 个过期订单缩略图目录")
+            print(f"  [LOCAL-THUMB] 清理了 {removed} 个过期/超限订单缩略图目录"
+                  + (f"（保留期 {keep_days}天{keep_hours}小时）" if ttl_secs > 0 else "（永不过期·总量封顶）"))
     except Exception as e:  # noqa: BLE001  清理失败不影响回传
         print(f"  [LOCAL-THUMB] 清理失败: {e}")
     return removed

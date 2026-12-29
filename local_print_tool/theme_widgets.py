@@ -76,9 +76,9 @@ class ThemedRadioButton(QRadioButton):
             return
         dark = self._theme_manager is not None and self._theme_manager.effective_theme == MODE_DARK
         if not self.isEnabled():
-            color = QColor("#6e6e6e") if dark else QColor("#9ca0b0")
+            color = QColor("#6e6e6e") if dark else QColor("#9ca3af")
         else:
-            color = QColor("#4cc2ff") if dark else QColor("#1e66f5")
+            color = QColor("#0078d4") if dark else QColor("#2563eb")
         # 2026-12-28：QRect.center() 对偶数边长向下取整（18×18 ⇒ (8,8) 而不是 (9,9)），
         # 叠加的圆点会偏左上约 1px，看起来没居中。圆心用浮点算，再以 QPointF 画椭圆。
         # 2026-12-28：用户反馈蓝点偏小 —— 直径由 46% 提到 58%（18×18 下 8px → 10px），

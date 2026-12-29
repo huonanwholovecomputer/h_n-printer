@@ -91,6 +91,8 @@ if (mut === 'break_effective_from') {
                       "var bKey = lot.printerId || '';");
 } else if (mut === 'break_pool_weight') {
   code = code.replace("if (kind === 'paper' && ppid) {", "if (false && kind === 'paper' && ppid) {");
+} else if (mut === 'break_zero_lot_uncovered') {
+  code = code.replace("if (hasPaperPools()) {\n    getPaperPools().forEach", "if (false && hasPaperPools()) {\n    getPaperPools().forEach");
 }
 
 const dummyEl = () => ({
@@ -312,6 +314,28 @@ P('B6 废纸按纸库扣减且幂等：mA自动预估25扣入公用库、mB手�
   && uMar.wastePoolOfMember.mA === 'pp_shared',
   JSON.stringify({ dayPool: uMar.sheetsByDayPool, wpm: uMar.wastePoolOfMember }));
 
+// ---------- B7: Zero-lot paper pool uncovered warning ----------
+baseStore(POOLS, { '402': 'pp_b' }, 'member');
+ctx.STORE.records.expenses = [
+  { id: 'lot_pub_dec', date: '2026-12-01', item: '公用A4纸', kind: 'paper', units: 1000, amount: 100, payer: 'mC', paper_pool_id: 'pp_shared' },
+];
+const ordsDec = [
+  mkOrder(401, '2026-12-10', '成员A', 'DEV-A', 200),
+  mkOrder(402, '2026-12-15', '成员B', 'DEV-B', 384), // transferred to pp_b which has ZERO lots!
+];
+const uDec = ctx._usageFromOrders(ordsDec);
+const amDec = ctx.consumableAmort(ctx.STORE.records.expenses, { '2026-12': uDec }, '2026-12');
+amDec.state = 'ready';
+const mDec = ctx.monthFromRecords('2026-12');
+const rDec = ctx.calcMonth(mDec, { usage: uDec, amort: amDec });
+rDec.amort = amDec;
+const secHtml = ctx.consumableAmortSectionHTML(rDec, mDec);
+P('B7 零批次纸库产生用纸时记入 uncoveredPool 并输出摊销警告（不影响公用库计费）',
+  amDec.uncoveredPool && amDec.uncoveredPool.pp_b && amDec.uncoveredPool.pp_b['2026-12'] === 384
+  && amDec.totalCents === 2000
+  && secHtml.includes('纸库「成员B纸库」本月有 384 张用纸没有对应库存'),
+  JSON.stringify({ uncov: amDec.uncoveredPool, total: amDec.totalCents, hasWarn: secHtml.includes('成员B纸库') }));
+
 console.log(JSON.stringify(results));
 """
 
@@ -340,6 +364,7 @@ MUTATIONS = [
     ("break_device_priority", "B3 设备优先模式：成员A发到DEV-B的单默认归成员B纸库"),
     ("break_pool_bucket", "B4 公用库双买手 FIFO（400老纸返mC ¥40 + 200新纸返mA ¥40）且互不串库"),
     ("break_pool_weight", "B5 逐笔分摊：未用公用库的成员B在公用库应摊 ¥0，未用B库的成员C在B库应摊 ¥0"),
+    ("break_zero_lot_uncovered", "B7 零批次纸库产生用纸时记入 uncoveredPool 并输出摊销警告（不影响公用库计费）"),
 ]
 for mut_name, expected_fail in MUTATIONS:
     mr = run_vm(mut_name)

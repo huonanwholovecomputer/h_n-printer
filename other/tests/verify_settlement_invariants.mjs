@@ -798,18 +798,18 @@ try {
         .filter((n) => typeof window[n] !== 'function'),
     };
   });
-  chk('v7.12/14 十二个明细区都折成了折叠块（采购/用纸/摊销/折旧/收入/损益/垫付/结算公式/计算过程/重分配/转账/实际盈亏；打印时段与覆盖率自 v7.40 起是独立标签页）',
-      fold.n === 12 && fold.keys.join(',') === 'expense,paper,amort,dep,income,pl,advance,formula,calc,redist,transfer,realpl',
+  chk('v7.12/14/54 十三个明细区都折成了折叠块（采购/用纸/摊销/折旧/收入/损益/垫付/结算公式/计算过程/重分配/完整转账链/转账/实际盈亏；打印时段与覆盖率自 v7.40 起是独立标签页）',
+      fold.n === 13 && fold.keys.join(',') === 'expense,paper,amort,dep,income,pl,advance,formula,calc,redist,chain,transfer,realpl',
       fold.keys);
   chk('v7.12 默认全部收起（收敛态才叫"抓得住重点"）', fold.open === 0 && fold.aria === true, JSON.stringify({ open: fold.open, aria: fold.aria }));
   chk('v7.12 收起态 body 高度都是 0（不是靠 overflow 视觉隐藏）', fold.bodyH.every((h) => h < 1), fold.bodyH);
-  chk('v7.12 收起后整页 < 1600px（改版前 4987px：结论卡 + KPI + 10 行摘要就够看完；v7.15 删卡后只会更短）',
-      fold.height > 0 && fold.height < 1600, fold.height + 'px');
+  chk('v7.12 收起后整页 < 1650px（改版前 4987px：结论卡 + KPI + 10 行摘要就够看完；v7.15 删卡后只会更短）',
+      fold.height > 0 && fold.height < 1650, fold.height + 'px');
   chk('v7.12 标题上移到摘要行（块内 h2 隐藏，但仍留在 DOM 里给脚本按文案查）', fold.h2hidden);
-  chk('v7.12 工具条写着「已收起 N / 12 块」且与实际一致',
-      fold.hasBar && /已收起 12 \/ 12 块/.test(fold.count), fold.count);
-  chk('v7.12/14 每块摘要行都写了这一块最该看的数（12 块全非空）',
-      Object.keys(fold.sums).length === 12 && Object.keys(fold.sums).every((k) => (fold.sums[k] || '').length > 2),
+  chk('v7.12 工具条写着「已收起 N / 13 块」且与实际一致',
+      fold.hasBar && /已收起 13 \/ 13 块/.test(fold.count), fold.count);
+  chk('v7.12/14/54 每块摘要行都写了这一块最该看的数（13 块全非空）',
+      Object.keys(fold.sums).length === 13 && Object.keys(fold.sums).every((k) => (fold.sums[k] || '').length > 2),
       fold.sums);
   chk('v7.12 摘要行数字与 view/usage 同源（采购总额 / 团队折旧 / 损耗费单列 / 已录转账）',
       String(fold.sums.expense || '').indexOf('300.00') >= 0 && /^团队/.test(String(fold.sums.dep || ''))
@@ -847,14 +847,14 @@ try {
     count: (document.querySelector('#foldCount') || {}).textContent || '',
     height: document.querySelector('#tab-dash').scrollHeight,
   }));
-  chk('v7.12「全部展开」把 12 块都摊开且计数同步', allOpen.open === 12 && /已收起 0 \/ 12 块/.test(allOpen.count), allOpen);
+  chk('v7.12「全部展开」把 13 块都摊开且计数同步', allOpen.open === 13 && /已收起 0 \/ 13 块/.test(allOpen.count), allOpen);
   chk('v7.12 展开后仍装得下全部明细（高度回到 4000px 以上，说明内容没被折叠逻辑吃掉）',
       allOpen.height > 4000, allOpen.height + 'px');
   await page.evaluate(() => window.foldAllDash(0));
   await page.waitForTimeout(320);
 
-  chk('v7.12/14 renderDash 只用 foldBarHTML + 12 个 secFold 编排（再有人把表格 inline 回主函数会红）',
-      rd.indexOf('foldBarHTML()') >= 0 && (rd.match(/secFold\(/g) || []).length === 12
+  chk('v7.12/14/54 renderDash 只用 foldBarHTML + 13 个 secFold 编排（再有人把表格 inline 回主函数会红）',
+      rd.indexOf('foldBarHTML()') >= 0 && (rd.match(/secFold\(/g) || []).length === 13
       && rd.indexOf('<table') < 0 && rd.indexOf('kpi-grid') < 0,
       { secFold: (rd.match(/secFold\(/g) || []).length, len: rd.length });
   chk('v7.12 记一笔转账后摘要行跟着重算（_refreshDashSummary 里挂了 _applyFoldSums）',
@@ -1122,8 +1122,8 @@ try {
   chk('v7.46 顶部有「明细模式 / 图表模式」胶囊切换，点击切换并写入 localStorage',
       chartMode.ok && chartMode.savedMode === 'charts' && chartMode.backSaved === 'detail',
       { savedMode: chartMode.savedMode, backSaved: chartMode.backSaved, reason: chartMode.reason });
-  chk('v7.46 图表模式纯可视化（0 张表格、0 个折叠块、7 张图表卡含瀑布/趋势/构成条）',
-      chartMode.ok && chartMode.tables === 0 && chartMode.folds === 0 && chartMode.cards === 7,
+  chk('v7.46/54 图表模式纯可视化（0 张表格、0 个折叠块、8 张图表卡含瀑布/趋势/构成条/完整转账链）',
+      chartMode.ok && chartMode.tables === 0 && chartMode.folds === 0 && chartMode.cards === 8,
       { tables: chartMode.tables, folds: chartMode.folds, cards: chartMode.cards });
   chk('v7.46 所有 Chart.js 画布已实例化且渲染尺寸正常（宽高均 > 100px）',
       chartMode.ok && chartMode.chartLib && chartMode.canvasCount === 5
@@ -1135,10 +1135,139 @@ try {
       && (chartMode.flowInfo.hasEmpty || (chartMode.flowInfo.hasSvg && chartMode.flowInfo.bands >= 2 && chartMode.flowInfo.hasMerged))
       && chartMode.flowInfo.text.indexOf('因打分') < 0,
       chartMode.flowInfo);
-  chk('v7.46 主题切换刷新不报错、无横向溢出、切回明细模式释放全部图表实例并恢复 12 块',
+  chk('v7.46/54 主题切换刷新不报错、无横向溢出、切回明细模式释放全部图表实例并恢复 13 块',
       chartMode.ok && chartMode.themeErr === null && chartMode.overflow <= 0
-      && chartMode.backKeys === 0 && chartMode.backFolds === 12,
+      && chartMode.backKeys === 0 && chartMode.backFolds === 13,
       { themeErr: chartMode.themeErr, overflow: chartMode.overflow, backKeys: chartMode.backKeys, backFolds: chartMode.backFolds });
+
+  /* ══ 18. v7.54：🔗 完整转账链（明细模式 + 图表模式双端，原始应转 → 两两互抵 → 三方代付 → 最终实转） ══ */
+  const chainChk = await page.evaluate(async () => {
+    const r = window.calcMonthWithUsage(window.currentKey);
+    const tc = r && r.view && r.view.transferChain;
+    if (!tc) return { ok: false, reason: 'missing view.transferChain' };
+
+    /* A. 明细模式折叠块与三范围切换 */
+    const sec = document.querySelector('#cs-chain');
+    if (!sec) return { ok: false, reason: 'missing #cs-chain' };
+    sec.querySelector('.cs-head').click();
+    await new Promise((res) => setTimeout(res, 320));
+    const detailAllTxt = sec.querySelector('.cs-inner').textContent.replace(/\s+/g, ' ').trim();
+    const detailOverflow = sec.scrollWidth - sec.clientWidth;
+
+    const btnCons = sec.querySelector('.detail-chain-seg button[data-chain-scope="consumable"]');
+    if (btnCons) btnCons.click();
+    await new Promise((res) => setTimeout(res, 60));
+    const detailConsTxt = sec.querySelector('.cs-inner').textContent.replace(/\s+/g, ' ').trim();
+    const savedCons = localStorage.getItem('finance.chainScope.v1');
+
+    /* B. 切图表模式，检查 #dashTransferChainCard 纯 SVG + 成员去向卡（0 表格）且同步范围 */
+    document.querySelector('.dash-mode-seg button[data-dash-mode="charts"]').click();
+    await new Promise((res) => setTimeout(res, 160));
+    const card = document.getElementById('dashTransferChainCard');
+    const chartConsScope = card && card.querySelector('.dash-chain-seg button.on')
+      ? card.querySelector('.dash-chain-seg button.on').getAttribute('data-chain-scope') : '';
+    const chartTables = card ? card.querySelectorAll('table').length : -1;
+    const chartSvg = !!(card && card.querySelector('svg'));
+    const chartMembers = card ? card.querySelectorAll('.tc-member-card').length : 0;
+    const chartOverflow = card ? (card.scrollWidth - card.clientWidth) : 999;
+
+    const btnAllChart = card && card.querySelector('.dash-chain-seg button[data-chain-scope="all"]');
+    if (btnAllChart) btnAllChart.click();
+    await new Promise((res) => setTimeout(res, 60));
+    const savedAll = localStorage.getItem('finance.chainScope.v1');
+
+    /* C. 合成三方「两两互抵 + 三方代付」场景自检（复现 11 月 A4 纸 + 硒鼓跨人冲抵） */
+    const synR = {
+      members: [
+        { id: 'H', name: '霍楠', color: '#2563eb' },
+        { id: 'Y', name: '姚懿祥', color: '#16a34a' },
+        { id: 'C', name: '闫承翰', color: '#ea580c' }
+      ],
+      useUsage: true,
+      purchaseItems: [
+        { id: 'p1', item: 'A4纸采购', kind: 'paper', payer: 'C', amount: 19788, unit: 'sheets',
+          alloc: [{ id: 'H', share: 8797 }, { id: 'Y', share: 8813 }, { id: 'C', share: 2178 }] },
+        { id: 't1', item: 'M232 硒鼓', kind: 'toner', payer: 'H', amount: 7416, unit: 'pagesOnPrinter',
+          alloc: [{ id: 'H', share: 10 }, { id: 'Y', share: 7229 }, { id: 'C', share: 177 }] },
+        { id: 't2', item: 'HP1020 硒鼓', kind: 'toner', payer: 'H', amount: 4729, unit: 'pagesOnPrinter',
+          alloc: [{ id: 'H', share: 3023 }, { id: 'Y', share: 936 }, { id: 'C', share: 770 }] }
+      ],
+      transfers: [
+        { from: 'Y', to: 'H', amount: 315, kind: 'settle' },
+        { from: 'Y', to: 'C', amount: 16663, kind: 'settle' }
+      ],
+      wearTransfers: [],
+      wearNet: {},
+      view: {
+        stack: {
+          consumableTransfers: [
+            { from: 'Y', to: 'H', amount: 315, kind: 'consumable' },
+            { from: 'Y', to: 'C', amount: 16663, kind: 'consumable' }
+          ],
+          serviceTransfers: [],
+          byMember: [
+            { id: 'H', consumableNet: 315, serviceNet: 0, settleNet: 315 },
+            { id: 'Y', consumableNet: -16978, serviceNet: 0, settleNet: -16978 },
+            { id: 'C', consumableNet: 16663, serviceNet: 0, settleNet: 16663 }
+          ]
+        }
+      }
+    };
+    const synTc = window._buildTransferChainFromCalc(synR);
+    const synC = synTc.consumable;
+
+    /* 恢复明细模式 + 收起 */
+    document.querySelector('.dash-mode-seg button[data-dash-mode="detail"]').click();
+    await new Promise((res) => setTimeout(res, 120));
+    window.foldAllDash(0);
+    await new Promise((res) => setTimeout(res, 240));
+
+    return {
+      ok: true,
+      conservedAll: tc.all.conserved,
+      conservedCons: tc.consumable.conserved,
+      conservedSvc: tc.service.conserved,
+      detailAllTxt, detailConsTxt, detailOverflow, savedCons, savedAll,
+      chartConsScope, chartTables, chartSvg, chartMembers, chartOverflow,
+      syn: {
+        conserved: synC.conserved,
+        grossCount: synC.grossCount,
+        grossTotal: synC.grossTotal,
+        bilateralCount: synC.bilateralOffsets.length,
+        bilateralOffset: synC.bilateralOffsets[0] ? synC.bilateralOffsets[0].offset : 0,
+        bilateralRem: synC.bilateralOffsets[0] ? synC.bilateralOffsets[0].remAmount : 0,
+        transitCount: synC.transitSteps.length,
+        transitAmt: synC.transitSteps[0] ? synC.transitSteps[0].amount : 0,
+        transitPayer: synC.transitSteps[0] ? synC.transitSteps[0].payer : '',
+        transitVia: synC.transitSteps[0] ? synC.transitSteps[0].via : '',
+        transitPayee: synC.transitSteps[0] ? synC.transitSteps[0].payee : '',
+        finalTotal: synC.finalTotal,
+        savedFlow: synC.savedFlow
+      }
+    };
+  });
+  chk('v7.54 完整转账链全量/耗材/服务三范围均严格守恒（逐人 rawNet === finalNet === targetNet）',
+      chainChk.ok && chainChk.conservedAll && chainChk.conservedCons && chainChk.conservedSvc,
+      { all: chainChk.conservedAll, cons: chainChk.conservedCons, svc: chainChk.conservedSvc });
+  chk('v7.54 明细模式 #cs-chain 四段齐全（原始应转/两两互抵/三方代付/最终实转/各人钱去哪了）且无 −¥0.00/+¥0.00、无横向溢出',
+      chainChk.ok && ['① 原始应转', '② 两两互抵', '③ 三方代付', '④ 最终合并实转', '⑤ 各人钱去哪了']
+        .every((t) => chainChk.detailAllTxt.indexOf(t) >= 0)
+      && chainChk.detailAllTxt.indexOf('−¥0.00') < 0 && chainChk.detailAllTxt.indexOf('+¥0.00') < 0
+      && chainChk.detailOverflow <= 0,
+      { overflow: chainChk.detailOverflow, txt: (chainChk.detailAllTxt || '').slice(0, 180) });
+  chk('v7.54 图表模式 #dashTransferChainCard 纯可视化（0 表格、有 SVG、有成员去向卡、无溢出）且与明细模式共用范围记忆',
+      chainChk.ok && chainChk.chartTables === 0 && chainChk.chartSvg && chainChk.chartMembers === 3
+      && chainChk.chartOverflow <= 0 && chainChk.savedCons === 'consumable'
+      && chainChk.chartConsScope === 'consumable' && chainChk.savedAll === 'all',
+      { tables: chainChk.chartTables, svg: chainChk.chartSvg, members: chainChk.chartMembers,
+        overflow: chainChk.chartOverflow, scope: chainChk.chartConsScope });
+  chk('v7.54 三方「A4 纸 + 硒鼓」两两互抵（¥9.47→净剩 ¥78.50）+ 三方代付（姚替霍直付闫 ¥78.50）逐分精准还原',
+      chainChk.ok && chainChk.syn.conserved && chainChk.syn.grossCount === 4 && chainChk.syn.grossTotal === 26722
+      && chainChk.syn.bilateralCount === 1 && chainChk.syn.bilateralOffset === 947 && chainChk.syn.bilateralRem === 7850
+      && chainChk.syn.transitCount === 1 && chainChk.syn.transitAmt === 7850
+      && chainChk.syn.transitPayer === 'Y' && chainChk.syn.transitVia === 'H' && chainChk.syn.transitPayee === 'C'
+      && chainChk.syn.finalTotal === 16978 && chainChk.syn.savedFlow === 9744,
+      chainChk.syn);
 
   /* ══ 11. 页面干净：没有 JS 报错、没有外网请求 ══ */
   chk('无 JS 运行时错误（pageerror）', pageErrors.length === 0, pageErrors.slice(0, 3));

@@ -164,6 +164,10 @@ NOT_A_TEST = {"_pick_js_rounding.py"}
 #   **已解除**：APK **1.1.77**（versionCode 78，md5 a2449e170a23a49ad380d990d559637c）
 #   已按 build-release-apk.ps1 重打（日志含「Copying web assets from www」），
 #   verify_apk_release.py 转绿 ⇒ 按约定删条。
+# 2026-12-29（移动端视觉微调 + CSP frame-ancestors 清理 + 攒批禁用文案精准化）：改了
+#   www/{app.js,index.html,styles.css} ⇒ 与旧 APK 暂时不一致。**已解除**：APK **1.1.81**
+#   （versionCode 82，md5 2bc2dde5ec128841b482f7c96005b08c）已按 build-release-apk.ps1
+#   重打（日志含「Copying web assets from www」），verify_apk_release.py 转绿 ⇒ 按约定删除本条。
 EXPECTED_RED: dict[str, str] = {}
 
 PY_EXTS = {".py"}

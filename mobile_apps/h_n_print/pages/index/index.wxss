@@ -1014,16 +1014,18 @@
   justify-content: space-between;
   margin-top: 16rpx;
   padding: 20rpx 24rpx;
-  background: rgba(255, 149, 0, 0.06);
-  border: 1rpx solid rgba(255, 149, 0, 0.2);   /* 与下方"开始方式"卡片统一为有边框形式 */
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
   overflow: hidden;   /* 裁剪闪电 canvas 溢出部分 */
 }
 .auto-print-label {
   display: flex;
-  flex-direction: column;
-  gap: 4rpx;
+  flex-direction: row;
+  align-items: center;
+  gap: 14rpx;
 }
 /* ── ⚡ 闪电图标 + Canvas 电流射线 ── */
 .lightning-burst {
@@ -1105,43 +1107,43 @@
 .auto-print-title {
   font-size: 28rpx;
   font-weight: 600;
-  color: #FF9500;
+  color: var(--text-primary);
 }
 .auto-print-desc {
-  font-size: 22rpx;
-  color: var(--text-secondary);
+  display: none;
 }
 
-/* ── 管理员自行打印开关（仅管理员可见，蓝色主题区分于橙色无障碍打印）── */
+/* ── 管理员自行打印开关（去彩色光晕盒，统一克制中性卡片层级）── */
 .admin-print-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-top: 16rpx;
   padding: 20rpx 24rpx;
-  background: rgba(30, 102, 245, 0.06);
-  border: 1rpx solid rgba(30, 102, 245, 0.22);
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
 }
 .admin-print-label {
   display: flex;
-  flex-direction: column;
-  gap: 4rpx;
+  flex-direction: row;
+  align-items: center;
+  gap: 14rpx;
 }
 .admin-print-icon {
-  font-size: 32rpx;
+  font-size: 30rpx;
   line-height: 1;
-  margin-bottom: 2rpx;
+  color: var(--text-tertiary);
 }
 .admin-print-title {
   font-size: 28rpx;
   font-weight: 600;
-  color: var(--blue);
+  color: var(--text-primary);
 }
 .admin-print-desc {
-  font-size: 22rpx;
-  color: var(--text-secondary);
+  display: none;
 }
 .admin-print-success-text {
   margin-bottom: 12rpx;
@@ -1160,9 +1162,10 @@
 .schedule-section {
   margin-top: 16rpx;
   padding: 20rpx 24rpx;
-  background: rgba(255, 149, 0, 0.06);
-  border: 1rpx solid rgba(255, 149, 0, 0.2);
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
   overflow: hidden;
   max-height: 420rpx;
@@ -2194,10 +2197,11 @@
 .privacy-entry-row {
   display: flex;
   align-items: center;
-  margin-top: 12rpx;
-  padding: 10rpx 16rpx;
-  border-radius: 16rpx;
-  background: rgba(120, 120, 128, 0.08);
+  margin-top: 16rpx;
+  padding: 16rpx 24rpx;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1rpx solid var(--separator);
 }
 .privacy-entry-hover {
   background: rgba(120, 120, 128, 0.16);

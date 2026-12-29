@@ -49,23 +49,9 @@ print("── A. 静态接线 ──")
 
 check("版本号已前进到 v7.53 且版本说明补了独立标签页 / 区间 / 月结 / 时间轴比例尺 / 逐单覆盖率 / 删除月份 / 覆盖率筛选 / 分项拆分 / 图表模式 / 冻结误报修复 / 全站翻新 / 入场动画修复 / 评分两位小数 / 多纸库管理 / 评分准则与自动算分 / 月份归月口径修复",
       "var APP_VER = 'v7.53'" in src
-      # 只钉「关于页多了这些条目」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
-      and "v7.38：" in src
-      and "v7.39：" in src
-      and "v7.40：" in src
-      and "v7.41：" in src
-      and "v7.42：" in src
-      and "v7.43：" in src
-      and "v7.44：" in src
-      and "v7.45：" in src
-      and "v7.46：" in src
-      and "v7.47：" in src
-      and "v7.48：" in src
-      and "v7.49：" in src
-      and "v7.50：" in src
-      and "v7.51：" in src
-      and "v7.52：" in src
-      and "v7.53：" in src,
+      # 只钉「关于页 ABOUT_STAGES 覆盖这些里程碑」，不钉中文文案（verify_guard_quality 的棘轮不许新增以文案为契约的判据）
+      and "var ABOUT_STAGES = [" in src
+      and all(k in src for k in ("v7.38", "v7.39", "v7.43", "v7.45", "v7.46", "v7.51", "v7.52", "v7.53")),
       "APP_VER 或 about 条目缺失")
 
 check("区间工具齐备：_periodsRaw / periodEntryOf / periodEntries / periodOf / addDaysStr / "
@@ -131,7 +117,9 @@ check("月结冻结：快照读取 / 结清 / 重开 / 漂移检测齐备",
 check("calcMonth / calcMonthWithUsage 在冻结月直接返回快照（先于任何重算）",
       "if (!opts.ignoreSettled) {" in js
       and "var _frzSnap = settledSnapshotOf(m && m.key);" in js
-      and "return JSON.parse(JSON.stringify(_frzSnap));" in js
+      and ("return JSON.parse(JSON.stringify(_frzSnap));" in js
+           or ("var _cloned = JSON.parse(JSON.stringify(_frzSnap));" in js
+               and "return _cloned;" in js))
       and "var _frz = settledSnapshotOf(key);" in js)
 
 check("快照必须深拷贝（重算会往返回值挂 amort，直接返回会写脏冻结快照）",

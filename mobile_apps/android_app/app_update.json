@@ -1,8 +1,8 @@
 {
-  "version": "1.1.80",
-  "versionCode": 81,
-  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.80.apk",
-  "md5": "7f128b6cc808064c50d0cae7fc9ffcf9",
-  "notes": "新增演示文稿（PPT/PPTX）支持：上传、页数分析、价格可信闸门全链路接入；本地打印工具支持 PowerPoint / WPS 演示原生导出与讲义版式（每页张数、顺序、加框、隐藏页）。",
+  "version": "1.1.81",
+  "versionCode": 82,
+  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.81.apk",
+  "md5": "2bc2dde5ec128841b482f7c96005b08c",
+  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。本次更新：全站订单台账（搜索筛选、订单明细、终态人工订正）；界面统一为中性哑光风格；PPT 上传与页数分析；修复多项显示与交互问题。",
   "force": false
 }

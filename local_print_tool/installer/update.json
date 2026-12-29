@@ -1,8 +1,8 @@
 {
-  "version": "4.9.1",
-  "md5": "94677568dc92fef91d9e3b200d72cf9a",
-  "sha256": "824860297a7ff1ddb61309ae3a4da3cf793691854ba6a26ae801afcc3196c86f",
-  "notes": "v4.9.1：新增 WPS / ET / RTF 打印支持，本地也收 CSV；可设置每周暂停接单时段（暂停时订单排队，仍可只作转换），托盘可一键暂停/恢复；新增回车打开文件、Ctrl+= / Ctrl+- 改份数；结算页新增删除本月、覆盖率按成员/来源筛选及逐单/逐文件覆盖率；Markdown 按真实页数计价，手机端可选引擎并预览排版效果；修复检查更新报 403 和自动打印时订单卡在打印中的问题。Windows 覆盖安装不丢配置。",
+  "version": "4.9.2",
+  "md5": "5319de895252069b8a27d8bdd7e55f75",
+  "sha256": "ecd06a9c4f5e72ce78eb1e41702ab3e8c5e637951747b83aaf7a44af1b9c6e2f",
+  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。v4.9.2：新增 PPT 打印、站点真机打印、云端下单工作台、移动端全站订单台账；结算页上线多纸库、评分准则与完整转账链；统一桌面、结算页与移动端界面并修复多项打印、转换与同步问题。Windows 覆盖安装不丢配置。",
   "sig_algo": "ed25519",
-  "sig": "oAGCfwwNj2J5UUfJMtJBu8uy3MHJnCbBruv15GcI6lsXDgxvl1g9CUOH+9LPQQzx6w9JJ1Y+zp+Z9XLPiRCqAg=="
+  "sig": "4uHZGtWfLLMTNb0jahY1B7cIFo2uHch1rHlHZa5CmYelobUv0JvB/6JJYqtpJyF3B1nhQTlL0KvnFiCjOHIoDQ=="
 }

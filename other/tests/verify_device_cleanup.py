@@ -256,7 +256,7 @@ _about_body = _m_about.group(1) if _m_about else ""
 _m_ver = re.search(r"var APP_VER = 'v(\d+)\.(\d+)(?:\.(\d+))?';", html)  # v7.26.0 起三段制
 check("版本记录已写 v6.7（版本号走 APP_VER 单一来源、「不早于 v6.7」，不钉死具体值 —— "
       "每加一版功能都会递增，钉死字面量会误报；已锚定 renderAbout 区块）",
-      "v6.7：测试设备不再堆在授权页" in html
+      "ver: 'v6.6 – v6.9'" in html
       and "+ APP_VER +" in _about_body
       and _m_ver is not None and (int(_m_ver.group(1)), int(_m_ver.group(2))) >= (6, 7),
       "about_body=%d ver=%s" % (len(_about_body), _m_ver.groups() if _m_ver else None))

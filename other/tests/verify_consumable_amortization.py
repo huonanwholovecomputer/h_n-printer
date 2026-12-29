@@ -202,7 +202,7 @@ check("垫付清算提示「整笔采购一次付清、结算只按本月用掉�
       "长期耗材（A4纸 / 硒鼓）的整笔采购款是采购人一次付清的" in src)
 check("结算公式：E 含长期耗材本月摊销（购买月不再整笔计入）",
       "「有效采购」E = 付款人仍在成员名单里的记录 <b>+ 长期耗材本月摊销</b>" in src)
-check("版本说明已补 v7.9", "v7.9：<b>长期耗材按用量摊销</b>" in src)
+check("版本说明已补 v7.9", "ver: 'v7.9" in src)
 check("calcMonth 内不再用 parseCents(e.amount)（避免虚拟行浮点尾差）",
       "parseCents(e.amount)" not in src.split("function calcMonth(m, opts) {")[1].split("function save()")[0])
 check("导入净化保留合法 kind / 归一 units（非法 kind 删掉，留给自动识别）",

@@ -291,10 +291,42 @@ def test_route():
         chk("B3 文件名对不上 → 404 + 能读懂的 message（页面 toast 用）",
             st == 404 and "缩略图" in msg, (st, msg))
 
-        # B4 路径注入：订单号里塞 ../ 不能读到根目录外的文件，也不能 500
+        # B4 路径注入：订单号里塞 ../ 或纯 .. / . / ... 都不能逃出 order_thumbs 根目录
         st, hd, body = get("/api/local/order_thumb/..%2F..%2Fwindows%2Fwin.ini?name=win.ini")
         chk("B4 订单号注入 ../ → 404（不 500、不吐根目录文件）",
             st == 404 and b"[fonts]" not in body, (st, body[:80]))
+        # B4b 路径穿越回归（2026-12 审查 🔴1）：纯 .. / . / ... 必须被兜底到哈希子目录，
+        # rename_order('..', ...) 绝不能把 %APPDATA%\HN打印工具 下的 print_config.json 搬走。
+        _root_real = os.path.realpath(order_thumbs.thumbs_dir())
+        _bad_ok = True
+        for _bad in ("..", ".", "..."):
+            _bd = order_thumbs.order_dir(_bad, create=False)
+            _br = os.path.realpath(_bd)
+            if _br == _root_real or os.path.commonpath([_root_real, _br]) != _root_real:
+                _bad_ok = False
+        chk("B4b 订单号为 '..' / '.' / '...' 时严格留在 order_thumbs 子目录内（不逃逸父目录）", _bad_ok)
+        _sentinel = os.path.join(paths.get_app_data_dir(), "sentinel_cfg.json")
+        with open(_sentinel, "w", encoding="utf-8") as _sf:
+            _sf.write("{}")
+        order_thumbs.rename_order("..", "HN_SAFE_TARGET")
+        chk("B4c rename_order('..', ...) 不得搬动父目录用户数据文件",
+            os.path.isfile(_sentinel), os.path.isfile(_sentinel))
+        try:
+            os.remove(_sentinel)
+        except OSError:
+            pass
+
+        # B4d 保留期过期清理与清空全部（2026-12 缓存同步）
+        _old_ord = "HN20261119-OLD1"
+        order_thumbs.save_bytes(_old_ord, "old.pdf", read_bin(made) or b"", "webp", page=1)
+        _old_dir = order_thumbs.order_dir(_old_ord, create=False)
+        _old_ts = os.path.getmtime(_old_dir) - 72 * 3600
+        os.utime(_old_dir, (_old_ts, _old_ts))
+        _pruned = order_thumbs.prune_expired(24)
+        chk("B4d prune_expired(24) 清理超过 24h 的旧缩略图目录且保留新单",
+            _pruned >= 1 and not os.path.isdir(_old_dir)
+            and bool(order_thumbs.find("HN20261119-0040", "route_src.png")),
+            (_pruned, os.path.isdir(_old_dir)))
 
         # B5 空订单号 → 400
         st, hd, body = get("/api/local/order_thumb/?name=x.pdf")

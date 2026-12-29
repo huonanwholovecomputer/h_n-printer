@@ -81,45 +81,41 @@ body {
   --gray5: #E5E5EA;
   --gray6: #F2F2F7;
 
-  /* Semantic colors — soft gradient background (liquid glass "sampling" surface) */
-  --bg-primary: #F2F2F7;
-  --bg-primary-gradient: linear-gradient(175deg, #F8F8FC 0%, #EDEDF3 40%, #E8E8F0 100%);
+  /* Semantic colors — 克制中性冷灰基底（去发紫渐变与塑料感双层高光） */
+  --bg-primary: #F5F6F8;
+  --bg-primary-gradient: linear-gradient(180deg, #F7F8FA 0%, #F2F3F6 100%);
   --bg-card: #FFFFFF;
-  --bg-elevated: #F2F2F7;
-  --text-primary: #000000;
-  --text-secondary: #3C3C43;
-  --text-tertiary: #8E8E93;
-  --text-quaternary: #C7C7CC;
-  --separator: rgba(60, 60, 67, 0.10);
-  --separator-strong: rgba(60, 60, 67, 0.15);
+  --bg-elevated: #F3F4F6;
+  --text-primary: #111318;
+  --text-secondary: #3F4452;
+  --text-tertiary: #717684;
+  --text-quaternary: #A1A6B4;
+  --separator: rgba(15, 23, 42, 0.07);
+  --separator-strong: rgba(15, 23, 42, 0.12);
 
-  /* ═══ Liquid Glass Material Tokens ═══ */
-  /* 平衡点：既能让背景过渡透过，卡片在浅色背景上也有足够辨识度 */
-  --glass-light:   rgba(255, 255, 255, 0.35);
-  --glass-regular: rgba(255, 255, 255, 0.58);
-  --glass-heavy:   rgba(255, 255, 255, 0.76);
-  /* Rim highlight — 顶部内高光模拟玻璃折射（浅/深色分别取值） */
-  --glass-rim:        inset 0 0.12cqw 0 rgba(255, 255, 255, 0.85);
-  --glass-rim-strong: inset 0 0.18cqw 0 rgba(255, 255, 255, 0.95);
-  /* Glass shadow — 外阴影模拟悬浮深度（增强后卡片层次更分明） */
-  --glass-shadow-sm: 0 0.24cqw 0.96cqw rgba(0, 0, 0, 0.08), 0 0 0 0.06cqw rgba(0, 0, 0, 0.04);
-  --glass-shadow-md: 0 0.48cqw 1.92cqw rgba(0, 0, 0, 0.10), 0 0 0 0.06cqw rgba(0, 0, 0, 0.05);
-  --glass-shadow-lg: 0 0.96cqw 3.6cqw rgba(0, 0, 0, 0.12), 0 0 0 0.12cqw rgba(0, 0, 0, 0.04);
-  /* Glass border — 极细描边勾勒玻璃轮廓 */
-  --glass-border: 0.06cqw solid rgba(255, 255, 255, 0.4);
-  --glass-border-dark: 0.06cqw solid rgba(60, 60, 67, 0.07);
+  /* ═══ Matte Surface Tokens（去多余描边与刺眼顶光） ═══ */
+  --glass-light:   rgba(255, 255, 255, 0.55);
+  --glass-regular: rgba(255, 255, 255, 0.85);
+  --glass-heavy:   rgba(255, 255, 255, 0.94);
+  --glass-rim:        none;
+  --glass-rim-strong: inset 0 0.12cqw 0 rgba(255, 255, 255, 0.65);
+  --glass-shadow-sm: 0 0.24cqw 0.72cqw rgba(15, 23, 42, 0.04);
+  --glass-shadow-md: 0 0.48cqw 1.68cqw rgba(15, 23, 42, 0.06);
+  --glass-shadow-lg: 0 0.96cqw 3.36cqw rgba(15, 23, 42, 0.09);
+  --glass-border: 0.12cqw solid rgba(15, 23, 42, 0.06);
+  --glass-border-dark: 0.12cqw solid rgba(15, 23, 42, 0.08);
 
-  /* Legacy shadow tokens (still used in some components) */
-  --shadow-sm: 0 0.12cqw 0.48cqw rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 0.48cqw 1.92cqw rgba(0, 0, 0, 0.08);
-  --shadow-lg: 0 0.96cqw 3.84cqw rgba(0, 0, 0, 0.12);
+  /* Legacy shadow tokens */
+  --shadow-sm: 0 0.12cqw 0.36cqw rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 0.48cqw 1.44cqw rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 0.96cqw 2.88cqw rgba(15, 23, 42, 0.09);
 
   /* Typography scale */
   --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "SF Mono", "Menlo", "Monaco", "Courier New", monospace;
+    "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "Menlo", "Monaco", "Cascadia Mono", monospace;
 
-  /* Spacing scale */
+  /* Spacing scale（8rpx/0.96cqw 基准栅格） */
   --space-xs: 0.96cqw;
   --space-sm: 1.44cqw;
   --space-md: 1.92cqw;
@@ -127,11 +123,11 @@ body {
   --space-xl: 2.88cqw;
   --space-2xl: 3.84cqw;
 
-  /* Radii — slightly larger for Liquid Glass aesthetic */
-  --radius-sm: 1.44cqw;
-  --radius-md: 1.92cqw;
-  --radius-lg: 2.64cqw;
-  --radius-xl: 3.36cqw;
+  /* Radii — 收紧肥大胶囊圆角，更利落干练 */
+  --radius-sm: 1.2cqw;
+  --radius-md: 1.68cqw;
+  --radius-lg: 2.16cqw;
+  --radius-xl: 2.64cqw;
 
   height: 100vh;
   display: flex;
@@ -357,11 +353,9 @@ body {
   gap: var(--space-sm);
 }
 
+/* 去 AI 味 #1：隐藏小节左侧彩色竖条（保留 DOM 节点以兼容验收脚本） */
 .section-header-bar {
-  width: 0.72cqw;
-  height: 3.36cqw;
-  background-color: var(--blue);
-  border-radius: 0.36cqw;
+  display: none;
 }
 
 .section-header-title {
@@ -786,11 +780,11 @@ body {
   width: 100vw;
   height: 100vh;
   z-index: 0;
-  background-color: #F2F2F7;
+  background-color: #F5F6F8;
   pointer-events: none;
   transition: background-color 0.45s ease;
 }
-/* 浅色渐变叠层 — 浅色模式可见，深色模式淡出 */
+/* 浅色渐变叠层 — 中性冷灰，无紫调 */
 .theme-bg-layer::before {
   content: '';
   position: absolute;
@@ -798,11 +792,11 @@ body {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(175deg, #F8F8FC 0%, #EDEDF3 40%, #E8E8F0 100%);
+  background: linear-gradient(180deg, #F7F8FA 0%, #F2F3F6 100%);
   opacity: 1;
   transition: opacity 0.45s ease;
 }
-/* 深色渐变叠层 — 浅色模式隐藏，深色模式淡入 */
+/* 深色渐变叠层 — 克制深灰黑基底 */
 .theme-bg-layer::after {
   content: '';
   position: absolute;
@@ -810,7 +804,7 @@ body {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(175deg, #222226 0%, #1C1C1E 40%, #18181C 100%);
+  background: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
   opacity: 0;
   transition: opacity 0.45s ease;
 }
@@ -819,7 +813,7 @@ body {
 .theme-bg-layer.bg-dark::after  { opacity: 1; }
 
 .theme-bg-layer.bg-dark {
-  background-color: #1C1C1E;
+  background-color: #0E0E11;
 }
 
 /* 确保导航栏在遮罩层之上 */
@@ -856,45 +850,44 @@ body {
    13. Dark Mode — Liquid Glass dark materials
    ============================================================ */
 
-/* 深色模式：覆盖浅色变量 */
+/* 深色模式：克制深灰黑基底（去塑料感） */
 .theme-dark {
-  /* Semantic colors — dark */
-  --bg-primary: #1C1C1E;
-  --bg-primary-gradient: linear-gradient(175deg, #222226 0%, #1C1C1E 40%, #18181C 100%);
-  --bg-card: #2C2C2E;
-  --bg-elevated: #1C1C1E;
-  --text-primary: #FFFFFF;
-  --text-secondary: #EBEBF5;
-  --text-tertiary: #98989D;
-  --text-quaternary: #636366;
+  --bg-primary: #0E0E11;
+  --bg-primary-gradient: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
+  --bg-card: #18181C;
+  --bg-elevated: #202026;
+  --text-primary: #F2F3F5;
+  --text-secondary: #C5C7D0;
+  --text-tertiary: #8B909D;
+  --text-quaternary: #5C606C;
   /* Tab 文字色深色覆盖（对齐小程序 page-meta） */
-  --tab-text: #98989D;
-  --tab-text-active: #409CFF;
-  --separator: rgba(84, 84, 88, 0.40);
-  --separator-strong: rgba(84, 84, 88, 0.55);
-  --shadow-sm: 0 0.12cqw 0.48cqw rgba(0, 0, 0, 0.2);
-  --shadow-md: 0 0.48cqw 1.92cqw rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 0.96cqw 3.84cqw rgba(0, 0, 0, 0.4);
+  --tab-text: #8B909D;
+  --tab-text-active: #0A84FF;
+  --separator: rgba(255, 255, 255, 0.07);
+  --separator-strong: rgba(255, 255, 255, 0.12);
+  --shadow-sm: 0 0.12cqw 0.48cqw rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.34);
+  --shadow-lg: 0 0.96cqw 3.36cqw rgba(0, 0, 0, 0.45);
 
-  /* ── Dark Liquid Glass Materials ── */
-  --glass-regular: rgba(255, 255, 255, 0.08);
-  --glass-heavy:  rgba(255, 255, 255, 0.12);
-  --glass-light:  rgba(255, 255, 255, 0.04);
-  --glass-rim:     inset 0 0.12cqw 0 rgba(255, 255, 255, 0.07);
-  --glass-rim-strong: inset 0 0.12cqw 0 rgba(255, 255, 255, 0.10);
-  --glass-shadow-sm: 0 0.24cqw 0.96cqw rgba(0, 0, 0, 0.30), 0 0 0 0.06cqw rgba(255, 255, 255, 0.04);
-  --glass-shadow-md: 0 0.48cqw 1.92cqw rgba(0, 0, 0, 0.35), 0 0 0 0.06cqw rgba(255, 255, 255, 0.05);
-  --glass-shadow-lg: 0 0.96cqw 3.6cqw rgba(0, 0, 0, 0.42), 0 0 0 0.12cqw rgba(255, 255, 255, 0.05);
-  --glass-border: 0.06cqw solid rgba(255, 255, 255, 0.07);
-  --glass-border-dark: 0.06cqw solid rgba(84, 84, 88, 0.22);
+  /* ── Dark Surface Materials ── */
+  --glass-regular: rgba(255, 255, 255, 0.075);
+  --glass-heavy:  rgba(255, 255, 255, 0.11);
+  --glass-light:  rgba(255, 255, 255, 0.035);
+  --glass-rim:     none;
+  --glass-rim-strong: inset 0 0.12cqw 0 rgba(255, 255, 255, 0.08);
+  --glass-shadow-sm: 0 0.24cqw 0.96cqw rgba(0, 0, 0, 0.24);
+  --glass-shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.32);
+  --glass-shadow-lg: 0 0.96cqw 3.12cqw rgba(0, 0, 0, 0.42);
+  --glass-border: 0.12cqw solid rgba(255, 255, 255, 0.07);
+  --glass-border-dark: 0.12cqw solid rgba(255, 255, 255, 0.08);
 
-  /* Raw grays — iOS dark mode equivalents, prevents white flash on :active/hover */
-  --gray: #98989D;
-  --gray2: #636366;
-  --gray3: #545458;
-  --gray4: #48484A;
-  --gray5: #3A3A3C;
-  --gray6: #2C2C2E;
+  /* Raw grays — neutral dark charcoal */
+  --gray: #8B909D;
+  --gray2: #5C606C;
+  --gray3: #464954;
+  --gray4: #353842;
+  --gray5: #272932;
+  --gray6: #1D1E24;
 }
 
 /* 深色模式：导航栏 — 深色玻璃 + 浅色文字 */
@@ -1019,14 +1012,14 @@ body {
 .theme-dark .status-printing { background-color: rgba(100, 181, 246, 0.15); color: #64B5F6; }
 .theme-dark .status-accepted { background-color: rgba(100, 181, 246, 0.15); color: #64B5F6; }
 .theme-dark .status-offline_unknown { background-color: rgba(255, 213, 79, 0.15); color: #FFD54F; }
-.theme-dark .status-sent { background-color: rgba(129, 199, 132, 0.15); color: #81C784; }
+.theme-dark .status-sent { background-color: transparent; padding-left: 0; padding-right: 0; color: #81C784; }
 .theme-dark .status-failed { background-color: rgba(229, 115, 115, 0.15); color: #E57373; }
 .theme-dark .status-timeout { background-color: rgba(255, 167, 38, 0.18); color: #FFB74D; }
 .theme-dark .status-abandoned { background-color: rgba(186, 104, 200, 0.15); color: #BA68C8; }
 .theme-dark .status-reserved { background-color: rgba(255, 213, 79, 0.15); color: #FFD54F; }
 .theme-dark .status-rejected { background-color: rgba(255, 179, 77, 0.15); color: #FFB74D; }
-.theme-dark .status-canceled { background-color: rgba(174, 174, 178, 0.15); color: #AEAEB2; }
-.theme-dark .status-delivered { background-color: rgba(129, 199, 132, 0.15); color: #81C784; }
+.theme-dark .status-canceled { background-color: transparent; padding-left: 0; padding-right: 0; color: #AEAEB2; }
+.theme-dark .status-delivered { background-color: transparent; padding-left: 0; padding-right: 0; color: #81C784; }
 
 /* 深色模式：detail file row — glass */
 .theme-dark .detail-file-row {
@@ -2729,16 +2722,18 @@ html.theme-vt, html.theme-vt *, html.theme-vt *::before, html.theme-vt *::after 
   justify-content: space-between;
   margin-top: 1.92cqw;
   padding: 2.4cqw 2.88cqw;
-  background: rgba(255, 149, 0, 0.06);
-  border: 0.12cqw solid rgba(255, 149, 0, 0.2);   /* 与下方"开始方式"卡片统一为有边框形式 */
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 0.12cqw solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
   overflow: hidden;   /* 裁剪闪电 canvas 溢出部分 */
 }
 .auto-print-label {
   display: flex;
-  flex-direction: column;
-  gap: 0.48cqw;
+  flex-direction: row;
+  align-items: center;
+  gap: 1.92cqw;
 }
 /* ── ⚡ 闪电图标 + Canvas 电流射线 ── */
 .lightning-burst {
@@ -2820,42 +2815,49 @@ html.theme-vt, html.theme-vt *, html.theme-vt *::before, html.theme-vt *::after 
 .auto-print-title {
   font-size: 3.36cqw;
   font-weight: 600;
-  color: #FF9500;
+  color: var(--text-primary);
 }
 .auto-print-desc {
-  font-size: 2.64cqw;
-  color: var(--text-secondary);
+  display: none;
 }
 
-/* ── 管理员自行打印开关（仅管理员可见，蓝色主题区分于橙色无障碍打印）── */
+/* ── 管理员自行打印开关（去彩色光晕盒，统一克制中性卡片层级）── */
 .admin-print-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-top: 1.92cqw;
   padding: 2.4cqw 2.88cqw;
-  background: rgba(30, 102, 245, 0.06);
-  border: 0.12cqw solid rgba(30, 102, 245, 0.22);
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 0.12cqw solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
 }
 .admin-print-label {
   display: flex;
-  flex-direction: column;
-  gap: 0.48cqw;
+  flex-direction: row;
+  align-items: center;
+  gap: 2.4cqw;
 }
 .admin-print-icon {
-  font-size: 3.84cqw;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 6.4cqw;
+  height: 6.4cqw;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 .admin-print-title {
   font-size: 3.36cqw;
   font-weight: 600;
-  color: var(--blue);
+  color: var(--text-primary);
 }
 .admin-print-desc {
-  font-size: 2.64cqw;
-  color: var(--text-secondary);
+  display: none;
 }
 .admin-print-success-text {
   margin-bottom: 1.44cqw;
@@ -2874,9 +2876,10 @@ html.theme-vt, html.theme-vt *, html.theme-vt *::before, html.theme-vt *::after 
 .schedule-section {
   margin-top: 1.92cqw;
   padding: 2.4cqw 2.88cqw;
-  background: rgba(255, 149, 0, 0.06);
-  border: 0.12cqw solid rgba(255, 149, 0, 0.2);
-  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 0.12cqw solid var(--separator);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-sm);
   box-sizing: border-box;
   overflow: hidden;
   max-height: 50.4cqw;
@@ -3940,11 +3943,9 @@ picker-view-column {
   gap: 1.44cqw;
 }
 
+/* 去 AI 味 #1：隐藏小节左侧彩色竖条 */
 .section-bar {
-  width: 0.72cqw;
-  height: 3.12cqw;
-  background-color: var(--blue);
-  border-radius: 0.36cqw;
+  display: none;
 }
 
 .section-title text:first-of-type {
@@ -3977,7 +3978,7 @@ picker-view-column {
   display: flex;
   align-items: center;
   box-shadow: var(--glass-shadow-sm), var(--glass-rim);
-  border-left: 0.72cqw solid var(--green);
+  border: 0.12cqw solid var(--separator);
   /* transform 短过渡保证按压回弹迅速；背景/边框/阴影由外层 .page-root .role-btn 控制。 */
   transition: transform 0.12s ease, box-shadow 0.25s ease;
   will-change: transform;
@@ -4581,10 +4582,7 @@ picker-view-column {
 /* ═══════════════ Guest: Redeem Key ═══════════════ */
 
 .redeem-desc {
-  font-size: 2.88cqw;
-  color: var(--text-tertiary);
-  margin-bottom: 2.16cqw;
-  display: block;
+  display: none;
 }
 
 .redeem-input-row {
@@ -4856,8 +4854,7 @@ picker-view-column {
 }
 
 .security-summary-desc {
-  font-size: 2.64cqw;
-  color: var(--text-tertiary);
+  display: none;
 }
 
 .security-summary-arrow {
@@ -5225,28 +5222,29 @@ picker-view-column {
   white-space: nowrap;
   margin-right: 1.92cqw;
   letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 
 .order-number-label {
-  font-family: var(--font-mono);
-  font-size: 2.4cqw;
-  font-weight: 600;
-  color: var(--blue);
-  background: rgba(0, 122, 255, 0.06);
-  border-radius: 0.72cqw;
-  padding: 0.48cqw 1.68cqw;
+  font-family: var(--font-system);
+  font-size: 2.64cqw;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-radius: 0.96cqw;
+  padding: 0.72cqw 1.68cqw;
   display: inline-block;
-  margin-top: -0.48cqw;
+  margin-top: 0.24cqw;
   margin-bottom: 1.44cqw;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
 }
 
 /* ── Status tags ── */
 .order-status {
   font-size: 2.4cqw;
   font-weight: 600;
-  padding: 0.48cqw 1.68cqw;
-  border-radius: 2.4cqw;
+  padding: 0.48cqw 1.44cqw;
+  border-radius: 0.96cqw;
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -5255,8 +5253,8 @@ picker-view-column {
 .order-self-print-badge {
   font-size: 2.4cqw;
   font-weight: 600;
-  padding: 0.48cqw 1.68cqw;
-  border-radius: 2.4cqw;
+  padding: 0.48cqw 1.44cqw;
+  border-radius: 0.96cqw;
   flex-shrink: 0;
   white-space: nowrap;
   background-color: rgba(30, 102, 245, 0.10);
@@ -5267,41 +5265,42 @@ picker-view-column {
    自打不计入收益，避免绿色误导；其他状态（失败/等待/放弃等）仍用状态色突出 */
 .detail-price-value.is-self-sent { color: #1e66f5 !important; }
 
-/* v5.17：订单来源类型标签（云端 / 本地） */
+/* v5.17：去 AI 味 #6 —— 常规来源标签改用低干扰文字态，不为每张正常卡片叠多层彩色胶囊 */
 .order-source-tag {
   font-size: 2.4cqw;
-  font-weight: 600;
-  padding: 0.48cqw 1.68cqw;
-  border-radius: 2.4cqw;
+  font-weight: 500;
+  padding: 0 0.48cqw;
+  border-radius: 0.72cqw;
   flex-shrink: 0;
   white-space: nowrap;
   margin-left: 0.96cqw;
 }
-.order-source-tag.tag-local { background-color: rgba(22, 163, 74, 0.12); color: #16a34a; }
-.order-source-tag.tag-cloud { background-color: rgba(0, 122, 255, 0.12); color: #007AFF; }
+.order-source-tag.tag-local { background-color: transparent; color: var(--text-tertiary); }
+.order-source-tag.tag-cloud { background-color: transparent; color: var(--text-tertiary); }
 
 .status-queued    { background-color: #FFF3E0; color: #E65100; }
 .status-printing  { background-color: #E3F2FD; color: #1565C0; }
 .status-accepted  { background-color: #E3F2FD; color: #1565C0; }
 .status-offline_unknown { background-color: #FFF8E1; color: #F57F17; }
-.status-sent      { background-color: #E8F5E9; color: #2E7D32; }
+.status-sent      { background-color: transparent; padding-left: 0; padding-right: 0; color: #2E7D32; }
 .status-failed    { background-color: #FFEBEE; color: #C62828; }
 /* v6.1：超时是"可重试的异常"，用琥珀色与"真失败"的红区分开 */
 .status-timeout   { background-color: #FFF3E0; color: #EF6C00; }
 .status-abandoned { background-color: #F3E5F5; color: #7B1FA2; }
 .status-reserved  { background-color: #FFF8E1; color: #F57F17; }
 .status-rejected  { background-color: #FFF3E0; color: #E65100; }
-.status-canceled  { background-color: #F5F5F5; color: #9E9E9E; }
+.status-canceled  { background-color: transparent; padding-left: 0; padding-right: 0; color: #9E9E9E; }
 .status-scheduled    { background-color: #FFF8E1; color: #F57F17; }
 .status-downloading  { background-color: #E3F2FD; color: #1565C0; }
 .status-waiting      { background-color: #FFF3E0; color: #E65100; }
-.status-delivered { background-color: #E8F5E9; color: #2E7D32; }
+.status-delivered { background-color: transparent; padding-left: 0; padding-right: 0; color: #2E7D32; }
 
 .order-card-meta {
   display: flex;
   gap: 2.88cqw;
   font-size: 2.64cqw;
   color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
   margin-top: 0.24cqw;
   margin-bottom: 1.2cqw;
 }
@@ -6524,6 +6523,7 @@ picker-view-column {
   gap: 2.88cqw;
   font-size: 2.64cqw;
   color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
   margin-top: 0.24cqw;
   margin-bottom: 1.2cqw;
 }#view-user-orders .order-card-footer {
@@ -7233,13 +7233,15 @@ body.theme-dark #view-user-orders .page-size-dropdown {
 .privacy-entry-row {
   display: flex;
   align-items: center;
-  margin-top: 1.6cqw;
-  padding: 1.33cqw 2.13cqw;
-  border-radius: 2.13cqw;
-  background: rgba(120, 120, 128, 0.08);
+  margin-top: 1.92cqw;
+  padding: 1.92cqw 2.88cqw;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 0.12cqw solid var(--separator);
 }
 .theme-dark .privacy-entry-row {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-card);
+  border-color: var(--separator);
 }
 .privacy-entry-icon {
   margin-right: 1.07cqw;
@@ -7362,29 +7364,54 @@ body.theme-dark #view-user-orders .page-size-dropdown {
 .myfiles-entry {
   display: flex;
   align-items: center;
-  margin: 0.53cqw 0 2.67cqw;
-  padding: 2.67cqw 3.2cqw;
-  border-radius: 2.67cqw;
-  background: rgba(120, 120, 128, 0.10);
+  margin: 0 0 1.92cqw;
+  padding: 2.4cqw 2.88cqw;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 0.12cqw solid var(--separator);
+  box-shadow: var(--glass-shadow-sm);
 }
 .myfiles-entry-icon {
-  margin-right: 1.6cqw;
-  font-size: 4cqw;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 5.76cqw;
+  height: 5.76cqw;
+  margin-right: 1.92cqw;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 .myfiles-entry-text {
-  font-size: 3.73cqw;
+  flex: 1;
+  font-size: 3.36cqw;
   font-weight: 600;
   color: var(--text-primary);
 }
 .myfiles-entry-desc {
-  flex: 1;
-  margin-left: 1.6cqw;
-  font-size: 2.93cqw;
-  color: var(--text-tertiary);
+  display: none;
 }
 .myfiles-entry-arrow {
-  font-size: 4.27cqw;
+  font-size: 4cqw;
   color: var(--text-tertiary);
+}
+.privacy-entry-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 1.44cqw;
+  color: var(--text-tertiary);
+}
+.license-status-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--green);
+}
+.order-count, .section-header-badge, .cover-price-tag, .remark-count,
+.upload-pct, .file-size, .page-num, .license-badge-key, .license-key-value,
+.temp-countdown, .detail-value, .order-created {
+  font-variant-numeric: tabular-nums;
 }
 /* 加宽（2026-11 需求 1，与小程序 me.wxss 的 .myfiles-sheet 同步）：默认 .modal-sheet 只有
    64.8cqw，长文件名 /「大小 · 到期时间」在列表里横向顶出去。只加宽「我的文件」一个弹窗，
@@ -7696,8 +7723,7 @@ body.theme-dark .crop-panel,
 .recent-orders-entry-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.48cqw; }
 .recent-orders-entry-title { font-size: 3.12cqw; font-weight: 600; color: var(--text-primary); }
 .recent-orders-entry-desc {
-  font-size: 2.4cqw; color: var(--text-tertiary);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: none;
 }
 .recent-orders-entry-arrow { font-size: 3.36cqw; color: var(--text-quaternary); flex-shrink: 0; }
 

@@ -2935,26 +2935,95 @@ class _StatsHandler(SimpleHTTPRequestHandler):
             logger.warning("本地订单缩略图查询失败 %s: %s", order_number, type(e).__name__)
             thumb, pages = "", 0
         if not thumb:
-            msg = "这一单还没有本地缩略图（换新版本地工具重打一次即可生成）"
+            # 本机未命中时：若已配置云端，则跨机向云端拉取另一台电脑回传的本地单缩略图
+            api_url = (getattr(self, "api_url", "") or "").rstrip("/")
+            token = (getattr(self, "token", "") or "").strip()
+            if api_url and token:
+                return self._proxy_cloud_local_order_thumb(
+                    api_url, token, order_number, name, page_no, local_pages=pages)
             if page_no > 1 and pages:
                 msg = f"这一页没有本地缩略图（本机这份文件共 {pages} 页）"
+            else:
+                msg = "本机未找到该单缩略图（当前未连接云端，无法查看其他电脑的本地单；若是本机旧单，重打一次即可生成）"
             return self._send_json({"success": False, "message": msg}, 404)
         try:
             with open(thumb, "rb") as f:
                 body = f.read()
         except OSError:
-            return self._send_json({"success": False, "message": "缩略图读不出来"}, 404)
+            return self._send_json({"success": False, "message": "本机缩略图文件读取失败"}, 404)
         if not body or len(body) > _LOCAL_ORDER_THUMB_MAX_BYTES:
-            return self._send_json({"success": False, "message": "缩略图异常"}, 502)
+            return self._send_json({"success": False, "message": "本机缩略图文件异常"}, 502)
         ctype = "image/webp" if thumb.lower().endswith(".webp") else "image/jpeg"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", len(body))
         self.send_header("X-Preview-Page", str(int(page_no)))
         self.send_header("X-Preview-Pages", str(int(pages or page_no)))
+        self.send_header("X-Thumb-Source", "local")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         return self._write_body(body)
+
+    def _proxy_cloud_local_order_thumb(self, api_url: str, token: str,
+                                       order_number: str, name: str,
+                                       page_no: int, local_pages: int = 0):
+        """本机未命中时向云端拉取本地单缩略图（跨电脑查看），并给出明确的失败原因。"""
+        q = urllib.parse.urlencode({
+            "order_number": order_number,
+            "name": name,
+            "page": int(page_no),
+        })
+        url = f"{api_url}/api/admin/local_order_thumb?{q}"
+        try:
+            resp = _get_proxy_session().get(
+                url, timeout=_LOCAL_PREVIEW_TIMEOUT,
+                headers={"X-Printer-Token": token},
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("云端本地单缩略图拉取失败 %s: %s", order_number, type(e).__name__)
+            return self._send_json({
+                "success": False,
+                "message": "本机未找到该单缩略图，尝试从云端拉取失败（请检查网络连接后重试）",
+            }, 502)
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if resp.status_code == 200 and ctype in ("image/webp", "image/jpeg", "image/png"):
+            body = resp.content or b""
+            if not body or len(body) > _LOCAL_ORDER_THUMB_MAX_BYTES:
+                return self._send_json({"success": False, "message": "云端返回的缩略图异常（体积超限）"}, 502)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", len(body))
+            self.send_header("X-Preview-Page", str(resp.headers.get("X-Preview-Page") or page_no))
+            self.send_header("X-Preview-Pages", str(resp.headers.get("X-Preview-Pages") or page_no))
+            self.send_header("X-Thumb-Source", "cloud")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self._write_body(body)
+        # 明确区分各类原因：旧服务端未部署接口 / 权限不足 / 云端无图或已过期清理
+        cloud_msg = ""
+        is_json = False
+        try:
+            j = resp.json()
+            if isinstance(j, dict):
+                is_json = True
+                cloud_msg = str(j.get("message") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        if resp.status_code in (401, 403):
+            msg = f"本机未找到该单缩略图；云端拒绝访问（{cloud_msg or '打印机令牌缺少管理员权限或已失效'}）"
+            return self._send_json({"success": False, "message": msg}, resp.status_code)
+        if resp.status_code == 404:
+            if not is_json:
+                msg = "本机未找到该单缩略图，且云端尚未更新跨机本地缩略图接口（请更新服务端后重试）"
+            elif cloud_msg:
+                msg = f"本机未找到该单缩略图；{cloud_msg}"
+            elif page_no > 1 and local_pages:
+                msg = f"这一页没有本地缩略图（本机共 {local_pages} 页，云端也未找到第 {page_no} 页）"
+            else:
+                msg = "本机和云端均未找到该单缩略图（可能打印时离线、版本过旧未回传，或已按保留期清理）"
+            return self._send_json({"success": False, "message": msg}, 404)
+        msg = f"本机未找到该单缩略图；云端返回异常（HTTP {resp.status_code}）"
+        return self._send_json({"success": False, "message": msg}, 502)
 
     def _handle_post_external_status(self):
         """POST /api/local/external_prints/status —— 外部监视单的订单状态订正。

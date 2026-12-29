@@ -122,7 +122,7 @@ check("寿命口径切换 setPrinterLifeMode 有确认 + 切回估算会解冻�
       and "p.settled = null;" in src and "会解除已冻结的历史折旧" in src)
 check("累计模式机器不会被导入净化丢掉（寿命 0 但要留）",
       "if (!(p.life_pages > 0) && printerLifeState(p) !== 'accumulating') {" in src)
-check("版本说明已补 v7.7", "v7.7：<b>寿命第二口径「累计实测」</b>" in src)
+check("版本说明已补 v7.7", "v7.7'" in src and "ABOUT_STAGES" in src)
 check("进本页才拉累计读数（隐藏页不抢接口）",
       "if (currentTab === 'printers') _kickCumulativeFetch();" in src)
 

@@ -126,6 +126,15 @@
       "admin_file_preview"
     ],
     [
+      "/api/admin/local_order_thumb",
+      [
+        "GET",
+        "HEAD",
+        "OPTIONS"
+      ],
+      "admin_local_order_thumb"
+    ],
+    [
       "/api/admin/mobile_order_status",
       [
         "OPTIONS",

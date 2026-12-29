@@ -20,7 +20,7 @@
 ; 安装目录用英文 C:\Program Files\h_n printer（避免中文路径兼容问题）。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "4.9.1"
+#define MyAppVersion "4.9.2"
 #endif
 
 [Setup]
@@ -62,7 +62,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 ;   清单必须与 paths.py 的 get_app_data_dir() 下的全部条目一致 ——
 ;   tests/verify_installer_excludes.py 会做集合比对，漏一项就红。
 Source: "..\dist\HN打印工具\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; \
-  Excludes: "print_config.json,theme_settings.json,user_bindings.json,printer-local.db,.processed_tasks.json,print_data.json,printer_profiles.json,logs,pdf_cache,file_cache,duplex_stack,.client_id,finance\print_data.json"
+  Excludes: "print_config.json,theme_settings.json,user_bindings.json,printer-local.db,.processed_tasks.json,print_data.json,printer_profiles.json,logs,pdf_cache,file_cache,duplex_stack,.client_id,finance\print_data.json,order_thumbs,duplex_pending.json,duplex_pending_pdf,agent_api.json,font_cloud_cache.json,font_cloud_queue.json,font_cloud_state.json,font_epoch.json,pricing_cache.json"
 
 ; 覆盖安装时先清掉旧 _internal 与旧 exe（新版本删除的文件不残留）
 [InstallDelete]

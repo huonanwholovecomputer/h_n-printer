@@ -245,6 +245,26 @@ chk("A10 云端单不吃绑定名（只见 source='local' 的单）",
     info(MK_CLOUD, NAME, "member-openid-1").status_code == 403)
 backend._get_bound_owner_name = _orig_bound
 
+# A11 路径穿越与跨机管理端点 /api/admin/local_order_thumb（2026-12 审查 🔴1 / 🔴4）
+chk("A11b 后端 _local_thumb_order_dir 拒绝 '..' / '.' / '...' 路径穿越",
+    backend._local_thumb_order_dir("..", create=False) == ""
+    and backend._local_thumb_order_dir(".", create=False) == ""
+    and backend._local_thumb_order_dir("...", create=False) == "")
+r_adm_noauth = client.get("/api/admin/local_order_thumb",
+                          query_string={"order_number": ORDER, "name": NAME, "page": 1})
+chk("A11c /api/admin/local_order_thumb 无 printer token → 403",
+    r_adm_noauth.status_code == 403, r_adm_noauth.status_code)
+r_adm_ok = client.get("/api/admin/local_order_thumb", headers=HDR,
+                      query_string={"order_number": ORDER, "name": NAME, "page": 1})
+chk("A11d /api/admin/local_order_thumb 带 admin token → 200 且字节一致 + X-Thumb-Source=cloud",
+    r_adm_ok.status_code == 200 and r_adm_ok.data == IMG1
+    and r_adm_ok.headers.get("X-Thumb-Source") == "cloud",
+    (r_adm_ok.status_code, r_adm_ok.headers.get("X-Thumb-Source")))
+r_adm_dot = client.get("/api/admin/local_order_thumb", headers=HDR,
+                       query_string={"order_number": "..", "name": NAME, "page": 1})
+chk("A11e /api/admin/local_order_thumb 传入 '..' → 404（绝不逃出 LOCAL_THUMB_DIR）",
+    r_adm_dot.status_code == 404, r_adm_dot.status_code)
+
 # A11 未登录 / 缺参
 chk("A11 不带 token 问 info → 401「未登录」",
     client.get("/api/local_order_thumb/info",

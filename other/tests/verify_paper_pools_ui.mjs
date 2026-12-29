@@ -260,6 +260,111 @@ function startServer() {
     chk('⑤ 收支清算页显示按纸库摊销与「按纸库张·成员B纸库 / 公用纸库」逐笔分摊',
       dashTxt.includes('按纸库张·公用纸库') && dashTxt.includes('按纸库张·成员B纸库') && dashTxt.includes('各纸库本月耗纸'),
       dashTxt.slice(0, 300));
+
+    // 6. Zero-lot paper pool warning in both Paper Pool card & Dashboard amortization section
+    await page.evaluate(() => {
+      window.STORE.records.expenses = window.STORE.records.expenses.filter(e => e.id !== 'e_b');
+      window.save();
+      window.renderDash();
+    });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#consumableSection');
+      return el && el.textContent.includes('没有对应库存');
+    });
+    const dashZeroTxt = await page.locator('#consumableSection').textContent();
+    chk('⑥ 零批次纸库在「收支清算 → 长期耗材摊销」显式弹出未计摊销警告（500 张）',
+      dashZeroTxt.includes('纸库「成员B纸库」本月有 500 张用纸没有对应库存'), dashZeroTxt.slice(0, 300));
+
+    await page.evaluate(() => window.switchTab('paper'));
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#tab-paper .pp-grid');
+      return el && el.textContent.includes('未计摊销');
+    });
+    const cardZeroTxt = await page.locator('#tab-paper .pp-grid').textContent();
+    chk('⑥ 零批次纸库在「纸库管理」概览卡显示「暂无 A4 纸采购批次」与「未计摊销 500 张」标签',
+      cardZeroTxt.includes('暂无 A4 纸采购批次') && cardZeroTxt.includes('未计摊销 500 张'), cardZeroTxt);
+
+    // 7. A4 paper bidirectional live gray prediction (qty <-> amount) + delete restores + click/Enter accept
+    await page.evaluate(() => window.switchTab('entry'));
+    await page.waitForSelector('#tab-entry table.exp-table');
+    await page.click('#tab-entry button:has-text("+ 添加采购项")');
+    const newId = await page.evaluate(() => {
+      const list = window.STORE.records.expenses;
+      return list[list.length - 1].id;
+    });
+    await page.evaluate((id) => {
+      const sel = [...document.querySelectorAll('#tab-entry select')]
+        .find(s => (s.getAttribute('onchange') || '').includes(`updExpType('${id}'`));
+      sel.value = 'paper';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }, newId);
+    await page.waitForSelector(`#exp-units-${newId}`);
+
+    const uLoc = page.locator(`#exp-units-${newId}`);
+    const aLoc = page.locator(`#exp-amount-${newId}`);
+    const initAmtVal = await aLoc.inputValue();
+    chk('⑦ 新建 A4 纸行金额初始为空串（不塞 "0" 挡住灰色预测）', initAmtVal === '', JSON.stringify(initAmtVal));
+
+    // Forward: fill quantity 500 -> amount shows gray 50.00 (ref unit = 100 / 1000 = 0.10)
+    await uLoc.fill('500');
+    const fwdSnap = await page.evaluate((id) => {
+      const u = document.getElementById('exp-units-' + id);
+      const a = document.getElementById('exp-amount-' + id);
+      const an = document.getElementById('exp-amt-note-' + id);
+      const ur = u.getBoundingClientRect(), ar = a.getBoundingClientRect();
+      return { aVal: a.value, aPh: a.placeholder, aNote: an ? an.textContent.trim() : '',
+               dy: Math.abs((ur.top + ur.height / 2) - (ar.top + ar.height / 2)) };
+    }, newId);
+    chk('⑦ 填数量 500 → 金额框实时显示灰色预测 50.00、下方提示可点填入且同行垂直对齐',
+      fwdSnap.aVal === '' && fwdSnap.aPh === '50.00' && fwdSnap.aNote.includes('预测 ¥50.00') && fwdSnap.dy <= 2,
+      JSON.stringify(fwdSnap));
+
+    // Type custom amount -> prediction note hides; clear -> prediction reappears
+    await aLoc.fill('60');
+    const typedSnap = await page.evaluate((id) => ({
+      aNote: (document.getElementById('exp-amt-note-' + id) || {}).textContent.trim(),
+      qNote: (document.getElementById('exp-qty-note-' + id) || {}).textContent.trim()
+    }), newId);
+    await aLoc.fill('');
+    const clearedSnap = await page.evaluate((id) => {
+      const a = document.getElementById('exp-amount-' + id);
+      const an = document.getElementById('exp-amt-note-' + id);
+      return { aVal: a.value, aPh: a.placeholder, aNote: an ? an.textContent.trim() : '' };
+    }, newId);
+    chk('⑦ 输入金额时预测提示收起并实时算单价；清空后灰色预测 50.00 重新出现',
+      typedSnap.aNote === '' && typedSnap.qNote.includes('¥0.1200/张')
+      && clearedSnap.aVal === '' && clearedSnap.aPh === '50.00' && clearedSnap.aNote.includes('预测 ¥50.00'),
+      JSON.stringify({ typedSnap, clearedSnap }));
+
+    // Click「填入」to accept predicted amount
+    await page.click(`#exp-amt-note-${newId} .exp-pred-link`);
+    const acceptedAmt = await page.evaluate((id) => {
+      const r = window.STORE.records.expenses.find(x => x.id === id);
+      return { dom: document.getElementById('exp-amount-' + id).value, saved: r && r.amount };
+    }, newId);
+    chk('⑦ 点击「填入」将预测金额 50.00 写入输入框并落库',
+      acceptedAmt.dom === '50.00' && acceptedAmt.saved === 50, JSON.stringify(acceptedAmt));
+
+    // Reverse: clear quantity, enter amount 30 -> quantity shows gray 300; Enter accepts 300
+    await uLoc.fill('');
+    await aLoc.fill('30');
+    const revSnap = await page.evaluate((id) => {
+      const u = document.getElementById('exp-units-' + id);
+      const qn = document.getElementById('exp-qty-note-' + id);
+      return { uVal: u.value, uPh: u.placeholder, qNote: qn ? qn.textContent.trim() : '' };
+    }, newId);
+    chk('⑦ 反向：填金额 30 → 数量框实时显示灰色预测 300 及可点填入提示',
+      revSnap.uVal === '' && revSnap.uPh === '300' && revSnap.qNote.includes('预测 300 张'),
+      JSON.stringify(revSnap));
+
+    await uLoc.focus();
+    await page.keyboard.press('Enter');
+    const acceptedQty = await page.evaluate((id) => {
+      const r = window.STORE.records.expenses.find(x => x.id === id);
+      return { dom: document.getElementById('exp-units-' + id).value, saved: r && r.units };
+    }, newId);
+    chk('⑦ 空数量框按回车一键采纳灰色预测 300 并落库',
+      acceptedQty.dom === '300' && acceptedQty.saved === 300, JSON.stringify(acceptedQty));
   } finally {
     await browser.close();
     srv.close();

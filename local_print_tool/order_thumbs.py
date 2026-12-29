@@ -45,9 +45,19 @@ def order_dir(order_number: str, create: bool = True) -> str:
     num = str(order_number or "").strip()
     if not num:
         return ""
-    if not _SAFE_ORDER_RE.match(num):
+    # 拒绝 . / .. / ... / 首尾点 / 含 ..（Windows 会剥离末尾点，导致 '...' 落回根目录）
+    if (not _SAFE_ORDER_RE.match(num)
+            or num.startswith(".") or num.endswith(".") or ".." in num):
         num = "x" + hashlib.sha1(num.encode("utf-8", "replace")).hexdigest()[:16]
-    d = os.path.join(thumbs_dir(), num)
+    root = thumbs_dir()
+    d = os.path.join(root, num)
+    real_root = os.path.realpath(root)
+    real_d = os.path.realpath(d)
+    try:
+        if real_d == real_root or os.path.commonpath([real_root, real_d]) != real_root:
+            return ""
+    except ValueError:
+        return ""
     if create:
         os.makedirs(d, exist_ok=True)
     return d
@@ -289,6 +299,62 @@ def rename_order(old: str, new: str) -> str:
     except OSError:
         return ""
     return b
+
+
+def prune_expired(hours: float) -> int:
+    """按保留时长（小时）清理本机过期订单缩略图目录，与云端/PDF 缓存保持一致策略。"""
+    try:
+        ttl = float(hours or 0) * 3600.0
+    except (TypeError, ValueError):
+        return 0
+    if ttl <= 0:
+        return 0
+    import time as _time
+    cutoff = _time.time() - ttl
+    removed = 0
+    with _cache_lock:
+        root = thumbs_dir()
+        try:
+            entries = [os.path.join(root, n) for n in os.listdir(root)]
+        except OSError:
+            return 0
+        for d in entries:
+            if not os.path.isdir(d):
+                continue
+            try:
+                if os.path.getmtime(d) >= cutoff:
+                    continue
+                for dirpath, _dirs, names in os.walk(d, topdown=False):
+                    for n in names:
+                        os.remove(os.path.join(dirpath, n))
+                    os.rmdir(dirpath)
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+def clear_all() -> int:
+    """清空本机所有本地订单缩略图（响应管理员手动清空服务器缓存指令）。"""
+    removed = 0
+    with _cache_lock:
+        root = thumbs_dir()
+        try:
+            entries = [os.path.join(root, n) for n in os.listdir(root)]
+        except OSError:
+            return 0
+        for d in entries:
+            if not os.path.isdir(d):
+                continue
+            try:
+                for dirpath, _dirs, names in os.walk(d, topdown=False):
+                    for n in names:
+                        os.remove(os.path.join(dirpath, n))
+                        removed += 1
+                    os.rmdir(dirpath)
+            except OSError:
+                continue
+    return removed
 
 
 def _prune() -> None:

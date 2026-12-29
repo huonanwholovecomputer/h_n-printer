@@ -493,9 +493,9 @@ try {
       csCount: document.querySelectorAll('#tab-dash .cs').length,
     };
   });
-  chk('T13b 收支清算页里已经不再有这两块（也不再出现在折叠明细区里，块数 14 → 12）',
+  chk('T13b 收支清算页里已经不再有这两块（也不再出现在折叠明细区里，块数 14 → 13；v7.54 新增完整转账链块）',
       dashClean.csTl === false && dashClean.csCov === false && dashClean.titleHit === false
-      && dashClean.csCount === 12, dashClean);
+      && dashClean.csCount === 13, dashClean);
 
   /* ══ T14：逐单明细表（与时间轴同源，末行合计 = 会话表合计） ══ */
   await page.evaluate(() => { window.switchTab('timeline'); window.onSelMonth('2026-10'); });

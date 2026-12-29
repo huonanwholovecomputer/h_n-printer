@@ -1635,11 +1635,13 @@ class TableOrderMixin:
 
     def _restore_clear_button(self):
         """恢复清空按钮正常样式。"""
-        self._btn_clear.setText("✖ 清空列表")
+        self._btn_clear.setText("清空列表")
         self._btn_clear.setStyleSheet("")
         self._btn_clear.setObjectName("")
         self._btn_clear.style().unpolish(self._btn_clear)
         self._btn_clear.style().polish(self._btn_clear)
+        if hasattr(self, "_refresh_ui_icons"):
+            self._refresh_ui_icons()
 
     def _cancel_undo_if_active(self):
         """新增任务时取消撤回状态 → 确认清空，通知后端放弃被清空的云端任务。"""

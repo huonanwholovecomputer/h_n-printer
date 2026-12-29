@@ -312,11 +312,9 @@
   gap: 12rpx;
 }
 
+/* 去 AI 味 #1：隐藏小节左侧彩色竖条 */
 .section-bar {
-  width: 6rpx;
-  height: 26rpx;
-  background-color: var(--blue);
-  border-radius: 3rpx;
+  display: none;
 }
 
 .section-title text:first-of-type {
@@ -349,7 +347,7 @@
   display: flex;
   align-items: center;
   box-shadow: var(--glass-shadow-sm), var(--glass-rim);
-  border-left: 6rpx solid var(--green);
+  border: 1rpx solid var(--separator);
   /* transform 短过渡保证按压回弹迅速；背景/边框/阴影由外层 .page-root .role-btn 控制。 */
   transition: transform 0.12s ease, box-shadow 0.25s ease;
   will-change: transform;
@@ -541,11 +539,7 @@
   color: var(--text-primary);
 }
 .recent-orders-entry-desc {
-  font-size: 21rpx;
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
 }
 .recent-orders-entry-arrow {
   font-size: 30rpx;
@@ -928,10 +922,7 @@
 /* ═══════════════ Guest: Redeem Key ═══════════════ */
 
 .redeem-desc {
-  font-size: 24rpx;
-  color: var(--text-tertiary);
-  margin-bottom: 18rpx;
-  display: block;
+  display: none;
 }
 
 .redeem-input-row {
@@ -1205,8 +1196,7 @@
 }
 
 .security-summary-desc {
-  font-size: 22rpx;
-  color: var(--text-tertiary);
+  display: none;
 }
 
 .security-summary-arrow {
@@ -1577,28 +1567,29 @@
   white-space: nowrap;
   margin-right: 16rpx;
   letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 
 .order-number-label {
-  font-family: var(--font-mono);
-  font-size: 20rpx;
-  font-weight: 600;
-  color: var(--blue);
-  background: rgba(0, 122, 255, 0.06);
-  border-radius: 6rpx;
-  padding: 4rpx 14rpx;
+  font-family: var(--font-system);
+  font-size: 22rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-radius: 8rpx;
+  padding: 6rpx 14rpx;
   display: inline-block;
-  margin-top: -4rpx;
+  margin-top: 2rpx;
   margin-bottom: 12rpx;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
 }
 
-/* ── Status tags ── */
+/* ── Status tags（收紧肥大胶囊为 8rpx 干练微徽章） ── */
 .order-status {
   font-size: 20rpx;
   font-weight: 600;
-  padding: 4rpx 14rpx;
-  border-radius: 20rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -1607,8 +1598,8 @@
 .order-self-print-badge {
   font-size: 20rpx;
   font-weight: 600;
-  padding: 4rpx 14rpx;
-  border-radius: 20rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
   flex-shrink: 0;
   white-space: nowrap;
   background-color: rgba(30, 102, 245, 0.10);
@@ -1616,24 +1607,24 @@
   margin-left: 8rpx;
 }
 
-/* v5.17：订单来源类型标签（云端 / 本地） */
+/* v5.17：去 AI 味 #6 —— 常规来源标签改用低干扰文字态，不为每张正常卡片叠多层彩色胶囊 */
 .order-source-tag {
   font-size: 20rpx;
-  font-weight: 600;
-  padding: 4rpx 14rpx;
-  border-radius: 20rpx;
+  font-weight: 500;
+  padding: 0 4rpx;
+  border-radius: 6rpx;
   flex-shrink: 0;
   white-space: nowrap;
   margin-left: 8rpx;
 }
-.order-source-tag.tag-local { background-color: rgba(22, 163, 74, 0.12); color: #16a34a; }
-.order-source-tag.tag-cloud { background-color: rgba(0, 122, 255, 0.12); color: #007AFF; }
+.order-source-tag.tag-local { background-color: transparent; color: var(--text-tertiary); }
+.order-source-tag.tag-cloud { background-color: transparent; color: var(--text-tertiary); }
 
 .status-queued    { background-color: #FFF3E0; color: #E65100; }
 .status-printing  { background-color: #E3F2FD; color: #1565C0; }
 .status-accepted  { background-color: #E3F2FD; color: #1565C0; }
 .status-offline_unknown { background-color: #FFF8E1; color: #F57F17; }
-.status-sent      { background-color: #E8F5E9; color: #2E7D32; }
+.status-sent      { background-color: transparent; padding-left: 0; padding-right: 0; color: #2E7D32; }
 .status-failed    { background-color: #FFEBEE; color: #C62828; }
 /* 超时（后端 C1 新状态）：橙/琥珀，与 failed 的红明确区分 —— 「超时」是可重试的异常，
    「失败」是已被拒绝的结果，混成一个颜色会让人误判要不要重下单 */
@@ -1641,17 +1632,18 @@
 .status-abandoned { background-color: #F3E5F5; color: #7B1FA2; }
 .status-reserved  { background-color: #FFF8E1; color: #F57F17; }
 .status-rejected  { background-color: #FFF3E0; color: #E65100; }
-.status-canceled  { background-color: #F5F5F5; color: #9E9E9E; }
+.status-canceled  { background-color: transparent; padding-left: 0; padding-right: 0; color: #9E9E9E; }
 .status-scheduled    { background-color: #FFF8E1; color: #F57F17; }
 .status-downloading  { background-color: #E3F2FD; color: #1565C0; }
 .status-waiting      { background-color: #FFF3E0; color: #E65100; }
-.status-delivered { background-color: #E8F5E9; color: #2E7D32; }
+.status-delivered { background-color: transparent; padding-left: 0; padding-right: 0; color: #2E7D32; }
 
 .order-card-meta {
   display: flex;
   gap: 24rpx;
   font-size: 22rpx;
   color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
   margin-top: 2rpx;
   margin-bottom: 10rpx;
 }
@@ -2178,25 +2170,25 @@
 .myfiles-entry {
   display: flex;
   align-items: center;
-  margin: 4rpx 0 20rpx;
+  margin: 0 0 16rpx;
   padding: 20rpx 24rpx;
-  border-radius: 20rpx;
-  background: rgba(120, 120, 128, 0.10);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1rpx solid var(--separator);
+  box-shadow: var(--glass-shadow-sm);
 }
 .myfiles-entry-icon {
   margin-right: 12rpx;
   font-size: 30rpx;
 }
 .myfiles-entry-text {
+  flex: 1;
   font-size: 28rpx;
   font-weight: 600;
   color: var(--text-primary);
 }
 .myfiles-entry-desc {
-  flex: 1;
-  margin-left: 12rpx;
-  font-size: 22rpx;
-  color: var(--text-tertiary);
+  display: none;
 }
 .myfiles-entry-arrow {
   font-size: 32rpx;

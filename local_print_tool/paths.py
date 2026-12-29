@@ -111,6 +111,55 @@ def duplex_stack_dir() -> str:
     return d
 
 
+def order_thumbs_dir() -> str:
+    """本地订单文件渲染缩略图目录（order_thumbs.py 管理，含顾客文件缩略图，严禁进包）。"""
+    d = os.path.join(get_app_data_dir(), "order_thumbs")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def duplex_remedy_manifest_path() -> str:
+    """手动双面半成品补救台账（duplex_remedy.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "duplex_pending.json")
+
+
+def duplex_remedy_pdf_dir() -> str:
+    """手动双面半成品补救 PDF 目录（duplex_remedy.py 管理，含顾客原始文档，严禁进包）。"""
+    d = os.path.join(get_app_data_dir(), "duplex_pending_pdf")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def agent_api_state_path() -> str:
+    """智能助手（DSH）本地控制口状态与令牌文件（agent_api.py 管理，含本机令牌，严禁进包）。"""
+    return os.path.join(get_app_data_dir(), "agent_api.json")
+
+
+def font_cloud_cache_path() -> str:
+    """云端字体库清单缓存（font_cloud.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "font_cloud_cache.json")
+
+
+def font_cloud_queue_path() -> str:
+    """云端字体库待上报队列（font_cloud.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "font_cloud_queue.json")
+
+
+def font_cloud_state_path() -> str:
+    """云端字体库同步状态（font_cloud.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "font_cloud_state.json")
+
+
+def font_epoch_path() -> str:
+    """本机字体扫描缓存纪元（font_check.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "font_epoch.json")
+
+
+def pricing_cache_path() -> str:
+    """云端定价本地兜底缓存（pricing_cache.py 管理）。"""
+    return os.path.join(get_app_data_dir(), "pricing_cache.json")
+
+
 # ── 旧版数据迁移（绿色版/程序目录 → %APPDATA%）──
 
 
