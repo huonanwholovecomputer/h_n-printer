@@ -28,6 +28,7 @@ T3 假设（缺细节取最小自洽）：
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -77,7 +78,7 @@ _DUPLEX_UNSUPPORTED = {
 # 的 doc/pdf/图片/文本集合一致；.html/.htm 已永久移除，不在白名单）。
 _REAL_SUFFIXES = frozenset({
     ".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
-    ".ppt", ".pptx", ".txt", ".csv", ".md",
+    ".ppt", ".pptx", ".dps", ".txt", ".csv", ".md",
     ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff",
 })
 _PARTIAL_PREFIXES = ("[部分出纸]", "[已出纸]")
@@ -154,6 +155,9 @@ class IncomingTask:
     page_range: str = ""
     image_orientation: str = "auto"
     uploader_is_admin: bool = False
+    auto_print: bool = True
+    source: str = "wechat"
+    duplex_mode: str = "long-edge"
     raw: Mapping[str, Any] = field(repr=False, default_factory=dict)
 
     @property
@@ -163,6 +167,10 @@ class IncomingTask:
     @property
     def supports_simplex(self) -> bool:
         return self.duplex.strip().lower() not in _DUPLEX_UNSUPPORTED
+
+    @property
+    def wants_duplex(self) -> bool:
+        return not self.supports_simplex
 
     @classmethod
     def from_order(cls, order: Mapping[str, Any], station_id: str) -> "IncomingTask":
@@ -223,6 +231,25 @@ class IncomingTask:
         ).strip().lower()
         if image_orientation not in ("auto", "portrait", "landscape"):
             image_orientation = "auto"
+
+        raw_auto = order.get("auto_print")
+        if raw_auto is None:
+            raw_auto = options.get("auto_print")
+        if raw_auto is None:
+            auto_print = True
+        elif isinstance(raw_auto, bool):
+            auto_print = raw_auto
+        elif isinstance(raw_auto, (int, float)):
+            auto_print = int(raw_auto) != 0
+        else:
+            auto_print = str(raw_auto).strip().lower() not in ("0", "false", "off", "no")
+
+        raw_dmode = str(
+            order.get("duplex_mode") or options.get("duplex_mode") or duplex or "long-edge"
+        ).strip().lower()
+        duplex_mode = "short-edge" if raw_dmode in ("short-edge", "short_edge") else "long-edge"
+        source = str(order.get("source") or "wechat").strip().lower() or "wechat"
+
         return cls(
             batch_id=batch_id,
             task_id=task_id,
@@ -237,8 +264,26 @@ class IncomingTask:
             page_range=page_range,
             image_orientation=image_orientation,
             uploader_is_admin=order.get("uploader_is_admin") is True,
+            auto_print=auto_print,
+            source=source,
+            duplex_mode=duplex_mode,
             raw=dict(order),
         )
+
+
+@dataclass
+class _AwaitingFlipState:
+    """手动双面第 1 趟完成后挂起的批次（硬规矩 12：只认人工 flip_confirm 才打第 2 趟）。"""
+
+    task: IncomingTask
+    pdf_path: Path | None
+    plan: Any
+    total_pages: int
+    effective_pages: int
+    sheets: int
+    second_rotate_180: bool
+    dry_run: bool
+    entered_at: float = field(default_factory=time.time)
 
 
 @dataclass(frozen=True)
@@ -310,11 +355,229 @@ class StationRunner:
         self._fault_reason = ""
         self._recovered = False
         self._startup_flushed = False
+        # D3：三模式能力镜像（云端 station_capabilities 优先于本地默认）、人工起打队列、待翻纸状态
+        self._cloud_caps: dict[str, Any] = {}
+        self._config_mtime: float = 0.0
+        self._held_start: dict[str, IncomingTask] = {}
+        self._approved_start: list[dict[str, Any]] = []
+        self._awaiting_flip: _AwaitingFlipState | None = None
+        self._last_hold_keepalive: float = 0.0
+
+    # ------------------------------------------------------------------ 能力与指令辅助
+    def _effective_duplex_cap(self) -> str:
+        raw = str(self._cloud_caps.get("duplex") or self.config.duplex_mode or "none").strip().lower()
+        return raw if raw in ("none", "auto", "manual") else "none"
+
+    def _effective_auto_start(self) -> bool:
+        if "auto_start" in self._cloud_caps and isinstance(self._cloud_caps["auto_start"], bool):
+            return bool(self._cloud_caps["auto_start"])
+        return bool(getattr(self.config, "auto_start", True))
+
+    def _maybe_reload_policy_config(self) -> None:
+        """热读取 duplex_mode / auto_start / second_rotate_180（不改 station_id/dry_run/printer_name）。"""
+        cfg_path = str(getattr(self.config, "config_path", "") or "").strip()
+        if not cfg_path:
+            return
+        try:
+            mtime = os.path.getmtime(cfg_path)
+        except OSError:
+            return
+        if self._config_mtime and mtime <= self._config_mtime:
+            return
+        self._config_mtime = mtime
+        try:
+            fresh = StationConfig.load(cfg_path)
+            self.config.duplex_mode = fresh.duplex_mode
+            self.config.auto_start = fresh.auto_start
+            self.config.second_rotate_180 = fresh.second_rotate_180
+        except Exception:
+            pass
+
+    def _save_held_tasks_snapshot(self) -> None:
+        path = self.config.data_dir_path / "held_tasks.json"
+        items = [
+            {
+                "task_id": t.task_id,
+                "order_id": t.order_id,
+                "batch_id": t.batch_id,
+                "file_name": t.file_name,
+                "copies": t.copies,
+                "duplex": t.duplex,
+            }
+            for t in self._held_start.values()
+        ]
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _record_remedy_pending(self, state: _AwaitingFlipState, reason: str) -> None:
+        """硬规矩 13：手动双面跳过或第 2 趟失败记入半成品补救台账，绝不判普通失败。"""
+        path = self.config.data_dir_path / "remedy_pending.json"
+        items: list[dict[str, Any]] = []
+        try:
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(raw, list):
+                    items = raw
+        except Exception:
+            items = []
+        items.append({
+            "batch_id": state.task.batch_id,
+            "task_id": state.task.task_id,
+            "order_id": state.task.order_id,
+            "file_name": state.task.file_name,
+            "sheets": state.sheets,
+            "reason": str(reason)[:240],
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(items[-200:], ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _prune_approved_start(self) -> None:
+        now = time.monotonic()
+        self._approved_start = [
+            item for item in self._approved_start if float(item.get("expires_at") or 0) > now
+        ]
+
+    def _pop_approved_start(self, task: IncomingTask) -> dict[str, Any] | None:
+        self._prune_approved_start()
+        for idx, item in enumerate(self._approved_start):
+            tid = str(item.get("task_id") or "")
+            oid = str(item.get("order_id") or "")
+            if (tid and tid == str(task.task_id)) or (oid and oid == str(task.order_id)):
+                return self._approved_start.pop(idx)
+        return None
+
+    def _pulse_waiting_keepalive(self) -> None:
+        now = time.monotonic()
+        if now - self._last_hold_keepalive < min(self._keepalive_interval, 20.0):
+            return
+        self._last_hold_keepalive = now
+        targets: list[IncomingTask] = []
+        if self._awaiting_flip is not None:
+            targets.append(self._awaiting_flip.task)
+        targets.extend(self._held_start.values())
+        for t in targets:
+            try:
+                self.cloud.send_now(
+                    P.build_push(
+                        P.Event.PRINT_KEEPALIVE,
+                        data={"task_id": _task_id_for_report(t.task_id)},
+                        batch_id=t.batch_id,
+                        station_id=self.config.station_id,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("等待态 keepalive 发送失败：%s", exc)
+        if targets:
+            self._send_station_state_now()
+
+    def _consume_commands(self, summary: RunSummary) -> None:
+        """消费云端下发的同级控制指令（主机控制台 / 手机端共用通道）。"""
+        poll_fn = getattr(self.cloud, "poll_commands", None)
+        if not callable(poll_fn):
+            return
+        cmds = poll_fn(limit=20)
+        if not cmds:
+            return
+        ack_fn = getattr(self.cloud, "ack_command", None)
+
+        def do_ack(cid: str, ok: bool, msg: str) -> None:
+            if callable(ack_fn) and cid:
+                ack_fn(cid, ok=ok, message=msg)
+
+        for cmd_obj in cmds:
+            cid = str(cmd_obj.get("cmd_id") or "")
+            cmd = str(cmd_obj.get("command") or "").strip().lower()
+            c_tid = str(cmd_obj.get("task_id") or "")
+            c_oid = str(cmd_obj.get("order_id") or "")
+            c_bid = str(cmd_obj.get("batch_id") or "")
+            if c_tid == "0":
+                c_tid = ""
+            if c_oid == "0":
+                c_oid = ""
+
+            if cmd == "flip_confirm":
+                st = self._awaiting_flip
+                if st is None:
+                    do_ack(cid, False, "当前没有等待翻纸的批次")
+                    continue
+                if c_bid and c_bid != st.task.batch_id:
+                    do_ack(cid, False, "批次号不匹配")
+                    continue
+                if c_tid and c_tid != str(st.task.task_id):
+                    do_ack(cid, False, "任务号不匹配")
+                    continue
+                do_ack(cid, True, "已收到翻纸确认，开始第 2 趟")
+                outcome = self._complete_manual_pass2(st)
+                summary.outcomes.append(outcome)
+                if outcome.action == "printed":
+                    summary.printed += 1
+                elif outcome.action == "failed":
+                    summary.failed += 1
+                continue
+
+            if cmd == "flip_skip":
+                st = self._awaiting_flip
+                if st is None:
+                    do_ack(cid, False, "当前没有等待翻纸的批次")
+                    continue
+                if c_bid and c_bid != st.task.batch_id:
+                    do_ack(cid, False, "批次号不匹配")
+                    continue
+                outcome = self._skip_manual_pass2(st, reason=str((cmd_obj.get("payload") or {}).get("reason") or "操作员跳过第 2 趟"))
+                summary.outcomes.append(outcome)
+                summary.skipped += 1
+                do_ack(cid, True, "已跳过第 2 趟，记入半成品补救（不判失败）")
+                continue
+
+            if cmd == "start_print":
+                matched_key = ""
+                for k, t in self._held_start.items():
+                    if (c_tid and c_tid == str(t.task_id)) or (c_oid and c_oid == str(t.order_id)):
+                        matched_key = k
+                        break
+                if matched_key:
+                    task = self._held_start.pop(matched_key)
+                    self._save_held_tasks_snapshot()
+                    do_ack(cid, True, "已收到开始出纸指令，立即执行")
+                    outcome = self._execute_task(task)
+                    summary.outcomes.append(outcome)
+                    if outcome.action == "printed":
+                        summary.printed += 1
+                    elif outcome.action in ("skip", "unsupported"):
+                        summary.skipped += 1
+                    elif outcome.action == "repaired":
+                        summary.repaired += 1
+                    elif outcome.action == "failed":
+                        summary.failed += 1
+                else:
+                    # 任务仍在云端 queued：登记放行令牌，紧接着由本轮 pull 拉出并开打
+                    ttl = max(30, int(cmd_obj.get("ttl_seconds") or 120))
+                    self._approved_start.append({
+                        "task_id": c_tid,
+                        "order_id": c_oid,
+                        "cmd_id": cid,
+                        "expires_at": time.monotonic() + ttl,
+                    })
+                continue
+
+            if cmd in ("pause", "resume"):
+                do_ack(cid, True, "已同步%s状态" % ("暂停" if cmd == "pause" else "恢复"))
+                continue
 
     # ------------------------------------------------------------------ 一轮
     def run_once(self, *, flush_force: bool = True) -> RunSummary:
         summary = RunSummary()
         self.config.ensure_dirs()
+        self._maybe_reload_policy_config()
         self._touch_alive()
         self._recover_unfinished_once()
         if not self.config.dry_run:
@@ -332,12 +595,42 @@ class StationRunner:
         if flush.last_error:
             LOG.warning("启动补发失败：%s", flush.last_error)
 
+        # 先消费双端同级指令（翻纸确认 / 跳过 / 开始出纸）
+        self._consume_commands(summary)
+        if self._fault_reason:
+            tail = self.cloud.flush_outbox(force=False)
+            summary.reports_sent += tail.sent
+            summary.reports_pending = tail.pending
+            return summary
+
+        # 硬规矩 12 + 出纸槽独占：待翻纸期间绝不拉新单，持续发 keepalive 保活
+        if self._awaiting_flip is not None:
+            self._pulse_waiting_keepalive()
+            tail = self.cloud.flush_outbox(force=False)
+            summary.reports_sent += tail.sent
+            summary.reports_pending = tail.pending
+            return summary
+
+        if self._held_start:
+            self._pulse_waiting_keepalive()
+
+        # 站点设为人工起打（auto_start=False）且尚未收到 start_print 放行令时，不盲锁 queued 任务
+        self._prune_approved_start()
+        if not self._effective_auto_start() and not self._approved_start:
+            tail = self.cloud.flush_outbox(force=False)
+            summary.reports_sent += tail.sent
+            summary.reports_pending = tail.pending
+            return summary
+
         try:
             result = self.cloud.pull()
         except CloudError as exc:
             summary.pull_error = str(exc)
             LOG.warning("拉单失败：%s", exc)
             return summary
+
+        if isinstance(getattr(result, "station_capabilities", None), dict):
+            self._cloud_caps = dict(result.station_capabilities or {})
 
         summary.polled = len(result.orders)
         if not result.take_orders:
@@ -364,8 +657,8 @@ class StationRunner:
                 summary.repaired += 1
             elif outcome.action == "failed":
                 summary.failed += 1
-            if self._fault_reason:
-                # 打印级失败已置 fault：本轮不再处理后续任务（默认一次只领一单）
+            if self._fault_reason or self._awaiting_flip is not None:
+                # 打印级失败已置 fault 或进入待翻纸：本轮不再领下一单
                 break
 
         tail = self.cloud.flush_outbox(force=False)
@@ -442,30 +735,108 @@ class StationRunner:
                     action="skip",
                     detail="账本 aborted，不自动重打",
                 )
+            if record.stage == P.BatchStage.AWAITING_FLIP:
+                return OrderOutcome(
+                    batch_id=task.batch_id,
+                    action="awaiting_flip",
+                    detail="批次等待人工翻纸确认第 2 趟",
+                )
             return OrderOutcome(
                 batch_id=task.batch_id,
                 action="skip",
                 detail="账本停在 %s，等人工处理" % record.stage,
             )
 
-        if not task.supports_simplex:
+        duplex_cap = self._effective_duplex_cap()
+        if task.wants_duplex and duplex_cap == "none":
             return OrderOutcome(
                 batch_id=task.batch_id,
                 action="unsupported",
                 detail="方案 S 不接双面单（duplex=%s）" % task.duplex,
             )
 
+        # 人工起打闸门：
+        # 1) 站点设为人工起打（auto_start=False）→ 所有订单均需主机或手机端点击「开始出纸」；
+        # 2) 站点为无人值守（auto_start=True）时，普通顾客单（wechat/app）自动出纸，
+        #    但工作台直发单（source='local'）若显式勾选「推入主机队列人工控纸」（auto_print=0）
+        #    仍停留在待开始队列等人工点击。
+        needs_manual_start = (not self._effective_auto_start()) or (
+            task.source == "local" and not task.auto_print
+        )
+        if needs_manual_start:
+            approved = self._pop_approved_start(task)
+            if approved is None:
+                self._held_start[str(task.task_id)] = task
+                self._save_held_tasks_snapshot()
+                LOG.info("任务 %s（订单 %s）等待人工点击「开始出纸」", task.task_id, task.order_id)
+                return OrderOutcome(
+                    batch_id=task.batch_id,
+                    action="awaiting_start",
+                    detail="等待主机或手机端点击「开始出纸」",
+                )
+            ack_fn = getattr(self.cloud, "ack_command", None)
+            if callable(ack_fn) and approved.get("cmd_id"):
+                ack_fn(str(approved["cmd_id"]), ok=True, message="已放行开始出纸")
+
+        return self._execute_task(task)
+
+    def _build_manual_plan(self, pages: list[int], task: IncomingTask, backend: Any | None = None):
+        """硬规矩 2：手动双面页序唯一真相来自 manual_duplex.py。"""
+        second_rot = bool(getattr(self.config, "second_rotate_180", True))
+        if backend is not None and hasattr(backend, "plan_manual_duplex"):
+            return backend.plan_manual_duplex(
+                pages,
+                copies=task.copies,
+                label=task.file_name,
+                duplex_mode=task.duplex_mode,
+                second_rotate_180=second_rot,
+            )
+        import sys as _sys
+        base = Path(__file__).resolve().parents[1]
+        for cand in (base, base / "lib"):
+            if (cand / "manual_duplex.py").is_file() and str(cand) not in _sys.path:
+                _sys.path.insert(0, str(cand))
+                break
+        import manual_duplex  # noqa: PLC0415
+
+        rot = manual_duplex.rotate_second_for(second_rot, task.duplex_mode)
+        fp = manual_duplex.FilePlan(
+            label=task.file_name,
+            pages=[int(p) for p in pages],
+            duplex=True,
+            second_rotate=rot,
+        )
+        return manual_duplex.plan_passes([fp], copies=max(1, int(task.copies)), second_rotate_180=second_rot)
+
+    def _execute_task(self, task: IncomingTask) -> OrderOutcome:
         if not self.config.dry_run:
             return self._process_real_task(task)
 
         pages = max(1, task.pages)
-        note = "T3 dry-run；页数来自任务字段" if task.pages > 0 else "T3 dry-run；页数缺失按 1 页"
+        duplex_cap = self._effective_duplex_cap()
+        # 硬规矩 1：1 页文件永远按单面生效
+        effective_duplex = task.wants_duplex and pages > 1
+        use_manual = effective_duplex and duplex_cap == "manual"
+        use_auto_duplex = effective_duplex and duplex_cap == "auto"
+
+        plan = None
+        if use_manual:
+            plan = self._build_manual_plan(list(range(1, pages + 1)), task)
+            sheets = int(plan.sheet_count)
+            note = "演练手动双面：%d 页 × %d 份 = %d 张" % (pages, task.copies, sheets)
+        elif use_auto_duplex:
+            sheets = ((pages + 1) // 2) * max(1, int(task.copies))
+            note = "演练自动双面：%d 页 × %d 份 = %d 张" % (pages, task.copies, sheets)
+        else:
+            sheets = task.expected_sheets
+            note = "T3 dry-run；页数来自任务字段" if task.pages > 0 else "T3 dry-run；页数缺失按 1 页"
+
         try:
             record, _created = self.ledger.begin_batch(
                 task.batch_id,
                 order_id=task.order_id,
                 task_ids=(task.task_id,),
-                expected_sheets=task.expected_sheets,
+                expected_sheets=sheets,
                 page_count=pages,
                 note=note,
             )
@@ -482,12 +853,30 @@ class StationRunner:
                 path = self._render(task.batch_id, pages)
             except Exception as exc:
                 return self._fail(task, "dry-run 渲染失败：%s" % exc)
-            success = self._success_message(task, pages)
+
+            if use_manual:
+                return self._enter_awaiting_flip(
+                    _AwaitingFlipState(
+                        task=task,
+                        pdf_path=Path(str(path)),
+                        plan=plan,
+                        total_pages=pages,
+                        effective_pages=pages,
+                        sheets=sheets,
+                        second_rotate_180=bool(getattr(self.config, "second_rotate_180", True)),
+                        dry_run=True,
+                    )
+                )
+
+            success = self._success_message(
+                task, pages, sheets=sheets, dry_run=True,
+                effective_duplex=("on" if use_auto_duplex else "off"),
+            )
             self.ledger.finish_success(
                 task.batch_id,
                 dryrun_path=str(path),
                 page_count=pages,
-                sheets=task.expected_sheets,
+                sheets=sheets,
                 message=success,
                 note=note,
             )
@@ -508,6 +897,123 @@ class StationRunner:
             action="printed",
             detail="dry-run %d 页 -> %s" % (pages, path),
             reported=flush.sent > 0 and flush.pending == 0,
+        )
+
+    def _enter_awaiting_flip(self, state: _AwaitingFlipState) -> OrderOutcome:
+        """第 1 趟完成 → 落账 awaiting_flip + 上报 pass1_done → 挂起等人工点击确认。"""
+        task = state.task
+        note = "第 1 趟完成，等待人工翻纸确认第 2 趟（预计 %d 张）" % state.sheets
+        self.ledger.set_stage(task.batch_id, P.BatchStage.AWAITING_FLIP, note=note)
+        pass1_msg = P.build_push(
+            P.Event.PASS1_DONE,
+            data={
+                "task_id": _task_id_for_report(task.task_id),
+                "batch_id": task.batch_id,
+                "order_id": task.order_id,
+                "sheets_expected": state.sheets,
+                "sheets_counted": state.sheets,
+                "file_name": task.file_name,
+            },
+            batch_id=task.batch_id,
+            station_id=self.config.station_id,
+        )
+        rep = self.cloud.report(pass1_msg)
+        self._awaiting_flip = state
+        self._last_hold_keepalive = time.monotonic()
+        return OrderOutcome(
+            batch_id=task.batch_id,
+            action="awaiting_flip",
+            detail="第 1 趟已完成（%d 张），等待主机或手机端点击「继续打第 2 趟」" % state.sheets,
+            reported=rep.sent,
+        )
+
+    def _complete_manual_pass2(self, state: _AwaitingFlipState) -> OrderOutcome:
+        """收到人工 flip_confirm 后执行第 2 趟打印（硬规矩 12 & 13）。"""
+        task = state.task
+        self._awaiting_flip = None
+        try:
+            self.ledger.set_stage(task.batch_id, P.BatchStage.PRINTING_PASS2, note="人工已确认翻纸，正在打第 2 趟")
+        except LedgerError as exc:
+            self._record_remedy_pending(state, "第 2 趟状态迁移失败：%s" % exc)
+            return OrderOutcome(batch_id=task.batch_id, action="failed", detail=str(exc))
+
+        self.cloud.report(
+            P.build_push(
+                P.Event.PASS2_START,
+                data={"task_id": _task_id_for_report(task.task_id), "batch_id": task.batch_id},
+                batch_id=task.batch_id,
+                station_id=self.config.station_id,
+            )
+        )
+
+        if state.dry_run:
+            ok, message = True, "dry-run pass2 ok"
+            out_path = state.pdf_path or Path("")
+        else:
+            backend = self._printer_backend()
+            out_path = state.pdf_path or Path("")
+            try:
+                ok, message = self._print_plan_pass_with_keepalive(
+                    task, backend, state.plan, out_path, which=2,
+                    second_rotate_180=state.second_rotate_180,
+                )
+            except Exception as exc:  # noqa: BLE001
+                ok, message = False, "第 2 趟打印异常：%s: %s" % (type(exc).__name__, exc)
+
+        if not ok:
+            # 硬规矩 13：第 2 趟失败记入半成品补救台账，绝不发 print_fail 诱导整单重打
+            reason = "第 2 趟打印失败（半成品已进补救台账，禁止自动重打）：%s" % str(message)[:220]
+            self._record_remedy_pending(state, reason)
+            self._write_fault("PASS2_REMEDY 批次 %s：%s" % (task.batch_id, str(message)[:200]))
+            try:
+                self.ledger.mark_aborted(task.batch_id, "[REMEDY_PASS2_FAIL] " + reason)
+            except LedgerError:
+                pass
+            return OrderOutcome(batch_id=task.batch_id, action="failed", detail=reason)
+
+        success = self._success_message(
+            task, state.total_pages, sheets=state.sheets, dry_run=state.dry_run, effective_duplex="on",
+        )
+        note = "手动双面完成：%d 页（有效 %d）× %d 份 = %d 张" % (
+            state.total_pages, state.effective_pages, task.copies, state.sheets,
+        )
+        try:
+            self.ledger.finish_success(
+                task.batch_id,
+                dryrun_path=str(out_path),
+                page_count=state.total_pages,
+                sheets=state.sheets,
+                message=success,
+                note=note,
+            )
+        except LedgerError as exc:
+            self._record_remedy_pending(state, "第 2 趟落账失败：%s" % exc)
+            self._write_fault("PASS2 完成落账失败 批次 %s：%s" % (task.batch_id, exc))
+            return OrderOutcome(batch_id=task.batch_id, action="failed", detail=str(exc))
+
+        flush = self.cloud.flush_outbox(force=False)
+        return OrderOutcome(
+            batch_id=task.batch_id,
+            action="printed",
+            detail="手动双面两趟完成：%d 张 -> %s" % (state.sheets, out_path),
+            reported=flush.sent > 0 and flush.pending == 0,
+        )
+
+    def _skip_manual_pass2(self, state: _AwaitingFlipState, *, reason: str = "") -> OrderOutcome:
+        """硬规矩 13：手动双面「跳过」不得判失败（不发 print_fail），记入半成品补救台账。"""
+        task = state.task
+        self._awaiting_flip = None
+        note = "[REMEDY_SKIP] %s（已记入半成品补救，未判失败）" % (reason or "操作员跳过第 2 趟")
+        self._record_remedy_pending(state, note)
+        try:
+            self.ledger.mark_aborted(task.batch_id, note)
+        except LedgerError as exc:
+            LOG.error("跳过第 2 趟落账异常：%s", exc)
+        return OrderOutcome(
+            batch_id=task.batch_id,
+            action="skip",
+            detail=note,
+            reported=False,
         )
 
     # ------------------------------------------------------------------ 真实打印（T4 方案 S）
@@ -634,14 +1140,35 @@ class StationRunner:
         try:
             backend = self._printer_backend()
             source_path, suffix, digest = self._download_source(task)
-            pdf_path, total_pages, effective_pages, sheets = self._prepare_pdf(
+            pdf_path, total_pages, effective_pages, valid_indices = self._prepare_pdf(
                 task, backend, source_path, suffix, digest
             )
-            note = "T4 单面：有效 %d 页 × %d 份 = %d 张" % (
-                effective_pages,
-                task.copies,
-                sheets,
-            )
+            duplex_cap = self._effective_duplex_cap()
+            # 硬规矩 1：单页文件请求双面一律生效为单面 off
+            effective_duplex = task.wants_duplex and effective_pages > 1
+            use_manual = effective_duplex and duplex_cap == "manual"
+            use_auto_duplex = effective_duplex and duplex_cap == "auto"
+
+            plan = None
+            second_rot = bool(getattr(self.config, "second_rotate_180", True))
+            if use_manual:
+                pages_1based = [idx + 1 for idx in valid_indices]
+                plan = self._build_manual_plan(pages_1based, task, backend=backend)
+                sheets = int(plan.sheet_count)
+                note = "真机手动双面：有效 %d 页 × %d 份 = %d 张" % (
+                    effective_pages, task.copies, sheets,
+                )
+            elif use_auto_duplex:
+                sheets = ((effective_pages + 1) // 2) * max(1, min(100, int(task.copies)))
+                note = "真机自动双面：有效 %d 页 × %d 份 = %d 张" % (
+                    effective_pages, task.copies, sheets,
+                )
+            else:
+                sheets = effective_pages * max(1, min(100, int(task.copies)))
+                note = "T4 单面：有效 %d 页 × %d 份 = %d 张" % (
+                    effective_pages, task.copies, sheets,
+                )
+
             self.ledger.set_plan(
                 task.batch_id,
                 expected_sheets=sheets,
@@ -661,8 +1188,36 @@ class StationRunner:
             )
 
         # 从这里开始才可能出纸：失败一律不自动重打。
+        if use_manual:
+            try:
+                ok, message = self._print_plan_pass_with_keepalive(
+                    task, backend, plan, pdf_path, which=1, second_rotate_180=second_rot,
+                )
+            except Exception as exc:  # noqa: BLE001
+                ok, message = False, "第 1 趟打印异常：%s: %s" % (type(exc).__name__, exc)
+            if not ok:
+                partial = _is_partial_message(message)
+                code = "PARTIAL_PRINT" if partial else "PRINT_FAILED"
+                self._write_fault("%s 批次 %s：%s" % (code, task.batch_id, str(message)[:220]))
+                return self._fail_real(task, code, "第 1 趟打印失败：%s" % str(message)[:260])
+            return self._enter_awaiting_flip(
+                _AwaitingFlipState(
+                    task=task,
+                    pdf_path=pdf_path,
+                    plan=plan,
+                    total_pages=total_pages,
+                    effective_pages=effective_pages,
+                    sheets=sheets,
+                    second_rotate_180=second_rot,
+                    dry_run=False,
+                )
+            )
+
         try:
-            ok, message = self._print_with_keepalive(task, backend, pdf_path)
+            ok, message = self._print_with_keepalive(
+                task, backend, pdf_path,
+                duplex=("on" if use_auto_duplex else "off"),
+            )
         except Exception as exc:  # noqa: BLE001
             ok, message = False, "打印调用异常：%s: %s" % (type(exc).__name__, exc)
         if not ok:
@@ -681,12 +1236,13 @@ class StationRunner:
             )
             return self._fail_real(task, "PRINT_FAILED", "打印失败：%s" % str(message)[:260])
 
-        success = self._success_message(task, total_pages, sheets=sheets, dry_run=False)
-        note = "T4 单面：%d 页（有效 %d）× %d 份 = %d 张" % (
-            total_pages,
-            effective_pages,
-            task.copies,
-            sheets,
+        eff_dup_str = "on" if use_auto_duplex else "off"
+        success = self._success_message(
+            task, total_pages, sheets=sheets, dry_run=False, effective_duplex=eff_dup_str,
+        )
+        mode_lbl = "自动双面" if use_auto_duplex else "单面"
+        note = "T4 %s：%d 页（有效 %d）× %d 份 = %d 张" % (
+            mode_lbl, total_pages, effective_pages, task.copies, sheets,
         )
         try:
             self.ledger.finish_success(
@@ -719,8 +1275,8 @@ class StationRunner:
         return OrderOutcome(
             batch_id=task.batch_id,
             action="printed",
-            detail="真机单面：%d 页（有效 %d）× %d 份 = %d 张 -> %s"
-            % (total_pages, effective_pages, task.copies, sheets, pdf_path),
+            detail="真机%s：%d 页（有效 %d）× %d 份 = %d 张 -> %s"
+            % (mode_lbl, total_pages, effective_pages, task.copies, sheets, pdf_path),
             reported=flush.sent > 0 and flush.pending == 0,
         )
 
@@ -800,7 +1356,8 @@ class StationRunner:
             indices = backend.page_indices(task.page_range, total_pages)
             if not isinstance(indices, (list, tuple)) or not indices:
                 raise _RealPrintError("PAGE_RANGE_EMPTY", "页码范围无有效页")
-            valid: set[int] = set()
+            valid_ordered: list[int] = []
+            seen: set[int] = set()
             for raw in indices:
                 if isinstance(raw, bool):
                     continue
@@ -808,13 +1365,12 @@ class StationRunner:
                     idx = int(raw)
                 except (TypeError, ValueError):
                     continue
-                if 0 <= idx < total_pages:
-                    valid.add(idx)
-            if not valid:
+                if 0 <= idx < total_pages and idx not in seen:
+                    seen.add(idx)
+                    valid_ordered.append(idx)
+            if not valid_ordered:
                 raise _RealPrintError("PAGE_RANGE_EMPTY", "页码范围无有效页")
-            copies = max(1, min(100, int(task.copies)))
-            effective_pages = len(valid)
-            sheets = effective_pages * copies
+            effective_pages = len(valid_ordered)
         except _RealPrintError:
             if tmp_pdf is not None:
                 try:
@@ -836,16 +1392,12 @@ class StationRunner:
             except OSError as exc:
                 raise _RealPrintError("FILE_WRITE_FAILED", "PDF 落盘失败：%s" % exc) from exc
             pdf_path = final_pdf
-        return pdf_path, total_pages, effective_pages, sheets
+        return pdf_path, total_pages, effective_pages, valid_ordered
 
-    def _print_with_keepalive(
-        self, task: IncomingTask, backend: Any, pdf_path: Path
+    def _run_with_keepalive(
+        self, task: IncomingTask, fn: Callable[[], tuple[bool, str]]
     ) -> tuple[bool, str]:
-        """打印期间由后台线程每 ~45s 发 print_keepalive + station_state。
-
-        50 页的打印可能超过 5 分钟；不发保活会被云端孤儿回收回 queued 重派。
-        心跳失败只记日志，不影响打印（结果仍由 print_pdf 决定）。
-        """
+        """打印期间由后台线程每 ~45s 发 print_keepalive + station_state。"""
         stop = threading.Event()
 
         def pulse() -> None:
@@ -861,7 +1413,6 @@ class StationRunner:
                 )
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("print_keepalive 发送失败：%s", exc)
-            # 同时刷新 stations.last_seen；设备在线心跳由云端在收到站点事件时刷新
             self._send_station_state_now()
 
         pulse()
@@ -875,20 +1426,63 @@ class StationRunner:
         )
         thread.start()
         try:
-            ok, message = backend.print_pdf(
-                pdf_path,
-                copies=max(1, min(100, int(task.copies))),
-                page_range=task.page_range or "",
-                orientation=(
-                    task.image_orientation
-                    if task.image_orientation in ("portrait", "landscape")
-                    else ""
-                ),
-            )
+            ok, message = fn()
         finally:
             stop.set()
             thread.join(timeout=2.0)
         return bool(ok), str(message or "")
+
+    def _print_with_keepalive(
+        self, task: IncomingTask, backend: Any, pdf_path: Path, *, duplex: str = "off"
+    ) -> tuple[bool, str]:
+        orient = (
+            task.image_orientation
+            if task.image_orientation in ("portrait", "landscape")
+            else ""
+        )
+        copies = max(1, min(100, int(task.copies)))
+        if duplex == "on":
+            return self._run_with_keepalive(
+                task,
+                lambda: backend.print_pdf(
+                    pdf_path,
+                    copies=copies,
+                    duplex="on",
+                    duplex_mode=task.duplex_mode,
+                    page_range=task.page_range or "",
+                    orientation=orient,
+                ),
+            )
+        # 单面保持原调用签名，100% 兼容既有测试 FakePrinter
+        return self._run_with_keepalive(
+            task,
+            lambda: backend.print_pdf(
+                pdf_path,
+                copies=copies,
+                page_range=task.page_range or "",
+                orientation=orient,
+            ),
+        )
+
+    def _print_plan_pass_with_keepalive(
+        self,
+        task: IncomingTask,
+        backend: Any,
+        plan: Any,
+        pdf_path: Path,
+        *,
+        which: int,
+        second_rotate_180: bool = True,
+    ) -> tuple[bool, str]:
+        return self._run_with_keepalive(
+            task,
+            lambda: backend.print_plan_pass(
+                plan,
+                pdf_path,
+                which=int(which),
+                second_rotate_180=bool(second_rotate_180),
+            ),
+        )
 
     def _fail_real(self, task: IncomingTask, code: str, reason: str) -> OrderOutcome:
         """真实打印失败统一出口：账本 aborted + print_fail（outbox 同事务）。
@@ -1017,6 +1611,7 @@ class StationRunner:
         *,
         sheets: int | None = None,
         dry_run: bool | None = None,
+        effective_duplex: str = "off",
     ) -> P.Message:
         is_dry = self.config.dry_run if dry_run is None else bool(dry_run)
         data: dict[str, Any] = {
@@ -1032,7 +1627,7 @@ class StationRunner:
             # 真实打印附带实际生效配置（station_api 目前只消费 task_id/status/stage，
             # 这些字段留给后续与 app.on_print_success 对齐；不影响现有云端契约）。
             data["copies"] = max(1, min(100, int(task.copies)))
-            data["duplex"] = "off"
+            data["duplex"] = "on" if effective_duplex == "on" else "off"
             data["page_range"] = task.page_range or ""
             data["is_admin_print"] = bool(task.raw.get("is_admin_print", False))
             owner = task.raw.get("owner_name")

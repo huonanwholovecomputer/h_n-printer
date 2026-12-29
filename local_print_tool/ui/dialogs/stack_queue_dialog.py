@@ -381,6 +381,7 @@ class StackQueueDialog(QDialog):
 
     def _make_tree(self, cols, widths, stretch_col: int = 0) -> "QTreeWidget":
         t = QTreeWidget()
+        _GUI._enable_smooth_scroll(t)
         t.setHeaderLabels(cols)
         t.setRootIsDecorated(True)
         t.setAlternatingRowColors(True)

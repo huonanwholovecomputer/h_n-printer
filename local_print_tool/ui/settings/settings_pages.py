@@ -102,15 +102,59 @@ class DefaultTaskOptionsPage(_DialogSettingsPage):
         # 「会进 PDF」的那几个键（打开之后再取，判据永远相等，重渲染就再也不会触发）。
         self._layout_before = _GUI.task_options_to_print_options(win._config.task_options())
         self._ppt_layout_before = _GUI.task_options_to_ppt_options(win._config.task_options())
+        cur_printer = (getattr(win._config, "printer_name", "") or "").strip()
+        queues: list[str] = []
+        if cur_printer:
+            queues.append(cur_printer)
+        combo = getattr(win, "_printer_combo", None)
+        if combo is not None:
+            for i in range(combo.count()):
+                q = str(combo.itemData(i) or "").strip()
+                if q and q not in queues:
+                    queues.append(q)
+        for q in (getattr(win._config, "printer_profiles", None) or {}).keys():
+            qs = str(q or "").strip()
+            if qs and qs not in queues:
+                queues.append(qs)
+        overrides = {
+            q: _GUI.normalize_printer_color_mode(
+                getattr(win._config.get_profile(q), "default_color_mode", ""))
+            for q in queues
+        }
+        caps_cache = getattr(win, "_printer_color_caps", None)
+        if caps_cache is None:
+            caps_cache = win._printer_color_caps = {}
+        color_caps = {}
+        for q in queues:
+            prof = win._config.get_profile(q)
+            cap = getattr(prof, "supports_color", None)
+            if cap is None:
+                if q not in caps_cache:
+                    try:
+                        caps_cache[q] = _GUI.probe_printer_color_support(q)
+                    except Exception:
+                        caps_cache[q] = None
+                cap = caps_cache.get(q)
+            color_caps[q] = cap
         super().__init__(win, _GUI.DefaultTaskOptionsDialog(
             None,
             options=(win._config.default_task_options or {}),
             paper_size=win._config.paper_size,
-            theme_manager=getattr(win, "_theme_manager", None)), parent)
+            theme_manager=getattr(win, "_theme_manager", None),
+            printer_name=cur_printer,
+            printer_names=queues,
+            printer_color_overrides=overrides,
+            printer_color_caps=color_caps), parent)
+
+    def values(self) -> dict:
+        vals = dict(self._dlg.values())
+        vals["__printer_color_overrides__"] = self._dlg.printer_color_overrides()
+        return vals
 
     def save(self) -> bool:
         return self._win._apply_default_task_options(
-            self._dlg.values(), self._layout_before, self._ppt_layout_before)
+            self._dlg.values(), self._layout_before, self._ppt_layout_before,
+            printer_color_overrides=self._dlg.printer_color_overrides())
 
 
 class PrintScalePage(_DialogSettingsPage):

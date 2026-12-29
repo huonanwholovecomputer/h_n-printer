@@ -68,8 +68,8 @@ from xml.etree import ElementTree
 
 logger = logging.getLogger(__name__)
 
-# 本模块负责的扩展名
-PPT_EXTS = (".ppt", ".pptx")
+# 本模块负责的扩展名（.dps 为 WPS 演示原生格式，OLE 复合文档）
+PPT_EXTS = (".ppt", ".pptx", ".dps")
 
 ENGINE_ORDER = ("powerpoint", "wps", "libreoffice")
 ENGINE_LABELS = {
@@ -138,11 +138,14 @@ LAYOUT_LABELS = {
 SLIDES_PER_PAGE = (1, 2, 3, 4, 6, 9)
 HANDOUT_ORDERS = ("horizontal", "vertical")
 HANDOUT_ORDER_LABELS = {"horizontal": "水平（先左右）", "vertical": "垂直（先上下）"}
+HANDOUT_ORIENTATIONS = ("auto", "portrait", "landscape")
+HANDOUT_ORIENTATION_LABELS = {"auto": "自动", "portrait": "纵向", "landscape": "横向"}
 
 DEFAULT_PRINT_OPTIONS = {
     "layout": "slides",
     "slides_per_page": 4,          # 只在 layout=handouts 时生效；默认 4 张（与用户截图一致）
     "handout_order": "horizontal",
+    "handout_orientation": "auto",  # auto | portrait | landscape（讲义/备注页/大纲方向）
     "frame_slides": False,
     "print_hidden": False,
 }
@@ -229,10 +232,19 @@ def normalize_print_options(print_options) -> dict | None:
             f"（{HANDOUT_ORDERS}），回退 horizontal")
         order = DEFAULT_PRINT_OPTIONS["handout_order"]
 
+    handout_ori = str(raw.get("handout_orientation")
+                      or DEFAULT_PRINT_OPTIONS["handout_orientation"]).strip().lower()
+    if handout_ori not in HANDOUT_ORIENTATIONS:
+        logger.warning(
+            f"print_options[handout_orientation]={raw.get('handout_orientation')!r} 不是支持的取值"
+            f"（{HANDOUT_ORIENTATIONS}），回退 auto")
+        handout_ori = DEFAULT_PRINT_OPTIONS["handout_orientation"]
+
     return {
         "layout": layout,
         "slides_per_page": spp,
         "handout_order": order,
+        "handout_orientation": handout_ori,
         "frame_slides": _coerce_bool(raw.get("frame_slides"),
                                      DEFAULT_PRINT_OPTIONS["frame_slides"]),
         "print_hidden": _coerce_bool(raw.get("print_hidden"),
@@ -246,7 +258,14 @@ def _effective_options(options: dict | None) -> dict:
     out = {"layout": norm["layout"]}
     if norm["layout"] == "handouts":
         out["slides_per_page"] = norm["slides_per_page"]
-        out["handout_order"] = norm["handout_order"]
+        if norm["slides_per_page"] in (4, 6, 9):
+            out["handout_order"] = norm["handout_order"]
+        else:
+            out["handout_order"] = norm["handout_order"]
+    if norm["layout"] in ("handouts", "notes", "outline"):
+        ori = norm.get("handout_orientation", "auto")
+        if ori in ("portrait", "landscape"):
+            out["handout_orientation"] = ori
     if norm["layout"] in ("slides", "handouts", "notes"):
         out["frame_slides"] = bool(norm["frame_slides"])
         out["print_hidden"] = bool(norm["print_hidden"])
@@ -276,6 +295,9 @@ def describe_print_options(options: dict | None) -> str:
     if norm["layout"] == "handouts":
         parts.append(f"每页 {norm['slides_per_page']} 张")
         parts.append("水平" if norm["handout_order"] == "horizontal" else "垂直")
+    ori = norm.get("handout_orientation", "auto")
+    if norm["layout"] in ("handouts", "notes", "outline") and ori in ("portrait", "landscape"):
+        parts.append("纵向" if ori == "portrait" else "横向")
     if norm["layout"] in ("slides", "handouts", "notes"):
         if norm["frame_slides"]:
             parts.append("幻灯片加框")
@@ -382,8 +404,13 @@ def cache_key(source_md5: str, image_orientation: str = "", engine: str = "",
 
 
 def find_cached_pdf(source_md5: str, image_orientation: str = "",
-                    cache_dir: str = "", print_options=None) -> str | None:
-    """按引擎优先级找一份**当前仍可用引擎**产出的缓存 PDF；没有则 None。"""
+                    cache_dir: str = "", print_options=None,
+                    engine: str = "") -> str | None:
+    """按引擎优先级找一份**当前仍可用引擎**产出的缓存 PDF；没有则 None。
+
+    `engine` 非空（如 "powerpoint" / "wps" / "libreoffice"）时只查该引擎的产物，
+    避免用户手动切换演示文稿引擎后误命中旧引擎缓存。
+    """
     if not source_md5:
         return None
     cdir = cache_dir
@@ -393,7 +420,12 @@ def find_cached_pdf(source_md5: str, image_orientation: str = "",
             cdir = _paths.pdf_cache_dir()
         except Exception:  # noqa: BLE001
             return None
-    for eng in live_engines():
+    want = str(engine or "").strip().lower()
+    if want in ENGINE_ORDER:
+        engines = [want] if engine_available(want) else []
+    else:
+        engines = live_engines()
+    for eng in engines:
         path = os.path.join(
             cdir, cache_key(source_md5, image_orientation, eng, print_options) + ".pdf")
         if not os.path.isfile(path):
@@ -510,6 +542,8 @@ def _read_ppt_last_editor(file_path: str) -> str:
 def author_engine(file_path: str) -> str:
     """这份演示文稿的作者引擎（"powerpoint" / "wps" / ""）—— 用来选首选引擎。"""
     ext = ext_of(file_path)
+    if ext == ".dps":
+        return "wps"
     if ext == ".pptx":
         return pptx_author_engine(file_path)
     if ext == ".ppt":
@@ -556,9 +590,9 @@ def validate_ppt(file_path: str) -> None:
                         f"文件里没有 ppt/presentation.xml，不是有效的演示文稿：{name}")
         except zipfile.BadZipFile as e:
             raise PptExportError(f"文件已损坏（zip 结构不成立）：{name}") from e
-    elif ext == ".ppt":
+    elif ext in (".ppt", ".dps"):
         if not head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-            raise PptExportError(f"文件不是有效的 .ppt（OLE 复合文档头不成立）：{name}")
+            raise PptExportError(f"文件不是有效的 {ext}（OLE 复合文档头不成立）：{name}")
 
 
 def _verify_product(path: str) -> None:
@@ -861,6 +895,7 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
         layout = effective["layout"]
         spp = int(effective.get("slides_per_page", DEFAULT_PRINT_OPTIONS["slides_per_page"]))
         order = effective.get("handout_order", DEFAULT_PRINT_OPTIONS["handout_order"])
+        handout_ori = str(effective.get("handout_orientation") or "auto")
         frame = bool(effective.get("frame_slides", False))
         hidden = bool(effective.get("print_hidden", False))
         applied: dict[str, bool] = {}
@@ -868,6 +903,15 @@ def _export_with_com(engine: str, abs_src: str, abs_out: str,
         if engine == "wps" and layout == "notes":
             # WPS 的 ExportAsFixedFormat 对 OutputType=5 抛 E_FAIL（本机 12.1 实测）
             raise PptExportError("WPS 演示不支持导出备注页（请用 PowerPoint，或改用其他版式）")
+
+        if layout in ("handouts", "notes", "outline") and handout_ori in ("portrait", "landscape"):
+            try:
+                # msoOrientationVertical=1 / msoOrientationHorizontal=2
+                pres.PageSetup.NotesOrientation = 1 if handout_ori == "portrait" else 2
+                applied["handout_orientation"] = True
+            except Exception as e:  # noqa: BLE001
+                applied["handout_orientation"] = False
+                logger.warning(f"{label}: PageSetup.NotesOrientation 设置失败: {e}")
 
         po = None
         try:
@@ -1054,7 +1098,7 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
     if not os.path.isfile(file_path):
         raise PptExportError(f"文件不存在: {file_path}")
     if not is_ppt(file_path):
-        raise PptExportError(f"不是演示文稿文件（ppt/pptx）: {file_path}")
+        raise PptExportError(f"不是演示文稿文件（ppt/pptx/dps）: {file_path}")
 
     options = normalize_print_options(print_options)
     prefer = str(prefer_engine or engine or "")
@@ -1092,15 +1136,22 @@ def export_to_pdf(file_path: str, output_pdf: str | None = None, *,
                 logger.warning(f"剥离演示文稿外部引用失败，按原文件转换: {_e}")
 
         cloud_locked = bool(from_cloud) and not allow_cloud_com
+        src_format = ext_of(file_path)
         if cloud_locked:
             order = ["libreoffice"]
             logger.info("引擎选择: LibreOffice（云端来源强制，跳过 PowerPoint/WPS COM 以杜绝宏执行）"
+                        f" ({os.path.basename(file_path)})")
+        elif src_format == ".dps":
+            # .dps 是 WPS 演示原生格式：Microsoft PowerPoint 打不开，跳过它直接 WPS 演示 → LibreOffice
+            order = ["libreoffice", "wps"] if prefer == "libreoffice" else ["wps", "libreoffice"]
+            logger.info(f"演示文稿引擎链: {' → '.join(engine_label(e) for e in order)}"
+                        f"（.dps 为 WPS 演示原生格式，跳过 PowerPoint）"
                         f" ({os.path.basename(file_path)})")
         else:
             order = _engine_chain(prefer)
             if prefer and prefer in ENGINE_ORDER:
                 logger.info(f"演示文稿引擎链: {' → '.join(engine_label(e) for e in order)}"
-                            f"（首选 {engine_label(prefer)}，按来源识别）"
+                            f"（首选 {engine_label(prefer)}）"
                             f" ({os.path.basename(file_path)})")
 
         errors: list[str] = []

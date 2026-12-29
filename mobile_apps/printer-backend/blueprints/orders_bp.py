@@ -235,8 +235,14 @@ def pull_queued_orders():
             "image_orientation": image_orientation,
             # 2026-12：Markdown 转换引擎（老后端没有该键 ⇒ 本地按 auto）
             "md_engine": _APP.normalize_md_engine(task.get("md_engine", "")),
+            "color_mode": _APP._row_color_mode(task),
+            "collate": bool(_APP._row_collate(task)),
+            "pages_per_sheet": _APP._row_pages_per_sheet(task),
         },
         "md_engine": _APP.normalize_md_engine(task.get("md_engine", "")),
+        "color_mode": _APP._row_color_mode(task),
+        "collate": bool(_APP._row_collate(task)),
+        "pages_per_sheet": _APP._row_pages_per_sheet(task),
         "delivery_enabled": bool(task.get("delivery_enabled", False)),
         "delivery_location": task.get("delivery_location", "") or "",
         "urgency": task.get("urgency", "低") or "低",
@@ -396,7 +402,8 @@ def get_orders():
                       simplex_pages, blank_tail_exclude, page_count_verified,
                       reject_reason,
                       total_price, is_free, status, created_at, duplex,
-                      sort_index, bundle_id, bundle_label, md_engine
+                      sort_index, bundle_id, bundle_label, md_engine,
+                      color_mode, is_collated, pages_per_sheet
                FROM order_files WHERE order_id = ?
                ORDER BY sort_index ASC, id ASC""",
             (oid,),
@@ -408,10 +415,14 @@ def get_orders():
             total_pages = 0
             total_sheets = 0
             for f in files:
-                # 有效页数/张数按页码范围折算（v1.1.21：指定页面选择时合计页数取所选页，不再用整份页数）
+                f["color_mode"] = _APP._row_color_mode(f)
+                f["collate"] = bool(_APP._row_collate(f))
+                f["pages_per_sheet"] = _APP._row_pages_per_sheet(f)
+                # 有效页数/张数按页码范围与每版多页折算
                 st = _APP._file_range_stats(f["page_count"] or 0, f["copies"] or 1,
                                        f["duplex"] or "on", f["page_range"] or "",
-                                       f.get("simplex_pages") or "")
+                                       f.get("simplex_pages") or "",
+                                       pages_per_sheet=f["pages_per_sheet"])
                 f["effective_pages"] = st["effective_pages"]   # 每份有效打印页数（范围过滤后）
                 f["sheets"] = st["sheets"]                     # 每份纸张张数
                 f["total_pages"] = st["total_pages"]           # 文件合计页数（有效页数 × 份数）
@@ -545,7 +556,8 @@ def get_order_detail(order_id):
                   of.page_range, of.page_range_original, of.page_range_truncated,
                   of.total_price, of.is_free, of.status, of.duplex, of.image_orientation,
                   of.simplex_pages, of.blank_tail_exclude, of.reject_reason,
-                  of.page_count_verified, of.md_engine
+                  of.page_count_verified, of.md_engine,
+                  of.color_mode, of.is_collated, of.pages_per_sheet
            FROM order_files of WHERE of.order_id = ? ORDER BY of.id ASC""",
         (order_id,),
     ).fetchall()
@@ -606,10 +618,14 @@ def get_order_detail(order_id):
         total_pages = 0
         total_sheets = 0
         for f in files:
-            # 有效页数/张数按页码范围折算（合计页数取所选页，不再用整份页数）
+            f["color_mode"] = _APP._row_color_mode(f)
+            f["collate"] = bool(_APP._row_collate(f))
+            f["pages_per_sheet"] = _APP._row_pages_per_sheet(f)
+            # 有效页数/张数按页码范围与每版多页折算
             st = _APP._file_range_stats(f["page_count"] or 0, f["copies"] or 1,
                                    f["duplex"] or "on", f["page_range"] or "",
-                                   f.get("simplex_pages") or "")
+                                   f.get("simplex_pages") or "",
+                                   pages_per_sheet=f["pages_per_sheet"])
             f["effective_pages"] = st["effective_pages"]
             f["sheets"] = st["sheets"]
             f["total_pages"] = st["total_pages"]
@@ -723,7 +739,8 @@ def get_order_price(order_id):
     of_rows = conn.execute(
         """SELECT of.id, of.file_name, of.copies, of.page_count, of.duplex, of.page_range,
                   of.total_price, of.is_free, of.status,
-                  of.simplex_pages, of.blank_tail_exclude, of.md_engine
+                  of.simplex_pages, of.blank_tail_exclude, of.md_engine,
+                  of.color_mode, of.is_collated, of.pages_per_sheet
            FROM order_files of WHERE of.order_id = ? ORDER BY of.id ASC""",
         (order_id,),
     ).fetchall()
@@ -731,15 +748,21 @@ def get_order_price(order_id):
     files = []
     for of_row in of_rows:
         f = dict(of_row)
+        f["color_mode"] = _APP._row_color_mode(f)
+        f["collate"] = bool(_APP._row_collate(f))
+        f["pages_per_sheet"] = _APP._row_pages_per_sheet(f)
         # 附上单价明细（用于前端展示）
         per_copy_price = _APP.calculate_price(f["page_count"], f.get("duplex", "on"),
                                          f.get("page_range", ""),
-                                         simplex_pages=_APP._row_simplex_pages(f))
+                                         simplex_pages=_APP._row_simplex_pages(f),
+                                         color_mode=f["color_mode"],
+                                         pages_per_sheet=f["pages_per_sheet"])
         f["per_copy_price"] = per_copy_price
-        # 附上有效页数/张数（供结算文案等展示，含页码范围折算）
+        # 附上有效页数/张数（供结算文案等展示，含页码范围与多页合一折算）
         st = _APP._file_range_stats(f["page_count"] or 0, f["copies"] or 1,
                                f.get("duplex", "on"), f.get("page_range", "") or "",
-                               _APP._row_simplex_pages(f))
+                               _APP._row_simplex_pages(f),
+                               pages_per_sheet=f["pages_per_sheet"])
         f["effective_pages"] = st["effective_pages"]
         f["sheets"] = st["sheets"]
         f["total_pages"] = st["total_pages"]
@@ -1012,11 +1035,14 @@ def order_file_coverage(order_file_id):
 
 
 def get_pricing():
-    """返回打印定价配置（地点、优先级、首页费等），前端加载后与本地打印工具保持一致。"""
+    """返回打印定价配置（地点、优先级、首页费、彩色单双面价等），前端加载后与本地打印工具保持一致。"""
     pricing_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json")
     try:
         with open(pricing_path, "r", encoding="utf-8") as f:
             pricing = json.load(f)
+        if isinstance(pricing, dict):
+            pricing.setdefault("color_simplex_price", 0.4)
+            pricing.setdefault("color_duplex_price", 0.6)
         return jsonify({"success": True, "pricing": pricing})
     except (FileNotFoundError, json.JSONDecodeError) as e:
         return jsonify({"success": False, "message": f"定价配置不可用: {e}"}), 500
@@ -1050,11 +1076,14 @@ def save_pricing():
     # 选择性合并：标量字段按 payload 覆盖；delivery_percentages / urgency_prices 为空 dict
     # 时视为未修改（保留现有），防御前端误传空表清空服务器配置。
     try:
-        for _k in ("simplex_price", "duplex_price", "cover_page_price", "pickup_address"):
+        for _k in ("simplex_price", "duplex_price", "color_simplex_price", "color_duplex_price",
+                   "cover_page_price", "pickup_address"):
             if _k in payload:
                 merged[_k] = payload[_k]
         merged["simplex_price"] = max(0.01, min(99.99, float(merged.get("simplex_price", 0.2))))
         merged["duplex_price"] = max(0.01, min(99.99, float(merged.get("duplex_price", 0.3))))
+        merged["color_simplex_price"] = max(0.01, min(99.99, float(merged.get("color_simplex_price", 0.4))))
+        merged["color_duplex_price"] = max(0.01, min(99.99, float(merged.get("color_duplex_price", 0.6))))
         merged["cover_page_price"] = max(0.0, min(99.99, float(merged.get("cover_page_price", 0.1))))
         merged["pickup_address"] = str(merged.get("pickup_address", "") or "")[:100]
         dp = payload.get("delivery_percentages")

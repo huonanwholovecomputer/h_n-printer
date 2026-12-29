@@ -80,12 +80,13 @@ logger = logging.getLogger(__name__)
 ALLOWED_EXTS = {
     ".pdf", ".doc", ".docx", ".wps", ".rtf",
     ".xls", ".xlsx", ".et",
+    ".ppt", ".pptx", ".dps",
     ".csv", ".txt", ".md",
     ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
 }
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
 HTML_EXTS = {".html", ".htm"}
-ENGINES = {"word", "wps", "libreoffice"}
+ENGINES = {"word", "wps", "libreoffice", "powerpoint"}
 DPI_CHOICES = {0, 200, 300, 400, 600}
 ORIENT_CHOICES = {"auto", "landscape", "portrait"}
 MAX_FILES_PER_CALL = 50
@@ -93,17 +94,13 @@ DELIVERY_FIELDS = ("delivery_enabled", "delivery_location", "urgency", "cover_pa
                    "cover_page_price", "owner_name", "is_admin_print", "remark")
 JOB_FIELDS = ("copies", "duplex", "duplex_mode", "page_range", "simplex_enabled",
               "simplex_pages", "display_name", "remark", "engine", "dpi", "image_orientation",
-              # 表格版式（2026-11-06）：整包一个 dict，键就是 pc.XLSX_OPTION_KEYS。
-              # 为什么收成一包而不是拍平成 15 个顶层字段：这 15 个键的合法值与界面面板
-              # 一一对应、还会一起进 PDF 缓存 key，合成一包才能「要么全对要么全拒」，
-              # 也避免与 page_range（页码范围）在名字上被模型混淆。
+              "color_mode", "collate", "pages_per_sheet",
               "xlsx_options",
-              # 演示文稿版式（2026-12）：同样整包一个 dict，键就是 pc.PPT_OPTION_KEYS。
               "ppt_options")
 # 只有表格文件吃 xlsx_options；其它格式给了就报错，不做静默忽略（模型会以为自己设成了）
 XLSX_EXTS = (".xls", ".xlsx", ".et")
 # 只有演示文稿吃 ppt_options
-PPT_EXTS = (".ppt", ".pptx")
+PPT_EXTS = (".ppt", ".pptx", ".dps")
 
 
 def _as_int(value, name: str) -> int:
@@ -197,9 +194,15 @@ class AgentOps:
         unknown = False
         pages = 0
         for job in tab.jobs:
-            cost, _ = pc.calc_cost(job.page_count, job.copies, job.duplex,
-                                   self.cfg.simplex_price, self.cfg.duplex_price,
-                                   job.page_range, pc.job_simplex_pages(job))
+            cost, _ = pc.calc_cost(
+                job.page_count, job.copies, job.duplex,
+                self.cfg.simplex_price, self.cfg.duplex_price,
+                job.page_range, pc.job_simplex_pages(job),
+                color_mode=getattr(job, "color_mode", pc.COLOR_MODE_DEFAULT),
+                color_simplex_price=getattr(self.cfg, "color_simplex_price", 0.4),
+                color_duplex_price=getattr(self.cfg, "color_duplex_price", 0.6),
+                pages_per_sheet=getattr(job, "pages_per_sheet", 1),
+            )
             base += cost
             if int(getattr(job, "page_count", 0) or 0) <= 0:
                 unknown = True
@@ -230,9 +233,15 @@ class AgentOps:
     def _job_brief(self, index: int, job) -> dict:
         total_pages = int(getattr(job, "page_count", 0) or 0)
         selected = int(pc._count_pages_in_range(job.page_range or "", total_pages))
-        cost, _ = pc.calc_cost(job.page_count, job.copies, job.duplex,
-                               self.cfg.simplex_price, self.cfg.duplex_price,
-                               job.page_range, pc.job_simplex_pages(job))
+        cost, _ = pc.calc_cost(
+            job.page_count, job.copies, job.duplex,
+            self.cfg.simplex_price, self.cfg.duplex_price,
+            job.page_range, pc.job_simplex_pages(job),
+            color_mode=getattr(job, "color_mode", pc.COLOR_MODE_DEFAULT),
+            color_simplex_price=getattr(self.cfg, "color_simplex_price", 0.4),
+            color_duplex_price=getattr(self.cfg, "color_duplex_price", 0.6),
+            pages_per_sheet=getattr(job, "pages_per_sheet", 1),
+        )
         name = getattr(job, "display_name", "") or os.path.basename(job.file_path or "")
         return {
             "index": index,
@@ -241,6 +250,9 @@ class AgentOps:
             "copies": int(getattr(job, "copies", 1) or 1),
             "duplex": getattr(job, "duplex", "off"),
             "duplex_mode": getattr(job, "duplex_mode", ""),
+            "color_mode": pc.normalize_color_mode(getattr(job, "color_mode", pc.COLOR_MODE_DEFAULT)),
+            "collate": bool(getattr(job, "collate", True)),
+            "pages_per_sheet": pc.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1)),
             "page_range": getattr(job, "page_range", ""),
             "page_count": total_pages,
             "pages_selected": selected,
@@ -1279,6 +1291,9 @@ class AgentOps:
         if "handout_order" in value and str(value["handout_order"]) not in ("horizontal", "vertical"):
             raise AgentOpError("invalid",
                                "ppt_options.handout_order 只能是 horizontal / vertical")
+        if "handout_orientation" in value and str(value["handout_orientation"]) not in ("auto", "portrait", "landscape"):
+            raise AgentOpError("invalid",
+                               "ppt_options.handout_orientation 只能是 auto / portrait / landscape")
         for key in ("frame_slides", "print_hidden"):
             if key in value and not isinstance(value[key], bool):
                 raise AgentOpError("invalid", f"ppt_options.{key} 必须是 true / false")
@@ -1324,6 +1339,14 @@ class AgentOps:
         if "image_orientation" in options and \
                 str(options["image_orientation"]) not in ORIENT_CHOICES:
             raise AgentOpError("invalid", "image_orientation 只能是 auto / landscape / portrait")
+        if "color_mode" in options and str(options["color_mode"]).strip().lower() not in pc.COLOR_MODES:
+            raise AgentOpError("invalid", "color_mode 只能是 grayscale / bw / color")
+        if "collate" in options and not isinstance(options["collate"], bool):
+            raise AgentOpError("invalid", "collate 必须是 true / false")
+        if "pages_per_sheet" in options:
+            nup = _as_int(options["pages_per_sheet"], "pages_per_sheet")
+            if nup not in pc.NUP_CHOICES:
+                raise AgentOpError("invalid", f"pages_per_sheet 只能是 {', '.join(map(str, pc.NUP_CHOICES))}")
         if "page_range" in options and not isinstance(options["page_range"], str):
             raise AgentOpError("invalid", "page_range 必须是字符串（如 \"1-3,5\"；空串=全部页）")
         if "simplex_pages" in options and not isinstance(options["simplex_pages"], str):
@@ -1346,6 +1369,16 @@ class AgentOps:
         """
         if "copies" in options:
             job.copies = _as_int(options["copies"], "copies")
+        if "color_mode" in options:
+            job.color_mode = pc.normalize_color_mode(options["color_mode"])
+        if "collate" in options:
+            job.collate = bool(options["collate"])
+        if "pages_per_sheet" in options:
+            import nup_layout as _nl
+            _nup = pc.normalize_pages_per_sheet(options["pages_per_sheet"])
+            if _nup > 1 and not _nl.nup_applies(job.file_path or ""):
+                raise AgentOpError("invalid", "当前文件格式不支持 pages_per_sheet 多页合一")
+            job.pages_per_sheet = _nup
         if "display_name" in options:
             name = options["display_name"].strip()
             if name:
@@ -1367,9 +1400,17 @@ class AgentOps:
                 job.page_range = raw           # 页数还没数出来：先存，打印前会再校验
         if "engine" in options:
             engine = str(options["engine"])
-            if _norm_ext(job.file_path or "") in (".doc", ".docx", ".wps", ".rtf") and engine != job.engine:
-                job.engine = engine
-                rebuild_pdf = True
+            _ext_e = _norm_ext(job.file_path or "")
+            if _ext_e in (".doc", ".docx", ".wps", ".rtf") and engine in ("word", "wps", "libreoffice"):
+                if engine != job.engine:
+                    job.engine = engine
+                    rebuild_pdf = True
+            elif _ext_e in PPT_EXTS and engine in ("powerpoint", "wps", "libreoffice"):
+                if _ext_e == ".dps" and engine == "powerpoint":
+                    raise AgentOpError("invalid", ".dps 为 WPS 演示格式，不支持 powerpoint 引擎（请选 wps 或 libreoffice）")
+                if engine != job.engine:
+                    job.engine = engine
+                    rebuild_pdf = True
         if "dpi" in options:
             dpi = _as_int(options["dpi"], "dpi")
             if dpi != int(getattr(job, "dpi", 0) or 0):
@@ -1385,10 +1426,13 @@ class AgentOps:
             job.duplex = "on" if str(options["duplex"]).lower() == "on" else "off"
         if "duplex_mode" in options and job.duplex == "on":
             job.duplex_mode = str(options["duplex_mode"])
-        # 单页硬闸门（图片 / 实际只打 1 页 ⇒ 单面），与 _auto_apply_edit 同一条
+        # 单页硬闸门（图片 / 实际只打 1 版 ⇒ 单面），与 _auto_apply_edit 同一条
         is_img = _norm_ext(job.file_path or "") in IMAGE_EXTS
-        if is_img or pc._count_pages_in_range(job.page_range or "",
-                                              job.page_count or 0) == 1:
+        _eff_p = pc._count_pages_in_range(job.page_range or "", job.page_count or 0)
+        _nup_v = pc.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+        if _eff_p > 0 and _nup_v > 1:
+            _eff_p = pc.nup_page_count(_eff_p, _nup_v)
+        if is_img or _eff_p == 1:
             job.duplex = "off"
 
         if "simplex_enabled" in options or "simplex_pages" in options:

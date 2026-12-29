@@ -1146,12 +1146,22 @@ class OpsMixin:
 
         空启动路径（构造 → 直接收进托盘）从来没 show 过，那时只量得到 sizeHint；
         真显示之后在这里补一次，保证「静默启动 → 托盘恢复」与「直接启动」长得一样。
+        首次显示时把键盘焦点落到打印列表（_table），避免默认落在顶栏打印机下拉框导致按空格误弹列表。
         """
         super().showEvent(event)
         try:
             _GUI.QTimer.singleShot(0, self._normalize_input_heights)
         except Exception:
             pass
+        if not getattr(self, "_initial_focus_applied", False):
+            self._initial_focus_applied = True
+            try:
+                tbl = getattr(self, "_table", None)
+                if tbl is not None:
+                    tbl.setFocus(Qt.OtherFocusReason)
+                    _GUI.QTimer.singleShot(0, lambda: tbl.setFocus(Qt.OtherFocusReason))
+            except Exception:
+                pass
 
     def changeEvent(self, event):
         """窗口激活（用户从收支统计页切回）→ 重新同步成员名单。

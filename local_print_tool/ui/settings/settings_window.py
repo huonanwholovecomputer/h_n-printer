@@ -76,6 +76,7 @@ class SettingsWindow(QDialog):
         self._nav.setObjectName("settingsNav")
         self._nav.setFrameShape(QFrame.NoFrame)
         self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        _GUI._enable_smooth_scroll(self._nav)
         for key, cls in _GUI._SETTINGS_PAGES:
             self._nav.addItem(cls.title)
         for row in range(self._nav.count()):
@@ -121,6 +122,7 @@ class SettingsWindow(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        _GUI._enable_smooth_scroll(scroll)
         scroll.setWidget(page)
         return scroll
 

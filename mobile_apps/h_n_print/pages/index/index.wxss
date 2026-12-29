@@ -2526,3 +2526,33 @@
   color: var(--orange);
   border-color: rgba(255, 149, 0, 0.50);
 }
+
+/* ── 每版多页（N-up）紧凑芯片行（2026-12）── */
+.nup-chips {
+  flex: 1;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8rpx;
+}
+.nup-chip {
+  flex: 1;
+  height: 52rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10rpx;
+  font-size: 20rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background-color: rgba(60, 60, 67, 0.08);
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+.nup-chip.nup-chip-active {
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.88) 0%, rgba(0, 105, 220, 0.94) 100%);
+  color: #fff;
+  font-weight: 600;
+}
+.theme-dark .nup-chip {
+  background-color: rgba(255, 255, 255, 0.1);
+}

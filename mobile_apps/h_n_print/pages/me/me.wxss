@@ -48,7 +48,11 @@
 .page-root .admin-card,
 .page-root .user-license-detail,
 .page-root .security-summary-card,
-.page-root .role-btn {
+.page-root .myfiles-entry,
+.page-root .recent-orders-entry,
+.page-root .recent-orders-card,
+.page-root .recent-limit-editor,
+.page-root .recent-limit-input {
   transition: background 0.45s ease, color 0.35s ease, border-color 0.45s ease, box-shadow 0.45s ease, transform 0.12s ease;
 }
 
@@ -337,10 +341,15 @@
 /* ═══════════════ Role Action Buttons ═══════════════ */
 
 .role-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
   margin-bottom: 20rpx;
 }
 
 .role-btn {
+  width: 100%;
+  box-sizing: border-box;
   background: var(--bg-card);
   border-radius: var(--radius-lg);
   padding: 28rpx;

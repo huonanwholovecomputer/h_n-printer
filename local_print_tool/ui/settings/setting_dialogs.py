@@ -59,6 +59,7 @@ class PrinterDuplexCapabilityDialog(QDialog):
         cap_row = QHBoxLayout()
         cap_row.addWidget(QLabel("双面能力："))
         self._cap = QComboBox()
+        _GUI._disable_combo_wheel(self._cap)
         self._cap.addItems(_GUI._CAP_ITEMS)
         self._cap.setCurrentIndex({None: 0, False: 1, True: 2}.get(
             prof.auto_duplex if isinstance(prof.auto_duplex, bool) else None, 0))
@@ -72,6 +73,7 @@ class PrinterDuplexCapabilityDialog(QDialog):
         first_row = QHBoxLayout()
         first_row.addWidget(QLabel("第 1 趟："))
         self._first = QComboBox()
+        _GUI._disable_combo_wheel(self._first)
         self._first.addItems(_GUI._FIRST_ITEMS)
         self._first.setCurrentIndex(1 if str(prof.first).lower() == "even" else 0)
         first_row.addWidget(self._first, 1)
@@ -80,6 +82,7 @@ class PrinterDuplexCapabilityDialog(QDialog):
         second_row = QHBoxLayout()
         second_row.addWidget(QLabel("第 2 趟顺序："))
         self._reverse = QComboBox()
+        _GUI._disable_combo_wheel(self._reverse)
         self._reverse.addItems(["逆序（整叠原样搬回纸盘）", "正序（第 2 趟自己重排）"])
         self._reverse.setCurrentIndex(0 if prof.reverse_second else 1)
         second_row.addWidget(self._reverse, 1)
@@ -258,6 +261,7 @@ class PrintSpeedDialog(QDialog):
         g1 = QGroupBox("第 1 趟耗时模型（0 = 该分量仍用自动学习值）")
         f1 = QFormLayout(g1)
         self._a = QDoubleSpinBox()
+        _GUI._disable_spin_wheel(self._a)
         self._a.setRange(0.0, 600.0)
         self._a.setDecimals(1)
         self._a.setSingleStep(0.5)
@@ -267,6 +271,7 @@ class PrintSpeedDialog(QDialog):
                            "驱动量不准时（只回报「开始打印」）就手填，比如这台机器约 13 秒。")
         f1.addRow("启动 / 预热：", self._a)
         self._b = QDoubleSpinBox()
+        _GUI._disable_spin_wheel(self._b)
         self._b.setRange(0.0, 600.0)
         self._b.setDecimals(2)
         self._b.setSingleStep(0.1)
@@ -281,6 +286,7 @@ class PrintSpeedDialog(QDialog):
         g2 = QGroupBox("完成回报门槛（判断打印机那句「打完了」可不可信）")
         f2 = QFormLayout(g2)
         self._ratio = QSpinBox()
+        _GUI._disable_spin_wheel(self._ratio)
         self._ratio.setRange(0, 100)
         self._ratio.setSingleStep(5)
         self._ratio.setSuffix(" %")
@@ -292,6 +298,7 @@ class PrintSpeedDialog(QDialog):
                                "按钮从窗口出现那刻起就能点，什么时候算打完由你按。")
         f2.addRow("放行比例：", self._ratio)
         self._ready = QDoubleSpinBox()
+        _GUI._disable_spin_wheel(self._ready)
         self._ready.setRange(0.0, 3600.0)
         self._ready.setDecimals(0)
         self._ready.setSingleStep(5.0)
@@ -475,7 +482,9 @@ class DefaultTaskOptionsDialog(QDialog):
     """
 
     def __init__(self, parent=None, options=None, paper_size: str = "",
-                 theme_manager=None):
+                 theme_manager=None, printer_name: str = "",
+                 printer_names=None, printer_color_overrides=None,
+                 printer_color_caps=None):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("默认任务参数")
@@ -484,6 +493,22 @@ class DefaultTaskOptionsDialog(QDialog):
         if paper_size:
             opts["paper"] = _GUI.normalize_paper_size(paper_size)
         lay = QVBoxLayout(self)
+
+        # 按打印机队列记录的颜色覆盖（"" = 跟随全局默认）
+        self._printer_color_caps = dict(printer_color_caps or {})
+        _queues: list[str] = []
+        _seen_q: set[str] = set()
+        for _q in ([printer_name] + list(printer_names or [])
+                   + list((printer_color_overrides or {}).keys())):
+            _qs = str(_q or "").strip()
+            if _qs and _qs not in _seen_q:
+                _seen_q.add(_qs)
+                _queues.append(_qs)
+        self._printer_queues = _queues
+        self._printer_color_overrides: dict[str, str] = {
+            _q: _GUI.normalize_printer_color_mode((printer_color_overrides or {}).get(_q, ""))
+            for _q in _queues
+        }
 
         head = QLabel("这里是任务的默认打印参数：没有单独改过的任务都按这一份打印。"
                       "页面设置（纸张/方向/页边距）只对表格与图片生效，"
@@ -510,6 +535,63 @@ class DefaultTaskOptionsDialog(QDialog):
             "双面时的翻转方向。自动 = 横向文件用短边翻转、纵向（或方向未知）用长边翻转；"
             "选长边/短边则不再按页面方向推导（单面打印时本项无效）")
         f1.addRow("双面模式：", self._duplex_mode)
+
+        # 颜色模式（全局默认 + 按打印机队列自定义覆写）
+        self._color_mode = _GUI._combo(list(_GUI.COLOR_MODE_LABELS))
+        _GUI._disable_combo_wheel(self._color_mode)
+        self._color_mode.setCurrentIndex(
+            _GUI._index_of(_GUI.COLOR_MODE_VALUES, opts.get("color_mode", "grayscale")))
+        self._color_mode.setToolTip(
+            "所有新加入任务的默认颜色模式（出厂默认灰度）。\n"
+            "灰度 / 纯黑白按黑白计费；彩色按彩打单价计费。")
+        f1.addRow("默认颜色模式：", self._color_mode)
+
+        self._printer_color_queue = None
+        self._printer_color_mode = None
+        self._printer_color_cap_label = None
+        if self._printer_queues:
+            _pm_row = QHBoxLayout()
+            _pm_row.setSpacing(6)
+            self._printer_color_queue = _GUI._combo(self._printer_queues)
+            _GUI._disable_combo_wheel(self._printer_color_queue)
+            self._printer_color_queue.setToolTip("选择要自定义默认颜色模式的打印队列")
+            self._printer_color_mode = _GUI._combo(
+                ["跟随全局默认"] + list(_GUI.COLOR_MODE_LABELS))
+            _GUI._disable_combo_wheel(self._printer_color_mode)
+            self._printer_color_mode.setToolTip(
+                "仅对所选打印队列生效：设为「跟随全局默认」时使用上方默认颜色模式；\n"
+                "可为彩色机单独设为彩色，或为某台黑白机设为纯黑白。")
+            _pm_row.addWidget(self._printer_color_queue, 3)
+            _pm_row.addWidget(self._printer_color_mode, 2)
+            f1.addRow("按打印机颜色：", _pm_row)
+
+            self._printer_color_cap_label = QLabel("")
+            self._printer_color_cap_label.setWordWrap(True)
+            self._printer_color_cap_label.setStyleSheet("font-size: 11px; color: #7f8c8d;")
+            f1.addRow("", self._printer_color_cap_label)
+
+            self._printer_color_queue.currentIndexChanged.connect(self._on_printer_color_queue_changed)
+            self._printer_color_mode.currentIndexChanged.connect(self._on_printer_color_mode_changed)
+            self._sync_printer_color_row()
+
+        # 通用每版多页（N-up，仅 PDF / Word 系 / 纯文本生效）
+        self._pages_per_sheet = _GUI._combo(list(_GUI.NUP_PANEL_LABELS))
+        _GUI._disable_combo_wheel(self._pages_per_sheet)
+        self._pages_per_sheet.setCurrentIndex(
+            _GUI._index_of(_GUI.NUP_PANEL_VALUES, int(opts.get("pages_per_sheet") or 1)))
+        self._pages_per_sheet.setToolTip(
+            "新加入的 PDF / Word / 纯文本任务默认每版合并页数（默认 1 页正常打印）。\n"
+            "图片、表格与演示文稿不受本项影响；每版多页大于 1 时自动停用封面单独打印。")
+        f1.addRow("每版页数：", self._pages_per_sheet)
+
+        # 多份对照（默认对照）
+        self._collate = _GUI._combo(list(_GUI.COLLATE_LABELS))
+        _GUI._disable_combo_wheel(self._collate)
+        self._collate.setCurrentIndex(0 if opts.get("collate", True) else 1)
+        self._collate.setToolTip(
+            "打印多份且超过 1 版时的默认出纸顺序：对照 = 逐份成套（1,2,3 1,2,3）；\n"
+            "非对照 = 逐页连续（1,1,1 2,2,2）。")
+        f1.addRow("多份对照：", self._collate)
         lay.addWidget(g1)
 
         # ── ② 页面 ──
@@ -541,8 +623,8 @@ class DefaultTaskOptionsDialog(QDialog):
             sp.setValue(float(opts[key]))
             sp.setToolTip("表格版式的页边距；图片固定 10mm 居中，"
                           "Word/PDF 的排版由文档自己决定，都不受这一项影响")
-            # 纯输入框：去掉上下箭头（与右侧「任务参数」面板同一口径，2026-11-03）
-            _GUI._hide_spin_buttons(sp)
+            # 保留右侧 ▲/▼ 微调按钮（步进 0.1 cm），并禁止滚轮误改数值
+            _GUI._disable_spin_wheel(sp)
             self._margin_spins[key] = sp
             f2.addRow(label, sp)
 
@@ -552,7 +634,7 @@ class DefaultTaskOptionsDialog(QDialog):
         self._header.setSingleStep(0.1)
         self._header.setSuffix(" cm")
         self._header.setValue(float(opts["header_cm"]))
-        _GUI._hide_spin_buttons(self._header)
+        _GUI._disable_spin_wheel(self._header)
         f2.addRow("页眉：", self._header)
         self._footer = QDoubleSpinBox()
         self._footer.setRange(0.0, 10.0)
@@ -560,7 +642,7 @@ class DefaultTaskOptionsDialog(QDialog):
         self._footer.setSingleStep(0.1)
         self._footer.setSuffix(" cm")
         self._footer.setValue(float(opts["footer_cm"]))
-        _GUI._hide_spin_buttons(self._footer)
+        _GUI._disable_spin_wheel(self._footer)
         f2.addRow("页脚：", self._footer)
 
         center_row = QHBoxLayout()
@@ -585,6 +667,7 @@ class DefaultTaskOptionsDialog(QDialog):
         self._fit.setToolTip("表格缩放方式：整页一页 / 所有列压一页 / 所有行压一页 / 不缩放")
         f3.addRow("缩放：", self._fit)
         self._scale = QSpinBox()
+        _GUI._disable_spin_wheel(self._scale)
         self._scale.setRange(10, 400)
         self._scale.setSingleStep(5)
         self._scale.setSuffix(" %")
@@ -634,6 +717,10 @@ class DefaultTaskOptionsDialog(QDialog):
         g5 = QGroupBox("Markdown（.md 文件）")
         f5 = QFormLayout(g5)
         _md_entries, _md_missing = _GUI._md_engine_entries()
+        try:
+            from converter import MD_ENGINE_INSTALL_HINTS as _md_hints
+        except Exception:
+            _md_hints = {}
         self._md_values = [v for v, _label in _md_entries]
         self._md_engine = _GUI._combo([label for _v, label in _md_entries])
         _GUI._disable_combo_wheel(self._md_engine)
@@ -642,18 +729,29 @@ class DefaultTaskOptionsDialog(QDialog):
                 _item = self._md_engine.model().item(_i)
                 if _item is not None:
                     _item.setEnabled(False)
-                    _item.setToolTip(f"本机没有可用的{_GUI.MD_ENGINE_LABELS.get(_val, _val)}")
+                    _extra = _md_hints.get(_val, "")
+                    _item.setToolTip(
+                        f"本机未安装：{_GUI.MD_ENGINE_LABELS.get(_val, _val)}\n{_extra}\n安装完成后重启本工具即可启用。"
+                        if _extra else f"本机没有可用的{_GUI.MD_ENGINE_LABELS.get(_val, _val)}")
         _want = opts.get("md_engine") or "auto"
         if _want in _md_missing or _want not in self._md_values:
             _want = "auto"
         self._md_engine.setCurrentIndex(_GUI._index_of(self._md_values, _want))
         self._md_engine.setToolTip(
-            "Markdown 转 PDF 用的引擎。「自动」= 有 LaTeX 公式就用无头浏览器、"
-            "没有就用 wkhtmltopdf（改动前的老行为）；灰掉的项表示本机缺这个组件")
+            "Markdown 转 PDF 用的引擎。「自动」= 有 LaTeX 公式用无头浏览器、"
+            "无公式优先 wkhtmltopdf（未安装时自动回落系统自带浏览器或内置兜底）；"
+            "灰掉的项表示本机未安装该组件，悬停可看安装说明")
         f5.addRow("转换引擎：", self._md_engine)
         if _md_missing:
-            _hint = QLabel("本机缺少：" + "、".join(_GUI.MD_ENGINE_LABELS.get(v, v) for v in _md_missing)
-                           + "（对应项已置灰）")
+            _miss_names = "、".join(_GUI.MD_ENGINE_LABELS.get(v, v) for v in _md_missing)
+            _guide_lines = [
+                f"本机未安装：{_miss_names}（对应项已置灰；「自动」会自动回落到系统自带浏览器或内置兜底，仍可正常打印）。"
+            ]
+            for _mv in _md_missing:
+                if _mv in _md_hints:
+                    _guide_lines.append("• " + _md_hints[_mv])
+            _guide_lines.append("安装完成后重启本工具即可启用。")
+            _hint = QLabel("\n".join(_guide_lines))
             _hint.setWordWrap(True)
             _hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
             f5.addRow("", _hint)
@@ -685,6 +783,13 @@ class DefaultTaskOptionsDialog(QDialog):
         self._ppt_handout_order.setToolTip(
             "讲义里幻灯片的排列顺序：水平 = 先左右再上下；垂直 = 先上下再左右（只在「讲义」时生效）")
         f6.addRow("讲义顺序：", self._ppt_handout_order)
+        self._ppt_handout_orientation = _GUI._combo(_GUI.PPT_ORIENTATION_LABELS)
+        _GUI._disable_combo_wheel(self._ppt_handout_orientation)
+        self._ppt_handout_orientation.setCurrentIndex(_GUI._index_of(
+            _GUI.PPT_ORIENTATION_VALUES, str(opts.get("ppt_handout_orientation") or "auto")))
+        self._ppt_handout_orientation.setToolTip(
+            "讲义/备注页/大纲的纸张方向：自动 = 遵循文件本身设置；纵向 / 横向 = 显式指定")
+        f6.addRow("纸张方向：", self._ppt_handout_orientation)
         self._ppt_frame_slides = _GUI.ThemedCheckBox("幻灯片加框", theme_manager=theme_manager)
         self._ppt_frame_slides.setChecked(bool(opts.get("ppt_frame_slides")))
         self._ppt_frame_slides.setToolTip("给每张幻灯片加一圈边框（WPS 原生支持；PowerPoint 由本工具导出后补画）")
@@ -722,13 +827,58 @@ class DefaultTaskOptionsDialog(QDialog):
             _GUI.logger.debug("同步缩放可用态失败", exc_info=True)
 
     def _sync_ppt_enabled(self, *_args) -> None:
-        """演示文稿版式联动：每页张数/讲义顺序只在「讲义」时可用。"""
+        """演示文稿版式联动：每页张数/讲义顺序只在「讲义」时可用；纸张方向在讲义/备注页/大纲时可用。"""
         try:
             layout = _GUI.PPT_LAYOUT_VALUES[max(0, self._ppt_layout.currentIndex())]
             self._ppt_slides_per_page.setEnabled(layout == "handouts")
             self._ppt_handout_order.setEnabled(layout == "handouts")
+            if hasattr(self, "_ppt_handout_orientation"):
+                self._ppt_handout_orientation.setEnabled(layout in ("handouts", "notes", "outline"))
         except Exception:
             _GUI.logger.debug("同步演示文稿版式可用态失败", exc_info=True)
+
+    def _sync_printer_color_row(self) -> None:
+        if self._printer_color_queue is None or self._printer_color_mode is None:
+            return
+        idx = self._printer_color_queue.currentIndex()
+        if idx < 0 or idx >= len(self._printer_queues):
+            return
+        q = self._printer_queues[idx]
+        ov = self._printer_color_overrides.get(q, "")
+        self._printer_color_mode.blockSignals(True)
+        try:
+            mode_idx = (1 + _GUI._index_of(_GUI.COLOR_MODE_VALUES, ov)) if ov else 0
+            self._printer_color_mode.setCurrentIndex(mode_idx)
+        finally:
+            self._printer_color_mode.blockSignals(False)
+        if self._printer_color_cap_label is not None:
+            cap = self._printer_color_caps.get(q)
+            cap_text = {True: "自动识别：彩色机", False: "自动识别：黑白机"}.get(cap, "自动识别：未知")
+            ov_count = sum(1 for v in self._printer_color_overrides.values() if v)
+            tail = f" · 已有 {ov_count} 台自定义" if ov_count else ""
+            self._printer_color_cap_label.setText(f"{q}（{cap_text}{tail}）")
+
+    def _on_printer_color_queue_changed(self, *_args) -> None:
+        self._sync_printer_color_row()
+
+    def _on_printer_color_mode_changed(self, idx: int) -> None:
+        if self._printer_color_queue is None:
+            return
+        q_idx = self._printer_color_queue.currentIndex()
+        if q_idx < 0 or q_idx >= len(self._printer_queues):
+            return
+        q = self._printer_queues[q_idx]
+        if idx <= 0:
+            self._printer_color_overrides[q] = ""
+        else:
+            pos = idx - 1
+            self._printer_color_overrides[q] = (
+                _GUI.COLOR_MODE_VALUES[pos] if 0 <= pos < len(_GUI.COLOR_MODE_VALUES) else "")
+        self._sync_printer_color_row()
+
+    def printer_color_overrides(self) -> dict:
+        """返回对话框内所有打印队列的颜色模式覆写字典（"" 表示跟随全局默认）。"""
+        return dict(self._printer_color_overrides)
 
     def _on_reset(self) -> None:
         try:
@@ -736,6 +886,14 @@ class DefaultTaskOptionsDialog(QDialog):
             self._duplex.setCurrentIndex(0 if d["duplex"] == "on" else 1)
             self._duplex_mode.setCurrentIndex(
                 {"long-edge": 1, "short-edge": 2}.get(str(d["duplex_mode"] or ""), 0))
+            self._color_mode.setCurrentIndex(
+                _GUI._index_of(_GUI.COLOR_MODE_VALUES, str(d.get("color_mode") or "grayscale")))
+            for _q in list(self._printer_color_overrides.keys()):
+                self._printer_color_overrides[_q] = ""
+            self._sync_printer_color_row()
+            self._pages_per_sheet.setCurrentIndex(
+                _GUI._index_of(_GUI.NUP_PANEL_VALUES, int(d.get("pages_per_sheet") or 1)))
+            self._collate.setCurrentIndex(0 if d.get("collate", True) else 1)
             self._paper.setCurrentIndex(_GUI._index_of(_GUI.PAPER_SIZES, d["paper"]))
             self._orientation.setCurrentIndex(_GUI._index_of(_GUI.ORIENTATION_VALUES, d["orientation"]))
             for key, sp in self._margin_spins.items():
@@ -760,6 +918,8 @@ class DefaultTaskOptionsDialog(QDialog):
                 _GUI.PPT_SLIDES_PER_PAGE_VALUES, int(d["ppt_slides_per_page"])))
             self._ppt_handout_order.setCurrentIndex(
                 _GUI._index_of(_GUI.PPT_ORDER_VALUES, str(d["ppt_handout_order"])))
+            self._ppt_handout_orientation.setCurrentIndex(
+                _GUI._index_of(_GUI.PPT_ORIENTATION_VALUES, str(d.get("ppt_handout_orientation", "auto"))))
             self._ppt_frame_slides.setChecked(bool(d["ppt_frame_slides"]))
             self._ppt_print_hidden.setChecked(bool(d["ppt_print_hidden"]))
             self._sync_scale_enabled()
@@ -774,6 +934,11 @@ class DefaultTaskOptionsDialog(QDialog):
             "duplex": "on" if self._duplex.currentIndex() == 0 else "off",
             "duplex_mode": ("", "long-edge", "short-edge")[
                 min(2, max(0, self._duplex_mode.currentIndex()))],
+            "color_mode": _GUI.COLOR_MODE_VALUES[
+                max(0, min(len(_GUI.COLOR_MODE_VALUES) - 1, self._color_mode.currentIndex()))],
+            "pages_per_sheet": _GUI.NUP_PANEL_VALUES[
+                max(0, min(len(_GUI.NUP_PANEL_VALUES) - 1, self._pages_per_sheet.currentIndex()))],
+            "collate": self._collate.currentIndex() == 0,
             "paper": _GUI.PAPER_SIZES[max(0, self._paper.currentIndex())],
             "orientation": _GUI.ORIENTATION_VALUES[max(0, self._orientation.currentIndex())],
             "header_cm": round(float(self._header.value()), 2),
@@ -796,6 +961,8 @@ class DefaultTaskOptionsDialog(QDialog):
                 max(0, self._ppt_slides_per_page.currentIndex())],
             "ppt_handout_order": _GUI.PPT_ORDER_VALUES[
                 max(0, self._ppt_handout_order.currentIndex())],
+            "ppt_handout_orientation": _GUI.PPT_ORIENTATION_VALUES[
+                max(0, self._ppt_handout_orientation.currentIndex())],
             "ppt_frame_slides": bool(self._ppt_frame_slides.isChecked()),
             "ppt_print_hidden": bool(self._ppt_print_hidden.isChecked()),
         }
@@ -844,13 +1011,13 @@ class PrintScaleDialog(QDialog):
                               "自定义百分比：10%–400%")
         f.addRow("缩放方式：", self._mode)
         self._percent = QSpinBox()
+        _GUI._disable_spin_wheel(self._percent)
         self._percent.setRange(_GUI.SCALE_PERCENT_MIN, _GUI.SCALE_PERCENT_MAX)
         self._percent.setSingleStep(5)
         self._percent.setSuffix(" %")
         self._percent.setValue(int(percent))
         self._percent.setToolTip("只在「自定义百分比」时使用；100% 等于实际大小，"
                                  "大于 100% 的超出部分会被居中裁掉")
-        _GUI._hide_spin_buttons(self._percent)
         f.addRow("百分比：", self._percent)
         self._note = QLabel("")
         self._note.setWordWrap(True)
@@ -960,6 +1127,7 @@ class BlankSplitDialog(QDialog):
         f.addRow("问不问：", self._ask)
 
         self._th_manual = QSpinBox()
+        _GUI._disable_spin_wheel(self._th_manual)
         self._th_manual.setRange(1, 100)
         self._th_manual.setSingleStep(5)
         self._th_manual.setSuffix(" %")
@@ -967,10 +1135,10 @@ class BlankSplitDialog(QDialog):
         self._th_manual.setToolTip("不支持自动双面（需要手动翻纸）的机型：达到这个空白页率就拆。"
                                    "拆开后单面那叠不必白走第 2 趟（纸不省，省的是这一趟），"
                                    "所以阈值低一些")
-        _GUI._hide_spin_buttons(self._th_manual)
         f.addRow("人工翻纸机型 ≥", self._th_manual)
 
         self._th_auto = QSpinBox()
+        _GUI._disable_spin_wheel(self._th_auto)
         self._th_auto.setRange(1, 100)
         self._th_auto.setSingleStep(5)
         self._th_auto.setSuffix(" %")
@@ -978,7 +1146,6 @@ class BlankSplitDialog(QDialog):
         self._th_auto.setToolTip("支持自动双面的机型：双面一次成型、不用翻纸，拆开只买「两叠"
                                  "分开、单面那叠先出来」（纸同样一张不多、一张不少），"
                                  "所以阈值高一些")
-        _GUI._hide_spin_buttons(self._th_auto)
         f.addRow("自动双面机型 ≥", self._th_auto)
 
         self._note = QLabel("")
@@ -1094,32 +1261,32 @@ class BigJobGuardDialog(QDialog):
         f.addRow("分块：", self._enabled)
 
         self._threshold = QSpinBox()
+        _GUI._disable_spin_wheel(self._threshold)
         self._threshold.setRange(2, 5000)
         self._threshold.setSingleStep(10)
         self._threshold.setSuffix(" 面")
         self._threshold.setValue(max(2, int(threshold or 60)))
         self._threshold.setToolTip("整单面数超过它才分块（普通小单一个作业，行为完全不变）")
-        _GUI._hide_spin_buttons(self._threshold)
         f.addRow("超过多少面：", self._threshold)
 
         self._chunk = QSpinBox()
+        _GUI._disable_spin_wheel(self._chunk)
         self._chunk.setRange(2, 400)
         self._chunk.setSingleStep(10)
         self._chunk.setSuffix(" 面/块")
         self._chunk.setValue(max(2, int(chunk_sides or 40)))
         self._chunk.setToolTip("每块最多多少面。双面会自动取偶数（否则跨块的正反面会配错），"
                                "手动双面/攒批/虚拟打印机不分块")
-        _GUI._hide_spin_buttons(self._chunk)
         f.addRow("每块多少面：", self._chunk)
 
         self._pause = QSpinBox()
+        _GUI._disable_spin_wheel(self._pause)
         self._pause.setRange(0, 5000)
         self._pause.setSingleStep(100)
         self._pause.setSuffix(" ms")
         self._pause.setValue(max(0, int(pause_ms if pause_ms is not None else 400)))
         self._pause.setToolTip("上一块出完纸之后再额外多停一下（给引擎余量）；0 = 不等。"
                                "等上一块排空最长 180s，超时只记日志、不判失败")
-        _GUI._hide_spin_buttons(self._pause)
         f.addRow("块间再停留：", self._pause)
         lay.addWidget(g)
 

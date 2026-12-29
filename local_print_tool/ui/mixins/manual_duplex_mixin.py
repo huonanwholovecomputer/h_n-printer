@@ -834,7 +834,8 @@ class ManualDuplexMixin:
             _GUI.QMessageBox.warning(self, "默认任务参数", "打开设置窗口失败，详见日志。")
 
     def _apply_default_task_options(self, vals: dict, layout_before: dict | None = None,
-                                    ppt_layout_before: dict | None = None) -> bool:
+                                    ppt_layout_before: dict | None = None,
+                                    printer_color_overrides: dict | None = None) -> bool:
         """把「默认任务参数」页的值写进配置并落盘（原 _on_default_task_options 的保存体）。
 
         两件事分开存、各自独立生效（见 printer_config 的 DEFAULT_TASK_OPTIONS 注释）：
@@ -863,6 +864,19 @@ class ManualDuplexMixin:
             self._config.default_task_options = {
                 k: v for k, v in vals.items() if _GUI.DEFAULT_TASK_OPTIONS.get(k) != v
             }
+            # 按打印机队列保存自定义默认颜色模式（只写变动项，不创建空档案）
+            if isinstance(printer_color_overrides, dict):
+                for _pq, _pcm in printer_color_overrides.items():
+                    _pqs = str(_pq or "").strip()
+                    if not _pqs:
+                        continue
+                    _norm_cm = _GUI.normalize_printer_color_mode(_pcm)
+                    _has_prof = _pqs in (self._config.printer_profiles or {})
+                    if _norm_cm or _has_prof:
+                        _cur_cm = _GUI.normalize_printer_color_mode(
+                            getattr(self._config.get_profile(_pqs), "default_color_mode", ""))
+                        if _norm_cm != _cur_cm:
+                            self._config.update_profile(_pqs, default_color_mode=_norm_cm)
             # 版式默认值（纸张/方向/页边距/缩放/范围/选哪张表…）变了 ⇒ 队列里「跟随默认」
             # 的表格文件**必须按新版式重导**。旧代码只改配置、缓存 PDF 原样留着，于是
             # 「改了页边距/纸张，打出来还是老版式」，列表里的页数/方向也停在旧值
@@ -914,9 +928,15 @@ class ManualDuplexMixin:
             # 而"横向文件走了长边翻转"正是这个字段的现场问题（2026-12-02）。
             _dm_label = {"long-edge": "长边翻转", "short-edge": "短边翻转"}.get(
                 str(vals.get("duplex_mode") or ""), "自动（按页面方向）")
+            _cm_label = _GUI.COLOR_MODE_LABELS[
+                _GUI._index_of(_GUI.COLOR_MODE_VALUES, vals.get("color_mode", "grayscale"))]
+            _nup_val = _GUI.normalize_pages_per_sheet(vals.get("pages_per_sheet", 1))
+            _nup_part = f"／每版{_nup_val}页" if _nup_val > 1 else ""
+            _col_part = "／非对照" if not vals.get("collate", True) else ""
             self._log(f"⚙ 默认任务参数已保存：纸张 {self._config.paper_size}"
                       f"／{'双面' if vals.get('duplex') == 'on' else '单面'}"
                       f"·{_dm_label}"
+                      f"／{_cm_label}{_nup_part}{_col_part}"
                       f"／{_GUI.ORIENTATION_LABELS[_GUI._index_of(_GUI.ORIENTATION_VALUES, vals.get('orientation'))]}"
                       f"／页边距 {vals.get('margin_left_cm')}cm（下一批打印生效）")
             for _tk, _rows in sorted(_stale.items()):

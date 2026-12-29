@@ -224,6 +224,8 @@ class PrintWorker(QThread):
         # 本批落进补救台账的记录（dict）—— `_print_manual_batch` 在"跳过/超时/第 2 趟失败"
         # 时写入，run() 据此发 `job_stalled` 而不是 `job_finished(False)`。每批开始清空。
         self._stalled_record = None
+        # 本轮打印已生成 N-up 拼版 PDF 的路径集合（页码范围与多页合一均已落在该 PDF 上）
+        self._nup_applied_paths: set[str] = set()
 
     def set_md_engine_default(self, md_engine):
         """注入全局默认 Markdown 引擎（任务未自带 md_engine 时使用）。"""
@@ -294,14 +296,34 @@ class PrintWorker(QThread):
         """
         return _GUI.cloud_word_com_allowed(getattr(job, "uploader_is_admin", False))
 
-    def _effective_pages(self, job: _GUI.PrintJob, print_path: str = "") -> int:
-        """本任务**实际会打印**的有效页数（单页硬闸门的判据）；0 = 确实未知。
+    def _effective_nup(self, job: _GUI.PrintJob) -> int:
+        """本任务实际生效的每版页数（不支持的格式一律返回 1）。"""
+        nup = _GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+        if nup > 1 and _GUI.nup_layout.nup_applies(getattr(job, "file_path", "") or ""):
+            return nup
+        return 1
 
-        为什么优先数真实 PDF：job.page_count 可能过时/未知（旧配置、云端订单还没做页数
-        分析时是 0），而"要不要请求双面"必须按**真的要打几页**决定。
-        只在 `page_count <= 1` 时才去解析 PDF —— 页数 ≥2 时按已知页数套页码范围就够了
-        （范围解析不依赖 PDF 内容），免得每次打印都白解析一遍 PDF。
+    def _job_color_mode(self, job: _GUI.PrintJob) -> str:
+        """本任务的颜色模式（grayscale / bw / color）。"""
+        return _GUI.normalize_color_mode(getattr(job, "color_mode", _GUI.COLOR_MODE_DEFAULT))
+
+    def _job_collate(self, job: _GUI.PrintJob) -> bool:
+        """本任务是否对照打印（True=1,2,3 1,2,3；False=1,1,1 2,2,2）。"""
+        return bool(getattr(job, "collate", True))
+
+    def _effective_pages(self, job: _GUI.PrintJob, print_path: str = "") -> int:
+        """本任务**实际会打印**的有效版数（单页硬闸门的判据）；0 = 确实未知。
+
+        若 print_path 已是本轮生成的 N-up 拼版 PDF，其页数本身就是折算范围与拼版后的物理版数；
+        否则按原始 PDF 页数折算 page_range 与 pages_per_sheet。
         """
+        if print_path and print_path in self._nup_applied_paths:
+            try:
+                _c = int(_GUI.count_pdf_pages(print_path) or 0)
+                if _c > 0:
+                    return _c
+            except Exception:
+                pass
         n = int(getattr(job, "page_count", 0) or 0)
         if n <= 1:
             for _p in (print_path, getattr(job, "cached_pdf", ""),
@@ -317,9 +339,13 @@ class PrintWorker(QThread):
         if n <= 0:
             return 0
         try:
-            return int(_GUI._count_pages_in_range(getattr(job, "page_range", "") or "", n))
+            eff = int(_GUI._count_pages_in_range(getattr(job, "page_range", "") or "", n))
         except Exception:
-            return n
+            eff = n
+        nup = self._effective_nup(job)
+        if eff > 0 and nup > 1:
+            return _GUI.nup_page_count(eff, nup)
+        return eff
 
     def _effective_duplex(self, job: _GUI.PrintJob, n_pages: int = 0) -> str:
         """本次实际该请求的双面模式：有效页数 == 1 ⇒ "off"（单页硬闸门，2026-10-17 事故）。
@@ -369,10 +395,10 @@ class PrintWorker(QThread):
     def _simplex_pages_of(self, job: _GUI.PrintJob) -> set[int]:
         """「封面单独打印」勾选的**单面页**（1-based，已与页码范围求交）。
 
-        没有勾选 / 页数未知 / 范围为空 ⇒ 空集（= 老行为，一个页序分支都不动）。
-        为什么要跟页码范围求交：页码范围和单面页是两份独立输入，后者合法但不生效的页
-        （比如把范围改成 2-31 后单面页里还留着 1）应该静默忽略，而不是让整单打不出来。
+        开启每版多页（N-up）时封面单面不适用，返回空集。
         """
+        if self._effective_nup(job) > 1:
+            return set()
         if not getattr(job, "simplex_enabled", False):
             return set()
         n = int(getattr(job, "page_count", 0) or 0)
@@ -425,8 +451,12 @@ class PrintWorker(QThread):
         只要存在"部分页单面"就一律走两趟（与机型无关：这类打印本来就要人工翻一次纸）。
         """
         p = self._manual_profile
-        if int(_GUI._count_pages_in_range(getattr(job, "page_range", "") or "",
-                                     int(getattr(job, "page_count", 0) or 0))) == 1:
+        _eff0 = int(_GUI._count_pages_in_range(getattr(job, "page_range", "") or "",
+                                                int(getattr(job, "page_count", 0) or 0)))
+        _nup0 = self._effective_nup(job)
+        if _eff0 > 0 and _nup0 > 1:
+            _eff0 = _GUI.nup_page_count(_eff0, _nup0)
+        if _eff0 == 1:
             return False
         if job.duplex == "on" and self._simplex_pages_of(job):
             # 全部页都是单面 ⇒ 等价纯单面（见 `_simplex_covers_all`）：交给正常单面路径
@@ -565,13 +595,7 @@ class PrintWorker(QThread):
         return bool(self._flip_continue)
 
     def _job_copy_pages(self, job: _GUI.PrintJob, print_path: str) -> list[list[int]]:
-        """本任务**每一份**要打的页码（1-based，已应用页码范围）→ [[p…], [p…]]。
-
-        返回 [] 表示**这份 PDF 读不出来**（损坏 / 加密 / PyMuPDF 打不开）——调用方据此
-        **退回单文件直打**（`_print_one_job` 会按真实 PDF 自己兜底），绝不能用
-        `job.page_count` 兜底去"取页"：那会合出一份空文档，把 duplex 静默降成单面
-        （`verify_incident_single_page_duplex` 的 G1 正是钉这个：未知 ≠ 1 页）。
-        """
+        """本任务**每一份**要打的页码（1-based，已应用页码范围）→ [[p…], [p…]]。"""
         try:
             n = int(_GUI.count_pdf_pages(print_path) or 0)
         except Exception:
@@ -580,7 +604,8 @@ class PrintWorker(QThread):
             return []
         try:
             import pdf_printer as _pp
-            sel = [i + 1 for i in _pp._parse_page_range(getattr(job, "page_range", "") or "", n)]
+            _rng = "" if (print_path in self._nup_applied_paths) else (getattr(job, "page_range", "") or "")
+            sel = [i + 1 for i in _pp._parse_page_range(_rng, n)]
         except Exception:
             sel = []
         if not sel:
@@ -832,6 +857,9 @@ class PrintWorker(QThread):
             if len(mergeable) < 2:
                 # 只有一份可合并（或都不可合并）→ 合并没有收益，直接逐份单打（保持旧行为）
                 return self._print_solo_group(group, base_offset, total_sides), 0
+            if (not bool(mergeable[0].get("collate", True))) and any(int(r.get("copies") or 1) > 1 for r in mergeable):
+                # 非对照多份（1,1,1 2,2,2）需要 print_pdf 原生按非对照展开，直接走逐份单打
+                return self._print_solo_group(group, base_offset, total_sides), 0
 
             # ── 合并段：每个文件的**每一份**各占一段（份数已在 `_job_copy_pages` 里重复）──
             segs: list[tuple[dict, list[int]]] = [
@@ -901,6 +929,7 @@ class PrintWorker(QThread):
                 paper=self._paper_for([r.get("job") for r in mergeable]),
                 scale_mode=self._scale_mode,
                 scale_percent=self._scale_percent,
+                color_mode=str(mergeable[0].get("color_mode") or _GUI.COLOR_MODE_DEFAULT),
                 coverage_sink=_cov,
                 **self._big_job_kwargs(),
             )
@@ -1112,7 +1141,8 @@ class PrintWorker(QThread):
         if duplex_mode is None:
             duplex_mode = getattr(job, "duplex_mode", "") or self._duplex_mode
         if page_range is None:
-            page_range = getattr(job, "page_range", "") or ""
+            page_range = ("" if (print_path in self._nup_applied_paths)
+                          else (getattr(job, "page_range", "") or ""))
         _cov = self._new_coverage()
         _ok, _msg = _GUI.print_pdf(
             pdf_path=print_path,
@@ -1127,6 +1157,8 @@ class PrintWorker(QThread):
             paper=self._paper_for([job]),
             scale_mode=self._scale_mode,
             scale_percent=self._scale_percent,
+            collate=self._job_collate(job),
+            color_mode=self._job_color_mode(job),
             coverage_sink=_cov,
             **self._big_job_kwargs(),
         )
@@ -1500,22 +1532,12 @@ class PrintWorker(QThread):
                 n = _GUI.count_pdf_pages(path)
                 if n <= 0:
                     n = max(1, job.page_count)
-                sel = [i + 1 for i in _pp._parse_page_range(job.page_range, n)]
+                _rng_m = "" if (path in self._nup_applied_paths) else (job.page_range or "")
+                sel = [i + 1 for i in _pp._parse_page_range(_rng_m, n)]
                 if not sel:
                     sel = list(range(1, n + 1))
                 label = job.display_name or os.path.basename(job.file_path) or f"#{_idx + 1}"
-                # 双面配对只对"请求双面、且真的不止 1 页"的文件成立。单页文件（单页硬闸门）
-                # 与 duplex=off 的单面文件都按单面入批：每页各占一张纸、背面留空 ⇒ 第 2 趟
-                # 对应槽位打空白占位页（只走纸不打墨）。判据与攒批模式
-                # （`_print_stack_pass1` 的 `dup`）完全一致。
-                # 注：1 页时 True/False 的**页序完全相同**（`build_sheets` 都得到 (p, None)），
-                #     `len(sel) > 1` 只是为了让"哪个文件是单面文件"的日志/常驻窗文案准确，
-                #     别以为它守住了什么页序口径。
                 dup = ((getattr(job, "duplex", "off") or "off") == "on") and len(sel) > 1
-                # 「封面单独打印」：勾选的那几页一页一张纸（背面留空 ⇒ 第 2 趟对应槽位是空白
-                # 占位页），其余页照旧两两配成一张纸；两段可以互相穿插。段落切分/配对全在
-                # `manual_duplex.file_plans_for_pages` 里，本函数只把**合并后的全局页码**偏移
-                # 算对（第 2 趟按持久化的 file_plans 重建，段落信息不会丢）。
                 sx = self._simplex_pages_of(job) & set(sel)
                 if not dup:
                     sx = set()          # 整份都单面：勾选框无意义，别把日志/页面文案写歪
@@ -1527,11 +1549,12 @@ class PrintWorker(QThread):
                 # 竖版是 long-edge），而不是整批一个开关 —— 这是"整单只翻一次纸"的前提。
                 file_rot = (bool(rotate) if rotate is not None
                             else self._rotate_for_job(job))
-                for c in range(max(1, job.copies)):
-                    _lbl = f"{label}（第{c + 1}份）" if job.copies > 1 else label
-                    file_plans.extend(_GUI.manual_duplex.file_plans_for_pages(
-                        _lbl, [off + x for x in sel], dup,
-                        [off + x for x in sorted(sx)], file_rot))
+                _cm = self._job_color_mode(job)
+                _one_copy = _GUI.manual_duplex.file_plans_for_pages(
+                    label, [off + x for x in sel], dup,
+                    [off + x for x in sorted(sx)], file_rot, color_mode=_cm)
+                file_plans.extend(_GUI.manual_duplex.expand_plans_for_copies(
+                    _one_copy, max(1, int(job.copies or 1)), collate=self._job_collate(job)))
                 _item_pages.append([off + x for x in sel])
                 off += n
 
@@ -1940,42 +1963,32 @@ class PrintWorker(QThread):
                 n = _GUI.count_pdf_pages(path)
                 if n <= 0:
                     n = max(1, int(job.page_count or 1))
-                sel = [i + 1 for i in _pp._parse_page_range(job.page_range, n)]
+                _rng_s = "" if (path in self._nup_applied_paths) else (job.page_range or "")
+                sel = [i + 1 for i in _pp._parse_page_range(_rng_s, n)]
                 if not sel:
                     sel = list(range(1, n + 1))
                 label = job.display_name or os.path.basename(job.file_path) or f"#{idx + 1}"
-                # 单页硬闸门（2026-10-17 现场事故）：有效页数 == 1 的文件不按双面配对
-                # （1 页凑不出"一张纸的两面"），按单面入叠 —— 它在纸叠里仍占 1 张纸、
-                # 第 2 趟对应槽位是空白占位（只走纸不打墨），张数与旧写法完全相同，
-                # 只是 file_plans/日志不再谎称它是双面任务。
                 dup = ((getattr(job, "duplex", "off") or "off") == "on" and len(sel) > 1)
-                # 「封面单独打印」：勾选的页一页一张纸（背面留空 ⇒ 第 2 趟对应槽位是空白
-                # 占位页），其余页照旧两两配成一张纸，两段可互相穿插。段落切分在
-                # `manual_duplex.split_simplex_runs` 里做，这里只把合并后的**全局页码**
-                # 偏移算对；账本里每段一条 file_plan，第 2 趟重建页序时不会丢掉段落边界。
                 sx = self._simplex_pages_of(job) & set(sel)
                 if not dup:
                     sx = set()          # 整份都单面：勾选框无意义
                 paths.append(path)
-                # 这份文件第 2 趟要不要 180° 补偿（长边/短边装订）——**逐文件**记进账本，
-                # 第 2 趟才能在同一叠里按各自方向补偿（2026-10-28 起不再要求整叠同向）。
                 _rot = self._rotate_for_job(job)
-                _runs = (_GUI.manual_duplex.split_simplex_runs([off + x for x in sel],
-                                                          [off + x for x in sorted(sx)])
-                         if sx else [([off + x for x in sel], bool(dup))])
-                for c in range(max(1, int(job.copies or 1))):
-                    _lbl = f"{label}（第{c + 1}份）" if int(job.copies or 1) > 1 else label
-                    for _pages_seg, _seg_dup in _runs:
-                        plans.append({
-                            "label": _lbl,
-                            "pages": list(_pages_seg),
-                            "second_rotate": bool(_rot),
-                            # 显示用：这份文件**自己**的页号（已应用页码范围）。
-                            # `pages` 是合并 PDF 里的页码（账本做页序要用），直接显示会让人看到
-                            # "第二个文件从第 6 页开始打"——2026-10-25 用户反馈的正是这个。
-                            "file_pages": [x - off for x in _pages_seg],
-                            "duplex": bool(_seg_dup),
-                        })
+                _cm = self._job_color_mode(job)
+                _one_copy = _GUI.manual_duplex.file_plans_for_pages(
+                    label, [off + x for x in sel], dup,
+                    [off + x for x in sorted(sx)], _rot, color_mode=_cm)
+                _expanded = _GUI.manual_duplex.expand_plans_for_copies(
+                    _one_copy, max(1, int(job.copies or 1)), collate=self._job_collate(job))
+                for _fp in _expanded:
+                    plans.append({
+                        "label": _fp.label,
+                        "pages": list(_fp.pages),
+                        "second_rotate": bool(_rot),
+                        "file_pages": [x - off for x in _fp.pages],
+                        "duplex": bool(_fp.duplex),
+                        "color_mode": _fp.color_mode,
+                    })
                 _stack_item_pages.append([off + x for x in sel])
                 off += n
 
@@ -1986,7 +1999,8 @@ class PrintWorker(QThread):
                 return False, _msg, 0
 
             file_plans = [_GUI.manual_duplex.FilePlan(fp["label"], list(fp["pages"]), bool(fp["duplex"]),
-                                                 second_rotate=fp.get("second_rotate"))
+                                                 second_rotate=fp.get("second_rotate"),
+                                                 color_mode=str(fp.get("color_mode", "") or ""))
                           for fp in plans]
             plan = _GUI.manual_duplex.plan_passes(file_plans, copies=1, first=p.first,
                                             reverse_second=p.reverse_second)
@@ -2542,6 +2556,8 @@ class PrintWorker(QThread):
                 config = _GUI.PrinterConfig()
                 config.simplex_price = cfg_dict.get("simplex_price", 0.2)
                 config.duplex_price = cfg_dict.get("duplex_price", 0.3)
+                config.color_simplex_price = cfg_dict.get("color_simplex_price", 0.4)
+                config.color_duplex_price = cfg_dict.get("color_duplex_price", 0.6)
                 config.delivery_enabled = cfg_dict.get("delivery_enabled", False)
                 config.delivery_location = cfg_dict.get("delivery_location", "")
                 config.delivery_percentages = cfg_dict.get("delivery_percentages", {})
@@ -2666,6 +2682,11 @@ class PrintWorker(QThread):
                             _layout_kwargs["print_options"] = _xo
                         elif _po:
                             _layout_kwargs["ppt_options"] = _po
+                        if ext in (".ppt", ".pptx", ".dps"):
+                            _j_eng = str(getattr(job, "engine", "") or "").strip().lower()
+                            if _j_eng in ("powerpoint", "wps", "libreoffice"):
+                                if not (ext == ".dps" and _j_eng == "powerpoint"):
+                                    _layout_kwargs["ppt_engine"] = _j_eng
                     except Exception as _e:  # noqa: BLE001 —— 版式解析失败不阻断转换
                         _GUI.logger.warning("兜底转换解析版式失败（按默认版式）: %s", _e)
                     temp_pdf = self._converter.convert(
@@ -2695,6 +2716,34 @@ class PrintWorker(QThread):
                                 _ext_i, _pg, getattr(job, 'image_orientation', 'auto'))
                         except Exception:
                             pass
+
+                # 1.6 通用每版多页（N-up）：对 PDF / Word 系 / 纯文本做矢量多页合一拼版
+                _nup = self._effective_nup(job)
+                if _nup > 1 and print_path and os.path.isfile(print_path):
+                    import pdf_printer as _pp_nup
+                    _src_total = int(_GUI.count_pdf_pages(print_path) or 0)
+                    _sel_1b = None
+                    if _src_total > 0 and (job.page_range or "").strip():
+                        _sel_0b = _pp_nup._parse_page_range(job.page_range, _src_total)
+                        if _sel_0b:
+                            _sel_1b = [i + 1 for i in _sel_0b]
+                    _nup_out = os.path.join(
+                        tempfile.gettempdir(),
+                        f"hn_nup_{os.getpid()}_{idx}_{int(time.time() * 1000)}.pdf")
+                    _nup_pdf, _nup_pages = _GUI.nup_layout.build_nup_pdf(
+                        print_path, _nup, out_path=_nup_out, selected_pages=_sel_1b)
+                    # 旧 temp_pdf 若不是 cached_pdf，立刻释放以免泄露
+                    if temp_pdf and temp_pdf != job.cached_pdf and os.path.isfile(temp_pdf):
+                        try:
+                            os.remove(temp_pdf)
+                        except OSError:
+                            pass
+                    temp_pdf = _nup_pdf
+                    print_path = _nup_pdf
+                    self._nup_applied_paths.add(_nup_pdf)
+                    self.log_message.emit(f"  → 每版 {_nup} 页拼版完成：共 {_nup_pages} 版")
+                    if defer and not self._stack_mode and _nup_pages == 1:
+                        defer = False
 
                 # 2. 分流（见上方两阶段说明）
                 # 单页硬闸门·**转换件补判**（2026-10-17 现场事故）：job.page_count 未知(0) 时
@@ -2742,13 +2791,18 @@ class PrintWorker(QThread):
                 # ⚠ 方向**不进键**：渲染是逐页按自己尺寸做的，同一作业里混竖横是安全的；
                 #   它只影响日志文案，按第一项带过去即可。
                 _eff_duplex = self._effective_duplex(job, self._effective_pages(job, print_path))
+                _cm = self._job_color_mode(job)
+                _col = self._job_collate(job)
+                _eff_range = "" if (print_path in self._nup_applied_paths) else str(getattr(job, "page_range", "") or "")
                 pending.append({
                     "idx": idx, "job": job, "path": print_path, "temp_pdf": temp_pdf,
                     "copies": copies, "dpi": effective_dpi, "ori": eff_ori,
                     "duplex": _eff_duplex,
+                    "color_mode": _cm,
+                    "collate": _col,
                     "sides": job_sides[idx] if idx < len(job_sides) else 1,
                     "key": (_eff_duplex, str(job.duplex_mode or ""),
-                            copies, effective_dpi, str(getattr(job, "page_range", "") or "")),
+                            copies, effective_dpi, _eff_range, _cm, _col),
                 })
             except Exception as e:
                 self.log_message.emit(f"  ✗ 错误: {e}")

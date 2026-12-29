@@ -72,7 +72,9 @@ class PublisherTrackerWindow(QDialog):
         self.lbl_tip.setWordWrap(True)
         root.addWidget(self.lbl_tip)
 
+        from ui.helpers import _enable_smooth_scroll
         self.table = QTableWidget(0, 7)
+        _enable_smooth_scroll(self.table)
         self.table.setHorizontalHeaderLabels(
             ["订单号", "目标设备", "开始方式", "预计开始", "状态", "金额", "操作"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)

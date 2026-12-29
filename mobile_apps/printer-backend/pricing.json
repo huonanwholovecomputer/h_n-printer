@@ -1,6 +1,8 @@
 {
   "simplex_price": 0.3,
   "duplex_price": 0.4,
+  "color_simplex_price": 0.4,
+  "color_duplex_price": 0.6,
   "cover_page_price": 0.1,
   "delivery_locations": [
     "1号楼北楼",

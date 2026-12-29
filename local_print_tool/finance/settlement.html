@@ -1919,6 +1919,8 @@ var FINANCE_PASSWORD_MIN_LEN = 6;
 var DEFAULT_PRICING = {
   simplex_price: 0.2,
   duplex_price: 0.3,
+  color_simplex_price: 0.4,
+  color_duplex_price: 0.6,
   cover_page_price: 0.10,
   delivery_percentages: { '1号楼北楼': 0, '1号楼南楼': 5, '图书馆': 15, '教学楼E/F': 20, '女生宿舍': 10 },
   urgency_prices: { '低': 0, '中': 0.08, '高': 0.15 }
@@ -2061,6 +2063,8 @@ function hasRealData(store) {
   if (cfg.pricing) {
     if (Number(cfg.pricing.simplex_price) !== DEFAULT_PRICING.simplex_price) return true;
     if (Number(cfg.pricing.duplex_price) !== DEFAULT_PRICING.duplex_price) return true;
+    if (cfg.pricing.color_simplex_price != null && Number(cfg.pricing.color_simplex_price) !== DEFAULT_PRICING.color_simplex_price) return true;
+    if (cfg.pricing.color_duplex_price != null && Number(cfg.pricing.color_duplex_price) !== DEFAULT_PRICING.color_duplex_price) return true;
     if (Number(cfg.pricing.cover_page_price) !== DEFAULT_PRICING.cover_page_price) return true;
   }
   return false;
@@ -2248,7 +2252,7 @@ function mergeStores(localStore, cloudStore) {
 /* ==================== 全局状态 ==================== */
 /* 版本号唯一来源：关于页标题 + 版本说明的最末条目都从它取。发版时只改这一处，
    别再在 renderAbout 里写死字面量（2026-11-16 现场：标题还停在 v7.10，日志已到 v7.25）。 */
-var APP_VER = 'v7.53';
+var APP_VER = 'v7.54';
 var STORE = migrateConfig(null);
 var currentKey = currentMonthKey();
 var currentTab = 'dash';
@@ -2285,6 +2289,8 @@ function migrateConfig(data) {
     var _p = c.pricing;
     if (_p.simplex_price == null) _p.simplex_price = DEFAULT_PRICING.simplex_price;
     if (_p.duplex_price == null) _p.duplex_price = DEFAULT_PRICING.duplex_price;
+    if (_p.color_simplex_price == null) _p.color_simplex_price = DEFAULT_PRICING.color_simplex_price;
+    if (_p.color_duplex_price == null) _p.color_duplex_price = DEFAULT_PRICING.color_duplex_price;
     if (_p.cover_page_price == null) _p.cover_page_price = DEFAULT_PRICING.cover_page_price;
     if (!_p.delivery_percentages || typeof _p.delivery_percentages !== 'object') _p.delivery_percentages = JSON.parse(JSON.stringify(DEFAULT_PRICING.delivery_percentages));
     if (!_p.urgency_prices || typeof _p.urgency_prices !== 'object') _p.urgency_prices = JSON.parse(JSON.stringify(DEFAULT_PRICING.urgency_prices));
@@ -8687,13 +8693,20 @@ function _renderOrderListHTML() {
           var _pvCloud = !!(f.file_id && f.has_preview);
           var _pvLocal = !_pvCloud && !_anyCloudFile && !!(o.order_number && f.file_name);
           var _pvCan = _pvCloud || _pvLocal;
+          var _cmTag = f.color_mode === 'color'
+            ? ' <span class="bound-badge yes" style="background:rgba(217,119,6,.16);color:#d97706">🎨彩打</span>'
+            : (f.color_mode === 'bw' ? ' <span style="font-size:.72rem;color:var(--muted)">[纯黑白]</span>' : '');
+          var _nupNum = parseInt(f.pages_per_sheet, 10) || 1;
+          var _nupTag = _nupNum > 1 ? ' <span style="font-size:.72rem;color:var(--muted)">[' + _nupNum + '合1]</span>' : '';
+          var _colTag = (f.collate === false || f.collate === 0) && (parseInt(f.copies, 10) || 1) > 1
+            ? ' <span style="font-size:.72rem;color:var(--muted)">[非对照]</span>' : '';
           h += '<span class="fn' + (_pvCan ? ' pv-can' : '') + '"'
             + (_pvCan ? ' title="' + (_pvCloud
                 ? '点击查看首页预览（共 ' + (parseInt(f.page_count, 10) || 1) + ' 页）'
                 : '点击查看本机生成的首页缩略图（本地单，云端没有文件副本）') + '"'
                        + ' onclick="event.stopPropagation();openFilePreview(event,\'' + oidS + '\',' + _fi + ')"'
                       : '')
-            + '>📄 ' + _hlText(f.file_name, _ordersSearchQuery()) + (f.is_free ? ' <span class="bound-badge yes">免费</span>' : '') + '</span>';
+            + '>📄 ' + _hlText(f.file_name, _ordersSearchQuery()) + _cmTag + _nupTag + _colTag + (f.is_free ? ' <span class="bound-badge yes">免费</span>' : '') + '</span>';
           h += '<span style="font-weight:700;color:' + revColor + '"><span class="price-copy" title="点击复制价格" onclick="event.stopPropagation();openPriceMenu(event,\'' + oidS + '\',' + _fi + ')">' + RMB(parseCents(f.total_price)) + '</span></span>';
           h += '<span>' + f.copies + '份</span>';
           // v7.36：页数与订单行同口径 —— **含份数**（此前这里用每份页数，2 份时 4+4 ≠ 订单行 12）。
@@ -8840,6 +8853,8 @@ function _orderFinalCents(o) {
    复制出去的数字必须就是页面上的数字。 */
 var PRICE_FALLBACK_SIMPLEX = 0.30;
 var PRICE_FALLBACK_DUPLEX = 0.40;
+var PRICE_FALLBACK_COLOR_SIMPLEX = 0.40;
+var PRICE_FALLBACK_COLOR_DUPLEX = 0.60;
 var _priceRulesCache = null;
 /* 云端模式断网时，用**上一次从云端拿到的价格**，而不是本地 STORE 里的老默认 0.2/0.3。
    2026-12-02 现场：设备离线后页面按 0.2/0.3 展示，与云端 0.3/0.4 对不上账。 */
@@ -8863,9 +8878,12 @@ function _loadCloudPriceCache() {
 function _setPriceRules(p) {
   p = p || {};
   var sp = Number(p.simplex_price), dp = Number(p.duplex_price);
+  var csp = Number(p.color_simplex_price), cdp = Number(p.color_duplex_price);
   _priceRulesCache = {
     simplex_price: (isFinite(sp) && sp > 0) ? sp : PRICE_FALLBACK_SIMPLEX,
     duplex_price: (isFinite(dp) && dp > 0) ? dp : PRICE_FALLBACK_DUPLEX,
+    color_simplex_price: (isFinite(csp) && csp > 0) ? csp : PRICE_FALLBACK_COLOR_SIMPLEX,
+    color_duplex_price: (isFinite(cdp) && cdp > 0) ? cdp : PRICE_FALLBACK_COLOR_DUPLEX,
   };
 }
 function _priceRules() {
@@ -8925,12 +8943,12 @@ function _chargeUnitsOf(eff, simplexPages) {
 function _fileCalc(f) {
   f = f || {};
   var rules = _priceRules();
-  var sp = rules.simplex_price, dp = rules.duplex_price;
+  var isColor = f.color_mode === 'color';
+  var sp = isColor ? rules.color_simplex_price : rules.simplex_price;
+  var dp = isColor ? rules.color_duplex_price : rules.duplex_price;
   var pages = _filePages(f) || 0;
   var copies = parseInt(f.copies, 10) || 1;
   if (pages <= 0) return { cost: 0, formula: '' };
-  // v7.19（L1-3）：营收接口已用 calculate_price（内部 _charge_units）算好单价与摊纸张数一并下发，
-  // 这里优先采用 —— 前端自己按**当前**定价复算，遇到历史单价/人工改价就会编出一条错算式。
   var srv = Number(f.calc_price);
   var useSrv = f.calc_price != null && f.calc_price !== '' && isFinite(srv) && srv >= 0;
   var cost = 0, formula = '';
@@ -8951,9 +8969,10 @@ function _fileCalc(f) {
     cost = pages * sp;
   }
   if (!formula) return { cost: 0, formula: '' };
-  if (useSrv) cost = srv;          // 后端定价权威（历史单价/人工改价都得以它为准）
+  if (useSrv) cost = srv;
   cost = Math.round(cost * copies * 100) / 100;
   if (copies > 1) formula = '(' + formula + ')×' + copies + '份';
+  if (isColor) formula = '[彩]' + formula;
   return { cost: cost, formula: formula };
 }
 /* 单行复制：`{订单号} — ¥{金额}`（em dash U+2014，两侧各一个空格，与本地工具一致） */
@@ -18491,8 +18510,10 @@ function renderSettings() {
 
   // 打印价格
   h += '<div class="section" data-sgrp="finance"' + _sVis('finance') + '><h2>🖨️ 打印价格 <span class="hint">' + (FINANCE_MODE === 'local' ? '本地配置（print_data.json）' : '云端配置（pricing.json，小程序 / 后端计价 / 本地打印共用）') + '</span></h2>';
-  h += '<div class="settings-row"><label>单面价（元/页）</label><input type="number" id="pricingSimplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.simplex_price || 0.2) : '') + '" placeholder="0.20" style="width:100px"></div>';
-  h += '<div class="settings-row"><label>双面价（元/张）</label><input type="number" id="pricingDuplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.duplex_price || 0.3) : '') + '" placeholder="0.30" style="width:100px"></div>';
+  h += '<div class="settings-row"><label>黑白单面价（元/页）</label><input type="number" id="pricingSimplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.simplex_price || 0.2) : '') + '" placeholder="0.20" style="width:100px"></div>';
+  h += '<div class="settings-row"><label>黑白双面价（元/张）</label><input type="number" id="pricingDuplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.duplex_price || 0.3) : '') + '" placeholder="0.30" style="width:100px"></div>';
+  h += '<div class="settings-row"><label>彩色单面价（元/页）</label><input type="number" id="pricingColorSimplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.color_simplex_price || 0.4) : '') + '" placeholder="0.40" style="width:100px"></div>';
+  h += '<div class="settings-row"><label>彩色双面价（元/张）</label><input type="number" id="pricingColorDuplex" step="0.01" min="0.01" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.color_duplex_price || 0.6) : '') + '" placeholder="0.60" style="width:100px"></div>';
   h += '<div class="settings-row"><label>首页费（元/单）</label><input type="number" id="pricingCover" step="0.01" min="0" value="' + (FINANCE_MODE === 'local' ? (STORE.config.pricing.cover_page_price || 0) : '') + '" placeholder="0.10" style="width:100px"></div>';
   h += '<div class="settings-row" style="align-items:flex-start"><label style="padding-top:6px">派送地点百分比</label><div id="pricingDeliveryList" style="flex:1;display:flex;flex-direction:column;gap:6px">' + (FINANCE_MODE === 'local' ? pricingRowsHTML('dp', STORE.config.pricing.delivery_percentages || {}, '百分比', _pricingDpKeys, true) : '<span style="color:var(--muted);font-size:.82rem">加载中…</span>') + '</div></div>';
   h += '<div class="settings-row" style="align-items:flex-start"><label style="padding-top:6px">优先级加急价</label><div id="pricingUrgencyList" style="flex:1;display:flex;flex-direction:column;gap:6px">' + (FINANCE_MODE === 'local' ? pricingRowsHTML('up', STORE.config.pricing.urgency_prices || {}, '元', _pricingUpKeys, false) : '<span style="color:var(--muted);font-size:.82rem">加载中…</span>') + '</div></div>';
@@ -18629,6 +18650,10 @@ function fillPricingForm(p) {
   if (el) el.value = (p.simplex_price != null) ? p.simplex_price : '';
   el = document.getElementById('pricingDuplex');
   if (el) el.value = (p.duplex_price != null) ? p.duplex_price : '';
+  el = document.getElementById('pricingColorSimplex');
+  if (el) el.value = (p.color_simplex_price != null) ? p.color_simplex_price : 0.4;
+  el = document.getElementById('pricingColorDuplex');
+  if (el) el.value = (p.color_duplex_price != null) ? p.color_duplex_price : 0.6;
   el = document.getElementById('pricingCover');
   if (el) el.value = (p.cover_page_price != null) ? p.cover_page_price : '';
   var dl = document.getElementById('pricingDeliveryList');
@@ -18637,9 +18662,11 @@ function fillPricingForm(p) {
   if (ul) ul.innerHTML = pricingRowsHTML('up', p.urgency_prices || {}, '元', _pricingUpKeys, false);
 }
 function collectPricingForm() {
-  var p = { simplex_price: 0, duplex_price: 0, cover_page_price: 0, delivery_percentages: {}, urgency_prices: {} };
+  var p = { simplex_price: 0, duplex_price: 0, color_simplex_price: 0, color_duplex_price: 0, cover_page_price: 0, delivery_percentages: {}, urgency_prices: {} };
   var e = document.getElementById('pricingSimplex'); if (e) p.simplex_price = +e.value || 0;
   e = document.getElementById('pricingDuplex'); if (e) p.duplex_price = +e.value || 0;
+  e = document.getElementById('pricingColorSimplex'); if (e) p.color_simplex_price = +e.value || 0;
+  e = document.getElementById('pricingColorDuplex'); if (e) p.color_duplex_price = +e.value || 0;
   e = document.getElementById('pricingCover'); if (e) p.cover_page_price = +e.value || 0;
   _pricingDpKeys.forEach(function (k, i) {
     e = document.getElementById('dp' + i);
@@ -18653,7 +18680,7 @@ function collectPricingForm() {
 }
 function savePricing() {
   var p = collectPricingForm();
-  if (!(p.simplex_price > 0) || !(p.duplex_price > 0)) { toast('单面价 / 双面价必须大于 0', 'error'); return; }
+  if (!(p.simplex_price > 0) || !(p.duplex_price > 0) || !(p.color_simplex_price > 0) || !(p.color_duplex_price > 0)) { toast('黑白与彩色单双面价均必须大于 0', 'error'); return; }
   if (FINANCE_MODE === 'local') {
     STORE.config.pricing = p;
     save();
@@ -20554,11 +20581,12 @@ var ABOUT_STAGES = [
   {
     id: 's6',
     period: '2026.12 下旬',
-    range: 'v7.45 — v7.53',
+    range: 'v7.45 — v7.54',
     title: '界面翻新、可视化与多纸库',
-    summary: '全站升级为左侧分组导航与图表模式，上线多纸库独立核算与服务评分自动计算。',
+    summary: '全站升级为左侧分组导航与图表模式，上线多纸库独立核算、自动评分与彩色打印计价。',
     open: true,
     items: [
+      { ver: 'v7.54', date: '2026-12-29', tag: 'feat', title: '支持彩色打印定价与明细标记', desc: '新增彩色单双面独立定价，订单文件行自动标出彩打、纯黑白、每版多页与非对照。' },
       { ver: 'v7.53', date: '2026-12-29', tag: 'fix',  title: '消除月份下拉空月份', desc: '流水归月统一按结算区间判定，不再残留无数据的空自然月。' },
       { ver: 'v7.52', date: '2026-12-28', tag: 'feat', title: '服务评分准则与自动算分', desc: '新增评分准则速查弹窗，支持打印业务与采购项一键自动填分。' },
       { ver: 'v7.51', date: '2026-12-28', tag: 'feat', title: '多纸库管理与批量转纸库', desc: '支持多独立 A4 纸库、按成员/设备切换归属，并可多选订单批量转移用纸。' },

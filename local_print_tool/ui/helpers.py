@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from PySide6.QtCore import Qt, QObject, QEvent, QPropertyAnimation, QEasingCurve
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QLayout, QComboBox, QAbstractSpinBox, QPushButton, QDialog, QAbstractScrollArea
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QLayout, QComboBox, QAbstractSpinBox, QPushButton, QDialog, QAbstractScrollArea, QAbstractItemView
 
 import uuid
 
@@ -34,9 +34,21 @@ def _disable_combo_wheel(combo: QComboBox) -> None:
 def _disable_spin_wheel(spin: QAbstractSpinBox) -> None:
     """禁止数字输入框响应鼠标滚轮（与 _disable_combo_wheel 同一套转发行为）。
 
-    数字框被滚一下就改值、还顺手写回任务参数，比下拉框更该拦（2026-11-03）。
+    同时过滤 spin 本体与其内部 lineEdit，确保无论焦点是否在输入光标上，
+    滚轮都只滚动父级 QScrollArea、绝不修改数值。
     """
-    spin.installEventFilter(_GUI._WheelToScrollAreaFilter(spin))
+    if getattr(spin, "_hn_spin_wheel_disabled", False):
+        return
+    try:
+        from ui.widgets.common_widgets import _WheelToScrollAreaFilter as _FilterCls
+    except Exception:
+        _FilterCls = _GUI._WheelToScrollAreaFilter
+    flt = _FilterCls(spin)
+    spin.installEventFilter(flt)
+    le = spin.lineEdit() if hasattr(spin, "lineEdit") else None
+    if le is not None:
+        le.installEventFilter(flt)
+    spin._hn_spin_wheel_disabled = True
 
 
 def _hide_spin_buttons(spin: QAbstractSpinBox) -> None:
@@ -85,6 +97,12 @@ def _format_engine_label(ext: str) -> str:
         # 2026-11-02：表格走 Excel/WPS 自己的排版（ExportAsFixedFormat），
         # 与用户在 Excel 里「打印」出来的结果一致；LibreOffice 只在两者都没装时兜底。
         return "Excel"
+    if ext in (".ppt", ".pptx"):
+        # 2026-12：演示文稿走 PowerPoint / WPS 演示原生导出（见 ppt_printer.py），
+        # LibreOffice 只在两者都没装时兜底。
+        return "PowerPoint"
+    if ext == ".dps":
+        return "WPS 演示"
     if ext == ".pdf":
         return "直接打印"
     return "—"
@@ -208,28 +226,49 @@ def _get_persistent_client_id() -> str:
 
 
 def _enable_smooth_scroll(view: QAbstractScrollArea) -> None:
-    """为可滚动区域启用平滑滚动：拦截滚轮事件并用动画过渡。"""
+    """为可滚动区域启用平滑滚动：拦截滚轮事件并用动画过渡。
+
+    支持连续滚轮目标累加（快速滚轮不掉速）、高分辨率触控板小增量，
+    以及 QTableWidget / QListWidget / QTreeWidget 的逐像素平滑滚动。
+    """
+    if view is None or getattr(view, "_hn_smooth_scroll_installed", False):
+        return
+    if isinstance(view, QAbstractItemView):
+        try:
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        except Exception:
+            pass
+
     class _SmoothFilter(QObject):
         def __init__(self, area):
             super().__init__(area)
             self._area = area
             self._anim: QPropertyAnimation | None = None
+            self._target: int | None = None
 
         def eventFilter(self, obj, event):
             if event.type() == QEvent.Wheel:
                 vbar = self._area.verticalScrollBar()
+                if vbar is None or vbar.maximum() <= vbar.minimum():
+                    return False
                 delta = event.angleDelta().y()
                 if delta == 0:
                     return False
 
-                # 每次滚轮滚动 3 倍单步步长
-                step = vbar.singleStep() or 15
+                # 每次标准滚轮格（120）滚动 3 倍单步步长；支持触控板小增量与连续滚轮累加
+                step = max(12, vbar.singleStep() or 15)
                 current = vbar.value()
-                target = current - (delta // 120) * step * 3
-                target = max(vbar.minimum(), min(vbar.maximum(), target))
+                running = bool(self._anim and self._anim.state() == QPropertyAnimation.Running)
+                base = self._target if (running and self._target is not None) else current
+                move = int(round((delta / 120.0) * step * 3))
+                if move == 0:
+                    move = 1 if delta > 0 else -1
+                target = max(vbar.minimum(), min(vbar.maximum(), base - move))
+                if target == current and not running:
+                    return True
+                self._target = target
 
-                # 停止上次动画
-                if self._anim and self._anim.state() == QPropertyAnimation.Running:
+                if running and self._anim is not None:
                     self._anim.stop()
 
                 self._anim = QPropertyAnimation(vbar, b"value", self)
@@ -242,6 +281,7 @@ def _enable_smooth_scroll(view: QAbstractScrollArea) -> None:
             return super().eventFilter(obj, event)
 
     view.viewport().installEventFilter(_SmoothFilter(view))
+    view._hn_smooth_scroll_installed = True
 
 
 def _fit_message_box_buttons(box: _GUI.QMessageBox | None) -> None:

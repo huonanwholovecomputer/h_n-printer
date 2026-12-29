@@ -154,16 +154,26 @@ def _count_pages_in_range(page_range: str, total_pages: int) -> int:
     return len(pages) if pages else total_pages
 
 
-def _file_range_stats(page_count, copies, duplex, page_range="", simplex_pages=""):
-    """文件页数/纸张统计（口径与 calculate_price 一致，张数模型对齐本地工具 _fileSheets）：
-    - effective_pages: 每份有效打印页数（页码范围过滤后，空范围 = 整份）
-    - sheets:          每份纸张张数（单面每页 1 张；双面每 2 页 1 张，奇数页最后一张仍占 1 张）
-    - total_pages:     文件合计页数 = 有效页数 × 份数
+def _file_range_stats(page_count, copies, duplex, page_range="", simplex_pages="",
+                      pages_per_sheet=1):
+    """文件页数/纸张统计（口径与 calculate_price 一致，支持 N-up 每版多页与封面单独打印）：
+    - effective_pages: 每份有效物理版数（范围过滤 + N-up 折算）
+    - sheets:          每份纸张张数
+    - total_pages:     文件合计版数 = 有效版数 × 份数
     - total_sheets:    文件合计张数 = 每份张数 × 份数
-    simplex_pages：「封面单独打印」页（每页各占一张纸）；非空时双面张数按
-    _charge_units 摊纸（不是 ceil(eff/2)：31 页里 9 页单面是 20 张，不是 16 张）。
     """
-    eff = _APP._count_pages_in_range(page_range or "", page_count)
+    raw_eff = _APP._count_pages_in_range(page_range or "", page_count)
+    nup = _APP.normalize_pages_per_sheet(pages_per_sheet)
+    if nup > 1:
+        eff = _APP.nup_page_count(raw_eff, nup)
+        sheets = math.ceil(eff / 2) if (duplex == "on" and eff > 1) else eff
+        return {
+            "effective_pages": eff,
+            "sheets": sheets,
+            "total_pages": eff * copies,
+            "total_sheets": sheets * copies,
+        }
+    eff = raw_eff
     if duplex == "on":
         _dup, _single = _APP._charge_units(page_count, page_range, simplex_pages)
         sheets = (_dup + _single) if (_dup + _single) > 0 else math.ceil(eff / 2)

@@ -131,22 +131,77 @@ class RealPrinter:
         pdf_path: Path,
         *,
         copies: int,
+        duplex: str = "off",
+        duplex_mode: str = "long-edge",
         page_range: str = "",
         orientation: str = "",
         progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> tuple[bool, str]:
-        """单面打印；``print_pdf`` 的返回值原样透传（含 [部分出纸] 标记）。"""
+        """单面或自动双面打印；``print_pdf`` 的返回值原样透传（含 [部分出纸] 标记）。"""
         pp = self._load_pdf_printer()
         orient = str(orientation or "").strip().lower()
         if orient not in ("portrait", "landscape"):
             orient = ""
+        eff_duplex = "on" if str(duplex or "off").strip().lower() == "on" else "off"
+        eff_mode = "short-edge" if str(duplex_mode or "").strip().lower() in ("short-edge", "short_edge") else "long-edge"
         ok, message = pp.print_pdf(
             str(pdf_path),
             printer_name=self.printer_name,
             copies=max(1, int(copies)),
-            duplex="off",
+            duplex=eff_duplex,
+            duplex_mode=eff_mode,
             page_range=page_range or "",
             orientation=orient,
+            progress_callback=progress_callback,
+            dpi=0,
+            paper=self.paper,
+        )
+        return bool(ok), str(message or "")
+
+    def plan_manual_duplex(
+        self,
+        pages: list[int],
+        *,
+        copies: int = 1,
+        label: str = "",
+        duplex_mode: str = "long-edge",
+        second_rotate_180: bool = True,
+    ):
+        """生成手动双面两趟计划（硬规矩 2：页序唯一真相来自 manual_duplex.py）。"""
+        self._ensure_tool_path()
+        import manual_duplex  # noqa: PLC0415
+
+        eff_mode = "short-edge" if str(duplex_mode or "").strip().lower() in ("short-edge", "short_edge") else "long-edge"
+        rot = manual_duplex.rotate_second_for(bool(second_rotate_180), eff_mode)
+        fp = manual_duplex.FilePlan(
+            label=str(label or ""),
+            pages=[int(p) for p in pages],
+            duplex=True,
+            second_rotate=rot,
+        )
+        return manual_duplex.plan_passes(
+            [fp],
+            copies=max(1, int(copies)),
+            second_rotate_180=bool(second_rotate_180),
+        )
+
+    def print_plan_pass(
+        self,
+        plan,
+        pdf_path: Path,
+        *,
+        which: int,
+        second_rotate_180: bool = True,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+    ) -> tuple[bool, str]:
+        """按 manual_duplex.PrintPlan 打印第 1/2 趟（硬规矩 2）。"""
+        pp = self._load_pdf_printer()
+        ok, message = pp.print_plan_pass(
+            plan,
+            str(pdf_path),
+            printer_name=self.printer_name,
+            which=int(which),
+            second_rotate_180=bool(second_rotate_180),
             progress_callback=progress_callback,
             dpi=0,
             paper=self.paper,

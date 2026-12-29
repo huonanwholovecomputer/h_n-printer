@@ -300,6 +300,28 @@ def test_ui_module_import() -> None:
           hasattr(status_ui, "StatusWindow") and callable(status_ui.main))
     # 纯函数兜底
     check("LEVEL_COLORS 覆盖四级", all(k in status_ui.LEVEL_COLORS for k in ("ok", "info", "warn", "error")))
+    check("THEMES 对齐本地工具深浅双主题（VS Code Modern #1f1f1f / 浅色 #f5f6f8）",
+          "dark" in status_ui.THEMES and "light" in status_ui.THEMES
+          and status_ui.THEMES["dark"]["bg"].lower() == "#1f1f1f"
+          and status_ui.THEMES["dark"]["card"].lower() == "#262626"
+          and status_ui.THEMES["light"]["bg"].lower() == "#f5f6f8"
+          and status_ui.THEMES["light"]["card"].lower() == "#ffffff")
+    with tempfile.TemporaryDirectory(prefix="hn_ui_theme_") as td:
+        check("主题默认 dark 且持久化读写一致",
+              status_ui.load_ui_theme(data_dir=td) == "dark"
+              and status_ui.save_ui_theme("light", data_dir=td) is True
+              and status_ui.load_ui_theme(data_dir=td) == "light"
+              and status_ui.save_ui_theme("dark", data_dir=td) is True
+              and status_ui.load_ui_theme(data_dir=td) == "dark")
+    r1 = S.sample_system_resources()
+    time.sleep(0.05)
+    r2 = S.sample_system_resources()
+    if os.name == "nt":
+        check("Windows 系统资源采集返回合法 CPU 与内存",
+              r2.get("ok") is True and (r2.get("total_mb") or 0) > 0
+              and 0 <= int(r2.get("mem_pct") or 0) <= 100
+              and r2.get("cpu_pct") is not None and 0.0 <= float(r2["cpu_pct"]) <= 100.0,
+              (r1, r2))
 
 
 def main() -> int:

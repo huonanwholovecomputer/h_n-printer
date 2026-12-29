@@ -230,6 +230,7 @@ class FontHelpDialog(QDialog):
             except Exception:
                 _GUI.logger.debug("详情窗自动上报缺失字体失败", exc_info=True)
         self.view = QPlainTextEdit(self)
+        _GUI._enable_smooth_scroll(self.view)
         self.view.setReadOnly(True)
         self.view.setPlainText(text or _GUI.font_help_text(self._jobs, self._cloud_map))
         self.status = QLabel("")
@@ -480,6 +481,7 @@ class UpdateChannelDialog(QDialog):
         if notes:
             root.addWidget(QLabel("更新说明"))
             note_box = QPlainTextEdit(notes)
+            _GUI._enable_smooth_scroll(note_box)
             note_box.setReadOnly(True)
             note_box.setMaximumHeight(112)
             note_box.setLineWrapMode(QPlainTextEdit.WidgetWidth)

@@ -1095,7 +1095,8 @@ def on_page_range_truncated(data):
         # 2026-11-02：截断多半是「排除末尾空白页」造成的（有效页数变少）⇒ 必须按新页数
         # 重算子任务价格与父订单总额，否则"排除掉的空白页不收钱"这句口径就落不了地。
         _row = conn.execute(
-            "SELECT order_id, copies, duplex, page_range, page_count, simplex_pages"
+            "SELECT order_id, copies, duplex, page_range, page_count, simplex_pages,"
+            " color_mode, pages_per_sheet"
             " FROM order_files WHERE id = ?", (task_id,)
         ).fetchone()
         if _row:
@@ -1109,7 +1110,9 @@ def on_page_range_truncated(data):
                 conn.execute("UPDATE order_files SET simplex_pages = ? WHERE id = ?", (_sim, task_id))
             _eff_pc = _pc if _pc > 0 else 1
             _per_copy = _APP.calculate_price(_eff_pc, _row["duplex"] or "on",
-                                        _row["page_range"] or "", simplex_pages=_sim)
+                                        _row["page_range"] or "", simplex_pages=_sim,
+                                        color_mode=_APP._row_color_mode(_row),
+                                        pages_per_sheet=_APP._row_pages_per_sheet(_row))
             _new_total = round(_per_copy * (_row["copies"] or 1), 2)
             conn.execute("UPDATE order_files SET total_price = ? WHERE id = ?", (_new_total, task_id))
             _oid = _row["order_id"]

@@ -536,7 +536,8 @@ class StackEntry:
         files = [manual_duplex.FilePlan(str(fp.get("label", "") or ""),
                                        [int(p) for p in (fp.get("pages") or [])],
                                        bool(fp.get("duplex", True)),
-                                       second_rotate=_plan_rotate(fp))
+                                       second_rotate=_plan_rotate(fp),
+                                       color_mode=str(fp.get("color_mode", "") or ""))
                  for fp in self.active_plans()]
         if not files:
             return manual_duplex.plan_passes([], first=self.first)
@@ -620,6 +621,9 @@ class StackEntry:
                    # 三态（True/False/None）必须原样落回清单：None 才代表“旧清单没记，
                    # 按整叠默认值兜底”。丢了它之后混合装订方向的单续打会按整叠默认统一压平。
                    "second_rotate": _plan_rotate(fp)}
+            _cm = str(fp.get("color_mode", "") or "").strip()
+            if _cm:
+                one["color_mode"] = _cm
             # 显示用的「本文件自己的页号」（见 plan_own_pages）。只有长度与 pages 一致才收：
             # 长度对不上的话攒批列表会按错位的页号去数纸，比不显示更糟。
             try:
@@ -961,7 +965,8 @@ class DuplexStack:
                     continue
                 plans.append(manual_duplex.FilePlan(
                     str(fp.get("label", "") or ""), pages, bool(fp.get("duplex", True)),
-                    second_rotate=_plan_rotate(fp)))
+                    second_rotate=_plan_rotate(fp),
+                    color_mode=str(fp.get("color_mode", "") or "")))
             # 偏移按整个单的**原始页数**推进：合并 PDF 是在撤走之前生成的，
             # 单内页码是相对本单合并 PDF 的绝对页码，撤走某一份不会改变其它份的偏移。
             off += max(0, int(e.page_count or 0))

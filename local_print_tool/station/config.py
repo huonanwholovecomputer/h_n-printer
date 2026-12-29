@@ -54,6 +54,7 @@ DEFAULT_API_URL = "http://127.0.0.1:5000"
 
 _LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _PAPERS = frozenset({"", "A4", "A3", "A5", "LETTER", "LEGAL", "B5"})
+_DUPLEX_MODES = frozenset({"none", "auto", "manual"})
 
 
 def default_config_path() -> Path:
@@ -125,6 +126,12 @@ class StationConfig:
     printer_name: str = ""
     # 纸张大小；空串 = 沿用驱动默认。方案 S 默认 A4。
     paper: str = "A4"
+    # 站点双面能力（none=仅单面 / auto=自动双面 / manual=手动双面两趟）；默认 none 兼容旧配置。
+    duplex_mode: str = "none"
+    # 出纸启动方式（True=无人值守自动出纸 / False=需主机或手机端人工点「开始出纸」）。
+    auto_start: bool = True
+    # 手动双面第 2 趟 180° 旋转补偿（HP 1020 实测为 True）。
+    second_rotate_180: bool = True
     # 运行时由 load()/save() 填充；不写进 JSON（避免机器相关的绝对路径扩散）。
     config_path: str = field(default="", repr=False, compare=False)
 
@@ -175,6 +182,9 @@ class StationConfig:
             "log_level": self.log_level,
             "printer_name": self.printer_name,
             "paper": self.paper,
+            "duplex_mode": self.duplex_mode,
+            "auto_start": self.auto_start,
+            "second_rotate_180": self.second_rotate_180,
         }
 
     @classmethod
@@ -197,6 +207,9 @@ class StationConfig:
             log_level=_as_str(obj, "log_level", "INFO"),
             printer_name=_as_str(obj, "printer_name", ""),
             paper=_as_str(obj, "paper", "A4"),
+            duplex_mode=_as_str(obj, "duplex_mode", "none"),
+            auto_start=_as_bool(obj, "auto_start", True),
+            second_rotate_180=_as_bool(obj, "second_rotate_180", True),
         )
         cfg.config_path = str(Path(config_path).resolve()) if config_path else ""
         return cfg
@@ -271,6 +284,11 @@ class StationConfig:
         self.paper = self.paper.strip().upper()
         if self.paper not in _PAPERS:
             raise ValueError("paper 必须是 %s 之一" % "/".join(sorted(x for x in _PAPERS if x)))
+        self.duplex_mode = self.duplex_mode.strip().lower() or "none"
+        if self.duplex_mode not in _DUPLEX_MODES:
+            raise ValueError("duplex_mode 必须是 none/auto/manual 之一")
+        self.auto_start = bool(self.auto_start)
+        self.second_rotate_180 = bool(self.second_rotate_180)
         if not self.dry_run and not self.printer_name:
             raise ValueError(
                 "dry_run=false（真机打印）必须配置 printer_name（Windows 打印队列名）；"

@@ -1496,6 +1496,9 @@ def _read_office_last_editor(file_path: str) -> str | None:
     if ext == ".et":
         # WPS 表格老格式（OLE，Excel 打不开）⇒ 固定 WPS 表格优先
         return "wps"
+    if ext == ".dps":
+        # WPS 演示老格式（OLE，PowerPoint 打不开）⇒ 固定 WPS 演示优先
+        return "wps"
     if ext == ".xlsx":
         return _read_xlsx_last_editor(file_path)
     if ext == ".pptx":
@@ -2320,14 +2323,33 @@ def _convert_math_html_to_pdf(html: str, output_pdf: str) -> None:
 
 def _find_pandoc() -> str:
     """本机 pandoc 可执行文件路径；没装返回 ""（GUI 用它决定下拉项是否灰掉）。"""
+    system = platform.system()
+    if system == "Windows":
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\Pandoc\pandoc.exe"),
+            os.path.expandvars(r"%ProgramFiles%\Pandoc\pandoc.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Pandoc\pandoc.exe"),
+            r"C:\Program Files\Pandoc\pandoc.exe",
+        ]
+    elif system == "Darwin":
+        candidates = ["/opt/homebrew/bin/pandoc", "/usr/local/bin/pandoc"]
+    else:
+        candidates = ["/usr/bin/pandoc", "/usr/local/bin/pandoc"]
     try:
-        return shutil.which("pandoc") or ""
+        return _find_executable("pandoc", candidates) or ""
     except Exception:  # noqa: BLE001
         return ""
 
 
+MD_ENGINE_INSTALL_HINTS = {
+    "wkhtmltopdf": "wkhtmltopdf：从 wkhtmltopdf.org 下载 Windows 安装包，按默认路径安装即可（已含 PATH 或默认目录自动识别）",
+    "browser": "无头浏览器：安装 Microsoft Edge 或 Google Chrome（Win10/11 默认已自带 Edge）",
+    "pandoc": "Pandoc：从 pandoc.org 下载 .msi 或执行 winget install JohnMacFarlane.Pandoc（无需额外安装 LaTeX）",
+}
+
+
 def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> None:
-    """Pandoc：Markdown → HTML → 本地安全管线 → wkhtmltopdf → PDF。
+    """Pandoc：Markdown → HTML → 本地安全管线 → wkhtmltopdf / 无头浏览器 → PDF。
 
     为什么不直接 `pandoc -o x.pdf`：那要求本机再有 LaTeX（或 xelatex）引擎，而门店机器
     上只有打印工具的既有依赖。
@@ -2335,7 +2357,8 @@ def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> Non
     2026-12-28 审查 Y11：**不能再让 pandoc 自己 `--embed-resources` / `--resource-path=src_dir`** —
     那会在净化之前抓取远程图片、读取输入目录之外的本地资源。现在 pandoc 只做 Markdown→HTML
     （不取任何资源），产出的 HTML 统一走 `_scan_unsafe_html` + `_inline_local_images`
-    （仅允许输入文件目录内） + `_convert_html_to_pdf`（剥离远程引用）这条既有安全管线。
+    （仅允许输入文件目录内） + `_convert_html_to_pdf`（未装 wkhtmltopdf 时自动改走无头浏览器）
+    这条既有安全管线。
     """
     pandoc = _find_pandoc()
     if not pandoc:
@@ -2367,18 +2390,22 @@ def _convert_md_via_pandoc(md_text: str, file_path: str, output_pdf: str) -> Non
     html = html.replace("</head>", f"<style>{_MD_PAGE_CSS}</style></head>", 1)
     _scan_unsafe_html(html)
     html = _inline_local_images(html, src_dir)
-    _convert_html_to_pdf(html, output_pdf, is_content=True)
+    try:
+        _convert_html_to_pdf(html, output_pdf, is_content=True)
+    except Exception as wk_err:  # noqa: BLE001
+        logger.warning(f"Pandoc 后段 wkhtmltopdf 不可用，改用无头浏览器出 PDF：{wk_err}")
+        _convert_html_via_browser(html, output_pdf, math=_md_has_math(md_text))
 
 
 def _convert_markdown_to_pdf(file_path: str, output_pdf: str, md_engine: str = "auto") -> None:
     """Markdown → HTML → PDF（S0-09：转换前做危险语法扫描 + 本地图片内联）。
 
     `md_engine` 取值见 `MD_ENGINES`（Phase 0.3）：
-      · auto        —— 有公式用无头浏览器，没公式用 wkhtmltopdf（**改动前的老行为**）；
-      · wkhtmltopdf —— 一律 wkhtmltopdf（快，但没有公式渲染）；
-      · browser     —— 一律无头 Edge/Chrome（非公式时关掉脚本引擎，安全口径不变）；
-      · pandoc      —— pandoc 出自包含 HTML 再交给 wkhtmltopdf。
-    非法值按 auto；pandoc 未装、浏览器缺失、渲染失败都**回落 auto**（宁可慢一点也要出纸）。
+      · auto        —— 有公式用无头浏览器，没公式优先 wkhtmltopdf，未装时自动回落无头浏览器，
+                       再不可用回落内置 reportlab 纯文本兜底；
+      · wkhtmltopdf —— 优先 wkhtmltopdf（快，无公式渲染），不可用时自动回落无头浏览器 → reportlab；
+      · browser     —— 优先无头 Edge/Chrome（非公式关脚本），不可用时回落 wkhtmltopdf → reportlab；
+      · pandoc      —— pandoc 出 HTML 后优先 wkhtmltopdf / 无头浏览器，失败回落 auto。
     """
     md_text = _read_text_auto(file_path)  # 与 TXT/CSV 一致的编码探测链（utf-8-sig → gbk → latin-1）
     html = _md_html_document(md_text)
@@ -2402,9 +2429,21 @@ def _convert_markdown_to_pdf(file_path: str, output_pdf: str, md_engine: str = "
             engine = "auto"
 
     if engine == "wkhtmltopdf":
-        _convert_html_to_pdf(html, output_pdf, is_content=True)
-        logger.info(f"Markdown（wkhtmltopdf）→ PDF 完成: {output_pdf}")
-        return
+        try:
+            _convert_html_to_pdf(html, output_pdf, is_content=True)
+            logger.info(f"Markdown（wkhtmltopdf）→ PDF 完成: {output_pdf}")
+            return
+        except Exception as wk_err:  # noqa: BLE001
+            logger.warning(f"wkhtmltopdf 不可用或失败，自动回落到无头浏览器：{wk_err}")
+            try:
+                _convert_html_via_browser(html, output_pdf, math=False)
+                logger.info(f"Markdown（回落无头浏览器）→ PDF 完成: {output_pdf}")
+                return
+            except Exception as br_err:  # noqa: BLE001
+                logger.warning(f"无头浏览器也不可用，回落内置纯文本渲染（reportlab）：{br_err}")
+                _convert_txt_to_pdf(file_path, output_pdf)
+                logger.info(f"Markdown（回落纯文本 reportlab）→ PDF 完成: {output_pdf}")
+                return
 
     if engine == "browser":
         try:
@@ -2414,11 +2453,18 @@ def _convert_markdown_to_pdf(file_path: str, output_pdf: str, md_engine: str = "
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"无头浏览器渲染失败，回落到 wkhtmltopdf（公式会保留原始 LaTeX 写法）：{e}")
-            _convert_html_to_pdf(html, output_pdf, is_content=True)
-            logger.info(f"Markdown（回落 wkhtmltopdf）→ PDF 完成: {output_pdf}")
-            return
+            try:
+                _convert_html_to_pdf(html, output_pdf, is_content=True)
+                logger.info(f"Markdown（回落 wkhtmltopdf）→ PDF 完成: {output_pdf}")
+                return
+            except Exception as wk_err:  # noqa: BLE001
+                logger.warning(f"wkhtmltopdf 也不可用，回落内置纯文本渲染（reportlab）：{wk_err}")
+                _convert_txt_to_pdf(file_path, output_pdf)
+                logger.info(f"Markdown（回落纯文本 reportlab）→ PDF 完成: {output_pdf}")
+                return
 
-    # 2026-11-13：含 LaTeX 公式时改走「无头浏览器 + 本地 KaTeX」；否则保持 wkhtmltopdf。
+    # auto：含 LaTeX 公式时走「无头浏览器 + 本地 KaTeX」；否则优先 wkhtmltopdf，
+    # 未装 wkhtmltopdf 时自动回落无头浏览器（Win10/11 自带 Edge），终极兜底内置 reportlab。
     if _md_has_math(md_text):
         try:
             _convert_math_html_to_pdf(html, output_pdf)
@@ -2427,9 +2473,28 @@ def _convert_markdown_to_pdf(file_path: str, output_pdf: str, md_engine: str = "
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"公式渲染失败，回落到纯文本公式输出（公式会保留原始 LaTeX 写法）：{e}")
+            try:
+                _convert_html_to_pdf(html, output_pdf, is_content=True)
+                logger.info(f"Markdown（公式回落 wkhtmltopdf）→ PDF 完成: {output_pdf}")
+                return
+            except Exception as wk_err:  # noqa: BLE001
+                logger.warning(f"wkhtmltopdf 也不可用，回落内置纯文本渲染（reportlab）：{wk_err}")
+                _convert_txt_to_pdf(file_path, output_pdf)
+                logger.info(f"Markdown（回落纯文本 reportlab）→ PDF 完成: {output_pdf}")
+                return
 
-    _convert_html_to_pdf(html, output_pdf, is_content=True)
-    logger.info(f"Markdown → PDF 完成: {output_pdf}")
+    try:
+        _convert_html_to_pdf(html, output_pdf, is_content=True)
+        logger.info(f"Markdown → PDF 完成: {output_pdf}")
+    except Exception as wk_err:  # noqa: BLE001
+        logger.warning(f"wkhtmltopdf 不可用或失败，自动回落到无头浏览器：{wk_err}")
+        try:
+            _convert_html_via_browser(html, output_pdf, math=False)
+            logger.info(f"Markdown（自动回落无头浏览器）→ PDF 完成: {output_pdf}")
+        except Exception as br_err:  # noqa: BLE001
+            logger.warning(f"无头浏览器也不可用，回落内置纯文本渲染（reportlab）：{br_err}")
+            _convert_txt_to_pdf(file_path, output_pdf)
+            logger.info(f"Markdown（回落纯文本 reportlab）→ PDF 完成: {output_pdf}")
 
 
 def _pdf_product_ok(path: str) -> bool:
@@ -2810,7 +2875,7 @@ def _prepare_office_src(file_path: str) -> tuple[str, str]:
     """
     ext = ext_of(file_path)
     if ext not in (".docx", ".xlsx"):
-        if ext in (".doc", ".wps", ".xls", ".et"):
+        if ext in (".doc", ".wps", ".xls", ".et", ".dps"):
             logger.warning(f"老格式 {ext} 是复合二进制，无法剥离文档内的外部引用或修正字体名；"
                            "如需彻底隔离/正确字体，请把文档另存为 .docx/.xlsx 再打印")
         return file_path, ""
@@ -2883,7 +2948,8 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
                            from_cloud: bool = False,
                            allow_cloud_com: bool = False,
                            print_options=None,
-                           ppt_options=None) -> None:
+                           ppt_options=None,
+                           ppt_engine: str = "") -> None:
     """
     Office 文档 → PDF（多引擎智能降级）。
 
@@ -2972,22 +3038,25 @@ def _convert_office_to_pdf(file_path: str, output_pdf: str,
                              prefer_engine=_xlsx_prefer)
         return
 
-    # ── 演示文稿（.ppt/.pptx）：PowerPoint / WPS 演示原生导出（默认每页一张幻灯片）──
+    # ── 演示文稿（.ppt/.pptx/.dps）：PowerPoint / WPS 演示原生导出（默认每页一张幻灯片）──
     # 2026-12：支持打印板式与讲义（每页张数/顺序/加框/隐藏页/备注页/大纲）。
     # 云端顾客文件由 ppt_printer 强制 LibreOffice（只支持整页幻灯片）；管理员上传的
-    # 放行位沿用同一 allow_cloud_com。首选引擎按「谁做的这份演示文稿」挪到链首。
-    if ext in (".ppt", ".pptx"):
-        _ppt_prefer = ""
-        try:
-            _editor = _read_office_last_editor(file_path)
-            if _editor in ("wps", "powerpoint"):
-                _ppt_prefer = _editor
-                _label = "WPS 演示" if _editor == "wps" else "Microsoft PowerPoint"
-                logger.info(
-                    f"演示文稿引擎选择：来源={_label} ⇒ 优先 {_label}"
-                    f" ({os.path.basename(file_path)})")
-        except Exception as _e:  # noqa: BLE001 —— 认不出来就走旧链，绝不因此转不了
-            logger.debug(f"演示文稿来源识别失败（按默认引擎链）: {_e}")
+    # 放行位沿用同一 allow_cloud_com。显式 ppt_engine 优先，否则按来源识别挪到链首。
+    if ext in (".ppt", ".pptx", ".dps"):
+        _ppt_prefer = str(ppt_engine or "").strip().lower()
+        if _ppt_prefer not in ("powerpoint", "wps", "libreoffice"):
+            _ppt_prefer = ""
+        if not _ppt_prefer:
+            try:
+                _editor = _read_office_last_editor(file_path)
+                if _editor in ("wps", "powerpoint"):
+                    _ppt_prefer = _editor
+                    _label = "WPS 演示" if _editor == "wps" else "Microsoft PowerPoint"
+                    logger.info(
+                        f"演示文稿引擎选择：来源={_label} ⇒ 优先 {_label}"
+                        f" ({os.path.basename(file_path)})")
+            except Exception as _e:  # noqa: BLE001 —— 认不出来就走旧链，绝不因此转不了
+                logger.debug(f"演示文稿来源识别失败（按默认引擎链）: {_e}")
         _convert_ppt_to_pdf(file_path, output_pdf, from_cloud=from_cloud,
                             allow_cloud_com=allow_cloud_com,
                             ppt_options=ppt_options, prefer_engine=_ppt_prefer)
@@ -3328,7 +3397,7 @@ class UniversalConverter:
         for ext in (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff"):
             cm[ext] = _convert_image_to_pdf
         # Office 文档
-        for ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx"):
+        for ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx", ".dps"):
             cm[ext] = _convert_office_to_pdf
         # Markdown（HTML 支持按 D-2 **永久删除**：`.html/.htm` 不再注册；
         # `_convert_html_to_pdf` 保留，仅供 Markdown 内部调用）
@@ -3337,7 +3406,8 @@ class UniversalConverter:
     def convert(self, file_path: str, output_pdf: str | None = None,
                 image_orientation: str = "auto", from_cloud: bool = False,
                 allow_cloud_com: bool = False, print_options=None,
-                md_engine: str = "auto", ppt_options=None) -> str:
+                md_engine: str = "auto", ppt_options=None,
+                ppt_engine: str = "") -> str:
         """
         将文件转换为 PDF。
 
@@ -3382,9 +3452,10 @@ class UniversalConverter:
         # 处理，避免把 xlsx 的选项顺手塞进 docx 转换链（也让沙箱分支不必关心它）。
         if ext not in (".xls", ".xlsx", ".et"):
             print_options = None
-        # ppt_options 只对演示文稿有意义；其它格式一律按 None 处理。
-        if ext not in (".ppt", ".pptx"):
+        # ppt_options / ppt_engine 只对演示文稿有意义；其它格式一律按 None/"" 处理。
+        if ext not in (".ppt", ".pptx", ".dps"):
             ppt_options = None
+            ppt_engine = ""
 
         # PDF 无需转换
         if ext == ".pdf":
@@ -3416,14 +3487,15 @@ class UniversalConverter:
                 # print_options 只在**显式传入**时才进调用（None ⇒ 旧调用形态逐字不变，
                 # 老调用方/旧缓存路径行为不变；静态接线判据也按这个形态核对）。
                 def _call_office_convert():
-                    if print_options is None and ppt_options is None:
+                    if print_options is None and ppt_options is None and not ppt_engine:
                         convert_func(file_path, output_pdf, from_cloud=from_cloud,
                                      allow_cloud_com=allow_cloud_com)
-                    elif ppt_options is not None:
-                        convert_func(file_path, output_pdf, from_cloud=from_cloud,
-                                     allow_cloud_com=allow_cloud_com,
-                                     print_options=print_options,
-                                     ppt_options=ppt_options)
+                    elif ppt_options is not None or ppt_engine:
+                        _kw = {"from_cloud": from_cloud, "allow_cloud_com": allow_cloud_com,
+                               "print_options": print_options, "ppt_options": ppt_options}
+                        if ppt_engine:
+                            _kw["ppt_engine"] = ppt_engine
+                        convert_func(file_path, output_pdf, **_kw)
                     else:
                         convert_func(file_path, output_pdf, from_cloud=from_cloud,
                                      allow_cloud_com=allow_cloud_com,

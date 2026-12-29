@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -29,12 +30,80 @@ ALIVE_STALE_SECONDS = 75.0
 LOG_TAIL_BYTES = 24000
 STAGE_LABELS = {
     "planned": "待打印",
-    "printing_pass1": "打印中",
+    "printing_pass1": "打印第1趟",
+    "awaiting_flip": "待人工翻纸",
+    "printing_pass2": "打印第2趟",
     "done": "已完成",
     "aborted": "失败",
 }
 _STAGE_OK = {"done"}
 _STAGE_BAD = {"aborted"}
+
+# 上一次 GetSystemTimes 采样（纯只读进程内缓存，算两次刷新的差分 CPU%）
+_LAST_SYS_TIMES: tuple[int, int, int] | None = None
+
+
+def sample_system_resources() -> dict[str, Any]:
+    """零依赖采集本机系统 CPU 利用率与物理内存占用（Windows ctypes；失败安全降级）。"""
+    global _LAST_SYS_TIMES
+    out: dict[str, Any] = {
+        "ok": False,
+        "cpu_pct": None,
+        "mem_pct": None,
+        "used_mb": 0,
+        "total_mb": 0,
+    }
+    if os.name != "nt":
+        return out
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+
+        class _FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", wintypes.DWORD),
+                ("dwMemoryLoad", wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_uint64),
+                ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64),
+                ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64),
+                ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        ms = _MEMORYSTATUSEX()
+        ms.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        if kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+            total_mb = int(ms.ullTotalPhys // (1024 * 1024))
+            used_mb = int((ms.ullTotalPhys - ms.ullAvailPhys) // (1024 * 1024))
+            out["mem_pct"] = int(ms.dwMemoryLoad)
+            out["used_mb"] = max(0, used_mb)
+            out["total_mb"] = max(0, total_mb)
+            out["ok"] = True
+
+        idle, kern, user = _FILETIME(), _FILETIME(), _FILETIME()
+        if kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+            cur = (
+                (idle.dwHighDateTime << 32) | idle.dwLowDateTime,
+                (kern.dwHighDateTime << 32) | kern.dwLowDateTime,
+                (user.dwHighDateTime << 32) | user.dwLowDateTime,
+            )
+            prev = _LAST_SYS_TIMES
+            _LAST_SYS_TIMES = cur
+            if prev is not None:
+                d_idle = cur[0] - prev[0]
+                d_tot = (cur[1] - prev[1]) + (cur[2] - prev[2])
+                if d_tot > 0:
+                    pct = (1.0 - float(d_idle) / float(d_tot)) * 100.0
+                    out["cpu_pct"] = round(max(0.0, min(100.0, pct)), 1)
+    except Exception:  # noqa: BLE001 —— 资源采集绝不能拖垮状态屏
+        pass
+    return out
 
 
 def _fmt_clock(ts: float | None) -> str:
@@ -231,6 +300,7 @@ def build_status_snapshot(
                             if log["last_log_at"] else None)
 
     snap.update(_read_ledger(cfg.ledger_path, now))
+    snap["system"] = sample_system_resources()
     return snap
 
 
@@ -279,18 +349,52 @@ def fetch_cloud_state(cfg: StationConfig, *, timeout: float = 4.0) -> dict[str, 
             online = station.get("online")
         if online is None:
             online = status == "online"
+        paused = bool(obj.get("paused") or status == "paused")
+        take_orders = bool(obj.get("take_orders"))
+        raw_claiming = obj.get("claiming")
+        if raw_claiming is None:
+            raw_claiming = station.get("claiming")
+        if raw_claiming is None:
+            # 兼容老后端未下发 claiming 字段：未暂停时 take_orders 等价于 claiming
+            claiming = bool(take_orders) if not paused else None
+        else:
+            claiming = bool(raw_claiming)
+        caps = obj.get("capabilities")
+        if not isinstance(caps, dict):
+            caps = station.get("capabilities") if isinstance(station.get("capabilities"), dict) else {}
+        auto_start = obj.get("auto_start")
+        if auto_start is None:
+            auto_start = caps.get("auto_start", True)
+        awaiting_flip = obj.get("awaiting_flip")
+        if not isinstance(awaiting_flip, dict):
+            awaiting_flip = None
+        pending_commands = obj.get("pending_commands")
+        if not isinstance(pending_commands, list):
+            pending_commands = []
+        queue_preview = obj.get("queue_preview")
+        if not isinstance(queue_preview, list):
+            queue_preview = []
         return {
             "success": True,
             "status": status,
             "online": bool(online),
-            "paused": bool(obj.get("paused") or status == "paused"),
+            "paused": paused,
             "pause_reason": str(obj.get("pause_reason") or ""),
-            "take_orders": bool(obj.get("take_orders")),
+            "take_orders": take_orders,
+            "claiming": claiming,
             "queue_depth": int(obj.get("queue_depth") or 0),
             "max_queue": int(obj.get("max_queue") or 0),
             "last_seen": str(obj.get("last_seen") or station.get("last_seen") or ""),
             "current": obj.get("current"),
             "stage": str(obj.get("stage") or ""),
+            "capabilities": dict(caps),
+            "auto_start": bool(auto_start),
+            "station_name": str(station.get("name") or ""),
+            "owner_name": str(station.get("owner_name") or ""),
+            "location": str(station.get("location") or ""),
+            "awaiting_flip": awaiting_flip,
+            "pending_commands": pending_commands,
+            "queue_preview": queue_preview,
         }
     except urllib.error.HTTPError as exc:
         return {"success": False, "error": "HTTP %s" % exc.code}
@@ -320,7 +424,12 @@ def describe_status(
     active = snap.get("active") or []
     if active:
         current = active[0]
-        if current.get("stage") == "printing_pass1":
+        stg = current.get("stage")
+        if stg == "awaiting_flip":
+            title = "待人工翻纸 · 等待第 2 趟确认"
+        elif stg == "printing_pass2":
+            title = "正在打印第 2 趟"
+        elif stg == "printing_pass1":
             title = "正在打印"
         else:
             title = "正在准备打印任务"
@@ -330,7 +439,7 @@ def describe_status(
         )
         if snap.get("dry_run"):
             detail += " · 当前为演练模式，不出纸"
-        return {"level": "info", "title": title, "detail": detail}
+        return {"level": "warn" if stg == "awaiting_flip" else "info", "title": title, "detail": detail}
 
     cloud_ok = bool(cloud and cloud.get("success"))
     if snap.get("dry_run"):

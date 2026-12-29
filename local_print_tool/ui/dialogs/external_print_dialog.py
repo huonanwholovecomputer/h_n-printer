@@ -75,6 +75,7 @@ class ExternalPagesPromptDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel("实际页数："))
         self._pages = QSpinBox()
+        _GUI._disable_spin_wheel(self._pages)
         self._pages.setRange(0, 9999)
         self._pages.setValue(int(item.pages or 0))
         self._pages.setSpecialValueText("未知")
@@ -161,6 +162,7 @@ class ExternalPrintDialog(QDialog):
         root.addWidget(self._empty, 1)
 
         self._table = QTableWidget(0, len(self.COLUMNS))
+        _GUI._enable_smooth_scroll(self._table)
         self._table.setHorizontalHeaderLabels(self.COLUMNS)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)

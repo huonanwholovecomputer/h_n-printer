@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal, Qt, QObject, QEvent, QSize
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QPushButton, QScrollArea
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QPushButton, QScrollArea
 
 
 import sys as _sys
@@ -40,7 +40,7 @@ class _WheelToScrollAreaFilter(QObject):
             w = obj.parent()
             while w is not None:
                 if isinstance(w, QScrollArea):
-                    _GUI.QApplication.sendEvent(w.viewport(), event)
+                    QApplication.sendEvent(w.viewport(), event)
                     return True
                 w = w.parent()
             return True  # 找不到 ScrollArea 则吞掉

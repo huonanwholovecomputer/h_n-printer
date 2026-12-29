@@ -56,7 +56,7 @@ _converter.get_available_engines = lambda: {"word": True, "wps": True, "libreoff
 
 import gui  # noqa: E402
 import paths  # noqa: E402
-from printer_config import PrinterProfile  # noqa: E402
+from printer_config import PrinterProfile, PrintJob  # noqa: E402
 from theme_manager import ThemeManager, MODE_DARK, MODE_LIGHT  # noqa: E402
 
 gui.QMessageBox.question = staticmethod(lambda *a, **k: gui.QMessageBox.Yes)
@@ -113,6 +113,30 @@ profile = PrinterProfile(auto_duplex=False, capability_source="manual", manual_d
 win._config.printer_name = QUEUE
 win._config.printer_profiles[QUEUE] = profile
 win._update_duplex_label()
+_app.processEvents()
+check("无选中文件（空面板）时手动双面提示不孤立显示", not win._edit_duplex_hint.isVisible())
+
+# 选中一个多页双面任务，使「单/双面」控件正常显示
+win._set_current_jobs([PrintJob(file_path="sample.pdf", page_count=4, duplex="on")])
+win._rebuild_table()
+win._table.selectRow(0)
+win._update_duplex_label()
+_app.processEvents()
+
+# 切到自动双面打印机 → 提示立刻收起，再切回手动双面机继续后续布局测量
+AUTO_Q = "HP LaserJet MFP M232-M237"
+win._config.printer_profiles[AUTO_Q] = PrinterProfile(
+    auto_duplex=True, capability_source="manual", manual_duplex=False)
+auto_idx = next((i for i in range(combo.count()) if combo.itemData(i) == AUTO_Q), -1)
+if auto_idx < 0:
+    combo.addItem(AUTO_Q, AUTO_Q)
+    auto_idx = combo.count() - 1
+combo.setCurrentIndex(auto_idx)
+_app.processEvents()
+check("切换到支持自动双面的打印机后，手动双面提示立刻隐藏且文案恢复「双面打印」",
+      not win._edit_duplex_hint.isVisible() and win._edit_duplex.itemText(0) == "双面打印",
+      f"vis={win._edit_duplex_hint.isVisible()} item0={win._edit_duplex.itemText(0)!r}")
+combo.setCurrentIndex(idx)
 _app.processEvents()
 
 hint = win._edit_duplex_hint
@@ -268,6 +292,7 @@ print("\n⑦ 选区本身打不了双面（图片/单页）时提示跟着收起
 from PySide6.QtCore import QItemSelectionModel  # noqa: E402
 from printer_config import PrintJob  # noqa: E402
 
+win._set_current_jobs([])
 jobs = win._get_current_jobs()
 jobs.append(PrintJob(file_path=os.path.join(_SANDBOX, "single.docx"), copies=1,
                      duplex="on", page_count=1))

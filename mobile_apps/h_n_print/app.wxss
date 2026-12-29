@@ -759,7 +759,7 @@ page {
   opacity: 1;
   transition: opacity 0.45s ease;
 }
-/* 深色渐变叠层 — 克制深灰黑基底 */
+/* 深色渐变叠层 — VS Code Dark Modern 柔和深灰基底（提亮去压抑） */
 .theme-bg-layer::after {
   content: '';
   position: absolute;
@@ -767,7 +767,7 @@ page {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
+  background: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
   opacity: 0;
   transition: opacity 0.45s ease;
 }
@@ -776,7 +776,7 @@ page {
 .theme-bg-layer.bg-dark::after  { opacity: 1; }
 
 .theme-bg-layer.bg-dark {
-  background-color: #0E0E11;
+  background-color: #1F1F22;
 }
 
 /* 确保导航栏在遮罩层之上 */
@@ -800,41 +800,41 @@ page {
    13. Dark Mode — Liquid Glass dark materials
    ============================================================ */
 
-/* 深色模式：克制深灰黑基底（去塑料感） */
+/* 深色模式：VS Code Dark Modern 柔和层级（窗口底 #1F1F22 → 卡片 #28282C → 浮层 #323238） */
 .theme-dark {
-  --bg-primary: #0E0E11;
-  --bg-primary-gradient: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
-  --bg-card: #18181C;
-  --bg-elevated: #202026;
-  --text-primary: #F2F3F5;
-  --text-secondary: #C5C7D0;
-  --text-tertiary: #8B909D;
-  --text-quaternary: #5C606C;
-  --separator: rgba(255, 255, 255, 0.07);
-  --separator-strong: rgba(255, 255, 255, 0.12);
-  --shadow-sm: 0 1rpx 4rpx rgba(0, 0, 0, 0.24);
-  --shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.34);
-  --shadow-lg: 0 8rpx 28rpx rgba(0, 0, 0, 0.45);
+  --bg-primary: #1F1F22;
+  --bg-primary-gradient: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
+  --bg-card: #28282C;
+  --bg-elevated: #323238;
+  --text-primary: #F3F4F6;
+  --text-secondary: #D4D4D8;
+  --text-tertiary: #9CA3AF;
+  --text-quaternary: #6E727E;
+  --separator: rgba(255, 255, 255, 0.10);
+  --separator-strong: rgba(255, 255, 255, 0.16);
+  --shadow-sm: 0 1rpx 4rpx rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 8rpx 28rpx rgba(0, 0, 0, 0.40);
 
   /* ── Dark Surface Materials ── */
-  --glass-regular: rgba(255, 255, 255, 0.075);
-  --glass-heavy:  rgba(255, 255, 255, 0.11);
-  --glass-light:  rgba(255, 255, 255, 0.035);
-  --glass-rim:     none;
-  --glass-rim-strong: inset 0 1rpx 0 rgba(255, 255, 255, 0.08);
-  --glass-shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.24);
-  --glass-shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.32);
-  --glass-shadow-lg: 0 8rpx 26rpx rgba(0, 0, 0, 0.42);
-  --glass-border: 1rpx solid rgba(255, 255, 255, 0.07);
-  --glass-border-dark: 1rpx solid rgba(255, 255, 255, 0.08);
+  --glass-regular: rgba(255, 255, 255, 0.085);
+  --glass-heavy:  rgba(255, 255, 255, 0.13);
+  --glass-light:  rgba(255, 255, 255, 0.045);
+  --glass-rim:     inset 0 1rpx 0 rgba(255, 255, 255, 0.06);
+  --glass-rim-strong: inset 0 1rpx 0 rgba(255, 255, 255, 0.10);
+  --glass-shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.22);
+  --glass-shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.28);
+  --glass-shadow-lg: 0 8rpx 26rpx rgba(0, 0, 0, 0.38);
+  --glass-border: 1rpx solid rgba(255, 255, 255, 0.10);
+  --glass-border-dark: 1rpx solid rgba(255, 255, 255, 0.12);
 
-  /* Raw grays — neutral dark charcoal */
-  --gray: #8B909D;
-  --gray2: #5C606C;
-  --gray3: #464954;
-  --gray4: #353842;
-  --gray5: #272932;
-  --gray6: #1D1E24;
+  /* Raw grays — VS Code Dark Modern 阶梯 */
+  --gray: #9CA3AF;
+  --gray2: #6E727E;
+  --gray3: #525560;
+  --gray4: #40434C;
+  --gray5: #363840;
+  --gray6: #2A2C32;
 }
 
 /* 深色模式：导航栏 — 深色玻璃 + 浅色文字 */

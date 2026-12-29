@@ -58,6 +58,8 @@ class FilePlan:
     # 里长边/短边可以混排 —— 操作员的动作完全相同（整叠原样放回），差异只在内容转不转。
     # 旧写法把"转不转"当成**整趟**一个开关，于是混排只能拆成两批、多翻一次纸（2026-10-27）。
     second_rotate: bool | None = None
+    # 该份文件的颜色模式（"" = 沿用作业默认；"grayscale" / "bw" / "color"）
+    color_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class Sheet:
     side_a: int | None
     side_b: int | None
     rotate_second: bool = False   # 这张纸第 2 面的内容要不要转 180°（来自所属 FilePlan）
+    color_mode: str = ""          # 这张纸的颜色模式（"" = 沿用作业默认）
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,7 @@ class PassSlot:
     page: int | None
     sheet_index: int
     rotate: bool = False          # 这一面要不要转 180°（第 1 趟恒 False；空白面无所谓）
+    color_mode: str = ""          # 这一面的颜色模式（"" = 沿用作业默认）
 
 
 @dataclass
@@ -134,6 +138,10 @@ class PrintPlan:
         """
         return [bool(s.rotate) for s in self.pass_slots(which)]
 
+    def pass_color_modes(self, which: int) -> list[str]:
+        """第 which 趟**逐面**的颜色模式表（"" 表示沿用默认）。"""
+        return [str(s.color_mode or "") for s in self.pass_slots(which)]
+
     def pair_lines(self) -> list[str]:
         """每张纸的两面（验收/日志用）："F1: 1/2"、"F3: 5/空白"。"""
         out = []
@@ -176,30 +184,90 @@ class PrintPlan:
         return "\n".join(lines)
 
 
+def expand_plans_for_copies(
+    plans: list[FilePlan],
+    copies: int = 1,
+    collate: bool = True,
+) -> list[FilePlan]:
+    """把单个文件（或一段 FilePlan）按份数与「对照/非对照」展开成逐份/逐张 FilePlan 列表。
+
+    - collate=True（对照）：`[P1, P2, ..., P1, P2, ...]`（先完整出第 1 份，再出第 2 份）
+    - collate=False（非对照）：每张物理纸（双面按 2 页一对，单面按 1 页一张）连续出 copies 张，
+      再出下一张纸 —— 第 2 趟整体逆序后，每张纸的正反两面仍 100% 物理配对。
+    """
+    n_copies = max(1, int(copies or 1))
+    if not plans:
+        return []
+    if n_copies <= 1:
+        return list(plans)
+    if collate:
+        out: list[FilePlan] = []
+        for ci in range(n_copies):
+            for fp in plans:
+                lbl = f"{fp.label}（第{ci + 1}份）" if fp.label else f"第{ci + 1}份"
+                out.append(FilePlan(lbl, list(fp.pages), fp.duplex, fp.second_rotate, fp.color_mode))
+        return out
+    expanded: list[FilePlan] = []
+    for fp in plans:
+        pages = list(fp.pages or [])
+        if not pages:
+            continue
+        if fp.duplex:
+            for i in range(0, len(pages), 2):
+                pair = pages[i:i + 2]
+                sub_dup = len(pair) > 1
+                sub_fp = FilePlan(fp.label, pair, sub_dup, fp.second_rotate, fp.color_mode)
+                for _ in range(n_copies):
+                    expanded.append(sub_fp)
+        else:
+            for p in pages:
+                sub_fp = FilePlan(fp.label, [p], False, fp.second_rotate, fp.color_mode)
+                for _ in range(n_copies):
+                    expanded.append(sub_fp)
+    return expanded
+
+
 def build_sheets(files: list[FilePlan], copies: int = 1,
-                 default_rotate: bool = False) -> list[Sheet]:
+                 default_rotate: bool = False, collate: bool = True) -> list[Sheet]:
     """把整批文件摊成「纸张」列表（按第 1 趟的进纸/印刷顺序）。
 
     双面文件：第 k 张纸 = (pages[2k], pages[2k+1])，页数为奇数时最后一张的 side_b = None。
     单面文件：**每页各占一张纸** = (page, None) —— 不能把两页配到一张纸上。
-    多份：整批重复 copies 次（第 2 趟统一逆序即可自动对齐各份的分组）。
+    多份：
+      - collate=True（默认）：整批重复 copies 次（1,2,3  1,2,3）；
+      - collate=False（非对照）：每张纸连续重复 copies 次后再打下一张纸（1,1  2,2  3,3）。
     default_rotate：文件自己没指定 second_rotate 时用的第 2 面补偿（整批同一方向的旧口径）。
     """
-    sheets: list[Sheet] = []
-    for _ in range(max(1, copies)):
-        for fp in files:
-            pages = list(fp.pages or [])
-            if not pages:
-                continue
-            rot = bool(default_rotate) if fp.second_rotate is None else bool(fp.second_rotate)
-            if fp.duplex:
-                for i in range(0, len(pages), 2):
-                    sheets.append(Sheet(fp.label, pages[i],
-                                        pages[i + 1] if i + 1 < len(pages) else None,
-                                        rot))
-            else:
-                for p in pages:
-                    sheets.append(Sheet(fp.label, p, None, rot))
+    n_copies = max(1, int(copies or 1))
+    single_copy_sheets: list[Sheet] = []
+    for fp in files:
+        pages = list(fp.pages or [])
+        if not pages:
+            continue
+        rot = bool(default_rotate) if fp.second_rotate is None else bool(fp.second_rotate)
+        cm = str(fp.color_mode or "")
+        if fp.duplex:
+            for i in range(0, len(pages), 2):
+                single_copy_sheets.append(Sheet(
+                    fp.label, pages[i],
+                    pages[i + 1] if i + 1 < len(pages) else None,
+                    rot, cm))
+        else:
+            for p in pages:
+                single_copy_sheets.append(Sheet(fp.label, p, None, rot, cm))
+
+    if not single_copy_sheets:
+        return []
+    if collate or n_copies <= 1:
+        sheets: list[Sheet] = []
+        for _ in range(n_copies):
+            sheets.extend(single_copy_sheets)
+        return sheets
+    # 非对照：每张物理纸连续重复 n_copies 次（正反两面同属这张纸，第 2 趟逆序天然配对）
+    sheets = []
+    for sh in single_copy_sheets:
+        for _ in range(n_copies):
+            sheets.append(sh)
     return sheets
 
 
@@ -209,30 +277,33 @@ def plan_passes(
     first: str = FIRST_ODD,
     reverse_second: bool = True,
     second_rotate_180: bool = True,
+    collate: bool = True,
 ) -> PrintPlan:
     """给出两趟打印计划（本模块的入口）。
 
     Args:
         files: 批内文件（label/pages/duplex/second_rotate）。pages 必须是**已应用页码范围**后的页码。
-        copies: 份数（整批重复；第 2 趟统一逆序，各份分组自动对齐）。
+        copies: 份数（collate=True 整批重复；collate=False 每张纸连续重复 copies 次）。
         first: "odd"（默认）| "even"（镜像约定）。
         reverse_second: 第 2 趟是否逆序（默认 True = 整叠原样放回）。
         second_rotate_180: 这台机器的纸路径会不会把第 2 趟内容整体转 180°（档案实测值）。
             文件没自带 second_rotate 时用它当默认 —— 于是"整批同向"的老口径保持原样，
             而自带 second_rotate 的文件按**自己**的装订方向走（同批可混排）。
+        collate: True=对照（逐份）；False=非对照（逐张集中）。
     """
     if first not in (FIRST_EVEN, FIRST_ODD):
         raise ValueError(f"first 只能是 '{FIRST_EVEN}' 或 '{FIRST_ODD}'，收到 {first!r}")
 
-    sheets = build_sheets(files, copies, default_rotate=bool(second_rotate_180))
+    sheets = build_sheets(files, copies, default_rotate=bool(second_rotate_180),
+                          collate=bool(collate))
     first_pass: list[PassSlot] = []
     second_pass: list[PassSlot] = []
     for idx, sh in enumerate(sheets):
         # "even" 约定：第 1 趟打 side_b（双面文件的偶数页 / 单面文件的空白面）
         head, tail = (sh.side_b, sh.side_a) if first == FIRST_EVEN else (sh.side_a, sh.side_b)
         # 第 1 趟永远不转（补偿只针对"翻纸后的那一面"）
-        first_pass.append(PassSlot(sh.label, head, idx, False))
-        second_pass.append(PassSlot(sh.label, tail, idx, bool(sh.rotate_second)))
+        first_pass.append(PassSlot(sh.label, head, idx, False, sh.color_mode))
+        second_pass.append(PassSlot(sh.label, tail, idx, bool(sh.rotate_second), sh.color_mode))
     if reverse_second:
         second_pass.reverse()
 
@@ -255,9 +326,11 @@ def plan_single(
     duplex: bool = True,
     first: str = FIRST_ODD,
     reverse_second: bool = True,
+    collate: bool = True,
 ) -> PrintPlan:
     """单文件便捷入口。"""
-    return plan_passes([FilePlan(label, list(pages), duplex)], copies, first, reverse_second)
+    return plan_passes([FilePlan(label, list(pages), duplex)], copies, first, reverse_second,
+                       collate=collate)
 
 
 def rotate_second_for(second_rotate_180: bool, duplex_mode: str = "") -> bool:
@@ -326,7 +399,8 @@ def split_simplex_runs(pages, simplex_pages=()) -> list[tuple[list[int], bool]]:
 
 
 def file_plans_for_pages(label: str, pages, duplex: bool = True, simplex_pages=(),
-                         second_rotate: bool | None = None) -> list[FilePlan]:
+                         second_rotate: bool | None = None,
+                         color_mode: str = "") -> list[FilePlan]:
     """一份文件 → 进 `plan_passes` 的 FilePlan 列表（封面单独打印的唯一入口）。
 
     `duplex=False`（整份单面）或 simplex_pages 为空 ⇒ 照旧一条计划（老行为一字不改）。
@@ -336,13 +410,14 @@ def file_plans_for_pages(label: str, pages, duplex: bool = True, simplex_pages=(
     pl = [int(p) for p in (pages or [])]
     if not pl:
         return []
+    cm = str(color_mode or "")
     if not duplex:
-        return [FilePlan(label, pl, False, second_rotate)]
+        return [FilePlan(label, pl, False, second_rotate, cm)]
     runs = split_simplex_runs(pl, simplex_pages)
     if all(dup for _run, dup in runs):
         # 全段都是双面（= 没有单面页，或单面页只落在范围外）⇒ 保持老口径的一条计划
-        return [FilePlan(label, pl, True, second_rotate)]
-    return [FilePlan(label, list(run), bool(dup), second_rotate) for run, dup in runs]
+        return [FilePlan(label, pl, True, second_rotate, cm)]
+    return [FilePlan(label, list(run), bool(dup), second_rotate, cm) for run, dup in runs]
 
 
 def count_sheets(pages, simplex_pages=()) -> int:

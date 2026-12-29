@@ -984,13 +984,17 @@ def local_orders():
             conn.execute(
                 """INSERT INTO order_files (order_id, file_name, copies, page_count,
                                             total_price, status, duplex, created_at, page_range,
-                                            sort_index, bundle_id, bundle_label)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                            sort_index, bundle_id, bundle_label,
+                                            color_mode, is_collated, pages_per_sheet)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, f_info.get("file_name", ""), f_info.get("copies", 1),
                  f_info.get("page_count", 0), f_info.get("cost", 0),
                  sub_status, f_info.get("duplex", "on"), created_at, f_info.get("page_range", ""),
                  _sort_index, str(f_info.get("bundle_id", "") or "")[:64],
-                 str(f_info.get("bundle_label", "") or "")[:64]),
+                 str(f_info.get("bundle_label", "") or "")[:64],
+                 _APP.normalize_color_mode(f_info.get("color_mode")),
+                 _APP.normalize_collate(f_info.get("collate", 1)),
+                 _APP.normalize_pages_per_sheet(f_info.get("pages_per_sheet", 1))),
             )
         # 父单 page_count 汇总（2026-10-30 修）：旧写法从不写这一列 —— 新建单走 INSERT 建表默认值
         # （DEFAULT 1）、预留单走 UPDATE 也不带它，于是「本地打印 5 个文件」这类多文件单在结算页

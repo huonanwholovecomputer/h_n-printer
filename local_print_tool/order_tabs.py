@@ -426,6 +426,8 @@ class FileCardWidget(QFrame):
             elif ext in (".xls", ".xlsx", ".et"):
                 # 2026-11-02 起表格支持本地打印（走 Excel/WPS 自己的排版）
                 self._icon_label.setText("📊")
+            elif ext in (".ppt", ".pptx", ".dps"):
+                self._icon_label.setText("📽")
             else:
                 self._icon_label.setText("📄")
 

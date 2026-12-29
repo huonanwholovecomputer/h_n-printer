@@ -530,7 +530,8 @@ class TabsMixin:
             self._edit_duplex.setItemText(0, want)
         if hasattr(self, '_edit_duplex_hint'):
             show = bool(manual and getattr(self, '_duplex_usable', True)
-                        and self._edit_duplex.currentIndex() == 0)   # 索引 0 = 双面
+                        and not self._edit_duplex.isHidden()
+                        and self._edit_duplex.currentIndex() == 0)   # 索引 0 = 双面且控件可见
             if show:
                 # 文案必须**极短**（默认窗口下编辑面板视口只有 ~178px，见 task-7 复核：
                 # 之前那句 27 字在里面恒为 3 行，是面板里视觉最重的一块）；正上方下拉已经

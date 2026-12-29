@@ -548,9 +548,8 @@ section('D. 卡片高度几何：md 引擎行计入每项类型且与 wxss 一�
   const h2 = page._fileListPx;
   check('D4 _recalcFileListHeight 对 md 卡片多算 66rpx（375 屏宽 → +33px）',
     Math.abs((h2 - h1) - 33) < 0.01, h1 + ' → ' + h2);
-  check('D5 非 md 各类型高度不变（仍为 FILE_CARD_HEIGHT_RPX 原值）',
-    Math.abs(height(Object.assign({}, base, types[4][1], { name: 'doc.txt', isMd: false })) - 311.0) < 0.001 ||
-    height(Object.assign({}, base, types[4][1], { name: 'doc.txt', isMd: false })) === 311.0);
+  check('D5 非 md 各类型高度不变（word-single 原值 311 + 颜色行 66 = 377）',
+    Math.abs(height(Object.assign({}, base, types[4][1], { name: 'doc.txt', isMd: false })) - 377.0) < 0.001);
 }
 
 /* ============================================================
@@ -632,8 +631,8 @@ section('F. 下单后查看：md 多页 swiper + engine 参数 + 引擎标签');
     /<template name="myfileDetailCard">[\s\S]*?class="myfile-preview [\s\S]*?bindtap="onOpenMyFilePreview"/.test(ME_WXML) &&
     /<template name="myfileDetailCard">[\s\S]*?\{\{f\.engineText\}\}/.test(ME_WXML));
   check('F9 me.wxml / user-orders.wxml 订单文件行展示 mdEngineText 引擎标签',
-    /class="detail-file-row"[\s\S]{0,1400}?\{\{f\.mdEngineText\}\}/.test(ME_WXML) &&
-    /class="detail-file-row"[\s\S]{0,1400}?\{\{f\.mdEngineText\}\}/.test(UO_WXML));
+    /class="detail-file-row"[\s\S]{0,2000}?\{\{f\.mdEngineText\}\}/.test(ME_WXML) &&
+    /class="detail-file-row"[\s\S]{0,2000}?\{\{f\.mdEngineText\}\}/.test(UO_WXML));
   check('F10 me.js / user-orders.js 下单后预览不使用文本源码模式（无 readFile/getFileSystemManager）',
     !/getFileSystemManager|readFile/.test(ME_JS) && !/getFileSystemManager|readFile/.test(UO_JS));
   check('F11 样式：.myfile-engine-tag / .detail-file-engine 定义且带深色覆盖',

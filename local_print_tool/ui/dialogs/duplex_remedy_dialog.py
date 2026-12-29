@@ -58,6 +58,7 @@ class DuplexRemedyDialog(QDialog):
 
         split = QSplitter(Qt.Horizontal)
         self._table = QTableWidget(0, 4)
+        _GUI._enable_smooth_scroll(self._table)
         self._table.setHorizontalHeaderLabels(["时间", "状态", "张数", "订单"])
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -72,6 +73,7 @@ class DuplexRemedyDialog(QDialog):
         split.addWidget(self._table)
 
         self._detail = QTextEdit(self)
+        _GUI._enable_smooth_scroll(self._detail)
         self._detail.setReadOnly(True)
         self._detail.setPlaceholderText("选中左侧一条记录，这里会显示两趟页序与处理步骤。")
         split.addWidget(self._detail)

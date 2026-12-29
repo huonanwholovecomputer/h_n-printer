@@ -121,7 +121,9 @@ class LogManagerDialog(QDialog):
         root.addLayout(dev_row)
 
         # 文件表
+        from ui.helpers import _enable_smooth_scroll
         self._table = QTableWidget(0, 3)
+        _enable_smooth_scroll(self._table)
         self._table.setHorizontalHeaderLabels(["日志文件", "大小", "最后修改"])
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -165,6 +167,7 @@ class LogManagerDialog(QDialog):
 
         # 预览
         self._preview = QPlainTextEdit()
+        _enable_smooth_scroll(self._preview)
         self._preview.setReadOnly(True)
         self._preview.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._preview.setStyleSheet("font-family:Consolas,'Cascadia Mono',monospace;")

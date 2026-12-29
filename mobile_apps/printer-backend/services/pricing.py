@@ -209,6 +209,64 @@ def _row_simplex_pages(row):
         return ""
 
 
+def normalize_color_mode(raw) -> str:
+    """颜色模式归一：grayscale（默认）/ bw（纯黑白）/ color（彩色）。"""
+    val = str(raw or "").strip().lower()
+    return val if val in ("grayscale", "bw", "color") else "grayscale"
+
+
+def normalize_pages_per_sheet(raw) -> int:
+    """通用每版多页归一：1/2/4/6/8/16，非法回退 1。"""
+    try:
+        n = int(raw or 1)
+    except (TypeError, ValueError):
+        return 1
+    return n if n in (1, 2, 4, 6, 8, 16) else 1
+
+
+def normalize_collate(raw) -> int:
+    """对照打印归一：1 = 对照（默认），0 = 非对照。"""
+    if raw is None:
+        return 1
+    if isinstance(raw, str):
+        return 0 if raw.strip().lower() in ("0", "false", "no", "off") else 1
+    return 1 if bool(raw) else 0
+
+
+def nup_page_count(pages: int, pages_per_sheet: int = 1) -> int:
+    """折算 N-up 后的实际物理版数：ceil(pages / nup)。"""
+    p = max(0, int(pages or 0))
+    n = normalize_pages_per_sheet(pages_per_sheet)
+    if p <= 0 or n <= 1:
+        return p
+    return (p + n - 1) // n
+
+
+def _row_color_mode(row) -> str:
+    try:
+        return normalize_color_mode(row["color_mode"])
+    except (IndexError, KeyError, TypeError):
+        return "grayscale"
+
+
+def _row_collate(row) -> int:
+    for _k in ("is_collated", "collate"):
+        try:
+            val = row[_k]
+            if val is not None:
+                return normalize_collate(val)
+        except (IndexError, KeyError, TypeError):
+            continue
+    return 1
+
+
+def _row_pages_per_sheet(row) -> int:
+    try:
+        return normalize_pages_per_sheet(row["pages_per_sheet"])
+    except (IndexError, KeyError, TypeError):
+        return 1
+
+
 def _row_blank_tail_exclude(row):
     """从 sqlite3.Row / dict 里安全取 blank_tail_exclude（缺列当 0）。"""
     try:
@@ -217,22 +275,30 @@ def _row_blank_tail_exclude(row):
         return 0
 
 
-def calculate_price(page_count, duplex, page_range="", prices=None, simplex_pages=""):
-    """根据有效打印页数（范围过滤后）和双面模式计算价格（单份文件，不含份数倍率）。
-    单面打印: simplex_price 元/页（默认 0.2）
-    双面打印: duplex_price 元/张（默认 0.3，每张纸可印两页，奇数页最后一张按单面价计费）
-    价格来源 pricing.json（与 /api/pricing、前端计费显示、本地打印工具一致，
-    在「收支统计 → 设置」中统一维护）；读取失败回退默认 0.2/0.3。
-    page_range 为空 → 按整份页数计。
-    simplex_pages：「封面单独打印」的页（每页各占一张纸、背面留空）。给了就按
-    「单面段每页一张 + 双面段两页一张」摊纸（见 _charge_units），与本地工具同口径；
-    留空时行为与老版本**逐字一致**（ceil(eff/2) 双面张 + 奇数末页单面）。
-    prices：可选 (单面, 双面) 单价。批量计价（如 submit_order 的文件循环）应在循环外
-    调一次 `_load_paper_prices()` 传进来，避免每个文件各走一次读盘/缓存查询。"""
+def calculate_price(page_count, duplex, page_range="", prices=None, simplex_pages="",
+                    color_mode="grayscale", color_prices=None, pages_per_sheet=1):
+    """根据有效打印页数（范围过滤 + N-up 折算）和双面/颜色模式计算价格（单份文件，不含份数倍率）。
+    - grayscale / bw：使用黑白单价（simplex_price / duplex_price）
+    - color：使用彩色单价（color_simplex_price / color_duplex_price，默认 0.4 / 0.6）
+    - pages_per_sheet > 1：按物理版数 ceil(effective / nup) 计费，单版按单面计费。"""
     if page_count <= 0:
         return 0.0
-    simplex_price, duplex_price = prices or _APP._load_paper_prices()
+    cm = normalize_color_mode(color_mode)
+    if cm == "color":
+        simplex_price, duplex_price = color_prices or _APP._load_color_paper_prices()
+    else:
+        simplex_price, duplex_price = prices or _APP._load_paper_prices()
     effective = _APP._count_pages_in_range(page_range or "", page_count)
+    nup = normalize_pages_per_sheet(pages_per_sheet)
+    if nup > 1:
+        phys = nup_page_count(effective, nup)
+        if duplex == "on" and phys > 1:
+            dup_sheets = phys // 2
+            single_sheets = phys % 2
+            price = dup_sheets * duplex_price + single_sheets * simplex_price
+        else:
+            price = phys * simplex_price
+        return round(price, 2)
     if duplex == "on":
         dup_sheets, single_sheets = _APP._charge_units(page_count, page_range, simplex_pages)
         if dup_sheets + single_sheets <= 0:
@@ -243,6 +309,20 @@ def calculate_price(page_count, duplex, page_range="", prices=None, simplex_page
     else:
         price = effective * simplex_price
     return round(price, 2)
+
+
+def _load_color_paper_prices() -> tuple[float, float]:
+    """读取 pricing.json 的彩色单双面价格，失败/非法回退默认 0.4/0.6。"""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json")
+    cfg = _APP._cached_json_read(path, _APP._paper_prices_cache, _APP._paper_prices_lock)
+    if not isinstance(cfg, dict):
+        return 0.4, 0.6
+    try:
+        csp = float(cfg.get("color_simplex_price", 0.4) or 0.4)
+        cdp = float(cfg.get("color_duplex_price", 0.6) or 0.6)
+    except (TypeError, ValueError):
+        return 0.4, 0.6
+    return (csp if csp > 0 else 0.4), (cdp if cdp > 0 else 0.6)
 
 
 def _load_paper_prices() -> tuple[float, float]:
@@ -309,14 +389,17 @@ def resync_pending_prices():
     try:
         conn = _APP.get_db()
         rows = conn.execute(
-            "SELECT id, order_id, page_count, copies, duplex, page_range, simplex_pages"
+            "SELECT id, order_id, page_count, copies, duplex, page_range, simplex_pages,"
+            " color_mode, pages_per_sheet"
             " FROM order_files WHERE COALESCE(needs_repricing, 0) = 1 LIMIT 200"
         ).fetchall()
         for row in rows:
             try:
                 per_copy = _APP.calculate_price(row["page_count"] or 1, row["duplex"] or "on",
                                            row["page_range"] or "",
-                                           simplex_pages=_APP._row_simplex_pages(row))
+                                           simplex_pages=_APP._row_simplex_pages(row),
+                                           color_mode=_APP._row_color_mode(row),
+                                           pages_per_sheet=_APP._row_pages_per_sheet(row))
                 new_total = round(per_copy * (row["copies"] or 1), 2)
                 conn.execute("UPDATE order_files SET total_price = ?, needs_repricing = 0"
                              " WHERE id = ?", (new_total, row["id"]))
@@ -449,7 +532,8 @@ def _recalc_prices_for_file(file_id, page_count):
     conn = _APP.get_db()
     try:
         rows = conn.execute(
-            "SELECT id, order_id, copies, duplex, page_range, simplex_pages FROM order_files"
+            "SELECT id, order_id, copies, duplex, page_range, simplex_pages,"
+            " color_mode, pages_per_sheet FROM order_files"
             " WHERE file_id = ? AND status NOT IN ('sent','failed','timeout','canceled','rejected','abandoned')",
             (file_id,),
         ).fetchall()
@@ -458,7 +542,9 @@ def _recalc_prices_for_file(file_id, page_count):
         order_ids = set()
         for r in rows:
             per_copy = _APP.calculate_price(page_count, r["duplex"] or "on", r["page_range"] or "",
-                                       simplex_pages=_APP._row_simplex_pages(r))
+                                       simplex_pages=_APP._row_simplex_pages(r),
+                                       color_mode=_APP._row_color_mode(r),
+                                       pages_per_sheet=_APP._row_pages_per_sheet(r))
             new_total = round(per_copy * (r["copies"] or 1), 2)
             conn.execute(
                 "UPDATE order_files SET page_count = ?, total_price = ?, page_count_verified = 1"
@@ -538,12 +624,15 @@ def _sync_subtask_config(task_id, copies, duplex, page_range, page_count):
         conn.execute(f"UPDATE order_files SET {', '.join(set_parts)} WHERE id = ?", params)
         # 用更新后的值重算子任务价格
         cur = conn.execute(
-            "SELECT page_count, copies, duplex, page_range, simplex_pages FROM order_files WHERE id = ?", (task_id,)
+            "SELECT page_count, copies, duplex, page_range, simplex_pages,"
+            " color_mode, pages_per_sheet FROM order_files WHERE id = ?", (task_id,)
         ).fetchone()
         if cur:
             per_copy = _APP.calculate_price(cur["page_count"] or 1, cur["duplex"] or "on",
                                        cur["page_range"] or "",
-                                       simplex_pages=_APP._row_simplex_pages(cur))
+                                       simplex_pages=_APP._row_simplex_pages(cur),
+                                       color_mode=_APP._row_color_mode(cur),
+                                       pages_per_sheet=_APP._row_pages_per_sheet(cur))
             new_total = round(per_copy * (cur["copies"] or 1), 2)
             conn.execute("UPDATE order_files SET total_price = ? WHERE id = ?", (new_total, task_id))
             # 重算父订单总额（基础打印费 + 附加服务费，口径与 submit_order 一致）
@@ -599,17 +688,25 @@ _EXPORT_NAMES = (
     "_get_pricing_config",
     "_is_simplex_duplex",
     "_iter_range_tokens",
+    "_load_color_paper_prices",
     "_load_paper_prices",
     "_order_price_pending",
     "_recalc_prices_for_file",
     "_record_coverage",
     "_refresh_order_coverage",
     "_row_blank_tail_exclude",
+    "_row_collate",
+    "_row_color_mode",
+    "_row_pages_per_sheet",
     "_row_simplex_pages",
     "_selected_page_list",
     "_simplex_page_set",
     "_simplex_pages_checked",
     "_sync_subtask_config",
     "calculate_price",
+    "normalize_collate",
+    "normalize_color_mode",
+    "normalize_pages_per_sheet",
+    "nup_page_count",
     "resync_pending_prices",
 )

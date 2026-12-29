@@ -369,16 +369,16 @@ asrc = open(os.path.join(LOCAL_TOOL, "agent_ops.py"), encoding="utf-8").read()
 
 chk("converter：_convert_ppt_to_pdf 走 ppt_printer.export_to_pdf",
     "def _convert_ppt_to_pdf" in csrc and "ppt_printer.export_to_pdf(" in csrc)
-chk("converter：_convert_office_to_pdf 有 .ppt/.pptx 分支并传 ppt_options",
-    'if ext in (".ppt", ".pptx"):' in csrc and "ppt_options=ppt_options" in csrc)
+chk("converter：_convert_office_to_pdf 有 .ppt/.pptx/.dps 分支并传 ppt_options",
+    'if ext in (".ppt", ".pptx", ".dps"):' in csrc and "ppt_options=ppt_options" in csrc)
 chk("converter：convert() 只对演示文稿保留 ppt_options（其它格式置 None）",
-    'if ext not in (".ppt", ".pptx"):\n            ppt_options = None' in csrc)
+    'if ext not in (".ppt", ".pptx", ".dps"):\n            ppt_options = None' in csrc)
 chk("converter：_strip_zip_external_refs 支持 .pptx 后缀",
     '(".docx", ".xlsx", ".pptx")' in csrc)
 
-eq("printer_config：PPT_OPTION_KEYS 五个键",
+eq("printer_config：PPT_OPTION_KEYS 六个键",
     PC.PPT_OPTION_KEYS, ("layout", "slides_per_page", "handout_order",
-                         "frame_slides", "print_hidden"))
+                         "handout_orientation", "frame_slides", "print_hidden"))
 chk("printer_config：DEFAULT_TASK_OPTIONS 有 ppt_* 五项",
     all(k in PC.DEFAULT_TASK_OPTIONS for k in
         ("ppt_layout", "ppt_slides_per_page", "ppt_handout_order",
@@ -401,7 +401,7 @@ job = PC.PrintJob(file_path="a.pptx", ppt_options={"layout": "handouts", "slides
 job2 = PC.PrintJob.from_dict(job.to_dict())
 eq("PrintJob.ppt_options 持久化往返 + 未知键丢弃",
     job2.ppt_options, {"layout": "handouts", "slides_per_page": 6, "handout_order": "horizontal",
-                       "frame_slides": False, "print_hidden": False})
+                       "handout_orientation": "auto", "frame_slides": False, "print_hidden": False})
 
 chk("gui：演示文稿版式面板方法/控件齐备",
     all(s in gsrc for s in ("def _job_is_presentation", "def _ppt_panel_values",

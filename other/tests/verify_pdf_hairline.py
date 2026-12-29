@@ -186,7 +186,7 @@ def main():
     # ── B. 接线层 ────────────────────────────────────────────────────────────
     pp = src(os.path.join(LOCAL_TOOL, "pdf_printer.py"))
     check("B1 打印路径：mono 且非抖动页才抬线宽（抖动页是灰阶内容，不该加粗）",
-          "MONO_MIN_LINE_WIDTH if (mono and not _dither) else 0.0" in pp)
+          "MONO_MIN_LINE_WIDTH if (_use_mono_render and not _dither) else 0.0" in pp)
     check("B2 打印路径：get_pixmap 真的在那个上下文里",
           re.search(r"with _MinLineWidth\(_lw\):\s*\n\s*pix = page\.get_pixmap", pp) is not None)
     check("B3 常量与注释写明设备像素语义", "MONO_MIN_LINE_WIDTH = 1.6" in pp

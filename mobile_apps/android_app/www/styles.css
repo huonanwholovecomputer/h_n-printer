@@ -804,7 +804,7 @@ body {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
+  background: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
   opacity: 0;
   transition: opacity 0.45s ease;
 }
@@ -813,7 +813,7 @@ body {
 .theme-bg-layer.bg-dark::after  { opacity: 1; }
 
 .theme-bg-layer.bg-dark {
-  background-color: #0E0E11;
+  background-color: #1F1F22;
 }
 
 /* 确保导航栏在遮罩层之上 */
@@ -850,44 +850,44 @@ body {
    13. Dark Mode — Liquid Glass dark materials
    ============================================================ */
 
-/* 深色模式：克制深灰黑基底（去塑料感） */
+/* 深色模式：VS Code Dark Modern 柔和层级（窗口底 #1F1F22 → 卡片 #28282C → 浮层 #323238） */
 .theme-dark {
-  --bg-primary: #0E0E11;
-  --bg-primary-gradient: linear-gradient(180deg, #111114 0%, #0C0C0E 100%);
-  --bg-card: #18181C;
-  --bg-elevated: #202026;
-  --text-primary: #F2F3F5;
-  --text-secondary: #C5C7D0;
-  --text-tertiary: #8B909D;
-  --text-quaternary: #5C606C;
+  --bg-primary: #1F1F22;
+  --bg-primary-gradient: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
+  --bg-card: #28282C;
+  --bg-elevated: #323238;
+  --text-primary: #F3F4F6;
+  --text-secondary: #D4D4D8;
+  --text-tertiary: #9CA3AF;
+  --text-quaternary: #6E727E;
   /* Tab 文字色深色覆盖（对齐小程序 page-meta） */
-  --tab-text: #8B909D;
+  --tab-text: #9CA3AF;
   --tab-text-active: #0A84FF;
-  --separator: rgba(255, 255, 255, 0.07);
-  --separator-strong: rgba(255, 255, 255, 0.12);
-  --shadow-sm: 0 0.12cqw 0.48cqw rgba(0, 0, 0, 0.24);
-  --shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.34);
-  --shadow-lg: 0 0.96cqw 3.36cqw rgba(0, 0, 0, 0.45);
+  --separator: rgba(255, 255, 255, 0.10);
+  --separator-strong: rgba(255, 255, 255, 0.16);
+  --shadow-sm: 0 0.12cqw 0.48cqw rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 0.96cqw 3.36cqw rgba(0, 0, 0, 0.40);
 
   /* ── Dark Surface Materials ── */
-  --glass-regular: rgba(255, 255, 255, 0.075);
-  --glass-heavy:  rgba(255, 255, 255, 0.11);
-  --glass-light:  rgba(255, 255, 255, 0.035);
-  --glass-rim:     none;
-  --glass-rim-strong: inset 0 0.12cqw 0 rgba(255, 255, 255, 0.08);
-  --glass-shadow-sm: 0 0.24cqw 0.96cqw rgba(0, 0, 0, 0.24);
-  --glass-shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.32);
-  --glass-shadow-lg: 0 0.96cqw 3.12cqw rgba(0, 0, 0, 0.42);
-  --glass-border: 0.12cqw solid rgba(255, 255, 255, 0.07);
-  --glass-border-dark: 0.12cqw solid rgba(255, 255, 255, 0.08);
+  --glass-regular: rgba(255, 255, 255, 0.085);
+  --glass-heavy:  rgba(255, 255, 255, 0.13);
+  --glass-light:  rgba(255, 255, 255, 0.045);
+  --glass-rim:     inset 0 0.12cqw 0 rgba(255, 255, 255, 0.06);
+  --glass-rim-strong: inset 0 0.12cqw 0 rgba(255, 255, 255, 0.10);
+  --glass-shadow-sm: 0 0.24cqw 0.96cqw rgba(0, 0, 0, 0.22);
+  --glass-shadow-md: 0 0.48cqw 1.68cqw rgba(0, 0, 0, 0.28);
+  --glass-shadow-lg: 0 0.96cqw 3.12cqw rgba(0, 0, 0, 0.38);
+  --glass-border: 0.12cqw solid rgba(255, 255, 255, 0.10);
+  --glass-border-dark: 0.12cqw solid rgba(255, 255, 255, 0.12);
 
-  /* Raw grays — neutral dark charcoal */
-  --gray: #8B909D;
-  --gray2: #5C606C;
-  --gray3: #464954;
-  --gray4: #353842;
-  --gray5: #272932;
-  --gray6: #1D1E24;
+  /* Raw grays — VS Code Dark Modern 阶梯 */
+  --gray: #9CA3AF;
+  --gray2: #6E727E;
+  --gray3: #525560;
+  --gray4: #40434C;
+  --gray5: #363840;
+  --gray6: #2A2C32;
 }
 
 /* 深色模式：导航栏 — 深色玻璃 + 浅色文字 */
@@ -2674,6 +2674,37 @@ html.theme-vt, html.theme-vt *, html.theme-vt *::before, html.theme-vt *::after 
   text-decoration: line-through;
 }
 
+/* ── 每版多页（N-up）紧凑芯片行（2026-12）── */
+.nup-chips {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.1cqw;
+}
+.nup-chip {
+  flex: 1;
+  min-width: 13%;
+  height: 6.2cqw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1.44cqw;
+  font-size: 2.5cqw;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background-color: rgba(60, 60, 67, 0.08);
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+.nup-chip.nup-chip-active {
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.88) 0%, rgba(0, 105, 220, 0.94) 100%);
+  color: #fff;
+  font-weight: 600;
+}
+.theme-dark .nup-chip {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
 /* ── Add File Button ── */
 .add-file-btn {
   width: 100%;
@@ -3674,7 +3705,11 @@ picker-view-column {
 .page-root .admin-card,
 .page-root .user-license-detail,
 .page-root .security-summary-card,
-.page-root .role-btn {
+.page-root .myfiles-entry,
+.page-root .recent-orders-entry,
+.page-root .recent-orders-card,
+.page-root .recent-limit-editor,
+.page-root .recent-limit-input {
   transition: background 0.45s ease, color 0.35s ease, border-color 0.45s ease, box-shadow 0.45s ease, transform 0.12s ease;
 }
 
@@ -3968,10 +4003,15 @@ picker-view-column {
 /* ═══════════════ Role Action Buttons ═══════════════ */
 
 .role-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2.1333cqw;
   margin-bottom: 2.4cqw;
 }
 
 .role-btn {
+  width: 100%;
+  box-sizing: border-box;
   background: var(--bg-card);
   border-radius: var(--radius-lg);
   padding: 3.36cqw;

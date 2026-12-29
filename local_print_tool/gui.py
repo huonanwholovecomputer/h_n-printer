@@ -102,6 +102,10 @@ import order_schedule as _order_schedule
 # 归一与折叠逻辑全在 printer_config 里（纯函数、可单测），gui 只负责界面与透传。
 from printer_config import (DEFAULT_TASK_OPTIONS, DEFAULT_PAPER_SIZE, PAPER_SIZES, XLSX_OPTION_KEYS,
                             PPT_OPTION_KEYS,
+                            COLOR_MODES, COLOR_MODE_DEFAULT,
+                            normalize_color_mode, is_color_mode,
+                            normalize_printer_color_mode, effective_default_color_mode,
+                            NUP_CHOICES, normalize_pages_per_sheet, nup_page_count,
                             normalize_paper_size, normalize_task_options,
                             TASK_OPTION_MD_ENGINES,
                             normalize_md_engine, effective_md_engine,
@@ -118,9 +122,11 @@ from pdf_printer import (print_pdf, list_system_printers, get_pdf_info, get_docx
                          get_image_info, estimate_print_sides, estimate_manual_duplex_sides,
                          print_plan_pass, wait_for_output, count_pdf_pages,
                          detect_trailing_blank_pages,
+                         probe_printer_color_support,
                          SCALE_ACTUAL, SCALE_FIT, SCALE_PERCENT,
                          SCALE_PERCENT_DEFAULT, SCALE_PERCENT_MAX, SCALE_PERCENT_MIN,
                          describe_scale, normalize_scale)
+import nup_layout  # 通用多页合一拼版（PDF / Word / 纯文本：每版 2/4/6/8/16 页）
 import manual_duplex  # 手动双面两趟页序引擎（无自动双面器的机型；页序唯一真相）
 import duplex_stack  # 攒批模式（多任务合并翻纸）的纸叠账本（纯逻辑，见 duplex_stack.py）
 import blank_split  # 「空白页率」判定与拆单口径（2026-11-23 用户需求，见 blank_split.py）
@@ -353,6 +359,11 @@ ENGINE_CHOICE_LABELS = ["Word", "WPS", "LibreOffice"]
 ENGINE_MIXED_LABEL = "混合（各自保留）"
 ENGINE_MIXED_TIP = "选中的 Word 文档引擎不一致，当前各自保留原设置；选一个具体引擎可统一改掉"
 
+PPT_ENGINE_BY_INDEX = {0: "powerpoint", 1: "wps", 2: "libreoffice"}
+PPT_ENGINE_INDEX_OF = {v: k for k, v in PPT_ENGINE_BY_INDEX.items()}
+PPT_ENGINE_CHOICE_LABELS = ["PowerPoint", "WPS 演示", "LibreOffice"]
+PPT_ENGINE_MIXED_TIP = "选中的演示文稿引擎不一致，当前各自保留原设置；选一个具体引擎可统一改掉"
+
 # S0-09 / D-2（2026-10-23）：HTML 打印支持**永久删除**（转换器已不注册 .html/.htm，
 # 且本机转换器禁止本地文件访问、禁用 JS）。拒绝文案只维护这一份，拖入/粘贴/对话框共用。
 HTML_UNSUPPORTED_MSG = "本工具已不支持 HTML 文件，请另存为 PDF/DOCX 后打印"
@@ -460,10 +471,22 @@ IMAGE_ORIENT_VALUES = ("auto", "landscape", "portrait")
 # 与 ppt_printer.DEFAULT_PRINT_OPTIONS 同一套键名；文案按右侧面板的宽度尽量短。
 PPT_LAYOUT_LABELS = ("幻灯片", "讲义", "备注页", "大纲")
 PPT_LAYOUT_VALUES = ("slides", "handouts", "notes", "outline")
+# 右侧面板合并「幻灯片/讲义」：选「幻灯片」直接显示每页幻灯片数（1=整页幻灯片，>1=讲义）
+PPT_LAYOUT_PANEL_LABELS = ("幻灯片", "备注页", "大纲")
+PPT_LAYOUT_PANEL_VALUES = ("slides", "notes", "outline")
 PPT_SLIDES_PER_PAGE_LABELS = ("1 张", "2 张", "3 张", "4 张", "6 张", "9 张")
 PPT_SLIDES_PER_PAGE_VALUES = (1, 2, 3, 4, 6, 9)
 PPT_ORDER_LABELS = ("水平", "垂直")
 PPT_ORDER_VALUES = ("horizontal", "vertical")
+PPT_ORIENTATION_LABELS = ("自动", "纵向", "横向")
+PPT_ORIENTATION_VALUES = ("auto", "portrait", "landscape")
+
+# ── 颜色模式 / 对照 / 通用每版多页（2026-12 收官功能包）────────────────────────
+COLOR_MODE_LABELS = ("灰度", "纯黑白", "彩色")
+COLOR_MODE_VALUES = ("grayscale", "bw", "color")
+COLLATE_LABELS = ("对照（1,2,3 1,2,3）", "非对照（1,1,1 2,2,2）")
+NUP_PANEL_LABELS = ("每版 1 页（正常）", "每版 2 页", "每版 4 页", "每版 6 页", "每版 8 页", "每版 16 页")
+NUP_PANEL_VALUES = (1, 2, 4, 6, 8, 16)
 
 # ── 打印缩放（选项 → 打印缩放…，2026-11-18 用户需求）────────────────────────────
 # 与上面那套 xlsx 的「缩放」（FIT_LABELS，Excel 版式自己的 Zoom/FitToPages）**不是一回事**：
@@ -1598,9 +1621,15 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
                 jobs = tb.jobs if tb else []
                 file_count = len(jobs)
                 total_pages = sum(j.page_count * j.copies for j in jobs)
-                total_cost = sum(calc_cost(j.page_count, j.copies, j.duplex,
-                                           self._config.simplex_price, self._config.duplex_price,
-                                           j.page_range, job_simplex_pages(j))[0] for j in jobs)
+                total_cost = sum(calc_cost(
+                    j.page_count, j.copies, j.duplex,
+                    self._config.simplex_price, self._config.duplex_price,
+                    j.page_range, job_simplex_pages(j),
+                    color_mode=getattr(j, "color_mode", COLOR_MODE_DEFAULT),
+                    color_simplex_price=getattr(self._config, "color_simplex_price", 0.4),
+                    color_duplex_price=getattr(self._config, "color_duplex_price", 0.6),
+                    pages_per_sheet=getattr(j, "pages_per_sheet", 1),
+                )[0] for j in jobs)
                 has_cloud = any(j.task_id > 0 for j in jobs)
                 source = "☁ 云端" if has_cloud else ("📂 本地" if file_count > 0 else "空")
                 # 取第一个非空订单号（云端任务有，本地任务在复制时生成）

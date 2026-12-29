@@ -80,16 +80,20 @@ def _count_range_pages(page_range: str, page_count: int) -> int:
 
 
 def _file_sheets(page_count: int, duplex: str, page_range: str = "",
-                 simplex_pages: str = "") -> tuple[int, int]:
-    """单个文件的 (有效页数, 张数)。**张数与 calc_cost/后端 _charge_units 同一实现**。
-
-    v7.19（L1-4）：这里原来是 (eff + 1) // 2 的第三份双面摊纸算法，它不认识
-    「封面单独打印」—— 封面页在双面模式下也各占 1 张单面纸，漏掉就少算单面张，
-    结算页的张数与实收金额、真实出纸量三边对不上。所以改为调 manual_duplex.charge_units
-    （printer_config.calc_cost 内部用的就是它），本文件不再自己算。
-    取不到实现时按单面口径降级（宁可把张数显示多，也不静默少算钱）。
-    """
+                 simplex_pages: str = "", pages_per_sheet: int = 1) -> tuple[int, int]:
+    """单个文件的 (有效物理版数, 张数)。**张数与 calc_cost/后端 _charge_units 同一实现**。"""
     eff = _count_range_pages(page_range or "", page_count)
+    try:
+        from printer_config import normalize_pages_per_sheet as _norm_nup, nup_page_count as _nup_cnt
+        nup = _norm_nup(pages_per_sheet)
+    except Exception:
+        nup = 1
+        _nup_cnt = lambda p, n: p
+    if nup > 1 and eff > 0:
+        phys = _nup_cnt(eff, nup)
+        if duplex != "on" or phys <= 1:
+            return phys, phys
+        return phys, (phys + 1) // 2
     if duplex != "on":
         return eff, eff
     try:
@@ -2728,6 +2732,10 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                 files = []
                 total_page_count = 0
                 total_sheet_count = 0
+                color_pages_sum = 0
+                color_sheets_sum = 0
+                bw_pages_sum = 0
+                bw_sheets_sum = 0
                 cov_pages_sum = 0
                 cov_weighted = 0.0
                 cov_equiv_sum = 0.0
@@ -2745,10 +2753,17 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                         duplex = (f.get("duplex") or "on")
                         page_range = f.get("page_range", "") or ""
                         simplex_pages = f.get("simplex_pages", "") or ""
-                        # 有效口径（v7.2 / v7.19）：与云端 revenue 同构 —— 页数/张数按页码范围
-                        # 与「封面单独打印」折算后下发，结算页只展示不折算（云端 q 与本地 q
-                        # 必须是同一套字段与同一套算法；张数统一走 _file_sheets）。
-                        eff, per_sheets = _file_sheets(page_count, duplex, page_range, simplex_pages)
+                        color_mode = str(f.get("color_mode") or "grayscale").strip().lower()
+                        if color_mode not in ("grayscale", "bw", "color"):
+                            color_mode = "grayscale"
+                        collate = bool(f.get("collate", True))
+                        try:
+                            pages_per_sheet = int(f.get("pages_per_sheet", 1) or 1)
+                        except (TypeError, ValueError):
+                            pages_per_sheet = 1
+                        if pages_per_sheet not in (1, 2, 4, 6, 8, 16):
+                            pages_per_sheet = 1
+                        eff, per_sheets = _file_sheets(page_count, duplex, page_range, simplex_pages, pages_per_sheet)
                         files.append({
                             "id": seq,
                             "file_name": f.get("file_name", ""),
@@ -2756,17 +2771,17 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                             "page_count": page_count,
                             "duplex": duplex,
                             "page_range": page_range,
-                            # v7.19（L1-4）：页面复算要按同一页集合摊纸，缺这个键就只能按整份双面算
                             "simplex_pages": simplex_pages,
-                            "total_price": round(cost, 2),           # 元（与云端 revenue 的 total_price 单位一致）
-                            "status": row_status,                    # 与订单级同口径（未同步 ≠ 已完成）
+                            "color_mode": color_mode,
+                            "collate": collate,
+                            "pages_per_sheet": pages_per_sheet,
+                            "total_price": round(cost, 2),
+                            "status": row_status,
                             "is_free": is_free,
                             "effective_pages": eff,
                             "sheets": per_sheets,
                             "total_pages": eff * copies,
                             "total_sheets": per_sheets * copies,
-                            # 覆盖率（2026-12-02 墨量计划）：与云端 revenue 同构。
-                            # 本地 files_json 里还没有这些键（老单 / 未采到）⇒ 0，前端显示「—」。
                             "coverage_avg": round(float(f.get("coverage_avg") or 0), 2),
                             "coverage_equiv": round(float(f.get("coverage_equiv") or 0), 2),
                             "coverage_pages": int(f.get("coverage_pages") or 0),
@@ -2774,6 +2789,12 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                         })
                         total_page_count += eff * copies
                         total_sheet_count += per_sheets * copies
+                        if color_mode == "color":
+                            color_pages_sum += eff * copies
+                            color_sheets_sum += per_sheets * copies
+                        else:
+                            bw_pages_sum += eff * copies
+                            bw_sheets_sum += per_sheets * copies
                         _cov_pages = int(f.get("coverage_pages") or 0)
                         if _cov_pages > 0:
                             cov_pages_sum += _cov_pages
@@ -2788,6 +2809,11 @@ class _StatsHandler(SimpleHTTPRequestHandler):
                     "created_at": created_at or "",
                     "total_page_count": total_page_count,
                     "total_sheet_count": total_sheet_count,
+                    "color_pages": color_pages_sum,
+                    "color_sheets": color_sheets_sum,
+                    "bw_pages": bw_pages_sum,
+                    "bw_sheets": bw_sheets_sum,
+                    "has_color": color_pages_sum > 0,
                     # v7.24：与云端 revenue 同构 —— 订单明细表的「文件」列直接读 files_count，
                     # 本地单此前缺这个键 ⇒ 离线模式整列显示 undefined（云端接口 app.py 一直有）。
                     "files_count": len(files),

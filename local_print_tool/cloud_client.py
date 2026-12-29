@@ -206,7 +206,7 @@ _CACHE_ENGINE_SUFFIXABLE = ("word", "wps")
 _CACHE_ENGINE_ISOLATED_EXTS = (".doc", ".docx", ".wps", ".rtf")
 # 演示文稿的缓存 key 还额外带版式签名（见 `ppt_printer.cache_key`），与上面只按
 # 引擎隔离的 Word 格式不同：云端按纯 MD5 的通用预查拿不到引擎/版式，必须保守跳过。
-_PPT_PDF_EXTS = (".ppt", ".pptx")
+_PPT_PDF_EXTS = (".ppt", ".pptx", ".dps")
 # 表格的缓存 key 带表格引擎 + 版式签名（见 `xlsx_printer.cache_key`），分析侧同样
 # 不能按纯 MD5 通用缓存命中，否则用户配的版式在页数分析阶段被旧产物顶掉。
 _XLSX_PDF_EXTS = (".xls", ".xlsx", ".et")
@@ -508,6 +508,8 @@ class CloudTask:
         "simplex_pages", "blank_tail_exclude",
         # 2026-12：每文件的 Markdown 转换引擎（order_files.md_engine，经 options 下发）。
         "md_engine",
+        # 2026-12 收官功能包：颜色模式 / 对照 / 通用每版多页
+        "color_mode", "collate", "pages_per_sheet",
     )
 
     def __init__(self, data: dict):
@@ -574,6 +576,18 @@ class CloudTask:
         _md_eng_raw = options.get("md_engine", data.get("md_engine", ""))
         _md_eng = str(_md_eng_raw or "").strip().lower()
         self.md_engine: str = _md_eng if _md_eng in ("auto", "wkhtmltopdf", "browser", "pandoc") else ""
+        _cm_raw = str(options.get("color_mode", data.get("color_mode", "grayscale")) or "grayscale").strip().lower()
+        self.color_mode: str = _cm_raw if _cm_raw in ("grayscale", "bw", "color") else "grayscale"
+        _col_raw = options.get("collate", data.get("collate", True))
+        self.collate: bool = True if _col_raw is None else (
+            _col_raw.strip().lower() not in ("0", "false", "no", "off")
+            if isinstance(_col_raw, str) else bool(_col_raw)
+        )
+        try:
+            _nup_raw = int(options.get("pages_per_sheet", data.get("pages_per_sheet", 1)) or 1)
+        except (TypeError, ValueError):
+            _nup_raw = 1
+        self.pages_per_sheet: int = _nup_raw if _nup_raw in (1, 2, 4, 6, 8, 16) else 1
 
     def to_dict(self) -> dict:
         return {
@@ -600,6 +614,9 @@ class CloudTask:
             "simplex_pages": self.simplex_pages,
             "blank_tail_exclude": bool(self.blank_tail_exclude),
             "md_engine": self.md_engine,
+            "color_mode": self.color_mode,
+            "collate": bool(self.collate),
+            "pages_per_sheet": int(self.pages_per_sheet),
             "server_ts": int(getattr(self, "server_ts", 0) or 0),
         }
 
@@ -3217,7 +3234,7 @@ class CloudClient(QObject):
             # 分析用哪个引擎、打印就用哪个（Excel COM 与 LibreOffice 的分页可能不同，
             # 页数是计费输入，两边必须同源）。
             if ext in (".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
-                       ".ppt", ".pptx"):
+                       ".ppt", ".pptx", ".dps"):
                 if _canceled():
                     return
                 self.status_message.emit(f"☁ 页数分析: 转换 {file_name} → PDF ...")

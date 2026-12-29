@@ -1107,6 +1107,10 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
     const _mdRaw = String(f.md_engine || '').trim().toLowerCase();
     const _mdLabel = _mdRaw === 'wkhtmltopdf' ? 'wkhtml'
       : (_mdRaw === 'browser' ? '浏览器' : (_mdRaw === 'pandoc' ? 'Pandoc' : ''));
+    const _cmRaw = String(f.color_mode || 'grayscale').trim().toLowerCase();
+    const _cmLabel = _cmRaw === 'color' ? '🎨 彩色' : (_cmRaw === 'bw' ? '纯黑白' : '');
+    const _nupVal = parseInt(f.pages_per_sheet, 10) || 1;
+    const _colOff = (f.collate === false || Number(f.collate) === 0) && (Number(f.copies) || 1) > 1;
     fileRows += `
       <view class="detail-file-row detail-file-row-tap" data-order-file="${esc(rowFid)}"
             data-order-oid="${esc(String(o.id == null ? '' : o.id))}" data-order-findex="${fi}">
@@ -1120,7 +1124,9 @@ function orderCardHTML(o, expanded, deliveredLabel, allowCancel) {
         <view class="detail-file-right">
           <text class="detail-file-copies">${f.pagesLine} | ${f.totalSheets} 张</text>
           ${f.coverageLine && f.coverageLine !== '—' ? `<text class="detail-file-range">${esc(f.coverageLine)}</text>` : ''}
-          <text class="detail-file-range">${f.duplex === 'on' ? '双面' : '单面'}</text>
+          <text class="detail-file-range">${f.duplex === 'on' ? '双面' : '单面'}${_cmLabel ? ' · ' + _cmLabel : ''}</text>
+          ${_nupVal > 1 ? `<text class="detail-file-range">每版 ${_nupVal} 页</text>` : ''}
+          ${_colOff ? `<text class="detail-file-range">非对照</text>` : ''}
           ${f.page_range ? `<text class="detail-file-range">范围: ${esc(f.page_range)}</text>` : ''}
           ${f.simplex_pages ? `<text class="detail-file-range">单面页: ${esc(f.simplex_pages)}</text>` : ''}
           ${(Number(f.blank_tail_exclude) === 1 && Number(f.page_count) > 1) ? `<text class="detail-file-range">已排除末尾空白页</text>` : ''}
@@ -1481,12 +1487,16 @@ async function ensurePriceRules() {
     const p = (r && r.data && r.data.pricing) || {};
     const simplex = Number(p.simplex_price);
     const duplex = Number(p.duplex_price);
+    const colorSimplex = Number(p.color_simplex_price);
+    const colorDuplex = Number(p.color_duplex_price);
     _priceRulesCache = {
       simplex: simplex > 0 ? simplex : PRICE_FALLBACK.simplex,
       duplex: duplex > 0 ? duplex : PRICE_FALLBACK.duplex,
+      colorSimplex: colorSimplex > 0 ? colorSimplex : 0.4,
+      colorDuplex: colorDuplex > 0 ? colorDuplex : 0.6,
     };
   } catch (e) {
-    _priceRulesCache = { simplex: PRICE_FALLBACK.simplex, duplex: PRICE_FALLBACK.duplex };
+    _priceRulesCache = { simplex: PRICE_FALLBACK.simplex, duplex: PRICE_FALLBACK.duplex, colorSimplex: 0.4, colorDuplex: 0.6 };
   }
   return _priceRulesCache;
 }
@@ -1520,9 +1530,13 @@ function _priceFormula(f, rules) {
   const eff = typeof f.effectivePages === 'number' ? f.effectivePages
     : (typeof f.effective_pages === 'number' ? f.effective_pages : (Number(f.page_count) || 0));
   if (eff <= 0) return null;
-  // 兼容两种规则对象：{simplex,duplex}（ensurePriceRules）与 {simplex_price,duplex_price}（/api/pricing 原样）
-  const sp = Number(rules.simplex != null ? rules.simplex : rules.simplex_price) || PRICE_FALLBACK.simplex;
-  const dp = Number(rules.duplex != null ? rules.duplex : rules.duplex_price) || PRICE_FALLBACK.duplex;
+  const isColor = String(f.color_mode || '').trim().toLowerCase() === 'color';
+  const sp = isColor
+    ? (Number(rules.colorSimplex != null ? rules.colorSimplex : rules.color_simplex_price) || 0.4)
+    : (Number(rules.simplex != null ? rules.simplex : rules.simplex_price) || PRICE_FALLBACK.simplex);
+  const dp = isColor
+    ? (Number(rules.colorDuplex != null ? rules.colorDuplex : rules.color_duplex_price) || 0.6)
+    : (Number(rules.duplex != null ? rules.duplex : rules.duplex_price) || PRICE_FALLBACK.duplex);
   let pairs;
   let remainder;
   const simplexSpec = String(f.simplex_pages || '').trim();
@@ -1547,8 +1561,9 @@ function _priceFormula(f, rules) {
   if (remainder) parts.push(remainder + '张×' + sp.toFixed(2));
   if (!parts.length) return null;
   const inner = parts.join('+');
+  const pref = isColor ? '[彩]' : '';
   return {
-    formula: copies > 1 ? '(' + inner + ')×' + copies + '份' : inner,
+    formula: pref + (copies > 1 ? '(' + inner + ')×' + copies + '份' : inner),
     cost: Math.round((pairs * dp + remainder * sp) * copies * 100) / 100,
   };
 }

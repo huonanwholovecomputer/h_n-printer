@@ -901,6 +901,21 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # v7.31（2026-12 收官功能包）：颜色模式（grayscale/bw/color）、对照（collate 0/1）、每版多页（pages_per_sheet）
+    try:
+        _of_cols = [r[1] for r in conn.execute("PRAGMA table_info(order_files)").fetchall()]
+        for _col, _ddl in (
+            ("color_mode", "ALTER TABLE order_files ADD COLUMN color_mode TEXT DEFAULT 'grayscale'"),
+            ("is_collated", "ALTER TABLE order_files ADD COLUMN is_collated INTEGER DEFAULT 1"),
+            ("pages_per_sheet", "ALTER TABLE order_files ADD COLUMN pages_per_sheet INTEGER DEFAULT 1"),
+        ):
+            if _col not in _of_cols:
+                conn.execute(_ddl)
+                print(f"  已添加 order_files.{_col} 列（颜色模式/对照/多页合一）")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
     # 确保历史打印机在设备注册表中（owner=成员B），供「接单设备」列展示
     try:
         _dev = _APP.load_devices()

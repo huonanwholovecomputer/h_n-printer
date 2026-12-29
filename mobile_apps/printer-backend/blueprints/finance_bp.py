@@ -445,7 +445,9 @@ def admin_statistics_revenue():
                        "wechat_orders": 0, "app_orders": 0, "local_orders": 0,
                        "wechat_files": 0, "app_files": 0, "local_files": 0,
                        "total_pages": 0,
-                       "wechat_pages": 0, "app_pages": 0, "local_pages": 0}
+                       "wechat_pages": 0, "app_pages": 0, "local_pages": 0,
+                       "color_pages": 0, "color_sheets": 0, "color_revenue": 0.0,
+                       "bw_pages": 0, "bw_sheets": 0}
     by_user = []
 
     # ── 订单明细（时间倒序） ──
@@ -512,7 +514,8 @@ def admin_statistics_revenue():
         of_rows = conn.execute(
             f"""SELECT id, order_id, file_id, file_name, copies, page_count, duplex,
                        page_range, simplex_pages, total_price, status, created_at,
-                       image_orientation, is_free, reject_reason
+                       image_orientation, is_free, reject_reason,
+                       color_mode, is_collated, pages_per_sheet
                 FROM order_files
                 WHERE order_id IN ({of_placeholders})
                 ORDER BY order_id, id""",
@@ -522,33 +525,29 @@ def admin_statistics_revenue():
             oid = of_row["order_id"]
             if oid not in files_by_order:
                 files_by_order[oid] = []
-            # 有效口径（v7.2）：页数/张数一律按**页码范围折算**后下发，前端只展示不再自行折算
-            # ——页数 = 实际要打的页（折范围）、张数 = 实际出纸张数（单面每页 1 张 / 双面每 2 页 1 张）。
-            # 与 calculate_price / _file_range_stats 同源，避免结算页与金额对不上。
-            # 🟡2：simplex_pages（封面单独打印的页）必须一起传，否则 `_charge_units` 摊不出来
-            # ——31 页里 9 页单面是 20 张，不传就按 ceil(31/2)=16 张少算 4 张。
-            # v7.19（L1-3）：这一列此前**没进 SELECT**（_row_simplex_pages 缺列静默返回空串），
-            # 于是"封面单独打印"的单按全双面摊纸，账和纸对不上。列已补上，并且单价一律走
-            # calculate_price（内部 _charge_units）——不在这里再写一份双面/单面摊纸公式。
             _sim = _APP._row_simplex_pages(of_row)
+            _cm = _APP._row_color_mode(of_row)
+            _col = bool(_APP._row_collate(of_row))
+            _nup = _APP._row_pages_per_sheet(of_row)
             _pc = of_row["page_count"] or 0
             _pr = of_row["page_range"] or ""
             _dup_mode = (of_row["duplex"] or "on") == "on"
             _st = _APP._file_range_stats(_pc, of_row["copies"] or 1,
-                                    of_row["duplex"] or "on", _pr, _sim)
-            _calc_price = _APP.calculate_price(_pc, of_row["duplex"] or "on", _pr, simplex_pages=_sim)
-            _dup_units, _single_units = (_APP._charge_units(_pc, _pr, _sim) if _dup_mode
-                                         else (0, _st["effective_pages"]))
+                                    of_row["duplex"] or "on", _pr, _sim,
+                                    pages_per_sheet=_nup)
+            _calc_price = _APP.calculate_price(_pc, of_row["duplex"] or "on", _pr,
+                                               simplex_pages=_sim, color_mode=_cm,
+                                               pages_per_sheet=_nup)
+            if _nup > 1:
+                _phys = _st["effective_pages"]
+                _dup_units, _single_units = ((_phys // 2, _phys % 2) if (_dup_mode and _phys > 1) else (0, _phys))
+            else:
+                _dup_units, _single_units = (_APP._charge_units(_pc, _pr, _sim) if _dup_mode
+                                             else (0, _st["effective_pages"]))
             files_by_order[oid].append({
                 "id": of_row["id"],
                 "file_name": of_row["file_name"],
-                # v7.21（收支清算点文件名看首页缩略图）：子任务行要带 files.id 与"有没有预览图"，
-                # 页面才知道这一行的文件名能不能点。has_preview 只在**有 file_id 且扩展名
-                # 可渲染**时才为真 —— 老订单/本地放弃单的 file_id 是空，点开只会 404。
-                # 判定与预览端点同一份 _has_preview_for（那边 415 的清单就是这一份）。
                 "file_id": of_row["file_id"] or "",
-                # 2026-11-19 阶段二：客户端回传过首页缩略图的类型（txt/csv/md）也算有预览，
-                # 否则结算页那一行仍点不开 —— 判定与 GET 的 415 闸门同一份语义。
                 "has_preview": bool(of_row["file_id"]) and
                                (_APP._has_preview_for(of_row["file_name"] or "") or
                                 _APP._preview_tier_exists(of_row["file_id"])),
@@ -556,9 +555,10 @@ def admin_statistics_revenue():
                 "page_count": of_row["page_count"] or 0,
                 "duplex": of_row["duplex"] or "on",
                 "page_range": of_row["page_range"] or "",
-                # v7.19（L1-3）：结算页要用同一份摊纸结果复算算式 —— 直接下发 calculate_price
-                # 的单价与 _charge_units 的张数，前端只负责排文案，不再自己再算一遍。
                 "simplex_pages": _sim,
+                "color_mode": _cm,
+                "collate": _col,
+                "pages_per_sheet": _nup,
                 "calc_price": round(_calc_price, 2),
                 "calc_dup_sheets": _dup_units,
                 "calc_single_sheets": _single_units,
@@ -685,6 +685,11 @@ def admin_statistics_revenue():
             # 与各文件 total_pages/total_sheets 完全同源，保证「订单行 = 文件行之和」，也与金额口径一致。
             "total_page_count": sum(f["total_pages"] for f in files),
             "total_sheet_count": sum(f["total_sheets"] for f in files),
+            "color_pages": sum(f["total_pages"] for f in files if f.get("color_mode") == "color"),
+            "color_sheets": sum(f["total_sheets"] for f in files if f.get("color_mode") == "color"),
+            "bw_pages": sum(f["total_pages"] for f in files if f.get("color_mode") != "color"),
+            "bw_sheets": sum(f["total_sheets"] for f in files if f.get("color_mode") != "color"),
+            "has_color": any(f.get("color_mode") == "color" for f in files),
             # 覆盖率（2026-12-02 墨量计划）：orders 缓存列，明细见 /api/order_file/<id>/coverage。
             # 无数据一律 0/''，前端显示「—」（不能把"没测"显示成"0% 墨量"）。
             "coverage_avg": round(float(row["coverage_avg"] or 0), 2),
@@ -722,7 +727,15 @@ def admin_statistics_revenue():
         revenue_summary[f"{src}_files"] += o["files_count"]
         revenue_summary[f"{src}_pages"] += o["total_page_count"]
         revenue_summary["total_pages"] += o["total_page_count"]
-    for _k in ("total", "wechat", "app", "local"):
+        revenue_summary["color_pages"] += int(o.get("color_pages") or 0)
+        revenue_summary["color_sheets"] += int(o.get("color_sheets") or 0)
+        revenue_summary["bw_pages"] += int(o.get("bw_pages") or 0)
+        revenue_summary["bw_sheets"] += int(o.get("bw_sheets") or 0)
+        if not o.get("is_admin_print"):
+            for _cf in o.get("files") or []:
+                if _cf.get("color_mode") == "color" and _cf.get("status") not in ("canceled", "abandoned", "rejected", "failed", "timeout"):
+                    revenue_summary["color_revenue"] += float(_cf.get("total_price") or 0.0)
+    for _k in ("total", "wechat", "app", "local", "color_revenue"):
         revenue_summary[_k] = round(revenue_summary[_k], 2)
 
     by_user_map = {}

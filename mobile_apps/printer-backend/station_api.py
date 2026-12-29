@@ -58,6 +58,8 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 
 from flask import jsonify, request
 
@@ -74,6 +76,12 @@ STATION_STATE_PATH = "/api/station/state"
 STATION_PAUSE_PATH = "/api/station/pause"
 STATION_RESUME_PATH = "/api/station/resume"
 STATION_QUEUE_PATH = "/api/station/queue"
+# D2：双端（主机控制台 + 移动端管理员）同级控制面与指令队列。
+STATION_LIST_PATH = "/api/station/list"
+STATION_CLAIM_PATH = "/api/station/claim"
+STATION_COMMAND_PATH = "/api/station/command"
+STATION_COMMANDS_PATH = "/api/station/commands"
+STATION_COMMAND_ACK_PATH = "/api/station/command_ack"
 STATION_ENDPOINTS = (
     (STATION_EVENT_PATH, "station_event", ("POST",), "station_event"),
     (STATION_REGISTER_PATH, "station_register", ("POST",), "station_register"),
@@ -81,7 +89,22 @@ STATION_ENDPOINTS = (
     (STATION_PAUSE_PATH, "station_pause", ("POST",), "station_pause"),
     (STATION_RESUME_PATH, "station_resume", ("POST",), "station_resume"),
     (STATION_QUEUE_PATH, "station_queue", ("GET",), "station_queue"),
+    (STATION_LIST_PATH, "station_list", ("GET",), "station_list"),
+    (STATION_CLAIM_PATH, "station_claim", ("POST",), "station_claim"),
+    (STATION_COMMAND_PATH, "station_command_post", ("POST",), "station_command_post"),
+    (STATION_COMMANDS_PATH, "station_commands_get", ("GET",), "station_commands_get"),
+    (STATION_COMMAND_ACK_PATH, "station_command_ack", ("POST",), "station_command_ack"),
 )
+
+# 双端同级控制指令：命令名 → (默认 TTL 秒, 最大 TTL 秒)
+# flip_confirm 短 TTL（默认 15s）防断网重连后延迟误放行第 2 趟；start_print 默认 120s。
+_CONTROL_COMMAND_TTL = {
+    "start_print": (120, 300),
+    "flip_confirm": (15, 60),
+    "flip_skip": (60, 180),
+    "pause": (60, 180),
+    "resume": (60, 180),
+}
 
 # 一次事件只允许一个事务；BEGIN IMMEDIATE 抢写锁，跨进程去重靠 station_events.dedupe_key。
 _DEPS = {}
@@ -265,6 +288,28 @@ _SCHEMA = (
     )
     """ % _DEFAULT_CAPABILITIES_JSON,
     "CREATE INDEX IF NOT EXISTS idx_stations_status ON stations(status)",
+    # D2：双端同级指令队列（主机控制台 / 手机端管理页写入，站点守护进程轮询执行并 ACK）。
+    """
+    CREATE TABLE IF NOT EXISTS station_commands (
+        cmd_id        TEXT PRIMARY KEY,
+        station_id    TEXT NOT NULL,
+        command       TEXT NOT NULL,
+        task_id       INTEGER NOT NULL DEFAULT 0,
+        order_id      INTEGER NOT NULL DEFAULT 0,
+        batch_id      TEXT NOT NULL DEFAULT '',
+        payload_json  TEXT NOT NULL DEFAULT '{}',
+        source        TEXT NOT NULL DEFAULT '',
+        issued_by     TEXT NOT NULL DEFAULT '',
+        status        TEXT NOT NULL DEFAULT 'pending',
+        ack_message   TEXT NOT NULL DEFAULT '',
+        ttl_seconds   INTEGER NOT NULL DEFAULT 60,
+        created_at    TEXT NOT NULL,
+        expires_at    TEXT NOT NULL,
+        acked_at      TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_station_commands_station_status"
+    " ON station_commands(station_id, status, created_at)",
 )
 _NEW_ORDER_FILE_COLUMNS = (
     ("stage", "TEXT NOT NULL DEFAULT ''"),
@@ -403,6 +448,51 @@ def _authenticate():
         "dev_client_id": "" if rec.get("legacy") else (rec.get("client_id") or ""),
         "scopes": rec.get("scopes") or set(),
         "legacy": bool(rec.get("legacy")),
+        "actor_kind": "device",
+        "actor_name": rec.get("client_id") or "device",
+    }
+
+
+def _authenticate_control(allow_admin=True):
+    """双通道控制面鉴权：
+    1) 带 X-Printer-Token → 原设备鉴权（完全保持旧错误码与语义）；
+    2) 未带 X-Printer-Token 且带 Authorization: Bearer → 管理员登录态（供手机端控制台同级调用）。
+    """
+    tok = _dep("get_printer_token")()
+    if tok or not allow_admin:
+        return _authenticate()
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if not auth_hdr.startswith("Bearer "):
+        return _authenticate()
+    load_login_token = _optional_dep("load_login_token")
+    compute_role = _optional_dep("compute_role")
+    if load_login_token is None or compute_role is None:
+        return (_error(P.ErrorCode.TOKEN_INVALID, "未启用管理员登录鉴权"),)
+    bearer = auth_hdr[7:].strip()
+    if not bearer:
+        return (_error(P.ErrorCode.TOKEN_INVALID, "缺少管理员登录凭证"),)
+    try:
+        openid = load_login_token(bearer)
+    except Exception:  # noqa: BLE001
+        return (_error(P.ErrorCode.TOKEN_INVALID, "管理员登录已失效或无效"),)
+    role = compute_role(openid)
+    if role not in ("admin", "super_admin"):
+        return (_error(P.ErrorCode.TOKEN_INVALID, "仅管理员可操控打印站点"),)
+    op_name_fn = _optional_dep("operator_display_name")
+    actor_name = ""
+    if op_name_fn is not None:
+        try:
+            actor_name = str(op_name_fn(openid) or "")
+        except Exception:  # noqa: BLE001
+            actor_name = ""
+    return {
+        "dev_client_id": "",
+        "scopes": {"print", "admin"},
+        "legacy": False,
+        "actor_kind": "admin",
+        "actor_openid": openid,
+        "actor_role": role,
+        "actor_name": actor_name or role,
     }
 
 
@@ -442,6 +532,7 @@ def station_register():
             return resolved[0]
         sid = resolved["station_id"]
         now = _dep("now")()
+        ensure_schema()
         conn = _dep("get_db")()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -523,7 +614,13 @@ def station_state_api():
             blocked = payload["status"] in ("paused", "fault")
             items, total = _queue_for_station(conn, sid, caps, max_queue,
                                               paused=blocked)
+            held_items = _accepted_waiting_start_tasks(conn, sid, limit=10)
+            preview_items = (held_items + items)[:10]
             current = _current_task(conn, sid)
+            awaiting_flip = _awaiting_flip_task(conn, sid)
+            now_str = _dep("now")()
+            _expire_stale_commands(conn, sid, now_str)
+            pending_cmds = _list_pending_commands(conn, sid, now_str)
         finally:
             conn.close()
     except _Reject as rej:
@@ -532,7 +629,9 @@ def station_state_api():
         print("  [STATION] state 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
         return _internal_error()
     online = sid in _online_station_ids()
+    claiming = _is_claiming(sid)
     payload["online"] = online
+    payload["claiming"] = claiming
     if not online and payload["status"] == "online":
         payload["status"] = "offline"
     elif online and payload["status"] == "offline":
@@ -542,14 +641,18 @@ def station_state_api():
         status=payload["status"],
         paused=payload["status"] == "paused",
         pause_reason=payload["pause_reason"],
-        queue_depth=total,
+        claiming=claiming,
+        queue_depth=total + len(held_items),
         max_queue=max_queue,
         current=current,
+        awaiting_flip=awaiting_flip,
+        pending_commands=pending_cmds,
+        queue_preview=preview_items,
         stage=(current or {}).get("stage", ""),
         schedule=payload["schedule"],
         capabilities=caps,
         auto_start=payload["auto_start"],
-        take_orders=_is_claiming(sid) and not blocked,
+        take_orders=claiming and not blocked,
         last_seen=payload["last_seen"],
         station=payload,
     )
@@ -817,16 +920,16 @@ def _api_ok(**fields):
     return resp
 
 
-def _resolve_station(body):
+def _resolve_station(body, *, allow_admin=True):
     """认证 + 解析并校验 station_id；失败返回 (response,) 元组。"""
-    auth = _authenticate()
+    auth = _authenticate_control(allow_admin=allow_admin)
     if isinstance(auth, tuple):
         return auth
     sid = ""
     if isinstance(body, dict):
         sid = str(body.get("station_id") or "").strip()
     if not sid:
-        sid = (request.args.get("client_id") or "").strip()
+        sid = (request.args.get("client_id") or request.args.get("station_id") or "").strip()
     if not sid:
         sid = auth["dev_client_id"]
     if not sid:
@@ -914,7 +1017,8 @@ def _queue_for_station(conn, sid, caps, limit, paused=False):
         return [], 0
     rows = conn.execute(
         "SELECT of.id AS task_id, of.order_id, of.file_id, of.file_name, of.copies,"
-        " of.page_range, of.duplex, of.stage, of.status, of.created_at, o.order_number"
+        " of.page_range, of.duplex, of.stage, of.status, of.created_at, o.order_number,"
+        " COALESCE(o.auto_print, 1) AS auto_print"
         " FROM order_files of JOIN orders o ON of.order_id=o.id"
         " WHERE of.status='queued'"
         " AND (COALESCE(o.target_client,'')='' OR COALESCE(o.target_client,'')=?)"
@@ -935,6 +1039,8 @@ def _queue_for_station(conn, sid, caps, limit, paused=False):
 
 def _queue_item(row):
     duplex = row["duplex"] or ""
+    keys = row.keys() if hasattr(row, "keys") else ()
+    auto_print = bool(row["auto_print"]) if "auto_print" in keys else True
     return {
         "task_id": int(row["task_id"]),
         "order_id": int(row["order_id"]),
@@ -944,11 +1050,424 @@ def _queue_item(row):
         "copies": int(row["copies"] or 1),
         "duplex": duplex or "on",
         "simplex": is_simplex_duplex(duplex),
+        "auto_print": auto_print,
         "page_range": row["page_range"] or "",
         "stage": row["stage"] or "",
         "status": row["status"] or "",
         "created_at": row["created_at"] or "",
     }
+
+
+def _accepted_waiting_start_tasks(conn, sid, limit=10):
+    """查询本站已预拉但仍在等待人工点击「开始出纸」的任务。
+
+    fetch_and_lock_task 领单时会把 status 置为 printing（stage 仍为空）；
+    只有真正开始出纸才会推进到 printing_pass1/awaiting_flip/printed。
+    因此 status IN ('accepted','printing') 且 stage IN ('','ready') 且
+    (auto_print=0 或 status='accepted') 即精确对应「已预拉待人工起打」。
+    """
+    rows = conn.execute(
+        "SELECT of.id AS task_id, of.order_id, of.file_id, of.file_name, of.copies,"
+        " of.page_range, of.duplex, of.stage, of.status, of.created_at, o.order_number,"
+        " COALESCE(o.auto_print, 1) AS auto_print"
+        " FROM order_files of JOIN orders o ON of.order_id=o.id"
+        " WHERE of.status IN ('accepted', 'printing')"
+        " AND COALESCE(of.stage,'') IN ('', 'ready')"
+        " AND (of.status='accepted' OR COALESCE(o.auto_print, 1)=0)"
+        " AND COALESCE(of.operator_client,'')=?"
+        " ORDER BY of.locked_at ASC, of.id ASC LIMIT ?",
+        (sid, int(limit)),
+    ).fetchall()
+    out = []
+    for row in rows:
+        it = _queue_item(row)
+        it["waiting_start"] = True
+        out.append(it)
+    return out
+
+
+def _awaiting_flip_task(conn, sid):
+    """查询本站当前处于 awaiting_flip（待人工翻纸）的任务（供主机/手机端同级展示）。"""
+    row = conn.execute(
+        "SELECT of.id AS task_id, of.order_id, of.file_name, of.stage, of.status,"
+        " of.batch_id, of.pass1_done_at, of.sheets_expected, of.sheets_counted,"
+        " COALESCE(o.order_number, '') AS order_number"
+        " FROM order_files of LEFT JOIN orders o ON of.order_id=o.id"
+        " WHERE of.stage=? AND of.status IN ('printing', 'accepted')"
+        " AND (COALESCE(of.operator_client,'')=? OR COALESCE(o.station_id,'')=?)"
+        " ORDER BY of.pass1_done_at DESC, of.id DESC LIMIT 1",
+        (P.Stage.AWAITING_FLIP, sid, sid),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "task_id": int(row["task_id"]),
+        "order_id": int(row["order_id"]),
+        "order_number": row["order_number"] or "",
+        "file_name": row["file_name"] or "",
+        "batch_id": row["batch_id"] or "",
+        "stage": row["stage"] or "",
+        "status": row["status"] or "",
+        "pass1_done_at": row["pass1_done_at"] or "",
+        "sheets_expected": int(row["sheets_expected"] or 0),
+        "sheets_counted": int(row["sheets_counted"] or 0),
+    }
+
+
+def _parse_clock(now_str):
+    try:
+        return datetime.strptime(str(now_str), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return datetime.now()
+
+
+def _expire_stale_commands(conn, sid, now_str):
+    """只读或写事务内安全过期超时指令（不强行开写锁，由调用方在写事务内或独立更新）。"""
+    try:
+        conn.execute(
+            "UPDATE station_commands SET status='expired'"
+            " WHERE station_id=? AND status='pending' AND expires_at <= ?",
+            (sid, now_str),
+        )
+        if not conn.in_transaction:
+            conn.commit()
+    except sqlite3.Error:
+        pass
+
+
+def _command_row_dict(row):
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    return {
+        "cmd_id": row["cmd_id"],
+        "station_id": row["station_id"],
+        "command": row["command"],
+        "task_id": int(row["task_id"] or 0),
+        "order_id": int(row["order_id"] or 0),
+        "batch_id": row["batch_id"] or "",
+        "payload": payload if isinstance(payload, dict) else {},
+        "source": row["source"] or "",
+        "issued_by": row["issued_by"] or "",
+        "status": row["status"] or "pending",
+        "ack_message": row["ack_message"] or "",
+        "ttl_seconds": int(row["ttl_seconds"] or 60),
+        "created_at": row["created_at"] or "",
+        "expires_at": row["expires_at"] or "",
+        "acked_at": row["acked_at"] or "",
+    }
+
+
+def _list_pending_commands(conn, sid, now_str, limit=20):
+    rows = conn.execute(
+        "SELECT * FROM station_commands"
+        " WHERE station_id=? AND status='pending' AND expires_at > ?"
+        " ORDER BY created_at ASC, rowid ASC LIMIT ?",
+        (sid, now_str, int(limit)),
+    ).fetchall()
+    return [_command_row_dict(r) for r in rows]
+
+
+def station_list():
+    """返回站点列表与状态摘要（供移动端管理员控制台或有 admin 权限的设备展示）。"""
+    auth = _authenticate_control(allow_admin=True)
+    if isinstance(auth, tuple):
+        return auth[0]
+    if auth.get("actor_kind") != "admin" and "admin" not in (auth.get("scopes") or ()):
+        return _error(P.ErrorCode.TOKEN_INVALID, "仅管理员或带 admin 权限的设备可查看全部站点")
+    ensure_schema()
+    devices = _dep("load_devices")() or {}
+    online_set = _online_station_ids()
+    now_str = _dep("now")()
+    conn = _dep("get_db")()
+    try:
+        st_rows = {r["id"]: r for r in conn.execute("SELECT * FROM stations").fetchall()}
+        # 展示所有已在 stations 注册的设备 + 名称包含 station 的设备（过滤测试设备）
+        cids = sorted(set(st_rows.keys()) | {
+            cid for cid in devices.keys()
+            if str(cid).lower().startswith("station")
+        })
+        items = []
+        for sid in cids:
+            if sid not in devices and sid not in st_rows:
+                continue
+            row = st_rows.get(sid)
+            payload = _station_payload(row, sid)
+            dev = devices.get(sid) or {}
+            caps = payload["capabilities"]
+            blocked = payload["status"] in ("paused", "fault")
+            q_items, q_total = _queue_for_station(conn, sid, caps, payload["max_queue"], paused=blocked)
+            online = sid in online_set
+            claiming = _is_claiming(sid)
+            status = payload["status"]
+            if not online and status == "online":
+                status = "offline"
+            elif online and status == "offline":
+                status = "online"
+            items.append({
+                "station_id": sid,
+                "name": payload["name"] or dev.get("device_name") or sid,
+                "owner_name": payload["owner_name"] or dev.get("owner_name") or "",
+                "location": payload["location"],
+                "status": status,
+                "online": online,
+                "claiming": claiming,
+                "paused": status == "paused",
+                "pause_reason": payload["pause_reason"],
+                "take_orders": claiming and not blocked,
+                "capabilities": caps,
+                "auto_start": payload["auto_start"],
+                "queue_depth": q_total,
+                "max_queue": payload["max_queue"],
+                "queue_preview": q_items[:5],
+                "current": _current_task(conn, sid),
+                "awaiting_flip": _awaiting_flip_task(conn, sid),
+                "pending_commands": _list_pending_commands(conn, sid, now_str, limit=10),
+                "last_seen": payload["last_seen"] or dev.get("last_seen") or "",
+            })
+    except sqlite3.Error as exc:
+        print("  [STATION] list 失败: %s: %s" % (type(exc).__name__, exc))
+        return _internal_error()
+    finally:
+        conn.close()
+    items.sort(key=lambda x: (not x["online"], not x["claiming"], x["station_id"].lower()))
+    return _api_ok(stations=items, count=len(items))
+
+
+def station_claim():
+    """双端同级启停站点云端接单（主机控制台 / 手机端管理员共用）。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body, allow_admin=True)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        if "enable" not in body or type(body.get("enable")) is not bool:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "enable 必须是布尔值 true/false")
+        enable = bool(body["enable"])
+        set_fn = _optional_dep("set_station_claim")
+        if set_fn is None:
+            return _error(P.ErrorCode.CODE_INVALID, "后端未注入接单切换能力")
+        device_name = _clean_text(body.get("device_name"), "device_name", _STATION_MAX_NAME) or ""
+        claiming_count = int(set_fn(sid, enable, device_name=device_name) or 0)
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except Exception as exc:  # noqa: BLE001
+        print("  [STATION] claim 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    return _api_ok(
+        station_id=sid,
+        claiming=enable,
+        claiming_count=claiming_count,
+        message="已启用接单" if enable else "已关闭接单",
+    )
+
+
+def station_command_post():
+    """双端同级指令下发（start_print / flip_confirm / flip_skip / pause / resume）。
+
+    幂等与并发去重：
+    - 同 cmd_id 重发 → 直接返回原记录（duplicate=true）；
+    - 同站同批次 flip_confirm / flip_skip 若已有 pending 或 acked 指令 → 自动去重，绝不重复发第 2 趟；
+    - 同站同任务 start_print 若已有 pending 或 acked 指令 → 自动去重，绝不重复起打。
+    """
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body, allow_admin=True)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        auth = resolved["auth"]
+        cmd = str(body.get("command") or "").strip().lower()
+        if cmd not in _CONTROL_COMMAND_TTL:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "不支持的 command: %s" % cmd)
+
+        default_ttl, max_ttl = _CONTROL_COMMAND_TTL[cmd]
+        raw_ttl = body.get("ttl_seconds")
+        if raw_ttl is None:
+            ttl = default_ttl
+        else:
+            if type(raw_ttl) is not int or raw_ttl < 1 or raw_ttl > max_ttl:
+                raise _Reject(P.ErrorCode.CODE_INVALID,
+                              "ttl_seconds 必须是 1..%d 的整数" % max_ttl)
+            ttl = raw_ttl
+
+        cmd_id = _clean_text(body.get("cmd_id"), "cmd_id", 128) or ("cmd-" + uuid.uuid4().hex[:16])
+        task_id = _as_non_negative_int(body.get("task_id"), 0)
+        order_id = _as_non_negative_int(body.get("order_id"), 0)
+        batch_id = _clean_text(body.get("batch_id"), "batch_id", 128) or ""
+        reason = _clean_text(body.get("reason"), "reason", _STATION_MAX_REASON) or ""
+        source = _clean_text(body.get("source"), "source", 32) or (
+            "mobile" if auth.get("actor_kind") == "admin" else "host_ui"
+        )
+        if cmd in ("flip_confirm", "flip_skip") and not batch_id and not task_id:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "%s 需要提供 batch_id 或 task_id" % cmd)
+        if cmd == "start_print" and not task_id and not order_id:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "start_print 需要提供 task_id 或 order_id")
+
+        now_str = _dep("now")()
+        exp_str = (_parse_clock(now_str) + timedelta(seconds=ttl)).strftime("%Y-%m-%d %H:%M:%S")
+        payload_json = json.dumps({"reason": reason}, ensure_ascii=False)
+        issued_by = str(auth.get("actor_name") or source)[:64]
+
+        ensure_schema()
+        conn = _dep("get_db")()
+        duplicate = False
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_station_row(conn, sid, now_str)
+            _expire_stale_commands(conn, sid, now_str)
+
+            # 1) 按 cmd_id 去重
+            existing = conn.execute(
+                "SELECT * FROM station_commands WHERE cmd_id=?", (cmd_id,)
+            ).fetchone()
+            if existing is not None:
+                if existing["station_id"] != sid:
+                    raise _Reject(P.ErrorCode.CODE_INVALID, "cmd_id 已被其他站点占用")
+                cmd_obj = _command_row_dict(existing)
+                duplicate = True
+            else:
+                # 2) 按语义去重（防主机与手机端几乎同时点击触发两次翻纸或两次起打）
+                dup_row = None
+                if cmd in ("flip_confirm", "flip_skip") and batch_id:
+                    dup_row = conn.execute(
+                        "SELECT * FROM station_commands"
+                        " WHERE station_id=? AND command=? AND batch_id=?"
+                        " AND status IN ('pending', 'acked')"
+                        " ORDER BY created_at DESC LIMIT 1",
+                        (sid, cmd, batch_id),
+                    ).fetchone()
+                elif cmd == "start_print" and task_id:
+                    dup_row = conn.execute(
+                        "SELECT * FROM station_commands"
+                        " WHERE station_id=? AND command='start_print' AND task_id=?"
+                        " AND status IN ('pending', 'acked')"
+                        " ORDER BY created_at DESC LIMIT 1",
+                        (sid, task_id),
+                    ).fetchone()
+
+                if dup_row is not None:
+                    cmd_obj = _command_row_dict(dup_row)
+                    duplicate = True
+                else:
+                    # pause/resume 同步落 stations 状态，立即在两端体现
+                    if cmd == "pause":
+                        conn.execute(
+                            "UPDATE stations SET status='paused', pause_reason=?,"
+                            " updated_at=? WHERE id=?",
+                            (reason, now_str, sid),
+                        )
+                    elif cmd == "resume":
+                        conn.execute(
+                            "UPDATE stations SET status=CASE WHEN status='fault' THEN status"
+                            " ELSE 'online' END, pause_reason='', updated_at=? WHERE id=?",
+                            (now_str, sid),
+                        )
+                    conn.execute(
+                        "INSERT INTO station_commands"
+                        " (cmd_id, station_id, command, task_id, order_id, batch_id,"
+                        "  payload_json, source, issued_by, status, ack_message,"
+                        "  ttl_seconds, created_at, expires_at, acked_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,'pending','',?,?,?, '')",
+                        (cmd_id, sid, cmd, task_id, order_id, batch_id,
+                         payload_json, source, issued_by, ttl, now_str, exp_str),
+                    )
+                    row = conn.execute(
+                        "SELECT * FROM station_commands WHERE cmd_id=?", (cmd_id,)
+                    ).fetchone()
+                    cmd_obj = _command_row_dict(row)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] command 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    return _api_ok(station_id=sid, duplicate=duplicate, command=cmd_obj)
+
+
+def station_commands_get():
+    """站点守护进程轮询拉取本站未过期的 pending 指令（只认设备 token）。"""
+    try:
+        resolved = _resolve_station({}, allow_admin=False)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        limit = _parse_limit(request.args.get("limit"), 20, 50)
+        now_str = _dep("now")()
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _expire_stale_commands(conn, sid, now_str)
+            cmds = _list_pending_commands(conn, sid, now_str, limit=limit)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] commands_get 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    return _api_ok(station_id=sid, commands=cmds, count=len(cmds))
+
+
+def station_command_ack():
+    """站点守护进程回执指令执行结果（只认设备 token；幂等）。"""
+    try:
+        body = _json_body()
+        resolved = _resolve_station(body, allow_admin=False)
+        if isinstance(resolved, tuple):
+            return resolved[0]
+        sid = resolved["station_id"]
+        cmd_id = _clean_text(body.get("cmd_id"), "cmd_id", 128, required=True)
+        ok_flag = body.get("ok")
+        if type(ok_flag) is not bool:
+            raise _Reject(P.ErrorCode.CODE_INVALID, "ok 必须是布尔值 true/false")
+        ack_msg = _clean_text(body.get("message"), "message", _STATION_MAX_REASON) or ""
+        now_str = _dep("now")()
+        ensure_schema()
+        conn = _dep("get_db")()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM station_commands WHERE cmd_id=? AND station_id=?",
+                (cmd_id, sid),
+            ).fetchone()
+            if row is None:
+                raise _Reject(P.ErrorCode.CODE_INVALID, "未知指令 cmd_id: %s" % cmd_id)
+            if row["status"] == "pending":
+                new_status = "acked" if ok_flag else "rejected"
+                conn.execute(
+                    "UPDATE station_commands SET status=?, ack_message=?, acked_at=?"
+                    " WHERE cmd_id=?",
+                    (new_status, ack_msg, now_str, cmd_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM station_commands WHERE cmd_id=?", (cmd_id,)
+            ).fetchone()
+            cmd_obj = _command_row_dict(row)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except _Reject as rej:
+        return _error(rej.code, rej.message)
+    except sqlite3.Error as exc:
+        print("  [STATION] command_ack 失败 station=%s: %s: %s" % (sid, type(exc).__name__, exc))
+        return _internal_error()
+    return _api_ok(station_id=sid, command=cmd_obj)
 
 
 def _current_task(conn, sid):

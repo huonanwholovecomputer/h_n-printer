@@ -160,7 +160,9 @@ class PauseScheduleDialog(QDialog):
             theme_manager=self._tm)
         self.enabled_cb.setChecked(bool(self._schedule.get("enabled", True)))
         gl.addWidget(self.enabled_cb)
+        from ui.helpers import _enable_smooth_scroll
         self.table = QTableWidget(0, 5)
+        _enable_smooth_scroll(self.table)
         self.table.setHorizontalHeaderLabels(["启用", "名称", "星期", "时间段", "操作"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)

@@ -95,6 +95,7 @@ class PullResult:
     orders: list[dict[str, Any]]
     take_orders: bool = True
     raw: dict[str, Any] | None = None
+    station_capabilities: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -291,11 +292,74 @@ class CloudLink:
         for item in raw_orders:
             if isinstance(item, Mapping):
                 orders.append(dict(item))
+        raw_caps = parsed.get("station_capabilities")
+        station_caps = dict(raw_caps) if isinstance(raw_caps, Mapping) else None
         return PullResult(
             orders=orders,
             take_orders=bool(parsed.get("take_orders", True)),
             raw=parsed,
+            station_capabilities=station_caps,
         )
+
+    # ------------------------------------------------------------------ commands（D2 同级指令）
+    def poll_commands(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """拉取本站未过期的云端控制指令（start_print / flip_confirm / flip_skip 等）。
+
+        兼容旧服务端/旧测试桩：404/405 或网络错误时返回空列表，不阻断主循环。
+        """
+        query = urllib.parse.urlencode(
+            {"client_id": self.config.station_id, "limit": max(1, int(limit))}
+        )
+        url = self._url("/api/station/commands") + "?" + query
+        try:
+            response = self.transport.request(
+                "GET", url, headers=self._headers(json_body=False), body=None
+            )
+        except CloudError:
+            return []
+        if not 200 <= response.status < 300:
+            return []
+        try:
+            parsed = _json_object(response.body, context="拉取指令")
+        except CloudError:
+            return []
+        if not parsed.get("success"):
+            return []
+        raw_cmds = parsed.get("commands")
+        if not isinstance(raw_cmds, list):
+            return []
+        return [dict(item) for item in raw_cmds if isinstance(item, Mapping)]
+
+    def ack_command(self, cmd_id: str, *, ok: bool, message: str = "") -> bool:
+        """回执云端控制指令执行结果；失败只返回 False 不抛异常。"""
+        cid = str(cmd_id or "").strip()
+        if not cid:
+            return False
+        body = json.dumps(
+            {
+                "station_id": self.config.station_id,
+                "cmd_id": cid,
+                "ok": bool(ok),
+                "message": str(message or "")[:200],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            response = self.transport.request(
+                "POST",
+                self._url("/api/station/command_ack"),
+                headers=self._headers(json_body=True),
+                body=body,
+            )
+        except CloudError:
+            return False
+        if not 200 <= response.status < 300:
+            return False
+        try:
+            parsed = _json_object(response.body, context="指令回执")
+        except CloudError:
+            return False
+        return bool(parsed.get("success"))
 
     # ------------------------------------------------------------------ download
     def resolve_download_url(self, url: str) -> str:

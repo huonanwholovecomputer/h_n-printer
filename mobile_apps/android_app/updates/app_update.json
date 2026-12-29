@@ -1,8 +1,8 @@
 {
-  "version": "1.1.81",
-  "versionCode": 82,
-  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.81.apk",
-  "md5": "2bc2dde5ec128841b482f7c96005b08c",
-  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。本次更新：全站订单台账（搜索筛选、订单明细、终态人工订正）；界面统一为中性哑光风格；PPT 上传与页数分析；修复多项显示与交互问题。",
+  "version": "1.1.84",
+  "versionCode": 85,
+  "url": "https://hn-space.cn/updates/h_n-printer_android_v1.1.84.apk",
+  "md5": "1ef1098289ed414d803e5d7317641435",
+  "notes": "本次更新：\n1. 修复「小型打印主机控制台」字体偏大问题，统一对齐全站 cqw 字号比例；\n2. 修复控制台双面/起打分段滑块点击无弹性滑动动画的问题（改为在位平滑过渡，不再重建 DOM 截断动画）；\n3. 补齐「我的文件 / 云端字体库 / 查看全站订单」深浅主题切换渐变过渡。",
   "force": false
 }

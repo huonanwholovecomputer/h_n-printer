@@ -84,9 +84,9 @@ class ConvertWorker(QThread):
         self._ppt_options = _opts or None
 
     def set_prefer_ppt_engine(self, prefer_engine):
-        """注入演示文稿首选引擎（"wps"/"powerpoint"；其它一律当空 = 不指定）。"""
+        """注入演示文稿首选引擎（"powerpoint"/"wps"/"libreoffice"；其它一律当空 = 不指定）。"""
         _p = str(prefer_engine or "").strip().lower()
-        self._prefer_ppt_engine = _p if _p in ("wps", "powerpoint") else ""
+        self._prefer_ppt_engine = _p if _p in ("powerpoint", "wps", "libreoffice") else ""
 
     def set_md_engine(self, md_engine):
         """注入 Markdown 引擎（"auto"/"wkhtmltopdf"/"browser"/"pandoc"）。
@@ -176,7 +176,7 @@ class ConvertWorker(QThread):
                     temp_pdf = _target
                 else:
                     temp_pdf = _res.pdf_path
-            elif ext in (".ppt", ".pptx"):
+            elif ext in (".ppt", ".pptx", ".dps"):
                 # 2026-12：演示文稿交给 PowerPoint / WPS 演示原生导出（讲义/备注/大纲/
                 # 加框/隐藏页）；云端顾客文件由 ppt_printer 强制 LibreOffice。
                 # 产物按「引擎身份 + 版式签名」落盘（PowerPoint / WPS / LO 的版式不同）。
@@ -411,7 +411,7 @@ class StageFilesWorker(QThread):
                     info = _GUI.get_image_info(work_path, self._image_orientation) or {}
                     rec["page_count"] = int(info.get("page_count") or 0)
                     rec["orientation"] = str(info.get("orientation") or "")
-                # ③ Office 转换引擎（只探测 exe 是否存在，绝不 Dispatch COM ⇒ 可离线跑）
+                # ③ Office 转换引擎（只探测 exe/注册表，绝不 Dispatch COM ⇒ 可离线跑）
                 if ext in (".doc", ".docx", ".wps", ".rtf") and get_available_engines is not None:
                     if not engines_probed:
                         available = get_available_engines() or {}
@@ -426,6 +426,29 @@ class StageFilesWorker(QThread):
                         if available.get(eng, False):
                             rec["engine"] = eng
                             break
+                elif ext in (".ppt", ".pptx", ".dps"):
+                    try:
+                        import ppt_printer as _pp
+                        editor = _pp.author_engine(work_path)
+                    except Exception:
+                        _pp = None
+                        editor = "wps" if ext == ".dps" else ""
+                    if ext == ".dps":
+                        candidates = ["wps", "libreoffice"]
+                        rec["engine"] = "wps"
+                    else:
+                        preferred = "wps" if editor == "wps" else "powerpoint"
+                        candidates = [preferred] + [e for e in ("powerpoint", "wps", "libreoffice")
+                                                    if e != preferred]
+                        rec["engine"] = preferred
+                    if _pp is not None:
+                        for eng in candidates:
+                            try:
+                                if _pp.engine_available(eng):
+                                    rec["engine"] = eng
+                                    break
+                            except Exception:
+                                pass
             except Exception as e:
                 rec["error"] = f"{type(e).__name__}: {e}"
                 _GUI.logger.warning(f"添加文件时读属性失败（按默认值加入）: {src} → {e}",

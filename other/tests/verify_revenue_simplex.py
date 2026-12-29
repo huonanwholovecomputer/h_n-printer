@@ -108,7 +108,7 @@ chk("A3 营收单价走 calculate_price 且传了 simplex_pages（唯一定价�
 # A4 张数摊纸必须走 _file_range_stats（v7.2 唯一口径），且把 simplex 传进去
 chk("A4 张数走 _file_range_stats 并传入同一份 simplex（与 calculate_price 同源）",
     re.search(r"_row_simplex_pages\(of_row\)", rev) is not None
-    and re.search(r"_file_range_stats\([\s\S]{0,240}?_sim\)", rev) is not None)
+    and re.search(r"_file_range_stats\([\s\S]{0,240}?_sim(?:\s*,|\s*\))", rev) is not None)
 
 # ============================================================================
 print("=== B. 真实 Flask：4 页 + 第 1 页单面 ===")

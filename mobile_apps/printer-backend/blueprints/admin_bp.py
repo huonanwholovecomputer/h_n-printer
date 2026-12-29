@@ -971,14 +971,22 @@ def license_finish():
                 order = dict(orow)
                 of_rows = orders_conn.execute(
                     """SELECT of.id, of.file_name, of.copies, of.page_count, of.duplex, of.page_range,
-                              of.total_price, of.is_free, of.status
+                              of.total_price, of.is_free, of.status, of.simplex_pages,
+                              of.color_mode, of.is_collated, of.pages_per_sheet
                        FROM order_files of WHERE of.order_id = ? ORDER BY of.id ASC""",
                     (order_id,),
                 ).fetchall()
                 files = []
                 for of_row in of_rows:
                     f = dict(of_row)
-                    f["per_copy_price"] = _APP.calculate_price(f["page_count"], f.get("duplex", "on"), f.get("page_range", ""))
+                    f["color_mode"] = _APP._row_color_mode(f)
+                    f["collate"] = bool(_APP._row_collate(f))
+                    f["pages_per_sheet"] = _APP._row_pages_per_sheet(f)
+                    f["per_copy_price"] = _APP.calculate_price(
+                        f["page_count"], f.get("duplex", "on"), f.get("page_range", ""),
+                        simplex_pages=_APP._row_simplex_pages(f),
+                        color_mode=f["color_mode"],
+                        pages_per_sheet=f["pages_per_sheet"])
                     f["unit"] = "元/张" if f.get("duplex") == "on" else "元/页"
                     files.append(f)
                 price_detail = {
@@ -1751,7 +1759,7 @@ def admin_recent_orders():
             for f in conn.execute(
                 f"SELECT id, order_id, page_count, copies, duplex, page_range, simplex_pages, "
                 f"reject_reason, file_name, file_id, status, total_price, is_free, "
-                f"page_count_verified, md_engine "
+                f"page_count_verified, md_engine, color_mode, is_collated, pages_per_sheet "
                 f"FROM order_files WHERE order_id IN ({ph}) ORDER BY order_id, id",
                 ids
             ).fetchall():

@@ -236,7 +236,9 @@
               <view class="detail-file-right">
                 <text class="detail-file-copies">{{f.pagesLine}} | {{f.totalSheets}} 张</text>
                 <text wx:if="{{f.coverageLine && f.coverageLine !== '—'}}" class="detail-file-range">{{f.coverageLine}}</text>
-                <text class="detail-file-range">{{f.duplex === 'on' ? '双面' : '单面'}}</text>
+                <text class="detail-file-range">{{f.duplex === 'on' ? '双面' : '单面'}}{{f.color_mode === 'color' ? ' · 🎨 彩色' : (f.color_mode === 'bw' ? ' · 纯黑白' : '')}}</text>
+                <text wx:if="{{f.pages_per_sheet > 1}}" class="detail-file-range">每版 {{f.pages_per_sheet}} 页</text>
+                <text wx:if="{{f.collate === false && f.copies > 1}}" class="detail-file-range">非对照</text>
                 <text wx:if="{{f.page_range}}" class="detail-file-range">范围: {{f.page_range}}</text>
                 <text wx:if="{{f.simplex_pages}}" class="detail-file-range">单面页: {{f.simplex_pages}}</text>
                 <text wx:if="{{f.blank_tail_exclude && f.page_count > 1}}" class="detail-file-range">已排除末尾空白页</text>

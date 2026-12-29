@@ -138,11 +138,45 @@ function _mdPreviewEngine(engine) {
 // + 两个开关行（含提示行）+「封面单独打印」展开后的单面页输入区。
 // 仅文本模式(页数未知)按范围行数累加；网格模式/整份1页/图片/不支持格式 的 rangeLines 不渲染为独立行，不计增量。
 // 但**开关行**在网格模式同样渲染（图片/不支持格式/整份1页没有控件区，不渲染）。
+// 2026-12 收官功能包：颜色模式 / 对照 / 通用每版多页（N-up）
+const COLOR_MODE_VALUES = ['grayscale', 'bw', 'color']
+const NUP_VALUES = [1, 2, 4, 6, 8, 16]
+const NUP_ALLOWED_EXTS = ['pdf', 'doc', 'docx', 'docm', 'wps', 'rtf', 'odt', 'txt', 'csv', 'md', 'markdown']
+const EXTRA_OPT_ROW_RPX = 66
+
+function _nupApplies(file) {
+  if (!file) return false
+  if (file.nupEligible === true) return true
+  const ext = _extLower(file && file.name)
+  return NUP_ALLOWED_EXTS.indexOf(ext) !== -1
+}
+function _normalizeColorMode(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase()
+  return COLOR_MODE_VALUES.indexOf(s) !== -1 ? s : 'grayscale'
+}
+function _normalizePagesPerSheet(v) {
+  const n = parseInt(v, 10) || 1
+  return NUP_VALUES.indexOf(n) !== -1 ? n : 1
+}
+function _nupPageCount(pages, nup) {
+  const p = Math.max(0, parseInt(pages, 10) || 0)
+  const n = _normalizePagesPerSheet(nup)
+  return (p > 0 && n > 1) ? Math.ceil(p / n) : p
+}
+
 function _fileCardHeightRpx(file) {
   const base = FILE_CARD_HEIGHT_RPX[_fileCardTypeKey(file)] || 0
   const controlled = !file.excelWarning && !file.isImage && file.pageCount !== 1
   const textMode = controlled && !(file.pageCountStatus === 'confirmed' && file.pageCount > 0)
   let height = base
+  // 2026-12：颜色模式行（全部可打印文件）/ 版面 N-up 行 / 对照行（copies > 1 且多版）
+  if (!file.excelWarning && !file.unsupportedFormat) {
+    height += EXTRA_OPT_ROW_RPX
+    if (_nupApplies(file) && file.pageCount !== 1) height += EXTRA_OPT_ROW_RPX
+    if (!file.isImage && (Number(file.copies) || 1) > 1 && !file.singlePage && file.pageCount !== 1) {
+      height += EXTRA_OPT_ROW_RPX
+    }
+  }
   // 仅 .md 卡片在 .file-controls 里多出「引擎」分段行（每个类型都渲染：含整份 1 页的 word-single）
   if (_isMdFile(file) && !file.excelWarning && !file.unsupportedFormat) height += MD_ENGINE_ROW_RPX
   // 集合头 / 排序行（标记由 _recomputeBundles 打在每个文件上；本函数拿不到文件总数，
@@ -448,8 +482,10 @@ Component({
     // 兜底单价（🔴-C3）：**必须与后端 printer-backend/pricing.json 逐值一致**。
     // 旧值是 0.2 / 0.3（比权威的 0.3 / 0.4 低 33%/25%）—— /api/pricing 拉不到时
     //「复制价格」写进剪贴板的就是低于实收的金额。pricingLoaded 也从"只写不读"改为真读。
-    simplexPrice: 0.3,   // 单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
-    duplexPrice: 0.4,    // 双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+    simplexPrice: 0.3,   // 黑白单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+    duplexPrice: 0.4,    // 黑白双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+    colorSimplexPrice: 0.4,
+    colorDuplexPrice: 0.6,
     coverPagePrice: 0.10,  // 与本地打印工具 print_config.json 保持一致
     coverPriceVisible: false,    // 首页价格标签是否可见（配合入场动画）
     coverPriceEntering: false,   // 首页价格入场动画
@@ -647,7 +683,7 @@ Component({
       try {
         const tabBar = this.getTabBar && this.getTabBar()
         if (tabBar) {
-          tabBar.setData({ selected: 0, 'list[0].active': true, 'list[1].active': false })
+          tabBar.setData({ selected: 0, dark: !!getApp().globalData.isDarkMode, 'list[0].active': true, 'list[1].active': false })
           // 同一格 setData 不触发观察者（_goTab 只挪药丸、不改 selected），再主动对一次位置
           if (typeof tabBar.syncPill === 'function') tabBar.syncPill()
         }
@@ -1404,6 +1440,10 @@ Component({
               // Markdown 转换引擎（仅 .md 显示引擎行；默认 auto，按当前接单设备能力可选）
               isMd: item.ext === '.md',
               mdEngine: 'auto',
+              colorMode: 'grayscale',
+              collate: true,
+              pagesPerSheet: 1,
+              nupEligible: NUP_ALLOWED_EXTS.indexOf((item.ext || '').replace(/^\./, '').toLowerCase()) !== -1,
               previewReady: false,        // .md 本地打印工具是否已回传排版渲染图
               previewPages: 0,            // .md 可翻的渲染图页数（/api/file_page 的 preview_pages）
               entering: true,
@@ -1599,6 +1639,11 @@ Component({
           // Markdown：恢复订单里存的引擎（旧单空串/auto 一律 auto）；预览就绪状态等轮询回填
           isMd: isMd,
           mdEngine: isMd ? _mdEngineOf({ mdEngine: f.md_engine }) : 'auto',
+          colorMode: _normalizeColorMode(f.color_mode),
+          collate: f.collate === false || Number(f.collate) === 0 ? false : true,
+          pagesPerSheet: NUP_ALLOWED_EXTS.indexOf((ext || '').replace(/^\./, '').toLowerCase()) !== -1
+            ? _normalizePagesPerSheet(f.pages_per_sheet) : 1,
+          nupEligible: NUP_ALLOWED_EXTS.indexOf((ext || '').replace(/^\./, '').toLowerCase()) !== -1,
           previewReady: false,
           previewPages: 0,
           entering: true,
@@ -2434,28 +2479,72 @@ Component({
 
     onFileCopiesMinus(e) {
       const index = e.currentTarget.dataset.index
-      if (this.data.selectedFiles[index].excelWarning || this.data.selectedFiles[index].unsupportedFormat) return
-      const v = this.data.selectedFiles[index].copies
+      const file = this.data.selectedFiles[index]
+      if (!file || file.excelWarning || file.unsupportedFormat) return
+      const v = file.copies
       if (v > 1) {
         this.setData({ ['selectedFiles[' + index + '].copies']: v - 1 })
+        if (v === 2) this._recalcFileListHeight()
       }
     },
 
     onFileCopiesPlus(e) {
       const index = e.currentTarget.dataset.index
-      if (this.data.selectedFiles[index].excelWarning || this.data.selectedFiles[index].unsupportedFormat) return
-      const v = this.data.selectedFiles[index].copies
+      const file = this.data.selectedFiles[index]
+      if (!file || file.excelWarning || file.unsupportedFormat) return
+      const v = file.copies
       if (v < 99) {
         this.setData({ ['selectedFiles[' + index + '].copies']: v + 1 })
+        if (v === 1) this._recalcFileListHeight()
       }
     },
 
     onFileCopiesChange(e) {
       const index = e.currentTarget.dataset.index
-      if (this.data.selectedFiles[index].excelWarning || this.data.selectedFiles[index].unsupportedFormat) return
+      const file = this.data.selectedFiles[index]
+      if (!file || file.excelWarning || file.unsupportedFormat) return
+      const prevMulti = file.copies > 1
       const v = parseInt(e.detail.value, 10)
+      const next = isNaN(v) || v < 1 ? 1 : v > 99 ? 99 : v
       this.setData({
-        ['selectedFiles[' + index + '].copies']: isNaN(v) || v < 1 ? 1 : v > 99 ? 99 : v
+        ['selectedFiles[' + index + '].copies']: next
+      })
+      if (prevMulti !== (next > 1)) this._recalcFileListHeight()
+    },
+
+    onFileColorMode(e) {
+      const index = e.currentTarget.dataset.index
+      const val = _normalizeColorMode(e.currentTarget.dataset.value)
+      const file = this.data.selectedFiles[index]
+      if (!file || file.excelWarning || file.unsupportedFormat) return
+      if (file.colorMode === val) return
+      this.setData({ ['selectedFiles[' + index + '].colorMode']: val })
+    },
+
+    onFileCollate(e) {
+      const index = e.currentTarget.dataset.index
+      const raw = e.currentTarget.dataset.value
+      const val = (raw === true || raw === 1 || raw === '1' || raw === 'true')
+      const file = this.data.selectedFiles[index]
+      if (!file || file.excelWarning || file.unsupportedFormat) return
+      if ((file.collate !== false) === val) return
+      this.setData({ ['selectedFiles[' + index + '].collate']: val })
+    },
+
+    onFilePagesPerSheet(e) {
+      const index = e.currentTarget.dataset.index
+      const val = _normalizePagesPerSheet(e.currentTarget.dataset.value)
+      const file = this.data.selectedFiles[index]
+      if (!file || !_nupApplies(file)) return
+      if ((file.pagesPerSheet || 1) === val) return
+      const patch = { ['selectedFiles[' + index + '].pagesPerSheet']: val }
+      if (val > 1) {
+        patch['selectedFiles[' + index + '].simplexEnabled'] = false
+        patch['selectedFiles[' + index + '].simplexPages'] = ''
+        patch['selectedFiles[' + index + '].simplexEditing'] = false
+      }
+      this.setData(patch, () => {
+        this._refreshSinglePage(index)
       })
     },
 
@@ -2587,6 +2676,7 @@ Component({
       if (!file) return false
       if (file.isImage) return false   // 图片本无模式行，不参与
       if (file.pageCount === 1) return true
+      const nup = _nupApplies(file) ? _normalizePagesPerSheet(file.pagesPerSheet) : 1
       const lines = file.rangeLines || []
       const pages = new Set()
       for (const line of lines) {
@@ -2595,7 +2685,9 @@ Component({
         const parsed = this._parseSingleRange(v, file.pageCount || 0)
         if (parsed) parsed.forEach(p => pages.add(p))
       }
-      return pages.size === 1
+      const eff = pages.size > 0 ? pages.size : (file.pageCount || 0)
+      if (eff <= 0) return false
+      return _nupPageCount(eff, nup) === 1
     },
 
     // 同步 file.singlePage 并重算列表高度。
@@ -3047,6 +3139,8 @@ Component({
               pricingLoaded: true,
               simplexPrice: p.simplex_price != null ? p.simplex_price : this.data.simplexPrice,
               duplexPrice: p.duplex_price != null ? p.duplex_price : this.data.duplexPrice,
+              colorSimplexPrice: p.color_simplex_price != null ? p.color_simplex_price : this.data.colorSimplexPrice,
+              colorDuplexPrice: p.color_duplex_price != null ? p.color_duplex_price : this.data.colorDuplexPrice,
               deliveryLocations: p.delivery_locations || this.data.deliveryLocations,
               deliveryPercentages: p.delivery_percentages || this.data.deliveryPercentages,
               urgencyOptions: p.urgency_levels || this.data.urgencyOptions,
@@ -5012,9 +5106,8 @@ Component({
         const lines = (f.rangeLines || []).filter(l => (l.value || '').trim() && !l.error)
         const range = lines.map(l => l.value.trim()).join(',')
         const duplex = (f.isImage || f.pageCount === 1 || f.singlePage) ? 'off' : (f.duplex || 'on')
-        // 单面页同理：blur 前也从多行输入现合并（契约：勾选且合法才有值，否则空串=关闭）
-        // 合并逻辑收到 _simplexMergedPages 里，提交前的「开了没填页」拦截用同一份判据
-        const simplexPages = (f.simplexEnabled && duplex === 'on') ? this._simplexMergedPages(f) : ''
+        const nup = _nupApplies(f) ? _normalizePagesPerSheet(f.pagesPerSheet) : 1
+        const simplexPages = (f.simplexEnabled && duplex === 'on' && nup <= 1) ? this._simplexMergedPages(f) : ''
         return {
           file_id: f.fileId,
           file: f.name,
@@ -5022,6 +5115,9 @@ Component({
           // 单页文档范围行已隐藏 → 置空=打印全部（即第 1 页）
           page_range: (f.pageCount === 1) ? '' : (range || f.pageRange || ''),
           duplex: duplex,  // 图片/整份1页/有效选择1页固定单面
+          color_mode: _normalizeColorMode(f.colorMode),
+          collate: f.collate === false ? 0 : 1,
+          pages_per_sheet: nup,
           image_orientation: f.isImage ? (f.imageOrientation || 'auto') : 'auto',
           // 2026-12：每文件 Markdown 转换引擎（仅 .md 带值；非 md 恒空串，后端按 '' 归一）
           md_engine: _isMdFile(f) ? _mdEngineOf(f) : '',
@@ -5136,16 +5232,34 @@ Component({
     //   simplexPages（封面单独打印的页串）为空 → 与老版本逐字一致（floor(eff/2) + 奇数末页单面）；
     //   非空 → 按契约 §2 摊纸：X 内每页一张（单面价），其余连续段两页一张（双面价），
     //   张数由 utils/pages.js::chargeUnits 统一算（唯一实现，勿在此另写一套）。
-    _calcCost(pageCount, copies, duplex, pageRange, simplexPages) {
-      // 单价取云端 pricing.json 同步值（loadPricing 刷新）；未同步时用与 pricing.json 一致的兜底值
-      const simplex = this.data.simplexPrice || 0.3
-      const duplexP = this.data.duplexPrice || 0.4
+    _calcCost(pageCount, copies, duplex, pageRange, simplexPages, colorMode, pagesPerSheet) {
+      const isColor = _normalizeColorMode(colorMode) === 'color'
+      const simplex = isColor ? (this.data.colorSimplexPrice || 0.4) : (this.data.simplexPrice || 0.3)
+      const duplexP = isColor ? (this.data.colorDuplexPrice || 0.6) : (this.data.duplexPrice || 0.4)
       if (pageCount <= 0) return { cost: 0, formula: '?', known: false }
-      const effective = countPagesInRange(pageRange, pageCount)   // 有效打印页数（范围过滤后）
+      const rawEff = countPagesInRange(pageRange, pageCount)
+      const nup = _normalizePagesPerSheet(pagesPerSheet)
+      const colorPref = isColor ? '[彩]' : ''
+      const nupSuf = nup > 1 ? ('[' + nup + '合1]') : ''
+      if (nup > 1) {
+        const phys = _nupPageCount(rawEff, nup)
+        let cost, innerFormula
+        if (duplex === 'on' && phys > 1) {
+          const pairs = Math.floor(phys / 2)
+          const remainder = phys % 2
+          if (remainder === 0) { cost = pairs * duplexP; innerFormula = pairs + '张×' + duplexP.toFixed(2) }
+          else { cost = pairs * duplexP + remainder * simplex; innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2) }
+        } else {
+          cost = phys * simplex
+          innerFormula = phys + '张×' + simplex.toFixed(2)
+        }
+        const formula = colorPref + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula) + nupSuf
+        return { cost: Math.round(cost * copies * 100) / 100, formula, known: true }
+      }
+      const effective = rawEff
 
       if (duplex === 'on') {
         if ((simplexPages || '').trim()) {
-          // —— 封面上单独打印：S = 生效页码范围，X = 单面页 ∩ S（契约 §1/§2）——
           let pageSet = pageRangeSet(pageRange, pageCount)
           if (!pageSet.size) {
             pageSet = new Set()
@@ -5159,11 +5273,10 @@ Component({
             if (units.dupSheets) parts.push(units.dupSheets + '张×' + duplexP.toFixed(2))
             if (units.singleSheets) parts.push(units.singleSheets + '张×' + simplex.toFixed(2))
             const innerFormula = parts.join('+')
-            const formula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula
+            const formula = colorPref + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula)
             const cost = units.dupSheets * duplexP + units.singleSheets * simplex
             return { cost: Math.round(cost * copies * 100) / 100, formula, known: true }
           }
-          // 摊纸空转（页数/范围异常）→ 落到下面的老口径，绝不显示 0 元
         }
         const pairs = Math.floor(effective / 2)
         const remainder = effective % 2
@@ -5178,15 +5291,15 @@ Component({
           cost = pairs * duplexP + remainder * simplex
           innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2)
         }
-        const formula = copies > 1
+        const formula = colorPref + (copies > 1
           ? '(' + innerFormula + ')×' + copies + '份'
-          : innerFormula
+          : innerFormula)
         return { cost: Math.round(cost * copies * 100) / 100, formula, known: true }
       } else {
         const innerFormula = effective + '张×' + simplex.toFixed(2)
-        const formula = copies > 1
+        const formula = colorPref + (copies > 1
           ? '(' + innerFormula + ')×' + copies + '份'
-          : innerFormula
+          : innerFormula)
         return { cost: Math.round(effective * simplex * copies * 100) / 100, formula, known: true }
       }
     },
@@ -5320,7 +5433,7 @@ Component({
       let baseTotal = 0
       let allKnown = true
       files.forEach(f => {
-        const r = this._calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages || '')
+        const r = this._calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages || '', f.color_mode, f.pages_per_sheet)
         baseTotal += r.cost
         if (!r.known) allKnown = false
       })
@@ -5360,15 +5473,18 @@ Component({
       let itemNum = 0
       files.forEach(f => {
         itemNum++
-        const r = this._calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages || '')
+        const r = this._calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages || '', f.color_mode, f.pages_per_sheet)
         baseTotal += r.cost
         if (!r.known) allKnown = false
         const name = f.file_name || '未知文件'
         const duplexLabel = f.duplex === 'on' ? '双面' : '单面'
+        const cmLabel = _normalizeColorMode(f.color_mode) === 'color' ? ' 彩色' : ''
+        const nupV = _normalizePagesPerSheet(f.pages_per_sheet)
+        const nupLabel = nupV > 1 ? (' 每版' + nupV + '页') : ''
         // 本地工具打印原始范围串（如 1-5），空串表示整份全部页
         const rangeLabel = String(f.page_range || '').trim() || '全部'
         lines.push(itemNum + '. ' + name)
-        lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + ' 范围:' + rangeLabel)
+        lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + cmLabel + nupLabel + ' 范围:' + rangeLabel)
         // cost<=0（页数未知）时本地工具不写算式行，这里同样不写，避免出现「? = ¥0.00」
         if (r.cost > 0) lines.push('   ' + r.formula + ' = ¥' + r.cost.toFixed(2))
       })

@@ -30,7 +30,31 @@ const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
    改为真读：未与云端同步过时，复制结果会明确提示按内置兜底单价计算。 */
 const FALLBACK_SIMPLEX_PRICE = 0.3;
 const FALLBACK_DUPLEX_PRICE = 0.4;
+const FALLBACK_COLOR_SIMPLEX_PRICE = 0.4;
+const FALLBACK_COLOR_DUPLEX_PRICE = 0.6;
 const FALLBACK_COVER_PAGE_PRICE = 0.1;
+const COLOR_MODE_CHOICES = ['grayscale', 'bw', 'color'];
+const NUP_CHOICES = [1, 2, 4, 6, 8, 16];
+const NUP_ALLOWED_EXTS = ['.pdf', '.doc', '.docx', '.docm', '.wps', '.rtf', '.odt', '.txt', '.csv', '.md', '.markdown'];
+
+function nupAppliesFor(name) {
+  const n = String(name || '').toLowerCase();
+  const dot = n.lastIndexOf('.');
+  return dot >= 0 && NUP_ALLOWED_EXTS.indexOf(n.slice(dot)) >= 0;
+}
+function normalizeColorMode(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return COLOR_MODE_CHOICES.indexOf(s) >= 0 ? s : 'grayscale';
+}
+function normalizePagesPerSheet(v) {
+  const n = parseInt(v, 10) || 1;
+  return NUP_CHOICES.indexOf(n) >= 0 ? n : 1;
+}
+function nupPageCount(pages, nup) {
+  const p = Math.max(0, parseInt(pages, 10) || 0);
+  const n = normalizePagesPerSheet(nup);
+  return (p > 0 && n > 1) ? Math.ceil(p / n) : p;
+}
 
 // 大图压缩阈值与压缩后最长边（对齐小程序"相册选择压缩图"体验）
 const COMPRESS_IMAGE_THRESHOLD = 2 * 1024 * 1024; // 超过 2MB 的图片尝试压缩
@@ -57,8 +81,10 @@ const printState = {
   serverRetentionLabel: '7天后自动删除',
   retentionMaxHours: 168,
   privacyAgreed: false,
-  simplexPrice: FALLBACK_SIMPLEX_PRICE,   // 单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
-  duplexPrice: FALLBACK_DUPLEX_PRICE,     // 双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  simplexPrice: FALLBACK_SIMPLEX_PRICE,   // 黑白单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  duplexPrice: FALLBACK_DUPLEX_PRICE,     // 黑白双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  colorSimplexPrice: FALLBACK_COLOR_SIMPLEX_PRICE,
+  colorDuplexPrice: FALLBACK_COLOR_DUPLEX_PRICE,
   coverPagePrice: FALLBACK_COVER_PAGE_PRICE,
   autoPrintEnabled: false,
   autoPrintGlow: false,
@@ -473,6 +499,9 @@ function setupFileInput() {
         simplexFocusLine: -1,                           // 待恢复焦点的行下标（-1 = 无），重绘后消费一次
         simplexEditing: false,                          // 正在编辑（false 且已有值 → 收起成一行摘要）
         duplex: isImage ? 'off' : 'on',
+        colorMode: 'grayscale',
+        collate: true,
+        pagesPerSheet: 1,
         imageOrientation: 'auto',
         mdEngine: 'auto',                // 仅 .md 生效：auto|wkhtmltopdf|browser|pandoc
         previewReady: false,             // 仅 .md：本地工具渲染图是否就绪（/api/file_page 回报）
@@ -561,6 +590,10 @@ function fileCardStatusHTML(f) {
 
 function fileControlsHTML(f) {
   if (f.excelWarning || f.unsupportedFormat) return '';
+  const _cm = normalizeColorMode(f.colorMode);
+  const _nup = nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1;
+  const _collate = f.collate !== false;
+  const _showCollate = !f.isImage && (Number(f.copies) || 1) > 1 && !f.singlePage && f.pageCount !== 1;
   let html = `
     <view class="control-row">
       <text class="control-label">份数</text>
@@ -570,6 +603,37 @@ function fileControlsHTML(f) {
         <view class="stepper-btn" data-action="copies-plus" data-hover="stepper-hover">+</view>
       </view>
     </view>`;
+  if (_showCollate) {
+    html += `
+      <view class="control-row">
+        <text class="control-label">对照</text>
+        <view class="duplex-toggle">
+          <view class="duplex-slider ${!_collate ? 'slider-right' : ''}"></view>
+          <view class="duplex-opt ${_collate ? 'opt-active' : ''}" data-action="collate" data-value="1">对照 1,2,3</view>
+          <view class="duplex-opt ${!_collate ? 'opt-active' : ''}" data-action="collate" data-value="0">非对照 1,1,1</view>
+        </view>
+      </view>`;
+  }
+  html += `
+    <view class="control-row">
+      <text class="control-label">颜色</text>
+      <view class="img-ori-toggle">
+        <view class="img-ori-slider ${_cm === 'bw' ? 'slider-landscape' : ''} ${_cm === 'color' ? 'slider-portrait' : ''}"></view>
+        <view class="img-ori-opt ${_cm === 'grayscale' ? 'opt-active' : ''}" data-action="color-mode" data-value="grayscale">灰度</view>
+        <view class="img-ori-opt ${_cm === 'bw' ? 'opt-active' : ''}" data-action="color-mode" data-value="bw">纯黑白</view>
+        <view class="img-ori-opt ${_cm === 'color' ? 'opt-active' : ''}" data-action="color-mode" data-value="color">彩色</view>
+      </view>
+    </view>`;
+  if (nupAppliesFor(f.name) && f.pageCount !== 1) {
+    const nupOpts = NUP_CHOICES.map(n =>
+      `<view class="nup-chip ${_nup === n ? 'nup-chip-active' : ''}" data-action="nup" data-value="${n}">${n === 1 ? '1页' : (n + '合1')}</view>`
+    ).join('');
+    html += `
+      <view class="control-row">
+        <text class="control-label">版面</text>
+        <view class="nup-chips">${nupOpts}</view>
+      </view>`;
+  }
   // 2026-12：仅 .md 显示「引擎」一行（四档：自动 / wkhtml / 浏览器 / Pandoc）
   if (isMdFileName(f.name)) {
     const curEngine = mdEngineOf(f);
@@ -1298,7 +1362,13 @@ function setCopies(idx, val) {
   if (!f || f.excelWarning || f.unsupportedFormat) return;
   const v = parseInt(val, 10);
   if (isNaN(v)) return;
+  const prevWasMulti = (Number(f.copies) || 1) > 1;
   f.copies = Math.max(1, Math.min(99, v));
+  const nowMulti = f.copies > 1;
+  if (prevWasMulti !== nowMulti && !f.isImage && !f.singlePage && f.pageCount !== 1) {
+    renderFileList();
+    return;
+  }
   // 原地更新份数（不整表重绘）：整表重绘会销毁被按下的按钮，导致短按缩放动画播放不完整
   const card = document.querySelectorAll('#fileList .file-card')[idx];
   if (card) {
@@ -1307,6 +1377,36 @@ function setCopies(idx, val) {
     const minus = card.querySelector('[data-action="copies-minus"]');
     if (minus) minus.classList.toggle('stepper-disabled', f.copies <= 1);
   }
+}
+
+function setColorMode(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || f.excelWarning || f.unsupportedFormat) return;
+  const cm = normalizeColorMode(val);
+  if (f.colorMode === cm) return;
+  f.colorMode = cm;
+  renderFileList();
+}
+
+function setCollate(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || f.excelWarning || f.unsupportedFormat) return;
+  const col = (val === true || val === 1 || val === '1' || val === 'true');
+  if ((f.collate !== false) === col) return;
+  f.collate = col;
+  renderFileList();
+}
+
+function setPagesPerSheet(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || !nupAppliesFor(f.name)) return;
+  const nup = normalizePagesPerSheet(val);
+  if ((f.pagesPerSheet || 1) === nup) return;
+  f.pagesPerSheet = nup;
+  if (nup > 1) f.simplexEnabled = false;
+  f.singlePage = computeSinglePage(f);
+  if (f.singlePage) f.duplex = 'off';
+  renderFileList();
 }
 
 function setDuplex(idx, val) {
@@ -1722,6 +1822,7 @@ function computeSinglePage(f) {
   if (!f) return false;
   if (f.isImage) return false;
   if (f.pageCount === 1) return true;
+  const nup = nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1;
   const pages = new Set();
   for (const line of (f.rangeLines || [])) {
     const v = (line.value || '').trim();
@@ -1729,7 +1830,9 @@ function computeSinglePage(f) {
     const parsed = parseSingleRange(v, f.pageCount || 0);
     if (parsed) parsed.forEach(p => pages.add(p));
   }
-  return pages.size === 1;
+  const eff = pages.size > 0 ? pages.size : (f.pageCount || 0);
+  if (eff <= 0) return false;
+  return nupPageCount(eff, nup) === 1;
 }
 
 function refreshSinglePage(idx) {
@@ -1739,13 +1842,13 @@ function refreshSinglePage(idx) {
   renderFileList();
 }
 
-/* 「封面单独打印」是否不生效（契约 §1：duplex == 'off' 时 X 无意义，整份按单面算，且不落 simplex_pages）：
-   图片（单页渲染）不走范围逻辑；1 页文件固定单面；有效只选 1 页时模式被强制单面；用户自己选了「单面」。 */
+/* 「封面单独打印」是否不生效（契约 §1：duplex == 'off' 或开启每版多页时不生效） */
 function simplexDisabledFor(f) {
   if (!f) return true;
   if (f.isImage || f.excelWarning || f.unsupportedFormat) return true;
   if (f.pageCount === 1) return true;
   if (f.singlePage) return true;
+  if (nupAppliesFor(f.name) && normalizePagesPerSheet(f.pagesPerSheet) > 1) return true;
   return (f.duplex || 'on') === 'off';
 }
 
@@ -1978,6 +2081,8 @@ async function loadPricing() {
       const p = r.data.pricing;
       if (p.simplex_price != null) printState.simplexPrice = p.simplex_price;
       if (p.duplex_price != null) printState.duplexPrice = p.duplex_price;
+      if (p.color_simplex_price != null) printState.colorSimplexPrice = p.color_simplex_price;
+      if (p.color_duplex_price != null) printState.colorDuplexPrice = p.color_duplex_price;
       if (p.delivery_locations) printState.deliveryLocations = p.delivery_locations;
       if (p.delivery_percentages) printState.deliveryPercentages = p.delivery_percentages;
       if (p.urgency_levels) printState.urgencyOptions = p.urgency_levels;
@@ -2814,6 +2919,10 @@ function doSubmit(skipPageValidation) {
       // 图片与只有 1 页的文档没有「末尾空白页」可排：一律报 0，
       // 否则详情卡会把「已排除末尾空白页」挂在 1 页文件上（2026-11-16）。
       blank_tail_exclude: (!f.isImage && f.pageCount !== 1 && f.excludeBlankTail) ? 1 : 0,
+      // 2026-12 收官功能包：颜色模式 / 对照 / 通用每版多页
+      color_mode: normalizeColorMode(f.colorMode),
+      collate: f.collate === false ? 0 : 1,
+      pages_per_sheet: nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1,
       // 按钮排序 / 捆绑集合（2026-12）：sort_index 按 payload 顺序从 0 起；
       // 同一 bundle_id 的成员在本次提交里连续，后端按它分组（空串 = 不属于任何集合）。
       sort_index: fileIndex,
@@ -3206,16 +3315,37 @@ function countPagesInRange(pageRange, total) {
   return pages.size || total;
 }
 
-function calcCost(pageCount, copies, duplex, pageRange, simplexPages) {
-  // 单价取云端 pricing.json 同步值（loadPricing 刷新）；未同步时用与 pricing.json 一致的兜底值
-  const simplex = printState.simplexPrice || FALLBACK_SIMPLEX_PRICE;
-  const duplexP = printState.duplexPrice || FALLBACK_DUPLEX_PRICE;
+function calcCost(pageCount, copies, duplex, pageRange, simplexPages, colorMode, pagesPerSheet) {
+  const isColor = normalizeColorMode(colorMode) === 'color';
+  const simplex = isColor
+    ? (printState.colorSimplexPrice || FALLBACK_COLOR_SIMPLEX_PRICE)
+    : (printState.simplexPrice || FALLBACK_SIMPLEX_PRICE);
+  const duplexP = isColor
+    ? (printState.colorDuplexPrice || FALLBACK_COLOR_DUPLEX_PRICE)
+    : (printState.duplexPrice || FALLBACK_DUPLEX_PRICE);
   if (!pageCount || pageCount <= 0) return { cost: 0, formula: '?', known: false };
-  const effective = countPagesInRange(pageRange, pageCount);   // 有效打印页数（范围过滤后）
+  const rawEff = countPagesInRange(pageRange, pageCount);
+  const nup = normalizePagesPerSheet(pagesPerSheet);
+  const colorPrefix = isColor ? '[彩]' : '';
+  const nupSuffix = nup > 1 ? ('[' + nup + '合1]') : '';
+  if (nup > 1) {
+    const phys = nupPageCount(rawEff, nup);
+    let cost, innerFormula;
+    if (duplex === 'on' && phys > 1) {
+      const pairs = Math.floor(phys / 2);
+      const remainder = phys % 2;
+      if (remainder === 0) { cost = pairs * duplexP; innerFormula = pairs + '张×' + duplexP.toFixed(2); }
+      else { cost = pairs * duplexP + remainder * simplex; innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2); }
+    } else {
+      cost = phys * simplex;
+      innerFormula = phys + '张×' + simplex.toFixed(2);
+    }
+    const baseFormula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+    return { cost: Math.round(cost * copies * 100) / 100, formula: colorPrefix + baseFormula + nupSuffix, known: true };
+  }
+  const effective = rawEff;
   if (duplex === 'on') {
-    // 契约 §2：S 按"该页是否属于 X"切段 → 双面段 floor(len/2) 张 + len%2 张单面，
-    // X 的页每页 1 张单面。simplexPages 为空 ⇒ X = ∅ ⇒ 退化为老口径 pairs/remainder。
-    const pageSet = pageRangeSet(pageRange, pageCount);        // S（空范围 = 全部页）
+    const pageSet = pageRangeSet(pageRange, pageCount);
     const simplexSet = simplexPages ? pageSetFrom(simplexPages, pageCount, false, false) : new Set();
     const units = chargeUnits(pageSet, simplexSet);
     const pairs = units.dupSheets;
@@ -3224,11 +3354,11 @@ function calcCost(pageCount, copies, duplex, pageRange, simplexPages) {
     if (remainder === 0) { cost = pairs * duplexP; innerFormula = pairs + '张×' + duplexP.toFixed(2); }
     else if (pairs === 0) { cost = remainder * simplex; innerFormula = remainder + '张×' + simplex.toFixed(2); }
     else { cost = pairs * duplexP + remainder * simplex; innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2); }
-    const formula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+    const formula = colorPrefix + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula);
     return { cost: Math.round(cost * copies * 100) / 100, formula, known: true };
   }
   const innerFormula = effective + '张×' + simplex.toFixed(2);
-  const formula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+  const formula = colorPrefix + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula);
   return { cost: Math.round(effective * simplex * copies * 100) / 100, formula, known: true };
 }
 
@@ -3271,7 +3401,7 @@ function onCopyPrice() {
   let baseTotal = 0;
   let allKnown = true;
   d.files.forEach(f => {
-    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages);
+    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages, f.color_mode, f.pages_per_sheet);
     baseTotal += r.cost;
     if (!r.known) allKnown = false;
   });
@@ -3306,13 +3436,16 @@ function onCopyDetailPrice() {
   let allKnown = true;
   d.files.forEach(f => {
     itemNum++;
-    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages);
+    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages, f.color_mode, f.pages_per_sheet);
     if (!r.known) allKnown = false;
     const name = f.file_name || '未知文件';
     const duplexLabel = f.duplex === 'on' ? '双面' : '单面';
+    const cmLabel = normalizeColorMode(f.color_mode) === 'color' ? ' 彩色' : '';
+    const nupV = normalizePagesPerSheet(f.pages_per_sheet);
+    const nupLabel = nupV > 1 ? (' 每版' + nupV + '页') : '';
     const rangeLabel = String(f.page_range || '').trim() || '全部';
     lines.push(itemNum + '. ' + name);
-    lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + ' 范围:' + rangeLabel);
+    lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + cmLabel + nupLabel + ' 范围:' + rangeLabel);
     if (r.cost > 0) { lines.push('   ' + r.formula + ' = ¥' + r.cost.toFixed(2)); baseTotal += r.cost; }
     else if (!r.known) lines.push('   (页数待确定)');
   });
@@ -3686,6 +3819,9 @@ function setupPrintButtons() {
     else if (action === 'copies-minus') setCopies(idx, f.copies - 1);
     else if (action === 'copies-plus') setCopies(idx, f.copies + 1);
     else if (action === 'duplex') setDuplex(idx, el.dataset.value);
+    else if (action === 'color-mode') setColorMode(idx, el.dataset.value);
+    else if (action === 'collate') setCollate(idx, el.dataset.value);
+    else if (action === 'nup') setPagesPerSheet(idx, el.dataset.value);
     else if (action === 'ori') setOrientation(idx, el.dataset.value);
     else if (action === 'md-engine') setMdEngine(idx, el.dataset.value);
     else if (action === 'open-range') openRangePicker(idx);

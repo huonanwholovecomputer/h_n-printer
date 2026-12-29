@@ -6,6 +6,7 @@
     "pages/user-orders/user-orders",
     "pages/recent-orders/recent-orders",
     "pages/fonts/fonts",
+    "pages/station-console/station-console",
     "pages/bind/bind"
   ],
   "window": {

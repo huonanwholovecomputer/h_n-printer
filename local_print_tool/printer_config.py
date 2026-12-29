@@ -393,12 +393,18 @@ class PrintJob:
     # footer_cm/center_h/center_v/fit/scale/print_range），见 resolve_xlsx_print_options。
     # 持久化 + 复制：这些是"用户为这份文件选定的版式"，重启/复制任务必须原样带走。
     xlsx_options: dict = field(default_factory=dict)
-    # ── 演示文稿（.ppt/.pptx）版式覆盖（2026-12 用户需求：打印板式与讲义配置）──
+    # ── 演示文稿（.ppt/.pptx/.dps）版式覆盖（2026-12 用户需求：打印板式与讲义配置）──
     # 右侧「演示文稿版式」面板收集：layout（slides/handouts/notes/outline）、
-    # slides_per_page（1/2/3/4/6/9，仅讲义）、handout_order（horizontal/vertical）、
-    # frame_slides、print_hidden。空 dict = 跟随全局「默认任务参数」。
-    # 键名与 ppt_printer 的 print_options 一致，见 resolve_ppt_print_options。
+    # slides_per_page（1/2/3/4/6/9）、handout_order（horizontal/vertical）、
+    # handout_orientation（auto/portrait/landscape）、frame_slides、print_hidden。
     ppt_options: dict = field(default_factory=dict)
+    # ── 颜色模式 / 对照 / 每版打印 N 页（2026-12-29 收官功能包）──
+    # color_mode: "grayscale"（灰度，日常黑白默认）| "bw"（纯黑白 1-bit）| "color"（彩色，走彩色单价）
+    # collate: True=对照（1,2,3 1,2,3）；False=非对照（1,1,1 2,2,2）
+    # pages_per_sheet: 通用 N-up（1/2/4/6/8/16，适用于 PDF/Word/文本）
+    color_mode: str = "grayscale"
+    collate: bool = True
+    pages_per_sheet: int = 1
     # ── 字体缺失检测（2026-10-31 用户需求，见 font_check.py）──
     # 两种"缺"分开存，别混成一个列表 —— 它们**处置办法完全不同**，混着显示就有歧义
     # （2026-11-01 现场：tooltip 把"文件没嵌入"说成"没嵌入这些字体"，用户看不出该不该装字体）：
@@ -469,6 +475,9 @@ class PrintJob:
             "simplex_request": self.simplex_request,
             "xlsx_options": dict(self.xlsx_options or {}),
             "ppt_options": dict(self.ppt_options or {}),
+            "color_mode": normalize_color_mode(self.color_mode),
+            "collate": bool(self.collate),
+            "pages_per_sheet": normalize_pages_per_sheet(self.pages_per_sheet),
             "missing_fonts": list(self.missing_fonts),
             "nonembedded_fonts": list(self.nonembedded_fonts),
             "bad_font_names": list(self.bad_font_names),
@@ -517,6 +526,9 @@ class PrintJob:
             # 只保留已知键（手改配置塞进来的垃圾键不进引擎），未知/坏值让归一函数兜住。
             xlsx_options=_coerce_xlsx_options(data.get("xlsx_options")),
             ppt_options=_coerce_ppt_options(data.get("ppt_options")),
+            color_mode=normalize_color_mode(data.get("color_mode")),
+            collate=_bool_or_default(data.get("collate"), True),
+            pages_per_sheet=normalize_pages_per_sheet(data.get("pages_per_sheet")),
             missing_fonts=_font_names(data.get("missing_fonts")),
             nonembedded_fonts=_font_names(data.get("nonembedded_fonts")),
             bad_font_names=_font_names(data.get("bad_font_names")),
@@ -825,6 +837,44 @@ def check_simplex_pages(page_range: str, total_pages: int, simplex_pages: str) -
     return format_page_selection(pages), ""
 
 
+COLOR_MODES = ("grayscale", "bw", "color")
+COLOR_MODE_DEFAULT = "grayscale"
+NUP_CHOICES = (1, 2, 4, 6, 8, 16)
+
+
+def normalize_color_mode(value) -> str:
+    """颜色模式归一：'grayscale'（灰度，日常黑白默认）| 'bw'（纯黑白）| 'color'（彩色）。"""
+    raw = str(value or "").strip().lower()
+    if raw in COLOR_MODES:
+        return raw
+    if raw in ("mono", "gray", "grey", "auto", ""):
+        return COLOR_MODE_DEFAULT
+    return COLOR_MODE_DEFAULT
+
+
+def is_color_mode(value) -> bool:
+    """该颜色模式是否按彩色计费与彩打输出。"""
+    return normalize_color_mode(value) == "color"
+
+
+def normalize_pages_per_sheet(value) -> int:
+    """每版打印 N 页归一到 {1, 2, 4, 6, 8, 16}，非法回落 1。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return n if n in NUP_CHOICES else 1
+
+
+def nup_page_count(source_pages: int, pages_per_sheet: int = 1) -> int:
+    """源有效页数 → 拼版后物理面数（= ceil(source_pages / N)）。"""
+    m = max(0, int(source_pages or 0))
+    if m <= 0:
+        return 0
+    n = normalize_pages_per_sheet(pages_per_sheet)
+    return m if n <= 1 else (m + n - 1) // n
+
+
 def calc_cost(
     page_count: int,
     copies: int,
@@ -833,26 +883,59 @@ def calc_cost(
     duplex_price: float = 0.3,
     page_range: str = "",
     simplex_pages: str = "",
+    *,
+    color_mode: str = "grayscale",
+    color_simplex_price: float | None = None,
+    color_duplex_price: float | None = None,
+    pages_per_sheet: int = 1,
 ) -> tuple[float, str]:
     """
     计算打印费用（按纸张计费），返回 (金额, 计算式)。
 
     单价均为每张纸价格：
-      - 单面: 1页 = 1张纸 → effective_pages 张 × simplex_price × copies
-      - 双面: 2页 = 1张纸 → pairs 张 × duplex_price + remainder 张 × simplex_price
-
-    simplex_pages（封面单独打印）：其中列出的页改为**一页一张纸**（背面留空 ⇒ 单面价），
-    其余页照旧两页一张纸。计费单元由 `manual_duplex.charge_units` 统一算 —— 页序模块
-    怎么摊纸、这里就怎么收费，不另立一套算式。
+      - 黑白/灰度：使用 simplex_price / duplex_price
+      - 彩色（color_mode="color"）：使用 color_simplex_price / color_duplex_price
+        （缺省时按 0.40 / 0.60，与黑白 0.20 / 0.30 的默认比例对齐）
+      - 每版打印 N 页（pages_per_sheet > 1）：先将有效页数折算为物理面数 ceil(M/N)，
+        再按物理面数算单/双面张数（物理面数=1 时单页硬闸门按 1 张单面计费）。
     """
     if page_count <= 0:
         return 0.0, ""
 
+    _is_color = is_color_mode(color_mode)
+    eff_sp = (float(color_simplex_price) if color_simplex_price is not None else 0.4) if _is_color else float(simplex_price)
+    eff_dp = (float(color_duplex_price) if color_duplex_price is not None else 0.6) if _is_color else float(duplex_price)
+    nup = normalize_pages_per_sheet(pages_per_sheet)
+
+    if nup > 1:
+        raw_eff = _count_pages_in_range(page_range, page_count)
+        phys_sides = nup_page_count(raw_eff, nup)
+        if phys_sides <= 0:
+            return 0.0, ""
+        if duplex != "on" or phys_sides == 1:
+            cost = phys_sides * eff_sp * copies
+            formula = f"{phys_sides}张×{eff_sp:.2f}"
+            if copies > 1:
+                formula = f"({formula})×{copies}份"
+            return cost, formula
+        pairs = phys_sides // 2
+        remainder = phys_sides % 2
+        cost = (pairs * eff_dp + remainder * eff_sp) * copies
+        parts: list[str] = []
+        if pairs:
+            parts.append(f"{pairs}张×{eff_dp:.2f}")
+        if remainder:
+            parts.append(f"{remainder}张×{eff_sp:.2f}")
+        formula = "+".join(parts)
+        if copies > 1:
+            formula = f"({formula})×{copies}份"
+        return cost, formula
+
     if duplex != "on":
         # 单面：每页即一张纸（填了"单面页"也无意义 —— 本来就全是单面）
         effective = _count_pages_in_range(page_range, page_count)
-        cost = effective * simplex_price * copies
-        formula = f"{effective}张×{simplex_price:.2f}"
+        cost = effective * eff_sp * copies
+        formula = f"{effective}张×{eff_sp:.2f}"
         if copies > 1:
             formula = f"({formula})×{copies}份"
         return cost, formula
@@ -861,12 +944,12 @@ def calc_cost(
     selected = selected_pages(page_range, page_count)
     sx = simplex_page_set(page_range, page_count, simplex_pages)
     pairs, remainder = manual_duplex.charge_units(selected, sx)
-    cost = (pairs * duplex_price + remainder * simplex_price) * copies
-    parts: list[str] = []
+    cost = (pairs * eff_dp + remainder * eff_sp) * copies
+    parts = []
     if pairs:
-        parts.append(f"{pairs}张×{duplex_price:.2f}")
+        parts.append(f"{pairs}张×{eff_dp:.2f}")
     if remainder:
-        parts.append(f"{remainder}张×{simplex_price:.2f}")
+        parts.append(f"{remainder}张×{eff_sp:.2f}")
     if not parts:
         return 0.0, ""
     formula = "+".join(parts)
@@ -1062,6 +1145,9 @@ DEFAULT_TASK_OPTIONS: dict = {
     # gui._duplex_mode_for_orientation）。横版 A4 的装订边在短边，长边翻转的背面会歪 90°
     # （2026-12-02 现场：横向 PDF 默认长边）。操作员显式选「长边/短边翻转」才会钉死。
     "duplex_mode": "",              # "" | "long-edge" | "short-edge"
+    "color_mode": COLOR_MODE_DEFAULT,  # "grayscale" | "bw" | "color"
+    "collate": True,                # 多份默认对照（逐份成套）
+    "pages_per_sheet": 1,           # 1 | 2 | 4 | 6 | 8 | 16（PDF / Word 系 / 纯文本）
     "paper": DEFAULT_PAPER_SIZE,
     "orientation": "portrait",      # "portrait" | "landscape"
     "margin_top_cm": 1.0,
@@ -1099,6 +1185,7 @@ DEFAULT_TASK_OPTIONS: dict = {
     "ppt_layout": "slides",          # slides | handouts | notes | outline
     "ppt_slides_per_page": 4,        # 1 | 2 | 3 | 4 | 6 | 9（仅 layout=handouts）
     "ppt_handout_order": "horizontal",  # horizontal | vertical
+    "ppt_handout_orientation": "auto",  # auto | portrait | landscape
     "ppt_frame_slides": False,       # 幻灯片加框（讲义/备注页/整页幻灯片）
     "ppt_print_hidden": False,       # 打印隐藏幻灯片
 }
@@ -1108,6 +1195,7 @@ TASK_OPTION_RANGES = ("active", "workbook", "ignore_area", "selection")
 TASK_OPTION_PPT_LAYOUTS = ("slides", "handouts", "notes", "outline")
 TASK_OPTION_PPT_SLIDES_PER_PAGE = (1, 2, 3, 4, 6, 9)
 TASK_OPTION_PPT_ORDERS = ("horizontal", "vertical")
+TASK_OPTION_PPT_ORIENTATIONS = ("auto", "portrait", "landscape")
 # 与 converter.MD_ENGINES 同一份清单（那边是权威；这里之所以抄一份，是为了让
 # printer_config 不反向依赖 converter —— 两边相等由 tests/verify_md_engine_options.py 钉住）
 TASK_OPTION_MD_ENGINES = ("auto", "wkhtmltopdf", "browser", "pandoc")
@@ -1138,6 +1226,21 @@ def effective_md_engine(job=None, task_options=None) -> str:
         return own
     opts = task_options if isinstance(task_options, dict) else {}
     return normalize_md_engine(opts.get("md_engine"), allow_empty=False)
+
+
+def normalize_printer_color_mode(value) -> str:
+    """单机默认颜色模式覆写归一：""（跟随全局）或 "grayscale" | "bw" | "color"。"""
+    raw = str(value or "").strip().lower()
+    return raw if raw in COLOR_MODES else ""
+
+
+def effective_default_color_mode(task_options=None, profile=None) -> str:
+    """新任务实际生效的默认颜色模式：本机档案覆写 > 全局默认任务参数 > grayscale。"""
+    own = normalize_printer_color_mode(getattr(profile, "default_color_mode", "")) if profile is not None else ""
+    if own:
+        return own
+    opts = task_options if isinstance(task_options, dict) else {}
+    return normalize_color_mode(opts.get("color_mode", COLOR_MODE_DEFAULT))
 
 
 def _choice_or_default(value, choices, default: str) -> str:
@@ -1200,6 +1303,9 @@ def normalize_task_options(raw) -> dict:
         # 绝不悄悄钉成某一种翻转轴 —— 那正是 2026-12-02 那次现场问题的形态。
         "duplex_mode": _choice_or_default(src.get("duplex_mode"),
                                           ("long-edge", "short-edge"), d["duplex_mode"]),
+        "color_mode": normalize_color_mode(src.get("color_mode", d["color_mode"])),
+        "collate": _bool_or_default(src.get("collate"), d["collate"]),
+        "pages_per_sheet": normalize_pages_per_sheet(src.get("pages_per_sheet", d["pages_per_sheet"])),
         "paper": normalize_paper_size(src.get("paper")),
         "orientation": _choice_or_default(src.get("orientation"),
                                           ("portrait", "landscape"), d["orientation"]),
@@ -1235,6 +1341,9 @@ def normalize_task_options(raw) -> dict:
             d["ppt_slides_per_page"]),
         "ppt_handout_order": _choice_or_default(
             src.get("ppt_handout_order"), TASK_OPTION_PPT_ORDERS, d["ppt_handout_order"]),
+        "ppt_handout_orientation": _choice_or_default(
+            src.get("ppt_handout_orientation"), TASK_OPTION_PPT_ORIENTATIONS,
+            d["ppt_handout_orientation"]),
         "ppt_frame_slides": _bool_or_default(src.get("ppt_frame_slides"),
                                              d["ppt_frame_slides"]),
         "ppt_print_hidden": _bool_or_default(src.get("ppt_print_hidden"),
@@ -1328,7 +1437,7 @@ def resolve_xlsx_print_options(default_task_options, job_options) -> dict | None
 # 键名与 ppt_printer.DEFAULT_PRINT_OPTIONS 一致（引擎侧口径）；全局默认存在
 # DEFAULT_TASK_OPTIONS 的 ppt_* 键里（与 xlsx 的全局版式共用同一个字典）。
 PPT_OPTION_KEYS = ("layout", "slides_per_page", "handout_order",
-                   "frame_slides", "print_hidden")
+                   "handout_orientation", "frame_slides", "print_hidden")
 
 
 def _ppt_engine_to_task(opts) -> dict:
@@ -1387,7 +1496,7 @@ def resolve_office_layout_options(file_path_or_ext, default_task_options,
     ext = s if s.startswith(".") else os.path.splitext(s)[1].lower()
     if ext in (".xls", ".xlsx", ".et"):
         return resolve_xlsx_print_options(default_task_options, xlsx_options), None
-    if ext in (".ppt", ".pptx"):
+    if ext in (".ppt", ".pptx", ".dps"):
         return None, resolve_ppt_print_options(default_task_options, ppt_options)
     return None, None
 
@@ -1647,12 +1756,16 @@ class PrinterProfile:
     # `auto_duplex is True` 的机型**强制开启**（没有"我确定上一单出完了"以外的出路，
     # 但操作员可以在弹窗上点「确定」立刻放行）——见 `gate_effective()`。
     next_order_gate: bool = False
+    # 彩色打印能力：True=彩色机 / False=黑白机 / None=自动探测（由 pdf_printer 探测）
+    supports_color: bool | None = None
+    # 本机默认颜色模式覆写：""=跟随全局默认 | "grayscale" | "bw" | "color"
+    default_color_mode: str = ""
 
     _FIELDS = ("auto_duplex", "capability_source", "manual_duplex", "first",
                "reverse_second", "second_rotate_180", "verified_at", "verified_by", "note",
                "speed_samples", "stack_capacity", "stack_warn_after_sec",
                "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
-               "landscape_fill", "next_order_gate")
+               "landscape_fill", "next_order_gate", "supports_color", "default_color_mode")
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in self._FIELDS}
@@ -1680,6 +1793,8 @@ class PrinterProfile:
             flip_ready_sec=_coerce_num(d.get("flip_ready_sec"), 0.0, 0.0, 3600.0),
             landscape_fill=_bool_or_default(d.get("landscape_fill"), True),
             next_order_gate=_bool_or_default(d.get("next_order_gate"), False),
+            supports_color=(d.get("supports_color") if isinstance(d.get("supports_color"), bool) else None),
+            default_color_mode=normalize_printer_color_mode(d.get("default_color_mode")),
         )
 
     def apply(self, **fields) -> "PrinterProfile":
@@ -2002,6 +2117,8 @@ class PrinterConfig:
     # 字段会在下次保存时自然消失（from_dict 不读、to_dict 不写）。
     simplex_price: float = 0.2
     duplex_price: float = 0.3
+    color_simplex_price: float = 0.4
+    color_duplex_price: float = 0.6
     last_dir: str = ""
     # ---- 附加服务 ----
     delivery_enabled: bool = False          # 是否派送
@@ -2131,6 +2248,10 @@ class PrinterConfig:
     # resume=True ⇒ 上次退出时没来得及打的批次：恢复后**必须**由操作员点「▶ 继续队列」才开打
     # （开机就自己出纸，等于把一叠没人看着的纸打坏）。老配置没有这个键 ⇒ 空队列，零回归。
     print_queue: list[dict] = field(default_factory=list)
+    # ---- 维护公告关闭记录（2026-12-29）----
+    # 记录点击关闭主窗口顶部维护公告横幅时的 APP_VERSION（空串 = 从未关闭）。
+    # 同版本启动不再显示；更新到新版本（APP_VERSION 变化）后自动重新显示。
+    dismissed_maintenance_notice_version: str = ""
 
     def blank_split_threshold(self, auto_duplex: bool) -> float:
         """按机型取空白页率阈值（已夹到 (0, 1]；坏值回落默认）。"""
@@ -2195,6 +2316,13 @@ class PrinterConfig:
         """某任务的演示文稿 print_options；None = 不传（每页一张幻灯片）。"""
         return resolve_ppt_print_options(self.default_task_options, job_options)
 
+    def effective_default_color_mode(self, printer_name: str = "") -> str:
+        """当前（或指定）打印机的生效默认颜色模式：本机档案覆写 > 全局默认 > grayscale。"""
+        return effective_default_color_mode(
+            self.default_task_options,
+            self.get_profile(printer_name or self.printer_name),
+        )
+
     def get_profile(self, printer_name: str = "") -> PrinterProfile:
         """取某台打印机的档案（缺省用 self.printer_name）；没有则返回默认档案（不落盘）。"""
         key = (printer_name or self.printer_name or "").strip()
@@ -2222,6 +2350,8 @@ class PrinterConfig:
             "conversion_sandbox": self.conversion_sandbox,
             "simplex_price": self.simplex_price,
             "duplex_price": self.duplex_price,
+            "color_simplex_price": self.color_simplex_price,
+            "color_duplex_price": self.color_duplex_price,
             "last_dir": self.last_dir,
             # 附加服务（全局默认值 + 标签页可覆盖）
             "delivery_enabled": self.delivery_enabled,
@@ -2275,6 +2405,9 @@ class PrinterConfig:
             "printer_health_gate": self.big_job_guard()[3],
             # 打印队列（老配置没有这个键 ⇒ 空队列；jobs 已是 PrintJob.to_dict 的形态）
             "print_queue": _sanitize_print_queue(self.print_queue),
+            # 维护公告关闭记录（老配置没有这个键 ⇒ "" = 正常显示）
+            "dismissed_maintenance_notice_version": str(
+                self.dismissed_maintenance_notice_version or "").strip(),
         }
 
     @classmethod
@@ -2308,6 +2441,8 @@ class PrinterConfig:
             conversion_sandbox=bool(data.get("conversion_sandbox", False)),
             simplex_price=_num_or_default(data.get("simplex_price"), 0.2, float),
             duplex_price=_num_or_default(data.get("duplex_price"), 0.3, float),
+            color_simplex_price=_num_or_default(data.get("color_simplex_price"), 0.4, float),
+            color_duplex_price=_num_or_default(data.get("color_duplex_price"), 0.6, float),
             last_dir=data.get("last_dir", ""),
             # 附加服务
             delivery_enabled=bool(data.get("delivery_enabled", False)),
@@ -2380,6 +2515,11 @@ class PrinterConfig:
             printer_health_gate=_bool_or_default(data.get("printer_health_gate"), True),
             # 打印队列：坏数据/空批次一律丢弃（见 _sanitize_print_queue）
             print_queue=_sanitize_print_queue(data.get("print_queue")),
+            # 维护公告关闭记录（空串 = 正常显示；非字符串容错转空）
+            dismissed_maintenance_notice_version=(
+                data.get("dismissed_maintenance_notice_version").strip()
+                if isinstance(data.get("dismissed_maintenance_notice_version"), str) else ""
+            ),
         )
 
     def save(self, path: str) -> None:
@@ -2769,6 +2909,10 @@ def generate_cover_page_pdf(
                 job.page_count, job.copies, job.duplex,
                 config.simplex_price, config.duplex_price,
                 job.page_range, job_simplex_pages(job),
+                color_mode=getattr(job, "color_mode", COLOR_MODE_DEFAULT),
+                color_simplex_price=getattr(config, "color_simplex_price", 0.4),
+                color_duplex_price=getattr(config, "color_duplex_price", 0.6),
+                pages_per_sheet=getattr(job, "pages_per_sheet", 1),
             )
             base_total += cost
             if job.page_count == 0:

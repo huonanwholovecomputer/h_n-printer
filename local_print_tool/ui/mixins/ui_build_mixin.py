@@ -42,14 +42,38 @@ class UiBuildMixin:
         # -- 菜单栏 --
         self._setup_menu()
 
-        # -- Python 版停止维护公告（4.9.2 起常驻）--
+        # -- Python 版停止维护公告（4.9.2 起展示；右侧可关闭，下次更新前不再显示）--
+        self._maintenance_notice_wrap = QWidget()
+        self._maintenance_notice_wrap.setObjectName("maintenanceNoticeWrap")
+        notice_wrap_lay = QVBoxLayout(self._maintenance_notice_wrap)
+        notice_wrap_lay.setContentsMargins(0, 0, 0, 8)
+        notice_wrap_lay.setSpacing(0)
+
+        self._maintenance_notice_bar = QFrame()
+        self._maintenance_notice_bar.setObjectName("maintenanceNoticeBar")
+        notice_lay = QHBoxLayout(self._maintenance_notice_bar)
+        notice_lay.setContentsMargins(12, 8, 8, 8)
+        notice_lay.setSpacing(8)
+
         self._maintenance_notice = QLabel(_GUI.PYTHON_EOL_NOTICE)
         self._maintenance_notice.setObjectName("maintenanceNotice")
         self._maintenance_notice.setWordWrap(True)
         self._maintenance_notice.setTextFormat(Qt.PlainText)
         self._maintenance_notice.setAccessibleName("Python 版停止维护公告")
-        root.addWidget(self._maintenance_notice)
-        root.addSpacing(8)
+        notice_lay.addWidget(self._maintenance_notice, 1)
+
+        self._maintenance_notice_close_btn = QPushButton("")
+        self._maintenance_notice_close_btn.setObjectName("maintenanceNoticeClose")
+        self._maintenance_notice_close_btn.setFixedSize(24, 24)
+        self._maintenance_notice_close_btn.setCursor(Qt.PointingHandCursor)
+        self._maintenance_notice_close_btn.setToolTip("关闭公告（下次更新前不再显示）")
+        self._maintenance_notice_close_btn.setAccessibleName("关闭维护公告")
+        self._maintenance_notice_close_btn.clicked.connect(self._on_dismiss_maintenance_notice)
+        notice_lay.addWidget(self._maintenance_notice_close_btn, 0, Qt.AlignVCenter)
+
+        notice_wrap_lay.addWidget(self._maintenance_notice_bar)
+        self._maintenance_notice_wrap.setVisible(self._should_show_maintenance_notice())
+        root.addWidget(self._maintenance_notice_wrap)
 
         # -- 顶部：打印机信息 + 配置 --
         top_container = QWidget()
@@ -164,6 +188,26 @@ class UiBuildMixin:
             else:
                 btn_clear.setIcon(make_icon("clear", c_def, 15))
             btn_clear.setIconSize(sz)
+        btn_notice_close = getattr(self, "_maintenance_notice_close_btn", None)
+        if btn_notice_close is not None:
+            btn_notice_close.setIcon(
+                make_icon("clear", "#f5c76a" if dark else "#8a4b00", 13))
+            btn_notice_close.setIconSize(QSize(13, 13))
+
+    def _should_show_maintenance_notice(self) -> bool:
+        """当前版本是否展示顶部维护公告：同版本已手动关闭则隐藏，更新后自动重新显示。"""
+        dismissed = str(
+            getattr(self._config, "dismissed_maintenance_notice_version", "") or ""
+        ).strip()
+        return dismissed != str(_GUI.APP_VERSION).strip()
+
+    def _on_dismiss_maintenance_notice(self) -> None:
+        """关闭顶部维护公告，并在下次更新（APP_VERSION 变化）前不再显示。"""
+        self._config.dismissed_maintenance_notice_version = str(_GUI.APP_VERSION).strip()
+        wrap = getattr(self, "_maintenance_notice_wrap", None)
+        if wrap is not None:
+            wrap.setVisible(False)
+        self._save_config(sync_ui=False)
 
     def _setup_menu(self):
         """设置菜单栏。"""
@@ -905,12 +949,37 @@ class UiBuildMixin:
         gl = QVBoxLayout(gb)
         gl.setSpacing(10)
 
+        # 未选中任何文件时的空态提示（动态刷新：选中文件后隐藏，无选区时显示）
+        self._edit_empty_hint = QLabel("请先在左侧选择文件")
+        self._edit_empty_hint.setObjectName("sectionHint")
+        self._edit_empty_hint.setWordWrap(True)
+        self._edit_empty_hint.setMinimumWidth(0)
+        self._edit_empty_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        gl.addWidget(self._edit_empty_hint)
+
         # 份数
         label_copies = QLabel("份数：")
+        self._label_copies = label_copies
         gl.addWidget(label_copies)
         self._edit_copies = _GUI.CounterWidget(_GUI.COPIES_MIN, _GUI.COPIES_MAX)
         self._edit_copies.valueChanged.connect(self._auto_apply_edit)
         gl.addWidget(self._edit_copies)
+
+        # 对照（仅多份且物理面数 > 1 时动态显示）
+        self._label_collate = QLabel("对照：")
+        gl.addWidget(self._label_collate)
+        self._edit_collate = QComboBox()
+        self._edit_collate.addItems(list(_GUI.COLLATE_LABELS))
+        self._edit_collate.setMinimumWidth(0)
+        self._edit_collate.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._edit_collate.view().setMinimumWidth(176)
+        self._edit_collate.setToolTip(
+            "多份打印时的出纸顺序：\n"
+            "对照（1,2,3 1,2,3）= 按份成套输出（默认）；\n"
+            "非对照（1,1,1 2,2,2）= 同页连打（双面时按张连打）。")
+        _GUI._disable_combo_wheel(self._edit_collate)
+        self._edit_collate.currentIndexChanged.connect(self._auto_apply_edit)
+        gl.addWidget(self._edit_collate)
 
         # 双面
         self._label_duplex = QLabel("单/双面：")
@@ -945,6 +1014,45 @@ class UiBuildMixin:
         self._edit_duplex_mode.currentIndexChanged.connect(self._auto_apply_edit)
         gl.addWidget(self._edit_duplex_mode)
 
+        # 颜色模式（灰度 / 纯黑白 / 彩色；彩色按彩打单价计费）
+        self._label_color_mode = QLabel("颜色模式：")
+        gl.addWidget(self._label_color_mode)
+        self._edit_color_mode = QComboBox()
+        self._edit_color_mode.addItems(list(_GUI.COLOR_MODE_LABELS))
+        self._edit_color_mode.setMinimumWidth(0)
+        self._edit_color_mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._edit_color_mode.setToolTip(
+            "灰度 = 保留灰度层次（默认，按黑白计费）；\n"
+            "纯黑白 = 强制高对比度纯黑白文字（按黑白计费）；\n"
+            "彩色 = 彩色输出（按彩打单价计费）。")
+        _GUI._disable_combo_wheel(self._edit_color_mode)
+        self._edit_color_mode.currentIndexChanged.connect(self._auto_apply_edit)
+        gl.addWidget(self._edit_color_mode)
+
+        self._edit_color_hint = QLabel("")
+        self._edit_color_hint.setObjectName("duplexHint")
+        self._edit_color_hint.setWordWrap(True)
+        self._edit_color_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._edit_color_hint.setMinimumWidth(0)
+        self._edit_color_hint.setIndent(6)
+        self._edit_color_hint.setVisible(False)
+        gl.addWidget(self._edit_color_hint)
+
+        # 每版页数（通用多页合一：仅 PDF / Word 系 / 纯文本显示）
+        self._label_nup = QLabel("每版页数：")
+        gl.addWidget(self._label_nup)
+        self._edit_nup = QComboBox()
+        self._edit_nup.addItems(list(_GUI.NUP_PANEL_LABELS))
+        self._edit_nup.setMinimumWidth(0)
+        self._edit_nup.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._edit_nup.view().setMinimumWidth(160)
+        self._edit_nup.setToolTip(
+            "将多页文档无损缩放到同一版纸面上（1/2/4/6/8/16 页合一）。\n"
+            "计费与双面按拼版后的实际版数计算。")
+        _GUI._disable_combo_wheel(self._edit_nup)
+        self._edit_nup.currentIndexChanged.connect(self._auto_apply_edit)
+        gl.addWidget(self._edit_nup)
+
         # ── 表格版式（2026-11 用户需求 #10）──────────────────────────────────
         # 只在选区里有表格（.xls/.xlsx）时出现，用上下两条分隔线与上面那组参数分开。
         # 面板**只收集参数**：真正的 PageSetup 由表格引擎在转换时写进**临时副本**
@@ -967,6 +1075,7 @@ class UiBuildMixin:
         _xl.addWidget(self._label_xlsx)
 
         _xform = QFormLayout()
+        self._xform = _xform
         _xform.setContentsMargins(0, 0, 0, 0)
         _xform.setSpacing(6)
         # 排版口径：**标签在上、控件在下**，与面板其余模块（份数 / 单双面 / 双面模式 / DPI…）
@@ -1169,32 +1278,40 @@ class UiBuildMixin:
         _pl.addWidget(self._label_ppt)
 
         _pform = QFormLayout()
+        self._pform = _pform
         _pform.setContentsMargins(0, 0, 0, 0)
         _pform.setSpacing(6)
         _pform.setRowWrapPolicy(QFormLayout.WrapAllRows)
         _pform.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         _pform.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
-        self._ppt_layout = _fit_width(_GUI._combo(_GUI.PPT_LAYOUT_LABELS))
+        self._ppt_layout = _fit_width(_GUI._combo(_GUI.PPT_LAYOUT_PANEL_LABELS))
         _GUI._disable_combo_wheel(self._ppt_layout)
         self._ppt_layout.setToolTip(
-            "演示文稿的打印板式：幻灯片（每页 1 张）/ 讲义（每页多张）/ 备注页 / 大纲。\n"
+            "演示文稿的打印内容：幻灯片（可在下方选每页 1/2/3/4/6/9 张）/ 备注页 / 大纲。\n"
             "由 PowerPoint 或 WPS 演示原生导出；LibreOffice 兜底只支持整页幻灯片。")
         self._ppt_layout.currentIndexChanged.connect(self._on_ppt_layout_changed)
         _pform.addRow("打印内容：", self._ppt_layout)
 
         self._ppt_spp = _fit_width(_GUI._combo(_GUI.PPT_SLIDES_PER_PAGE_LABELS))
         _GUI._disable_combo_wheel(self._ppt_spp)
-        self._ppt_spp.setToolTip("讲义每页放几张幻灯片（只在「打印内容 = 讲义」时生效）")
-        self._ppt_spp.currentIndexChanged.connect(self._auto_apply_edit)
+        self._ppt_spp.setToolTip("每页放置的幻灯片张数（1 张 = 整页幻灯片，2~9 张 = 讲义排布）")
+        self._ppt_spp.currentIndexChanged.connect(self._on_ppt_spp_changed)
         _pform.addRow("每页幻灯片数：", self._ppt_spp)
 
         self._ppt_order = _fit_width(_GUI._combo(_GUI.PPT_ORDER_LABELS))
         _GUI._disable_combo_wheel(self._ppt_order)
         self._ppt_order.setToolTip(
-            "讲义里幻灯片的排列顺序：水平 = 先左右再上下；垂直 = 先上下再左右（只在「讲义」时生效）")
+            "多张幻灯片的排列顺序：水平 = 先左右再上下；垂直 = 先上下再左右（每页 4/6/9 张时生效）")
         self._ppt_order.currentIndexChanged.connect(self._auto_apply_edit)
-        _pform.addRow("讲义顺序：", self._ppt_order)
+        _pform.addRow("排列顺序：", self._ppt_order)
+
+        self._ppt_orientation = _fit_width(_GUI._combo(_GUI.PPT_ORIENTATION_LABELS))
+        _GUI._disable_combo_wheel(self._ppt_orientation)
+        self._ppt_orientation.setToolTip(
+            "多张幻灯片/备注页/大纲的纸张方向：自动 = 沿用文件设置；纵向 / 横向 = 显式指定")
+        self._ppt_orientation.currentIndexChanged.connect(self._auto_apply_edit)
+        _pform.addRow("纸张方向：", self._ppt_orientation)
 
         self._ppt_frame = _GUI.ThemedCheckBox("幻灯片加框", theme_manager=self._theme_manager)
         self._ppt_frame.setToolTip(
@@ -1241,7 +1358,7 @@ class UiBuildMixin:
 
         self._ppt_widgets = [
             self._label_ppt,
-            self._ppt_layout, self._ppt_spp, self._ppt_order,
+            self._ppt_layout, self._ppt_spp, self._ppt_order, self._ppt_orientation,
             self._ppt_frame, self._ppt_hidden,
             self._ppt_reconvert_btn, self._ppt_follow_btn,
         ]
@@ -1289,20 +1406,23 @@ class UiBuildMixin:
         self._edit_blank_tail.clicked.connect(self._on_blank_tail_toggled)
         gl.addWidget(self._edit_blank_tail)
 
-        # 打印引擎
+        # 打印引擎（Word 系：Word / WPS / LibreOffice；演示文稿系：PowerPoint / WPS 演示 / LibreOffice）
         self._label_engine = QLabel("PDF转换引擎：")
         gl.addWidget(self._label_engine)
         self._edit_engine = QComboBox()
         self._edit_engine.addItems(["Word", "WPS", "LibreOffice"])
+        self._edit_engine.view().setMinimumWidth(196)
+        self._engine_dropdown_kind = ""
         _GUI._disable_combo_wheel(self._edit_engine)
         self._edit_engine.currentIndexChanged.connect(self._auto_apply_edit)
         gl.addWidget(self._edit_engine)
         # 引擎可用性**按需**刷新：不再启动时探测（2026-10-24 现场：旧探测会 Dispatch
-        # 用户正在用的 Word 并 Quit 掉它）。首次选中 Word 文件重建下拉时会调
-        # _refresh_engine_availability；探测本身也已改成完全不碰 COM。
+        # 用户正在用的 Word 并 Quit 掉它）。首次选中 Word/演示文稿重建下拉时会调
+        # _refresh_engine_availability / _refresh_ppt_engine_availability；探测完全不碰 COM。
 
         # 渲染质量（逐文件）
         label_dpi = QLabel("DPI：")
+        self._label_dpi = label_dpi
         gl.addWidget(label_dpi)
         self._edit_dpi = QComboBox()
         self._edit_dpi.addItems(["跟随全局(默认)", "高速(200)", "标清(300)", "清晰(400)", "高清(600)"])
@@ -1318,7 +1438,8 @@ class UiBuildMixin:
         # 与「选项 → 打印缩放…」对话框是同一份配置的两个入口（互相实时同步）。
         self._label_scale = QLabel("缩放：")
         gl.addWidget(self._label_scale)
-        _scale_row = QHBoxLayout()
+        self._scale_row_widget = QWidget()
+        _scale_row = QHBoxLayout(self._scale_row_widget)
         _scale_row.setContentsMargins(0, 0, 0, 0)
         _scale_row.setSpacing(6)
         self._edit_scale_mode = QComboBox()
@@ -1351,9 +1472,10 @@ class UiBuildMixin:
         # keyboardTracking=False：逐字输入（1 → 15 → 150）不逐位夹到下限/触发落盘，
         # 只有回车/失焦/点上下箭头才发一次 valueChanged。
         self._edit_scale_percent.setKeyboardTracking(False)
+        _GUI._disable_spin_wheel(self._edit_scale_percent)
         _GUI._hide_spin_buttons(self._edit_scale_percent)
         _scale_row.addWidget(self._edit_scale_percent, 0)
-        gl.addLayout(_scale_row)
+        gl.addWidget(self._scale_row_widget)
         self._label_scale_hint = QLabel("")
         self._label_scale_hint.setObjectName("sectionHint")
         self._label_scale_hint.setWordWrap(True)
@@ -1364,8 +1486,9 @@ class UiBuildMixin:
         gl.addWidget(self._label_scale_hint)
         self._edit_scale_mode.currentIndexChanged.connect(self._on_scale_edit_changed)
         self._edit_scale_percent.valueChanged.connect(self._on_scale_edit_changed)
-        # 启动时没有选中文件 ⇒ 先灰着（_on_table_selection 选中文稿后再放开）
+        # 启动时没有选中文件 ⇒ 先灰着并隐藏（_on_table_selection 选中文稿后再显示放开）
         self._scale_row_usable = False
+        self._scale_row_visible = False
         self._set_scale_edit_enabled(False)
 
         # 图片方向（仅图片文件可用）：auto=自动 / landscape=横向 / portrait=竖向
@@ -1382,8 +1505,11 @@ class UiBuildMixin:
         # 统一管理：无选中任务时全部禁用
         self._edit_widgets = [
             label_copies, self._edit_copies,
+            self._label_collate, self._edit_collate,
             self._label_duplex, self._edit_duplex,
             self._label_duplex_mode, self._edit_duplex_mode,
+            self._label_color_mode, self._edit_color_mode,
+            self._label_nup, self._edit_nup,
             self._edit_simplex, self._edit_simplex_pages,
             self._label_range, self._edit_page_range,
             self._edit_blank_tail,
@@ -1397,6 +1523,8 @@ class UiBuildMixin:
         self._edit_widgets.extend(getattr(self, "_ppt_widgets", None) or [])
         for w in self._edit_widgets:
             w.setEnabled(False)
+        # 启动时未选中任何文件：不适用控件直接隐藏，仅保留空态提示
+        self._clear_edit_panel()
 
         scroll_layout.addWidget(gb)
 
@@ -1725,8 +1853,12 @@ class UiBuildMixin:
                     )
         finally:
             self._printer_combo.blockSignals(False)
-        # 列表重建/回退后重新评估攒批入口（换到自动双面的队列就该收起来）
+        # 列表重建/回退后重新评估攒批入口与双面/彩打提示（换到自动双面的队列就该收起来）
         self._sync_stack_button()
+        if hasattr(self, "_update_duplex_label"):
+            self._update_duplex_label()
+        if hasattr(self, "_update_color_hint"):
+            self._update_color_hint()
 
     def _on_printer_selection_changed(self, _index: int = 0):
         """顶栏换选打印机 → 攒批入口的显隐与生效性立刻跟着变（2026-10 用户要求）。
@@ -1741,9 +1873,13 @@ class UiBuildMixin:
         except Exception as e:
             _GUI.logger.debug(f"切换打印机时同步选择失败: {e}")
         self._sync_stack_button()
+        if hasattr(self, "_update_duplex_label"):
+            self._update_duplex_label()
         # 换了队列 ⇒ 双面能力要按**新队列**重判并提示（换成未盖章的机型时，
         # 双面请求会悄悄回到驱动自带的手动双面向导 —— 见 _warn_if_duplex_capability_unknown）
         self._warn_if_duplex_capability_unknown()
+        if hasattr(self, "_update_color_hint"):
+            self._update_color_hint()
 
     def _on_refresh_printers(self):
         """刷新打印机列表按钮回调。"""
@@ -1761,10 +1897,16 @@ class UiBuildMixin:
     def _update_price_labels(self):
         """刷新主界面只读价格标签。价格由 _sync_pricing 从云端 /api/pricing 或本地配置同步，
         主界面不再提供价格编辑入口（统一在「收支统计 → 设置」维护）。"""
+        _csp = getattr(self._config, "color_simplex_price", 0.4)
+        _cdp = getattr(self._config, "color_duplex_price", 0.6)
         if hasattr(self, '_simplex_price_label') and self._simplex_price_label:
             self._simplex_price_label.setText(f"{self._config.simplex_price:.2f} 元/张")
+            self._simplex_price_label.setToolTip(
+                f"黑白单面 {self._config.simplex_price:.2f} 元/张 · 彩色单面 {_csp:.2f} 元/张")
         if hasattr(self, '_duplex_price_label') and self._duplex_price_label:
             self._duplex_price_label.setText(f"{self._config.duplex_price:.2f} 元/张")
+            self._duplex_price_label.setToolTip(
+                f"黑白双面 {self._config.duplex_price:.2f} 元/张 · 彩色双面 {_cdp:.2f} 元/张")
         if hasattr(self, '_delivery_percent_label') and self._delivery_percent_label:
             loc = self._delivery_location_combo.currentText() if hasattr(self, '_delivery_location_combo') else self._config.delivery_location
             self._delivery_percent_label.setText(f"{self._config.delivery_percentages.get(loc, 0.0):.0f}%")
@@ -1846,6 +1988,16 @@ class UiBuildMixin:
                 if abs(self._config.duplex_price - float(dp)) > 1e-9:
                     changed = True
                 self._config.duplex_price = float(dp)
+            csp = new_pricing.get("color_simplex_price")
+            if isinstance(csp, (int, float)) and csp > 0:
+                if abs(getattr(self._config, "color_simplex_price", 0.4) - float(csp)) > 1e-9:
+                    changed = True
+                self._config.color_simplex_price = float(csp)
+            cdp = new_pricing.get("color_duplex_price")
+            if isinstance(cdp, (int, float)) and cdp > 0:
+                if abs(getattr(self._config, "color_duplex_price", 0.6) - float(cdp)) > 1e-9:
+                    changed = True
+                self._config.color_duplex_price = float(cdp)
             cp = new_pricing.get("cover_page_price")
             if isinstance(cp, (int, float)):
                 if abs(self._config.cover_page_price - float(cp)) > 1e-9:
@@ -1978,7 +2130,9 @@ class UiBuildMixin:
                 source = getattr(self, "_pricing_source", "") or (
                     "云端" if self._config.cloud_enabled else "本地")
                 self._log(f"🔄 价格已与{source}配置同步: "
-                          f"单面 {self._config.simplex_price:.2f} | 双面 {self._config.duplex_price:.2f} | "
+                          f"黑白单面 {self._config.simplex_price:.2f} / 双面 {self._config.duplex_price:.2f} | "
+                          f"彩色单面 {getattr(self._config, 'color_simplex_price', 0.4):.2f} / "
+                          f"双面 {getattr(self._config, 'color_duplex_price', 0.6):.2f} | "
                           f"首页费 {self._config.cover_page_price:.2f}")
         except Exception as e:
             _GUI.logger.debug(f"刷新价格显示失败: {e}")

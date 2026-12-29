@@ -134,17 +134,16 @@ class ConvertCallbackMixin:
         lines.append("计费明细")
         lines.append("-" * 14)
         for i, job in enumerate(jobs, 1):
-            cost, formula = _GUI.calc_cost(job.page_count, job.copies, job.duplex,
-                                       self._config.simplex_price, self._config.duplex_price,
-                                       job.page_range, _GUI.job_simplex_pages(job))
+            cost, formula = self._calc_job_cost(job)
             display = job.display_name or os.path.basename(job.file_path)
             lines.append(f"{i}. {display}")
-            lines.append(f"   {job.copies}x {'双面' if job.duplex=='on' else '单面'} 范围:{job.page_range or '全部'}")
+            _cm_tag = " 彩色" if _GUI.is_color_mode(getattr(job, "color_mode", "grayscale")) else ""
+            _nup_v = _GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+            _nup_tag = f" 每版{_nup_v}页" if (_nup_v > 1 and _GUI.nup_layout.nup_applies(job.file_path or "")) else ""
+            lines.append(f"   {job.copies}x {'双面' if job.duplex=='on' else '单面'}{_cm_tag}{_nup_tag} 范围:{job.page_range or '全部'}")
             if cost > 0:
                 lines.append(f"   {formula} = ¥{cost:.2f}")
-        total = sum(_GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                              self._config.simplex_price, self._config.duplex_price,
-                              j.page_range, _GUI.job_simplex_pages(j))[0] for j in jobs)
+        total = sum(self._calc_job_cost(j)[0] for j in jobs)
         # 与界面合计（_update_total_cost）口径一致：附加服务费（派送/加急/首页）
         extra = tab.calc_extra_total(total, self._config) if tab else 0.0
         if extra > 0:
@@ -417,7 +416,7 @@ class ConvertCallbackMixin:
                         })
                     except Exception as e:
                         self._log(f"  → 表格缓存索引写入失败: {e}")
-                elif _job_ext in (".ppt", ".pptx"):
+                elif _job_ext in (".ppt", ".pptx", ".dps"):
                     # 演示文稿：产物已由 ConvertWorker 按 ppt_printer.cache_key（引擎 +
                     # 版式签名）落盘，这里**只补同一条带签名 key 的索引**，不再复制成
                     # 纯 <MD5>.pdf，也绝不写没有版式信息的云端索引（否则其它版式按 MD5
@@ -684,7 +683,7 @@ class ConvertCallbackMixin:
         # 演示文稿/表格不走通用 MD5 预查：缓存 key 带引擎+版式签名，云端任务又没有每任务
         # 版式且引擎可能被锁 LibreOffice ⇒ 这里保守不命中，让后续按生效版式重转/查带签名缓存。
         if (source_md5 and self._cloud_client and not _skip_cache_for_com
-                and ext not in (".ppt", ".pptx", ".xls", ".xlsx", ".et")):
+                and ext not in (".ppt", ".pptx", ".dps", ".xls", ".xlsx", ".et")):
             cached_pdf, cached_meta = self._cloud_client._get_cached_pdf(
                 source_md5, getattr(task, 'image_orientation', 'auto'), cache_engine)
             if cached_pdf and cached_meta:
@@ -749,6 +748,12 @@ class ConvertCallbackMixin:
             image_orientation=getattr(task, 'image_orientation', 'auto'),
             engine=engine,
             md_engine=_GUI.normalize_md_engine(getattr(task, "md_engine", ""), allow_empty=True),
+            color_mode=_GUI.normalize_color_mode(getattr(task, "color_mode", "grayscale")),
+            collate=bool(getattr(task, "collate", True)),
+            pages_per_sheet=(
+                _GUI.normalize_pages_per_sheet(getattr(task, "pages_per_sheet", 1))
+                if _GUI.nup_layout.nup_applies(task.local_path or task.file_name or "") else 1
+            ),
             task_id=task.task_id,
             order_id=task.order_id or 0,
             from_cloud=True,

@@ -63,6 +63,7 @@ class CloudTaskListWindow(QDialog):
         auto_row = QHBoxLayout()
         auto_row.addWidget(QLabel("自动关闭：待确认任务清空后"))
         self._auto_minutes = QSpinBox()
+        _GUI._disable_spin_wheel(self._auto_minutes)
         _GUI._hide_spin_buttons(self._auto_minutes)  # 与主界面输入框一致：隐藏加减箭头
         self._auto_minutes.setRange(0, 60)
         self._auto_minutes.setValue(5)
@@ -71,6 +72,7 @@ class CloudTaskListWindow(QDialog):
         self._auto_minutes.valueChanged.connect(self._on_auto_close_changed)
         auto_row.addWidget(self._auto_minutes)
         self._auto_seconds = QSpinBox()
+        _GUI._disable_spin_wheel(self._auto_seconds)
         _GUI._hide_spin_buttons(self._auto_seconds)  # 与主界面输入框一致：隐藏加减箭头
         self._auto_seconds.setRange(0, 59)
         self._auto_seconds.setValue(0)
@@ -437,6 +439,7 @@ class OfflineOrdersDialog(QDialog):
         root.addWidget(self._hint)
 
         self._table = QTableWidget(0, 5)
+        _GUI._enable_smooth_scroll(self._table)
         self._table.setHorizontalHeaderLabels(["订单号", "创建时间", "金额", "状态", "最近失败原因"])
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)

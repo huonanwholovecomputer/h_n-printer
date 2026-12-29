@@ -150,7 +150,7 @@ class ConvertWorkerMixin:
         # 与表格同一口径：任务自己的 ppt_options > 全局默认 > None（每页一张幻灯片）。
         # 读缓存也带上它（版式不同 ⇒ 缓存 key 不同，不会命中旧版式的 PDF）。
         _ppt_options = None
-        if _ext_of_file in (".ppt", ".pptx"):
+        if _ext_of_file in (".ppt", ".pptx", ".dps"):
             try:
                 _job_for_ppt = jobs[row] if (row < len(jobs)
                                              and jobs[row].file_path == file_path) else None
@@ -167,18 +167,27 @@ class ConvertWorkerMixin:
                 except Exception:
                     pass
                 _ppt_options = None
+        _ppt_engine = ""
+        if _ext_of_file in (".ppt", ".pptx", ".dps"):
+            if _job_ref is not None:
+                _ppt_engine = self._resolve_engine(_job_ref)
+            elif engine in ("powerpoint", "wps", "libreoffice"):
+                _ppt_engine = engine
+            if _ext_of_file == ".dps" and _ppt_engine == "powerpoint":
+                _ppt_engine = "wps"
         if source_md5:
             # 引擎后缀判定统一走 cache_engine_for（写/读/打印三侧同一口径）
             _cache_engine = _GUI.cache_engine_for(
                 file_path, engine, self._effective_md_engine(_job_ref))
-            if _ext_of_file in (".ppt", ".pptx"):
+            if _ext_of_file in (".ppt", ".pptx", ".dps"):
                 # 演示文稿：缓存 key 带演示引擎身份（PowerPoint / WPS 演示 / LibreOffice
-                # 版式不同）与选项签名，由 ppt_printer 按当前可用引擎优先级探测。
+                # 版式不同）与选项签名；按当前任务的演示引擎查缓存，避免切换引擎后命中旧产物。
                 import paths as _paths_p
                 import ppt_printer as _pp
                 cached_pdf = _pp.find_cached_pdf(source_md5, image_orientation,
                                                  cache_dir=_paths_p.pdf_cache_dir(),
-                                                 print_options=_ppt_options)
+                                                 print_options=_ppt_options,
+                                                 engine=_ppt_engine)
                 cached_meta = {}
             elif _ext_of_file in (".xls", ".xlsx", ".et"):
                 # 表格：缓存 key 带表格引擎身份（Excel / WPS / LibreOffice 版式不同），
@@ -268,15 +277,19 @@ class ConvertWorkerMixin:
         # 演示文稿版式 / 首选引擎：同样用 setter（构造签名不动）
         if _ppt_options:
             worker.set_ppt_options(_ppt_options)
-        if _ext_of_file in (".ppt", ".pptx"):
-            try:
-                from converter import _read_office_last_editor  # noqa: PLC0415
-                _prefer_ppt = _read_office_last_editor(file_path) or ""
-                if _prefer_ppt in ("wps", "powerpoint"):
-                    worker.set_prefer_ppt_engine(_prefer_ppt)
-                    _GUI.logger.debug(f"演示文稿首选引擎: {_prefer_ppt} ({os.path.basename(file_path)})")
-            except Exception as _e:  # noqa: BLE001
-                _GUI.logger.debug(f"演示文稿来源识别失败（走既有引擎链）: {_e}")
+        if _ext_of_file in (".ppt", ".pptx", ".dps"):
+            if _ppt_engine in ("powerpoint", "wps", "libreoffice"):
+                worker.set_prefer_ppt_engine(_ppt_engine)
+                _GUI.logger.debug(f"演示文稿首选引擎: {_ppt_engine} ({os.path.basename(file_path)})")
+            else:
+                try:
+                    from converter import _read_office_last_editor  # noqa: PLC0415
+                    _prefer_ppt = _read_office_last_editor(file_path) or ""
+                    if _prefer_ppt in ("wps", "powerpoint"):
+                        worker.set_prefer_ppt_engine(_prefer_ppt)
+                        _GUI.logger.debug(f"演示文稿首选引擎: {_prefer_ppt} ({os.path.basename(file_path)})")
+                except Exception as _e:  # noqa: BLE001
+                    _GUI.logger.debug(f"演示文稿来源识别失败（走既有引擎链）: {_e}")
         # Markdown 引擎（Phase 0.3）：同样用 setter（构造签名不动）。非 md 文件不注入，
         # worker 侧默认空串 = auto（与改动前逐字节一致）。
         if os.path.splitext(file_path)[1].lower() in (".md", ".markdown", ".mdown", ".mkd"):
@@ -545,13 +558,47 @@ class ConvertWorkerMixin:
     def _resolve_engine(self, job: _GUI.PrintJob) -> str:
         """
         返回最终使用的引擎名。
-        非 Word 文件固定使用 LibreOffice；
-        Word 文件使用 job.engine（已在拖入时自动检测好，或用户手动选择）。
+        演示文稿（.ppt/.pptx/.dps）使用 powerpoint / wps / libreoffice（.dps 跳过 powerpoint）；
+        Word 文件（.doc/.docx/.wps/.rtf）使用 job.engine（已在拖入时自动检测好，或用户手动选择）；
+        其余文件固定使用 LibreOffice。
         """
         ext = os.path.splitext(job.file_path)[1].lower()
+        if ext in (".ppt", ".pptx", ".dps"):
+            eng = str(getattr(job, "engine", "") or "").strip().lower()
+            if ext == ".dps":
+                return eng if eng in ("wps", "libreoffice") else "wps"
+            return eng if eng in ("powerpoint", "wps", "libreoffice") else "powerpoint"
         if ext not in (".doc", ".docx", ".wps", ".rtf"):
             return "libreoffice"
         return job.engine
+
+    def _refresh_ppt_engine_availability(self, has_dps: bool = False):
+        """查询演示文稿引擎可用性，灰度不可用的下拉选项（.dps 额外禁用 PowerPoint）。"""
+        import ppt_printer as _pp
+        model = self._edit_engine.model()
+        if model is None:
+            return
+        n = model.rowCount()
+        if n <= 1:
+            return
+        for idx, eng in _GUI.PPT_ENGINE_BY_INDEX.items():
+            if idx >= n:
+                continue
+            item = model.item(idx)
+            if item is None:
+                continue
+            if has_dps and eng == "powerpoint":
+                item.setEnabled(False)
+                item.setToolTip("Microsoft PowerPoint 不支持 .dps 格式，请使用 WPS 演示或 LibreOffice")
+                continue
+            ok = bool(_pp.engine_available(eng))
+            item.setEnabled(ok)
+            label = _GUI.PPT_ENGINE_CHOICE_LABELS[idx]
+            item.setToolTip("" if ok else f"{label} 未安装，不可用")
+        mixed_item = model.item(len(_GUI.PPT_ENGINE_CHOICE_LABELS))
+        if mixed_item is not None:
+            mixed_item.setEnabled(True)
+            mixed_item.setToolTip(_GUI.PPT_ENGINE_MIXED_TIP)
 
     def _refresh_engine_availability(self):
         """查询引擎可用性，灰度不可用的下拉选项。
@@ -937,18 +984,17 @@ class ConvertWorkerMixin:
                         # 已打印完成 → sent（覆盖）。避免"离线复制价格未打印"被重连误标为已完成。
                         "status": "sent" if any(getattr(j, 'sent', False) for j in order_jobs) else "reserved",
                         "remark": _remark,
-                        "total_price": sum(_GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                            self._config.simplex_price, self._config.duplex_price,
-                            j.page_range, _GUI.job_simplex_pages(j))[0] for j in order_jobs),
+                        "total_price": sum(self._calc_job_cost(j)[0] for j in order_jobs),
                         "files": [{
                             "file_name": j.display_name or os.path.basename(j.file_path),
                             "copies": j.copies,
                             "page_count": j.page_count,
-                            "cost": _GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                                self._config.simplex_price, self._config.duplex_price,
-                                j.page_range, _GUI.job_simplex_pages(j))[0],
+                            "cost": self._calc_job_cost(j)[0],
                             "duplex": j.duplex,
                             "page_range": j.page_range,
+                            "color_mode": _GUI.normalize_color_mode(getattr(j, "color_mode", "grayscale")),
+                            "collate": bool(getattr(j, "collate", True)),
+                            "pages_per_sheet": _GUI.normalize_pages_per_sheet(getattr(j, "pages_per_sheet", 1)),
                         } for j in order_jobs],
                         "created_at": _created_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     }
@@ -1058,6 +1104,9 @@ class ConvertWorkerMixin:
                     "cost": float(f.get("cost", 0) or 0),
                     "duplex": f.get("duplex", "on"),
                     "page_range": f.get("page_range", ""),
+                    "color_mode": f.get("color_mode", "grayscale") or "grayscale",
+                    "collate": bool(f.get("collate", True)),
+                    "pages_per_sheet": int(f.get("pages_per_sheet", 1) or 1),
                 })
         except Exception:
             files = []
@@ -1083,9 +1132,16 @@ class ConvertWorkerMixin:
             return 0.0
         total = 0.0
         for j in (getattr(tab, "jobs", None) or []):
-            cost, _ = _GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                                self._config.simplex_price, self._config.duplex_price,
-                                j.page_range or "", _GUI.job_simplex_pages(j))
+            cost, _ = _GUI.calc_cost(
+                j.page_count, j.copies, j.duplex,
+                self._config.simplex_price, self._config.duplex_price,
+                getattr(j, "page_range", "") or "",
+                simplex_pages=_GUI.job_simplex_pages(j),
+                color_mode=getattr(j, "color_mode", "grayscale") or "grayscale",
+                color_simplex_price=getattr(self._config, "color_simplex_price", 0.4),
+                color_duplex_price=getattr(self._config, "color_duplex_price", 0.6),
+                pages_per_sheet=getattr(j, "pages_per_sheet", 1) or 1,
+            )
             total += cost
         try:
             total += tab.calc_extra_total(total, self._config) or 0.0
@@ -1120,17 +1176,19 @@ class ConvertWorkerMixin:
         total = 0.0
         _order_fields = self._order_file_order_fields(jobs, tab_key)
         for _pos, j in enumerate(jobs):
-            cost = _GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                self._config.simplex_price, self._config.duplex_price,
-                j.page_range, _GUI.job_simplex_pages(j))[0]
+            cost = self._calc_job_cost(j)[0]
             total += cost
+            _phys_pages = self._job_physical_pages(j)
             files_data.append({
                 "file_name": j.display_name or os.path.basename(j.file_path),
                 "copies": j.copies,
                 "page_count": j.page_count,
                 "cost": round(cost, 2),
-                "duplex": j.duplex if _GUI._count_pages_in_range(j.page_range or "", j.page_count or 0) > 1 else "off",
+                "duplex": j.duplex if _phys_pages > 1 else "off",
                 "page_range": j.page_range,
+                "color_mode": _GUI.normalize_color_mode(getattr(j, "color_mode", "grayscale")),
+                "collate": bool(getattr(j, "collate", True)),
+                "pages_per_sheet": _GUI.normalize_pages_per_sheet(getattr(j, "pages_per_sheet", 1)),
                 **_order_fields[_pos],
             })
         tab_extra = tab.calc_extra_total(total, self._config) if tab else 0.0
@@ -1199,7 +1257,10 @@ class ConvertWorkerMixin:
                           if isinstance(r, int) and 0 <= r < len(jobs)})
         if not pending:
             return 0
-        labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice"}
+        labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice",
+                  "powerpoint": "PowerPoint",
+                  "auto": "自动", "wkhtmltopdf": "wkhtmltopdf",
+                  "browser": "无头浏览器", "pandoc": "Pandoc"}
         started = 0
         for row, old_engine in pending:
             job = jobs[row]
@@ -1236,7 +1297,12 @@ class ConvertWorkerMixin:
                 self._update_total_cost()
             except Exception:
                 _GUI.logger.debug("重转后刷新合计失败", exc_info=True)
-            _names = "/".join(sorted({labels.get(self._resolve_engine(jobs[r]), "?")
+            def _eng_key_of(j):
+                _e = os.path.splitext(getattr(j, "file_path", "") or "")[1].lower()
+                if _e in (".md", ".markdown"):
+                    return self._effective_md_engine(j)
+                return self._resolve_engine(j)
+            _names = "/".join(sorted({labels.get(_eng_key_of(jobs[r]), "?")
                                       for r, _old in pending}))
             self._log(f"🔄 转换引擎已改为「{_names}」，正在重新转换 {started} 个文件")
         return started
@@ -1259,14 +1325,24 @@ class ConvertWorkerMixin:
             job.cached_pdf = ""
             return False
         _md5 = getattr(job, "source_md5", "") or ""
+        _ext_inv = os.path.splitext(getattr(job, "file_path", "") or "")[1].lower()
         _same_key = True
         if _md5:
             try:
-                _expected = _GUI.pdf_cache_key(
-                    _md5,
-                    getattr(job, "image_orientation", "auto") or "",
-                    _GUI.cache_engine_for(getattr(job, "file_path", "") or "", new_engine,
-                                     self._effective_md_engine(job))) + ".pdf"
+                if _ext_inv in (".ppt", ".pptx", ".dps"):
+                    import ppt_printer as _pp
+                    _ppt_opts = _GUI.resolve_ppt_print_options(
+                        self._config.default_task_options,
+                        getattr(job, "ppt_options", {}) or {})
+                    _expected = _pp.cache_key(
+                        _md5, getattr(job, "image_orientation", "auto") or "",
+                        new_engine, _ppt_opts) + ".pdf"
+                else:
+                    _expected = _GUI.pdf_cache_key(
+                        _md5,
+                        getattr(job, "image_orientation", "auto") or "",
+                        _GUI.cache_engine_for(getattr(job, "file_path", "") or "", new_engine,
+                                         self._effective_md_engine(job))) + ".pdf"
                 _same_key = (os.path.normcase(os.path.basename(cached))
                              == os.path.normcase(_expected))
             except Exception:

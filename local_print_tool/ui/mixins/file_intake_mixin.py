@@ -98,6 +98,7 @@ class FileIntakeMixin:
     def _can_paste_files(self) -> bool:
         """检查剪贴板是否包含可粘贴的文件。"""
         allowed = {".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                   ".ppt", ".pptx", ".dps",
                    ".csv", ".txt", ".md",
                    ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
         # 1. 来自文件管理器的 URL 列表
@@ -157,6 +158,7 @@ class FileIntakeMixin:
     def _on_paste_files(self):
         """从剪贴板粘贴文件，支持文件管理器复制和纯文本路径。"""
         allowed = {".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et",
+                   ".ppt", ".pptx", ".dps",
                    ".csv", ".txt", ".md",
                    ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"}
         files: list[str] = []
@@ -195,17 +197,18 @@ class FileIntakeMixin:
             _GUI.QMessageBox.information(self, "粘贴", "剪贴板中没有可识别的文件。\n\n"
                                     "请先在文件管理器中复制文件(Ctrl+C)，再来粘贴。\n"
                                     "支持格式: PDF, Word(.doc/.docx/.wps/.rtf), "
-                                    "表格(.xls/.xlsx/.et), 文本(.txt/.md/.csv), "
-                                    "图片(.jpg/.png/.bmp等)")
+                                    "表格(.xls/.xlsx/.et), 演示文稿(.ppt/.pptx/.dps), "
+                                    "文本(.txt/.md/.csv), 图片(.jpg/.png/.bmp等)")
 
     def _on_add_files(self):
         """通过文件对话框添加文件。"""
         file_filter = (
             "所有支持格式 (*.pdf *.doc *.docx *.wps *.rtf *.xls *.xlsx *.et *.csv *.txt *.md"
-            " *.jpg *.jpeg *.png *.bmp *.gif *.webp);;"
+            " *.ppt *.pptx *.dps *.jpg *.jpeg *.png *.bmp *.gif *.webp);;"
             "PDF (*.pdf);;"
             "Word 文档 (*.doc *.docx *.wps *.rtf);;"
             "表格 (*.xls *.xlsx *.et);;"
+            "演示文稿 (*.ppt *.pptx *.dps);;"
             "文本 (*.txt *.md *.csv);;"
             "图片 (*.jpg *.jpeg *.png *.bmp *.gif *.webp);;"
             "所有文件 (*.*)"
@@ -241,11 +244,12 @@ class FileIntakeMixin:
         if tab is None:
             self._log(f"⚠ 标签页 {self._current_tab} 不存在，文件未添加")
             return
-        # HTML/HTM 已移除；表格 (.xls/.xlsx) 自 2026-11-02 起支持本地打印
-        # （Excel/WPS 自己的排版，见 xlsx_printer.py）。
+        # HTML/HTM 已移除；表格 (.xls/.xlsx/.et) 与演示文稿 (.ppt/.pptx/.dps) 均支持本地打印
+        # （Office/WPS 自己的排版，见 xlsx_printer.py / ppt_printer.py）。
         allowed_types = {
             ".pdf", ".doc", ".docx", ".wps", ".rtf",
             ".xls", ".xlsx", ".et",
+            ".ppt", ".pptx", ".dps",
             ".csv",
             ".txt", ".md",
             ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
@@ -452,6 +456,17 @@ class FileIntakeMixin:
                     ext = str(rec.get("ext") or os.path.splitext(work_path)[1]).lower()
                     is_image = ext in _GUI._IMAGE_EXTS
                     orientation = str(rec.get("orientation") or "")
+                    _pc = int(rec.get("page_count") or 0)
+                    _def_nup = _GUI.normalize_pages_per_sheet(custom.get("pages_per_sheet", 1))
+                    _nup = _def_nup if (_def_nup > 1 and _GUI.nup_layout.nup_applies(work_path)) else 1
+                    _eff_phys = _GUI.nup_page_count(_pc, _nup) if (_pc > 0 and _nup > 1) else _pc
+                    _duplex_val = ("off" if (is_image or _eff_phys == 1)
+                                   else (str(custom.get("duplex") or "on")))
+                    _simplex_on = (bool(custom.get("simplex_enabled"))
+                                   and bool(str(custom.get("simplex_pages") or "").strip())
+                                   and _nup <= 1)
+                    _def_cm = self._config.effective_default_color_mode()
+                    _def_collate = bool(custom.get("collate", True))
                     job = _GUI.PrintJob(
                         file_path=work_path, copies=1,
                         source_path=src,  # 用户原件路径（显示/打开文件用；副本丢失时按此重建）
@@ -459,12 +474,12 @@ class FileIntakeMixin:
                         source_md5=str(rec.get("md5") or ""),
                         # 「选项 → 默认任务参数…」只存**改过的键**（差量）。键不在 dict 里 = 该项
                         # 仍按原有逻辑推导/检测，所以没配过的人逐项行为与改动前完全一致：
-                        # ● 双面：图片仍强制单面（既有规矩），文本/PDF 才吃默认值；
-                        duplex="off" if is_image else (str(custom.get("duplex") or "on")),
+                        # ● 双面：图片及单版文件仍强制单面（既有规矩），文本/PDF 才吃默认值；
+                        duplex=_duplex_val,
                         # ● 双面模式：没配过就按页面方向推导（配置一次长边不会永久钉死长边）；
                         duplex_mode=(str(custom.get("duplex_mode") or "")
                                      or self._duplex_mode_for_orientation(orientation)),
-                        page_count=int(rec.get("page_count") or 0),
+                        page_count=_pc,
                         orientation=orientation,
                         engine=str(rec.get("engine") or "word"),
                         # ● 排除末尾空白页：blank_tail 只存**检测结果**（文件事实）。默认开启的
@@ -472,10 +487,12 @@ class FileIntakeMixin:
                         blank_tail=int(rec.get("blank_tail") or 0),
                         dpi=int(custom.get("dpi") or 0),  # 0 = 跟随全局 DPI
                         image_orientation=str(custom.get("image_orientation") or "auto"),
-                        # ● 封面单独打印：与 UI 同一口径 —— 勾了但页范围是空的等于没勾；
-                        simplex_enabled=(bool(custom.get("simplex_enabled"))
-                                         and bool(str(custom.get("simplex_pages") or "").strip())),
-                        simplex_pages=str(custom.get("simplex_pages") or ""),
+                        # ● 封面单独打印：与 UI 同一口径 —— 勾了但页范围是空的或启用了每版多页等于没勾；
+                        simplex_enabled=_simplex_on,
+                        simplex_pages=str(custom.get("simplex_pages") or "") if _simplex_on else "",
+                        color_mode=_def_cm,
+                        collate=_def_collate,
+                        pages_per_sheet=_nup,
                     )
                     jobs.append(job)
                     new_jobs.append(job)

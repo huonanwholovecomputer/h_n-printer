@@ -136,7 +136,9 @@ Component({
       const geo = this._geo || this._measure()
       const sel = this.data.selected || 0
       sessionCur = sel
-      this.setData({ thumbX: sel * geo.step, thumbReady: true })
+      let dark = this.data.dark
+      try { dark = !!(getApp().globalData && getApp().globalData.isDarkMode) } catch (e) {}
+      this.setData({ thumbX: sel * geo.step, thumbReady: true, dark })
       try { wx.setStorageSync('_tabCur', sel) } catch (e) {}   // 仅诊断镜像，不作落位依据
     },
 
@@ -147,11 +149,17 @@ Component({
       const geo = this._geo || this._measure()
       const sel = this.data.selected || 0
       const want = sel * geo.step
+      let dark = this.data.dark
+      try { dark = !!(getApp().globalData && getApp().globalData.isDarkMode) } catch (e) {}
       if (Math.abs((Number(this.data.thumbX) || 0) - want) < 0.5) {
         // 位置与 selected 对得上，但两者有可能**一起**被旧 route 带偏（现场：切到「我」之后整条栏
         // 按打印页重画，selected=0、thumbX=0，屏上「打印高亮 + 药丸在左」，而页面明明是「我」）。
         // 这种「一致地错」靠位置比对永远发现不了 —— 必须拿真实页面校一次。
-        if (this._disagreesWithRoute(sel)) this._refresh()
+        if (this._disagreesWithRoute(sel)) {
+          this._refresh()
+        } else if (this.data.dark !== dark) {
+          this.setData({ dark })
+        }
         return
       }
       this._repaint()
@@ -230,8 +238,8 @@ Component({
       } catch (e) {}
       const app = getApp()
       const isDark = app.globalData.isDarkMode
-      wx.setBackgroundColor({ backgroundColor: isDark ? '#1C1C1E' : '#F2F2F7', backgroundColorTop: isDark ? '#1C1C1E' : '#F2F2F7', backgroundColorBottom: isDark ? '#1C1C1E' : '#F2F2F7' })
-      wx.setNavigationBarColor({ frontColor: isDark ? '#ffffff' : '#000000', backgroundColor: isDark ? '#1C1C1E' : '#F2F2F7' })
+      wx.setBackgroundColor({ backgroundColor: isDark ? '#1F1F22' : '#F2F2F7', backgroundColorTop: isDark ? '#1F1F22' : '#F2F2F7', backgroundColorBottom: isDark ? '#1F1F22' : '#F2F2F7' })
+      wx.setNavigationBarColor({ frontColor: isDark ? '#ffffff' : '#000000', backgroundColor: isDark ? '#1F1F22' : '#F2F2F7' })
       // 这里**一次 setData 都不发**（第 13 轮起的口径，第 18 轮沿用）：
       // 药丸停在本页格不动，选中态也留给切过去之后那一页的 _refresh ——
       // 因为每份实例的离场最后一帧就是下次到场的第一帧，本页只要一开始挪药丸，

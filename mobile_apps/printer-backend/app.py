@@ -714,8 +714,40 @@ globals().update(_fonts_bp.register_fonts_blueprint(app, {
 }, sys.modules[__name__]))
 
 # ==================== 常驻站点事件通道（2026-12 增量，只新增） ====================
-# 端点：POST /api/station/event + D1 的 register/state/pause/resume/queue。落库 / 幂等 /
-# stage 单调守卫 / 站点能力过滤全部在 station_api.py 里实现，本段只做依赖注入。
+# 端点：POST /api/station/event + D1 的 register/state/pause/resume/queue +
+# D2 的 list/claim/command/commands/command_ack。落库 / 幂等 / stage 单调守卫 /
+# 站点能力过滤全部在 station_api.py 里实现，本段只做依赖注入。
+def _set_station_claim(client_id: str, enable: bool, device_name: str = "") -> int:
+    """供 station_api 同级启停站点接单（严格锁外广播，防 2026-11-17 重入自锁事故）。"""
+    cid = (client_id or "").strip()
+    if enable:
+        register_device(cid, (device_name or "").strip()[:64])
+    changed = False
+    with _claim_lock:
+        claim = _load_claim_impl()
+        devices = claim.get("claiming_devices")
+        if not isinstance(devices, dict):
+            devices = {}
+        if enable:
+            devices[cid] = {
+                "claimed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "owner_name": get_device_owner(cid),
+            }
+            claim["claiming_devices"] = devices
+            _save_claim_impl(claim)
+            changed = True
+        elif cid in devices:
+            devices.pop(cid, None)
+            claim["claiming_devices"] = devices
+            _save_claim_impl(claim)
+            changed = True
+        count = len(devices)
+    if changed:
+        broadcast_printer_state()
+        print(f"[CLAIM] 站点 {cid} 已{'启用' if enable else '关闭'}接单（当前共 {count} 台可接单设备）")
+    return count
+
+
 try:
     import station_api as _station_api
     _station_api.register_station_api(app, {
@@ -727,6 +759,10 @@ try:
         "is_claiming": is_claiming,
         "get_active_clients": get_active_clients,
         "touch_printer_heartbeat": touch_printer_heartbeat,
+        "load_login_token": _load_login_token,
+        "compute_role": compute_role,
+        "operator_display_name": operator_display_name,
+        "set_station_claim": _set_station_claim,
         "now": lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
 except Exception as _station_api_err:  # noqa: BLE001

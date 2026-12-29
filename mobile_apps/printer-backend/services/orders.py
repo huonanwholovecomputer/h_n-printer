@@ -542,25 +542,38 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
         # 读取每文件的双面设置（优先 files 数组中的值，其次顶层 duplex）
         f_duplex = f.get("duplex", default_duplex) or "on"
 
+        # 2026-12 收官功能包：颜色模式 / 对照 / 通用每版多页（N-up）
+        f_color_mode = _APP.normalize_color_mode(f.get("color_mode"))
+        f_collate = _APP.normalize_collate(f.get("collate", 1))
+        _nup_ext = os.path.splitext(f_name)[1].lower()
+        _nup_allowed = _nup_ext in (".pdf", ".doc", ".docx", ".docm", ".wps", ".rtf", ".odt", ".txt", ".csv", ".md", ".markdown")
+        f_pages_per_sheet = _APP.normalize_pages_per_sheet(f.get("pages_per_sheet", 1)) if _nup_allowed else 1
+        # N-up 拼版后仅 1 版时触发单页硬闸门（强制单面）
+        if f_pages_per_sheet > 1 and page_count_verified and page_count > 0:
+            _eff_nup = _APP.nup_page_count(_APP._count_pages_in_range(f_page_range, page_count), f_pages_per_sheet)
+            if _eff_nup == 1:
+                f_duplex = "off"
+
         # 「封面单独打印」（2026-11-02 用户需求）：所列页各占一张纸、其余页两页一张纸。
-        # 页码填错 / 超出总页数 / 不在「页码范围」之内 ⇒ 该文件打回（不静默忽略：
-        # 否则顾客以为封面单面、实际按整份双面出纸，价格与出纸都对不上）。
+        # 开启每版多页（N-up > 1）时封面单独打印不适用。
         f_simplex_pages = ""
         _simplex_reason = ""
-        if f_duplex == "on":
+        if f_duplex == "on" and f_pages_per_sheet <= 1:
             f_simplex_pages, _simplex_reason = _APP._simplex_pages_checked(
                 f.get("simplex_pages", "") or "", f_page_range, page_count, page_count_verified)
             if _simplex_reason:
-                # 打回原因先存着，等 sub_status / reject_reason 初始化之后再落 ——
-                # 在这里直接赋值会被下面几行的初始化重置回 queued（实测踩过）。
                 print("  [REJECT] 提交时打回: %s simplex=%r %s"
                       % (f_name, f.get("simplex_pages"), _simplex_reason))
         # 「排除末尾空白页」：只认 0/1；真正的空白页判定在设备端（后端没有 PyMuPDF），
         # 本地排除后立刻回报 page_range_truncated，后端据此重算价格。
         f_blank_tail_exclude = 1 if str(f.get("blank_tail_exclude", 0)).strip() in ("1", "true", "True") else 0
 
-        per_copy_price = _APP.calculate_price(page_count, f_duplex, f_page_range, prices=prices,
-                                         simplex_pages=f_simplex_pages)
+        per_copy_price = _APP.calculate_price(
+            page_count, f_duplex, f_page_range, prices=prices,
+            simplex_pages=f_simplex_pages,
+            color_mode=f_color_mode,
+            pages_per_sheet=f_pages_per_sheet,
+        )
         total_price = round(per_copy_price * f_copies, 2)  # 始终计算真实价格，is_free 控制是否收费
         # 普通单从 queued 开始，由 push_print_task_to_client 原子锁定为 printing；
         # 预约单从 scheduled 开始，阶段①下发文件时为 downloading（不进 queued，避免被普通链路误分发）
@@ -602,6 +615,9 @@ def _plan_order_files(conn, files_input, openid, default_duplex, schedule_mode, 
             "blank_tail_exclude": f_blank_tail_exclude,
             "reject_reason": reject_reason,
             "md_engine": f_md_engine,
+            "color_mode": f_color_mode,
+            "collate": f_collate,
+            "pages_per_sheet": f_pages_per_sheet,
         })
     return plan
 
@@ -998,14 +1014,17 @@ def _create_order_core(data, ident):
                 """INSERT INTO order_files (order_id, file_id, file_name, copies, page_count,
                                             page_range, price_per_page, total_price, is_free, status, created_at, duplex, reject_reason, image_orientation,
                                             simplex_pages, blank_tail_exclude, page_count_verified,
-                                            sort_index, bundle_id, bundle_label, md_engine)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                            sort_index, bundle_id, bundle_label, md_engine,
+                                            color_mode, is_collated, pages_per_sheet)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, item["file_id"], item["file_name"], item["copies"], item["page_count"],
                  item["page_range"], 0, item["total_price"], 0, item["status"], created_at,
                  item["duplex"], item["reject_reason"], item["image_orientation"],
                  item.get("simplex_pages", ""), item.get("blank_tail_exclude", 0),
                  1 if item.get("page_count_verified") else 0,
-                 _sort_index, _bundle_id, _bundle_label, item.get("md_engine", "")),
+                 _sort_index, _bundle_id, _bundle_label, item.get("md_engine", ""),
+                 item.get("color_mode", "grayscale"), item.get("collate", 1),
+                 item.get("pages_per_sheet", 1)),
             )
             sub_task_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
             sub_tasks.append({
@@ -1024,6 +1043,9 @@ def _create_order_core(data, ident):
                 "bundle_id": _bundle_id,
                 "bundle_label": _bundle_label,
                 "md_engine": item.get("md_engine", ""),
+                "color_mode": item.get("color_mode", "grayscale"),
+                "collate": bool(item.get("collate", 1)),
+                "pages_per_sheet": item.get("pages_per_sheet", 1),
             })
 
         # S2-08（D-6）：本单文件的保留期以提交时的选择定稿（文件是先上传、后选保留期的）。
@@ -1134,7 +1156,10 @@ def _create_order_core(data, ident):
                                                    image_orientation=st.get("image_orientation", "auto"),
                                                    simplex_pages=st.get("simplex_pages", ""),
                                                    blank_tail_exclude=st.get("blank_tail_exclude", 0),
-                                                   md_engine=st.get("md_engine", "")):
+                                                   md_engine=st.get("md_engine", ""),
+                                                   color_mode=st.get("color_mode", "grayscale"),
+                                                   collate=st.get("collate", True),
+                                                   pages_per_sheet=st.get("pages_per_sheet", 1)):
                         pushed_count += 1
                     continue
                 if _APP.push_print_task_to_client(st["id"], st["file_id"], st["file_name"],
@@ -1144,7 +1169,10 @@ def _create_order_core(data, ident):
                                               image_orientation=st.get("image_orientation", "auto"),
                                               simplex_pages=st.get("simplex_pages", ""),
                                               blank_tail_exclude=st.get("blank_tail_exclude", 0),
-                                              md_engine=st.get("md_engine", "")):
+                                              md_engine=st.get("md_engine", ""),
+                                              color_mode=st.get("color_mode", "grayscale"),
+                                              collate=st.get("collate", True),
+                                              pages_per_sheet=st.get("pages_per_sheet", 1)):
                     pushed_count += 1
                 # 🔴-11：此处原有 `UPDATE order_files SET status='queued' WHERE id=?` 的失败
                 # 回滚，已删除 —— push_print_task_to_client 对每种失败路径都自带**带状态守卫**

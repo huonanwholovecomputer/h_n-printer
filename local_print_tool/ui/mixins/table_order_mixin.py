@@ -1180,14 +1180,15 @@ class TableOrderMixin:
                 return (_xp.find_cached_pdf(source_md5, image_orientation,
                                             cache_dir=_paths.pdf_cache_dir(),
                                             print_options=_print_options) or "")
-            if ext in (".ppt", ".pptx"):
+            if ext in (".ppt", ".pptx", ".dps"):
                 import ppt_printer as _pp
                 _ppt_options = _GUI.resolve_ppt_print_options(
                     self._config.default_task_options,
                     getattr(job, "ppt_options", {}) or {})
                 return (_pp.find_cached_pdf(source_md5, image_orientation,
                                             cache_dir=_paths.pdf_cache_dir(),
-                                            print_options=_ppt_options) or "")
+                                            print_options=_ppt_options,
+                                            engine=self._resolve_engine(job)) or "")
             _cache_engine = _GUI.cache_engine_for(src, self._resolve_engine(job),
                                              self._effective_md_engine(job))
             path = os.path.join(_paths.pdf_cache_dir(),
@@ -1360,6 +1361,9 @@ class TableOrderMixin:
                 orientation=job.orientation,
                 engine=job.engine,
                 md_engine=_GUI.normalize_md_engine(getattr(job, "md_engine", ""), allow_empty=True),
+                color_mode=_GUI.normalize_color_mode(getattr(job, "color_mode", "grayscale")),
+                collate=bool(getattr(job, "collate", True)),
+                pages_per_sheet=_GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1)),
                 cached_pdf=cached if (cached and os.path.isfile(cached)) else "",
                 dpi=getattr(job, 'dpi', 0),
                 image_orientation=getattr(job, 'image_orientation', 'auto'),

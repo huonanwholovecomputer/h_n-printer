@@ -301,6 +301,7 @@ def process_pending_orders():
         SELECT of.id AS of_id, of.order_id, of.file_id, of.file_name,
                of.copies, of.page_range, of.duplex, of.image_orientation,
                of.simplex_pages, of.blank_tail_exclude, of.md_engine,
+               of.color_mode, of.is_collated, of.pages_per_sheet,
                o.auto_print, o.target_client, o.order_number
         FROM order_files of
         JOIN orders o ON of.order_id = o.id
@@ -422,7 +423,10 @@ def process_pending_orders():
                                            image_orientation=row["image_orientation"] or "auto",
                                            simplex_pages=_APP._row_simplex_pages(row),
                                            blank_tail_exclude=_APP._row_blank_tail_exclude(row),
-                                           md_engine=row["md_engine"] or "")
+                                           md_engine=row["md_engine"] or "",
+                                           color_mode=_APP._row_color_mode(row),
+                                           collate=bool(_APP._row_collate(row)),
+                                           pages_per_sheet=_APP._row_pages_per_sheet(row))
         if pushed:
             continue
 
@@ -546,6 +550,7 @@ def process_scheduled_orders():
                of.copies, of.page_range, of.duplex, of.status AS of_status,
                of.operator_client, of.image_orientation,
                of.simplex_pages, of.blank_tail_exclude, of.md_engine,
+               of.color_mode, of.is_collated, of.pages_per_sheet,
                o.auto_print, o.schedule_mode, o.scheduled_at, o.schedule_frozen,
                o.target_client
         FROM order_files of
@@ -639,7 +644,10 @@ def process_scheduled_orders():
                                       image_orientation=row["image_orientation"] or "auto",
                                       simplex_pages=_APP._row_simplex_pages(row),
                                       blank_tail_exclude=_APP._row_blank_tail_exclude(row),
-                                      md_engine=row["md_engine"] or "")
+                                      md_engine=row["md_engine"] or "",
+                                      color_mode=_APP._row_color_mode(row),
+                                      collate=bool(_APP._row_collate(row)),
+                                      pages_per_sheet=_APP._row_pages_per_sheet(row))
 
         elif row["of_status"] == "waiting":
             # 阶段②兜底：到点且未冻结 → 发 start_print（本地通常已自触发，幂等）
@@ -702,7 +710,7 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
                               auto_print=False, scheduled_download=False,
                               schedule_mode="now", scheduled_at="", schedule_frozen=0,
                               image_orientation="auto", simplex_pages="", blank_tail_exclude=0,
-                              md_engine=""):
+                              md_engine="", color_mode="grayscale", collate=True, pages_per_sheet=1):
     """通过 SocketIO 推送子任务 (order_files) 到指定打印机客户端。
     sub_task_id = order_files.id。
 
@@ -834,7 +842,14 @@ def push_print_task_to_client(sub_task_id, file_id, file_name, copies, duplex, p
             "blank_tail_exclude": int(blank_tail_exclude or 0),
             # 2026-12：Markdown 转换引擎（空串 = 跟随本机默认 / auto）
             "md_engine": _APP.normalize_md_engine(md_engine),
+            # 2026-12 收官功能包：颜色模式 / 对照 / 每版多页
+            "color_mode": _APP.normalize_color_mode(color_mode),
+            "collate": bool(_APP.normalize_collate(collate)),
+            "pages_per_sheet": _APP.normalize_pages_per_sheet(pages_per_sheet),
         },
+        "color_mode": _APP.normalize_color_mode(color_mode),
+        "collate": bool(_APP.normalize_collate(collate)),
+        "pages_per_sheet": _APP.normalize_pages_per_sheet(pages_per_sheet),
     }
 
     # 查询父订单的附加服务配置，传递给本地工具

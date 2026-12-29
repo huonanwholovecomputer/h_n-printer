@@ -464,7 +464,9 @@ class CloudFontDialog(_TrackedDialog):
         bar.addWidget(self.btn_reload)
         lay.addLayout(bar)
 
+        from ui.helpers import _enable_smooth_scroll
         self.table = QTableWidget(0, 5)
+        _enable_smooth_scroll(self.table)
         self.table.setHorizontalHeaderLabels(["", "字体名", "大小", "状态说明", "来源"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -852,7 +854,9 @@ class UploadFontsDialog(_TrackedDialog):
         row.addWidget(btn)
         row.addStretch(1)
         lay.addLayout(row)
+        from ui.helpers import _enable_smooth_scroll
         self.table = QTableWidget(0, 4)
+        _enable_smooth_scroll(self.table)
         self.table.setHorizontalHeaderLabels(["字体名", "大小", "子集判定", "能补的需求"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)

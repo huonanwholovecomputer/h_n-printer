@@ -525,10 +525,12 @@ class PublisherDialog(QDialog):
         cols.addWidget(left_card, 11)
 
         # ============ 右栏：情景配置面板（可滚动，严禁横向溢出） ============
+        from ui.helpers import _enable_smooth_scroll, _disable_spin_wheel
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        _enable_smooth_scroll(scroll)
         scroll.setMinimumWidth(510)
         right_wrap = QWidget()
         right = QVBoxLayout(right_wrap)
@@ -652,6 +654,7 @@ class PublisherDialog(QDialog):
         self.sp_mins.setSuffix(" 分")
         self.sp_mins.setValue(5)
         for sp in (self.sp_days, self.sp_hours, self.sp_mins):
+            _disable_spin_wheel(sp)
             sp.setMinimumWidth(114)
             sp.valueChanged.connect(self._refresh_countdown_label)
             sp.setEnabled(False)
@@ -741,7 +744,9 @@ class PublisherDialog(QDialog):
         bar.addWidget(b_ref)
         v.addLayout(bar)
 
+        from ui.helpers import _enable_smooth_scroll
         self.track_table = QTableWidget(0, 8)
+        _enable_smooth_scroll(self.track_table)
         self.track_table.setHorizontalHeaderLabels(
             ["订单号", "性质", "目标主机", "出纸方式", "状态", "金额", "备注", "操作"])
         self.track_table.verticalHeader().setVisible(False)

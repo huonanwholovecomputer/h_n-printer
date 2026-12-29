@@ -16,6 +16,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://hn-space.cn; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>HN 云打印</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="station-console.css">
 </head>
 <body>
 
@@ -466,8 +467,13 @@
               <view id="adminList"></view>
             </view>
 
-            <!-- 角色入口（对齐小程序：历史授权用户） -->
+            <!-- 角色入口（对齐小程序：小型主机控制台 + 历史授权用户） -->
             <view class="role-actions admin-collapsible" id="adminBlockAuth">
+              <button class="role-btn user-btn" id="btnStationConsole" onclick="openStationConsolePage()" data-hover="role-btn-pressing">
+                <text class="role-btn-icon">🖥</text>
+                <text class="role-btn-text">小型打印主机控制台</text>
+                <text class="role-btn-arrow">›</text>
+              </button>
               <button class="role-btn user-btn" id="btnAuthorizedUsers" data-hover="role-btn-pressing">
                 <text class="role-btn-icon">👥</text>
                 <text class="role-btn-text">历史授权用户</text>
@@ -1078,6 +1084,24 @@
     </div>
   </div>
 
+  <!-- ===== 子视图：小型打印主机控制台（与主机 Tkinter 控制台同级同步） ===== -->
+  <div class="page-root view" id="stationConsolePage" style="display:none">
+    <div class="scroller" id="scroller-station-console">
+      <div class="scroll-content" id="scrollContentStationConsole">
+        <div class="container">
+          <view class="sc-topbar">
+            <text class="sc-stats-text" id="scStatsText">正在同步小型打印主机状态…</text>
+            <view class="sc-refresh-btn" id="scRefreshBtn">↻ 刷新</view>
+          </view>
+          <view id="scStationList"></view>
+          <view class="sc-footer-hint">
+            <text>与小型 Windows 主机控制台同级实时同步 · 任一端点击开始出纸或翻纸确认均自动去重</text>
+          </view>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ===== Toast ===== -->
   <view class="toast" id="toast"></view>
 
@@ -1093,6 +1117,8 @@
 <script src="recent-orders.js"></script>
 <!-- 云端字体库只读页（P2）：提供 openFontsPage / initFontsPage，见 www/fonts.js -->
 <script src="fonts.js"></script>
+<!-- 小型打印主机控制台（与主机端同级同步）：提供 openStationConsolePage / initStationConsolePage -->
+<script src="station-console.js"></script>
 
 <!-- 头像裁剪（2026-10-27 用户要求）：选图后先裁剪再上传；见 www/me.js / avatar_crop.js -->
 <view class="modal-mask crop-mask" id="cropMask" style="display:none">

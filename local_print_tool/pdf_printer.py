@@ -313,6 +313,39 @@ def plan_page_draw(page_w_pts: float, page_h_pts: float,
     return angle, draw_w, draw_h, render_w, render_h, capped
 
 
+def probe_printer_color_support(printer_name: str = "") -> bool | None:
+    """探测目标打印机是否支持彩色输出 → True(彩色) / False(黑白) / None(未知)。
+
+    只查 DEVMODE.Color 与 DeviceCapabilities(DC_COLORDEVICE)，不创建作业、不出纸。
+    """
+    if platform.system() != "Windows":
+        return None
+    try:
+        import win32print
+        import win32con
+        target = printer_name or win32print.GetDefaultPrinter()
+        if not target:
+            return None
+        try:
+            cap = getattr(win32con, "DC_COLORDEVICE", 32)
+            res = win32print.DeviceCapabilities(target, "", cap)
+            if res in (0, 1):
+                return res == 1
+        except Exception:
+            pass
+        handle = win32print.OpenPrinter(target)
+        try:
+            dm = win32print.GetPrinter(handle, 2).get("pDevMode")
+            c = getattr(dm, "Color", None) if dm is not None else None
+            if c in (1, 2):
+                return int(c) == 2
+        finally:
+            win32print.ClosePrinter(handle)
+    except Exception:
+        pass
+    return None
+
+
 def _is_monochrome_printer(printer_name: str, devmode, hdc, win32con) -> bool:
     """判断目标队列是否黑白设备（决定走 1bit 还是 RGB）。三路证据，任一"确定"即采纳。
 
@@ -1483,7 +1516,8 @@ def _measure_spool(printer: str, title: str, sides: int,
 
 
 def _reopen_printer_dc(printer: str, duplex: str, duplex_mode: str,
-                       orientation: str = "", paper: str = ""):
+                       orientation: str = "", paper: str = "",
+                       color_mode: str = ""):
     """给「下一块」重新开一个打印机 DC，并把 DEVMODE 再应用一次；失败返回 None。
 
     为什么不是复用同一个 DC 连着 StartDoc：不同驱动的 EndDoc 收尾行为不一样（有的会
@@ -1496,7 +1530,7 @@ def _reopen_printer_dc(printer: str, duplex: str, duplex_mode: str,
         hdc = win32ui.CreateDC()
         hdc.CreatePrinterDC(printer)
         devmode, _applied = _get_printer_devmode(
-            printer, duplex, duplex_mode, orientation, paper)
+            printer, duplex, duplex_mode, orientation, paper, color_mode=color_mode)
         if devmode is not None:
             try:
                 win32gui.ResetDC(hdc.GetHandleOutput(), devmode)
@@ -1583,24 +1617,46 @@ def build_render_sequence(
     copies: int = 1,
     duplex: str = "off",
     pages_override: Optional[list[Optional[int]]] = None,
+    collate: bool = True,
 ) -> list[Optional[int]]:
-    """把「要打的页 / 份数 / 手动双面页序」摊平成逐面渲染序列（0-based 页号，None = 空白页）。
+    """把「要打的页 / 份数 / 对照或非对照 / 手动双面页序」摊平成逐面渲染序列（0-based 页号，None = 空白页）。
 
-    · 常规路径（pages_override=None）：每份按 pages_to_print 顺序，份与份之间在
-      「奇数页 + 双面 + 多份」时插一张空白分隔页（保证副本独立，历史行为不变）。
-    · 手动双面/校准（pages_override 给出）：**按调用方给的精确序列**渲染（含 None 空白
-      占位页），copies 由调用方自己循环（每次 1 份），此处不再插分隔页。
-
-    抽成纯函数是为了能在没有打印机的机器上验收（tests/verify_duplex_probe.py）：
-    这个序列就是"纸上到底按什么顺序出页"的唯一真相。
+    · 常规路径（pages_override=None）：
+      - collate=True（对照，默认）：`[p1, p2, p3, p1, p2, p3]`，奇数页双面多份在副本间插空白分隔页；
+      - collate=False（非对照）：
+        · 单面：`[p1, p1, p2, p2, p3, p3]`；
+        · 自动双面：按「整张纸（两面一对）」连续重复 copies 次，末张奇数页在前 copies-1 份补空白背面，
+          保证每张纸正反两面配对不错乱。
+    · 手动双面/校准（pages_override 给出）：按调用方给的精确序列渲染（含 None 空白占位页）。
     """
     if pages_override is not None:
         return list(pages_override)
+    n_copies = max(1, int(copies or 1))
+    pages = list(pages_to_print or [])
+    if not pages:
+        return []
     seq: list[Optional[int]] = []
-    needs_separator = duplex == "on" and copies > 1 and len(pages_to_print) % 2 == 1
-    for copy_idx in range(max(1, copies)):
-        seq.extend(pages_to_print)
-        if needs_separator and copy_idx < copies - 1:
+    if not collate and n_copies > 1:
+        if duplex == "on":
+            for i in range(0, len(pages), 2):
+                p_a = pages[i]
+                p_b = pages[i + 1] if i + 1 < len(pages) else None
+                for c in range(n_copies):
+                    seq.append(p_a)
+                    if p_b is not None:
+                        seq.append(p_b)
+                    elif c < n_copies - 1:
+                        seq.append(None)
+        else:
+            for p in pages:
+                for _ in range(n_copies):
+                    seq.append(p)
+        return seq
+
+    needs_separator = duplex == "on" and n_copies > 1 and len(pages) % 2 == 1
+    for copy_idx in range(n_copies):
+        seq.extend(pages)
+        if needs_separator and copy_idx < n_copies - 1:
             seq.append(None)
     return seq
 
@@ -1807,6 +1863,9 @@ def print_pdf(
     chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
     health_gate: bool = BIG_JOB_HEALTH_GATE,
     should_stop: Callable[[], bool] | None = None,
+    collate: bool = True,
+    color_mode: str = "",
+    color_slots: Optional[list[str]] = None,
 ) -> tuple[bool, str]:
     """
     静默打印 PDF 文件。
@@ -1934,7 +1993,10 @@ def print_pdf(
                                     chunk_threshold=chunk_threshold,
                                     chunk_pause_ms=chunk_pause_ms,
                                     health_gate=health_gate,
-                                    should_stop=should_stop)
+                                    should_stop=should_stop,
+                                    collate=collate,
+                                    color_mode=color_mode,
+                                    color_slots=color_slots)
         if ok:
             print(f"[打印] ✓ 成功 ({msg})")
             return True, msg
@@ -2018,6 +2080,7 @@ def print_plan_pass(
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
     coverage_sink=None,
+    color_mode: str = "",
 ) -> tuple[bool, str]:
     """按 manual_duplex.PrintPlan 打印第 which 趟（1/2）。
 
@@ -2047,6 +2110,13 @@ def print_plan_pass(
     flags = [bool(x) for x in getattr(plan, "pass_rotate", lambda _w: [])(which)]
     if flags and len(flags) == len(slots):
         rotate_slots = flags
+    color_slots: Optional[list[str]] = None
+    c_flags = [str(x or "") for x in getattr(plan, "pass_color_modes", lambda _w: [])(which)]
+    if c_flags and len(c_flags) == len(slots) and any(c_flags):
+        color_slots = c_flags
+    eff_color = color_mode
+    if not eff_color and color_slots and any(c == "color" for c in color_slots):
+        eff_color = "color"
     return print_pdf(
         pdf_path, printer_name, copies=1, duplex="off",
         pages_override=slots,
@@ -2057,6 +2127,8 @@ def print_plan_pass(
         paper=paper,
         scale_mode=scale_mode, scale_percent=scale_percent,
         coverage_sink=coverage_sink,
+        color_mode=eff_color,
+        color_slots=color_slots,
     )
 
 
@@ -2084,6 +2156,9 @@ def _print_pdf_native(
     chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
     health_gate: bool = BIG_JOB_HEALTH_GATE,
     should_stop: Callable[[], bool] | None = None,
+    collate: bool = True,
+    color_mode: str = "",
+    color_slots: Optional[list[str]] = None,
 ) -> tuple[bool, str]:
     """
     Windows 原生 GDI 打印：PyMuPDF 渲染 + win32ui 输出到打印机。
@@ -2136,9 +2211,10 @@ def _print_pdf_native(
         # 不构成"假成功"（既不浪费纸，也不存在"按双面计费却出单面纸"）⇒ 放行并注明。
         virtual_printer = (duplex == "on") and is_virtual_printer(printer)
 
-        # 逐面渲染序列（唯一真相）：常规路径 = 份数 × 页码（奇数页双面多份时插分隔空白页）；
+        # 逐面渲染序列（唯一真相）：常规路径 = 份数 × 页码（支持对照/非对照，奇数页双面插空白分隔页）；
         # 手动双面/校准 = 调用方给定的精确序列（含空白占位页）
-        render_seq = build_render_sequence(pages_to_print, copies, duplex, pages_override)
+        render_seq = build_render_sequence(pages_to_print, copies, duplex, pages_override,
+                                           collate=collate)
 
         logger.info(f"GDI 打印: 打印机={printer}, 总页数={total_pages}, "
                     f"待打页数={len(pages_to_print)}, 份数={copies}, 面数={len(render_seq)}")
@@ -2155,9 +2231,11 @@ def _print_pdf_native(
             else:
                 print(f"[GDI] PDF 共 {total_pages} 页，本次打印 {len(pages_to_print)} 页 × {copies} 份 = {len(render_seq)} 面")
 
-        # -- 获取配置好双面和方向的 DEVMODE --
+        # -- 获取配置好双面、方向、纸张与颜色模式的 DEVMODE --
         print(f"[GDI] 获取打印机 DEVMODE...")
-        devmode, applied_duplex = _get_printer_devmode(printer, duplex, duplex_mode, orientation, paper)
+        _req_color = str(color_mode or "").strip().lower()
+        devmode, applied_duplex = _get_printer_devmode(
+            printer, duplex, duplex_mode, orientation, paper, color_mode=_req_color)
 
         # -- 创建打印机 DC（有 DEVMODE 则通过 win32gui.ResetDC 应用）--
         hdc = win32ui.CreateDC()
@@ -2366,7 +2444,7 @@ def _print_pdf_native(
                 _chunk_idx += 1
                 if _chunk_idx > 0:
                     _new_dc = _reopen_printer_dc(printer, duplex, duplex_mode,
-                                                 orientation, paper)
+                                                 orientation, paper, color_mode=_req_color)
                     if _new_dc is None:
                         raise RuntimeError(f"第 {_chunk_idx + 1} 块无法重新打开打印机 DC")
                     try:
@@ -2475,25 +2553,52 @@ def _print_pdf_native(
                 mat = fitz.Matrix(render_h / page_w_pts, render_w / page_h_pts)
             else:
                 mat = fitz.Matrix(render_w / page_w_pts, render_h / page_h_pts)
-            # 细线（hairline）保真：CAD/工程图里 stroke width = 0 的线在 600dpi 下只有
-            # 1 个像素宽，抗锯齿把覆盖率摊薄到阈值以下 ⇒ 整条线被吃掉（2026-11-19 现场
-            # 那张 CAD 图纸整页白）。抖动页是灰阶内容，不走阈值，不需要（也不该）加粗。
-            _dither = _page_needs_dither(page) if mono else False
-            _lw = MONO_MIN_LINE_WIDTH if (mono and not _dither) else 0.0
+            # 逐面颜色模式决策：
+            # · 未指定（""）⇒ 沿用既有逻辑（mono 设备自动抖动/1bit，彩色设备 RGB）
+            # · "bw"（纯黑白）⇒ 强制 1bit 硬阈值（高对比、去浅灰底纹、极省墨）
+            # · "grayscale"（灰度）⇒ 单色设备走既有智能灰度/抖动；彩色设备以灰度 8bit 输出
+            # · "color"（彩色）⇒ 彩色设备 RGB 输出；黑白机安全降级为灰度抖动并记日志
+            _slot_cm = (
+                str(color_slots[page_seq - 1] or "").strip().lower()
+                if color_slots and 0 < page_seq <= len(color_slots)
+                else _req_color
+            )
+            _use_mono_render = mono
+            if _slot_cm == "bw":
+                _use_mono_render = True
+                _dither = False
+            elif _slot_cm == "grayscale":
+                _use_mono_render = True
+                _dither = _page_needs_dither(page) if mono else True
+            elif _slot_cm == "color":
+                if mono:
+                    _use_mono_render = True
+                    _dither = True
+                else:
+                    _use_mono_render = False
+                    _dither = False
+            else:
+                _dither = _page_needs_dither(page) if mono else False
+            _lw = MONO_MIN_LINE_WIDTH if (_use_mono_render and not _dither) else 0.0
             with _MinLineWidth(_lw):
                 pix = page.get_pixmap(
                     matrix=mat,
-                    colorspace=fitz.csGRAY if mono else fitz.csRGB,
+                    colorspace=fitz.csGRAY if _use_mono_render else fitz.csRGB,
                     alpha=False,
                 )
 
-            if mono:
+            if _use_mono_render:
                 gray = Image.frombuffer(
                     "L", (pix.width, pix.height),
                     pix.samples, "raw", "L", pix.stride, 1,
                 )
-                # 图片大面积覆盖 → 抖动保灰阶；纯文字/线条 → 硬阈值保锐度
-                img = gray.convert("1") if _dither else _to_bilevel(gray)
+                if _slot_cm == "bw":
+                    img = _to_bilevel(gray)
+                elif _slot_cm == "grayscale" and not mono:
+                    img = gray.convert("RGB")
+                else:
+                    # 图片大面积覆盖 → 抖动保灰阶；纯文字/线条 → 硬阈值保锐度
+                    img = gray.convert("1") if _dither else _to_bilevel(gray)
             else:
                 img = Image.frombuffer(
                     "RGB", (pix.width, pix.height),
@@ -2515,7 +2620,7 @@ def _print_pdf_native(
                         img.size, _cov_draw, (printable_w, printable_h),
                         rotated=bool(angle))
                     _cov_milli = ink_coverage.coverage_milli(
-                        gray if mono else img, _cov_box)
+                        gray if _use_mono_render else img, _cov_box)
                 except Exception:
                     _cov_milli = 0
 
@@ -2648,7 +2753,7 @@ def normalize_paper_name(paper: str) -> str:
 
 
 def _get_printer_devmode(printer_name: str, duplex: str, duplex_mode: str, orientation: str = "",
-                         paper: str = ""):
+                         paper: str = "", color_mode: str = ""):
     """
     获取并配置打印机的 DEVMODE 结构。
 
@@ -2716,6 +2821,15 @@ def _get_printer_devmode(printer_name: str, duplex: str, duplex_mode: str, orien
                 logger.warning(f"DEVMODE: 不认识的纸张大小 {paper!r}，按驱动默认纸打印")
                 print(f"[DEVMODE] ⚠ 不认识的纸张大小 {paper!r}，按驱动默认纸打印")
             new_paper = getattr(devmode, 'PaperSize', old_paper)
+
+            # -- 颜色模式设置（2026-12-29：DMCOLOR_MONOCHROME=1 / DMCOLOR_COLOR=2）--
+            _cm = str(color_mode or "").strip().lower()
+            if _cm in ("bw", "grayscale", "color"):
+                try:
+                    devmode.Color = 2 if _cm == "color" else 1
+                    devmode.Fields |= win32con.DM_COLOR
+                except Exception as _ce:
+                    logger.debug(f"DEVMODE: 设置 Color={_cm} 失败（忽略）: {_ce}")
 
             print(f"[DEVMODE] 打印机: {printer_name}")
             print(f"[DEVMODE] 双面设置: {duplex_map.get(old_duplex, f'未知({old_duplex})')} → {duplex_map.get(new_duplex, f'未知({new_duplex})')}")
@@ -2977,6 +3091,7 @@ def _print_via_loop(
     scale_mode: str = SCALE_FIT,
     scale_percent: int = SCALE_PERCENT_DEFAULT,
     coverage_sink=None,
+    color_mode: str = "",
 ) -> tuple[bool, str]:
     """终极兜底：应用层循环打印，每次只打 1 份。成功率最高。
 

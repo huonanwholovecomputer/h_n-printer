@@ -1045,6 +1045,8 @@ function initScrollEngines() {
     ['recentOrders', 'scroller-recent-orders', 'scrollContentRecentOrders'],
     // 云端字体库（P2 只读清单页）：没有分页下拉，所以不需要 onScroll
     ['fonts', 'scroller-fonts', 'scrollContentFonts'],
+    // 小型打印主机控制台（管理员同级遥控）
+    ['stationConsole', 'scroller-station-console', 'scrollContentStationConsole'],
   ];
   overlayScrollers.forEach(([key, scId, ctId]) => {
     const sc = document.getElementById(scId);
@@ -1575,6 +1577,10 @@ function hideView() {
   const currentView = [...document.querySelectorAll('.view')].find(v => v.style.display !== 'none');
   const mePage = document.getElementById('page-me');
   const finish = () => {
+    if (typeof stopStationConsolePoll === 'function') {
+      if (typeof scState !== 'undefined') scState.active = false;
+      stopStationConsolePoll();
+    }
     if (currentView) currentView.style.display = 'none';
     if (currentView) { currentView.classList.remove('page-push', 'page-exit-right'); currentView.style.top = ''; }
     mePage.classList.remove('page-push', 'page-enter-left');
@@ -2401,6 +2407,7 @@ function initApp() {
     if (typeof initMePage === 'function') initMePage();
     if (typeof initRecentOrdersView === 'function') initRecentOrdersView();
     if (typeof initFontsPage === 'function') initFontsPage();
+    if (typeof initStationConsolePage === 'function') initStationConsolePage();
   });
 }
 

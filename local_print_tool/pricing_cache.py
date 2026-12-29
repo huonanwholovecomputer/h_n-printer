@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 
 CACHE_NAME = "pricing_cache.json"
 
-# 与 gui._sync_pricing 接受的字段一致：三个标量价 + 两张映射表
-SCALAR_FIELDS = ("simplex_price", "duplex_price", "cover_page_price")
+# 与 gui._sync_pricing 接受的字段一致：五个标量价 + 两张映射表
+SCALAR_FIELDS = ("simplex_price", "duplex_price", "color_simplex_price", "color_duplex_price", "cover_page_price")
 MAP_FIELDS = ("delivery_percentages", "urgency_prices")
 
 

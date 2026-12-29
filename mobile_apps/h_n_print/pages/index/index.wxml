@@ -1,6 +1,6 @@
 <!-- Apple-style Index Page — 提交打印 -->
 <import src="../me/preview-viewer.wxml" />
-<page-meta root-background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#0E0E11' : '#F5F6F8'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#8B909D' : '#717684'}};--tab-text-active:{{isDarkMode ? '#0A84FF' : '#007AFF'}}"></page-meta>
+<page-meta root-background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#8B909D' : '#717684'}};--tab-text-active:{{isDarkMode ? '#0A84FF' : '#007AFF'}}"></page-meta>
 <navigation-bar title="提交打印" back="{{false}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 
 <wxs module="scroll" src="../../utils/scroll.wxs"></wxs>
@@ -205,6 +205,40 @@
                   <view class="stepper-btn {{item.copies <= 1 ? 'stepper-disabled' : ''}}" bindtap="onFileCopiesMinus" data-index="{{index}}" hover-class="tap-active">−</view>
                   <input class="stepper-input" type="number" value="{{item.copies}}" disabled />
                   <view class="stepper-btn" bindtap="onFileCopiesPlus" data-index="{{index}}" hover-class="tap-active">+</view>
+                </view>
+              </view>
+
+              <!-- 对照（仅多份且物理版数 > 1 时显示） -->
+              <view wx:if="{{!item.isImage && item.copies > 1 && !item.singlePage && item.pageCount !== 1}}" class="control-row">
+                <text class="control-label">对照</text>
+                <view class="duplex-toggle">
+                  <view class="duplex-slider {{item.collate === false ? 'slider-right' : ''}}"></view>
+                  <view class="duplex-opt {{item.collate !== false ? 'opt-active' : ''}}" bindtap="onFileCollate" data-index="{{index}}" data-value="1">对照 1,2,3</view>
+                  <view class="duplex-opt {{item.collate === false ? 'opt-active' : ''}}" bindtap="onFileCollate" data-index="{{index}}" data-value="0">非对照 1,1,1</view>
+                </view>
+              </view>
+
+              <!-- 颜色模式（灰度 / 纯黑白 / 彩色） -->
+              <view class="control-row">
+                <text class="control-label">颜色</text>
+                <view class="img-ori-toggle">
+                  <view class="img-ori-slider {{item.colorMode === 'bw' ? 'slider-landscape' : ''}} {{item.colorMode === 'color' ? 'slider-portrait' : ''}}"></view>
+                  <view class="img-ori-opt {{!item.colorMode || item.colorMode === 'grayscale' ? 'opt-active' : ''}}" bindtap="onFileColorMode" data-index="{{index}}" data-value="grayscale">灰度</view>
+                  <view class="img-ori-opt {{item.colorMode === 'bw' ? 'opt-active' : ''}}" bindtap="onFileColorMode" data-index="{{index}}" data-value="bw">纯黑白</view>
+                  <view class="img-ori-opt {{item.colorMode === 'color' ? 'opt-active' : ''}}" bindtap="onFileColorMode" data-index="{{index}}" data-value="color">彩色</view>
+                </view>
+              </view>
+
+              <!-- 通用每版多页（仅 PDF / Word 系 / 纯文本且非 1 页显示） -->
+              <view wx:if="{{item.nupEligible && item.pageCount !== 1}}" class="control-row">
+                <text class="control-label">版面</text>
+                <view class="nup-chips">
+                  <view class="nup-chip {{!item.pagesPerSheet || item.pagesPerSheet === 1 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="1">1页</view>
+                  <view class="nup-chip {{item.pagesPerSheet === 2 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="2">2合1</view>
+                  <view class="nup-chip {{item.pagesPerSheet === 4 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="4">4合1</view>
+                  <view class="nup-chip {{item.pagesPerSheet === 6 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="6">6合1</view>
+                  <view class="nup-chip {{item.pagesPerSheet === 8 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="8">8合1</view>
+                  <view class="nup-chip {{item.pagesPerSheet === 16 ? 'nup-chip-active' : ''}}" bindtap="onFilePagesPerSheet" data-index="{{index}}" data-value="16">16合1</view>
                 </view>
               </view>
 

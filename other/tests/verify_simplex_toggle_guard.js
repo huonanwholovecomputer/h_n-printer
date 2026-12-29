@@ -79,7 +79,7 @@ check('②d 拦截给的是可读 toast（点名文件 + 没填页）',
 console.log('\n=== ③ 小程序：提交体与拦截共用同一份合并逻辑 ===');
 check('③a 有 _simplexMergedPages 方法', /\n    _simplexMergedPages\(file\) \{/.test(mp));
 check('③b 提交体改用它（不再内联一份）',
-      /const simplexPages = \(f\.simplexEnabled && duplex === 'on'\) \? this\._simplexMergedPages\(f\) : ''/.test(mp));
+      /const simplexPages = \(f\.simplexEnabled && duplex === 'on'(?: && nup <= 1)?\) \? this\._simplexMergedPages\(f\) : ''/.test(mp));
 check('③c 拦截也用同一份（不自造第二套判据）',
       /return !this\._simplexMergedPages\(file\)/.test(mp));
 

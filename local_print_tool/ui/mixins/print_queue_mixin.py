@@ -523,18 +523,20 @@ class PrintQueueMixin:
         total = 0.0
         _order_fields = self._order_file_order_fields(flat_jobs, target_key)
         for _pos, j in enumerate(flat_jobs):
-            cost = _GUI.calc_cost(j.page_count, j.copies, j.duplex,
-                self._config.simplex_price, self._config.duplex_price,
-                j.page_range, _GUI.job_simplex_pages(j))[0]
+            cost = self._calc_job_cost(j)[0]
             total += cost
+            _phys_pages = self._job_physical_pages(j)
             files_data.append({
                 "file_name": j.display_name or os.path.basename(j.file_path),
                 "copies": j.copies,
                 "page_count": j.page_count,
                 "cost": round(cost, 2),
-                # 单双面标记与实际一致：有效打印页数=1（整份 1 页 / 范围恰好选 1 页）→ 单面
-                "duplex": j.duplex if _GUI._count_pages_in_range(j.page_range or "", j.page_count or 0) > 1 else "off",
+                # 单双面标记与实际一致：有效打印版数=1（整份 1 页 / 范围 1 页 / N-up 后 1 版）→ 单面
+                "duplex": j.duplex if _phys_pages > 1 else "off",
                 "page_range": j.page_range,
+                "color_mode": _GUI.normalize_color_mode(getattr(j, "color_mode", "grayscale")),
+                "collate": bool(getattr(j, "collate", True)),
+                "pages_per_sheet": _GUI.normalize_pages_per_sheet(getattr(j, "pages_per_sheet", 1)),
                 **_order_fields[_pos],
             })
         # 附加服务：与界面合计（_update_total_cost）口径一致，从标签页读设置（后台打印读目标标签页）
@@ -582,6 +584,8 @@ class PrintQueueMixin:
         cover_page_config = {
             "simplex_price": self._config.simplex_price,
             "duplex_price": self._config.duplex_price,
+            "color_simplex_price": getattr(self._config, "color_simplex_price", 0.4),
+            "color_duplex_price": getattr(self._config, "color_duplex_price", 0.6),
             "delivery_enabled": bool(tab.delivery_enabled) if tab else self._config.delivery_enabled,
             "delivery_location": (tab.delivery_location if tab else self._config.delivery_location),
             "delivery_percentages": self._config.delivery_percentages,

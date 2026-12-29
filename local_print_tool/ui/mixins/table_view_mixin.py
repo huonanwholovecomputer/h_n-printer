@@ -356,6 +356,9 @@ class TableViewMixin:
                                      else " ⚠已排")
         if getattr(job, "simplex_enabled", False) and (getattr(job, "simplex_pages", "") or "").strip():
             mark += " ·封面单面"
+        _nup = _GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+        if _nup > 1 and _GUI.nup_layout.nup_applies(getattr(job, "file_path", "") or ""):
+            mark += f" ·{_nup}合1"
         if eff == total:
             return str(total) + mark + _pend
         return f"{eff} (共 {total} 页)" + mark + _pend
@@ -554,22 +557,42 @@ class TableViewMixin:
             ori_item.setToolTip("已按面板「图片方向」改为该方向，正在重新生成 PDF…")
         self._table.setItem(row, self.COL_ORIENT, ori_item)
 
-        # 打印引擎（仅 Word 文件显示；非 Word 文件显示 "—"）
+        # 打印引擎（Word 文档、演示文稿、Markdown 均显示所选引擎；其余格式显示 "—"）
         is_word_file = ext in (".doc", ".docx", ".wps", ".rtf")
-        eng_labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice"}
-        eng_text = eng_labels.get(job.engine, "Word") if is_word_file else "—"
+        is_ppt_file = ext in (".ppt", ".pptx", ".dps")
+        is_md_file = ext in (".md", ".markdown")
+        if is_word_file:
+            eng_labels = {"word": "Word", "wps": "WPS", "libreoffice": "LibreOffice"}
+            eng_text = eng_labels.get(job.engine, "Word")
+            eng_tip = "Word: Microsoft Word | WPS: WPS Office | LibreOffice: 兜底"
+        elif is_ppt_file:
+            ppt_eng = self._resolve_engine(job)
+            ppt_labels = {"powerpoint": "PowerPoint", "wps": "WPS 演示", "libreoffice": "LibreOffice"}
+            eng_text = ppt_labels.get(ppt_eng, "PowerPoint")
+            eng_tip = ("WPS 演示 / LibreOffice（.dps 为 WPS 演示格式，不支持 PowerPoint）"
+                       if ext == ".dps"
+                       else "PowerPoint: Microsoft PowerPoint | WPS 演示: WPS Office | LibreOffice: 兜底")
+        elif is_md_file:
+            md_eng = self._effective_md_engine(job)
+            md_labels = {
+                "auto": "自动",
+                "wkhtmltopdf": "wkhtmltopdf",
+                "browser": "浏览器",
+                "pandoc": "Pandoc",
+            }
+            eng_text = md_labels.get(md_eng, md_eng)
+            eng_tip = ("Markdown 渲染引擎：自动（有公式用浏览器）| wkhtmltopdf | "
+                       "无头浏览器（Edge / Chrome）| Pandoc")
+        else:
+            eng_text = "—"
+            eng_tip = "仅 Word 文档、演示文稿与 Markdown(.md) 支持选择转换引擎"
         eng_item = QTableWidgetItem(eng_text)
         eng_item.setTextAlignment(Qt.AlignCenter)
-        if not is_word_file:
-            eng_item.setToolTip("仅 Word 文档(.doc/.docx/.wps/.rtf)支持选择转换引擎")
-        else:
-            eng_item.setToolTip("Word: Microsoft Word | WPS: WPS Office | LibreOffice: 兜底")
+        eng_item.setToolTip(eng_tip)
         self._table.setItem(row, self.COL_ENGINE, eng_item)
 
         # 费用
-        cost, formula = _GUI.calc_cost(job.page_count, job.copies, job.duplex,
-                                  self._config.simplex_price, self._config.duplex_price,
-                                  job.page_range, _GUI.job_simplex_pages(job))
+        cost, formula = self._calc_job_cost(job)
         if cost > 0:
             cost_text = f"{formula}=¥{cost:.2f}"
         elif job.page_count <= 0:
@@ -582,6 +605,21 @@ class TableViewMixin:
         cost_item.setToolTip(cost_text)
         self._table.setItem(row, self.COL_COST, cost_item)
 
+    def _calc_job_cost(self, job) -> tuple[float, str]:
+        """按当前配置单价计算单个任务的费用与公式（统一透传颜色模式与多页合一）。"""
+        nup = _GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+        if nup > 1 and not _GUI.nup_layout.nup_applies(getattr(job, "file_path", "") or ""):
+            nup = 1
+        return _GUI.calc_cost(
+            job.page_count, job.copies, job.duplex,
+            self._config.simplex_price, self._config.duplex_price,
+            job.page_range, _GUI.job_simplex_pages(job),
+            color_mode=getattr(job, "color_mode", _GUI.COLOR_MODE_DEFAULT),
+            color_simplex_price=getattr(self._config, "color_simplex_price", 0.4),
+            color_duplex_price=getattr(self._config, "color_duplex_price", 0.6),
+            pages_per_sheet=nup,
+        )
+
     def _recalc_row_cost(self, row: int):
         """重新计算指定行的费用。"""
         name_item = self._table.item(row, self.COL_FILE)
@@ -591,9 +629,7 @@ class TableViewMixin:
         if row >= len(jobs):
             return
         job = jobs[row]
-        cost, formula = _GUI.calc_cost(job.page_count, job.copies, job.duplex,
-                                  self._config.simplex_price, self._config.duplex_price,
-                                  job.page_range, _GUI.job_simplex_pages(job))
+        cost, formula = self._calc_job_cost(job)
         if cost > 0:
             cost_text = f"{formula}=¥{cost:.2f}"
         elif job.page_count <= 0:
@@ -881,9 +917,7 @@ class TableViewMixin:
         base_total = 0.0
         all_known = True
         for job in jobs:
-            cost, _ = _GUI.calc_cost(job.page_count, job.copies, job.duplex,
-                                self._config.simplex_price, self._config.duplex_price,
-                                job.page_range, _GUI.job_simplex_pages(job))
+            cost, _ = self._calc_job_cost(job)
             base_total += cost
             if job.page_count <= 0:
                 all_known = False
@@ -1013,17 +1047,105 @@ class TableViewMixin:
         ext = os.path.splitext(getattr(job, 'file_path', '') or '')[1].lower()
         return ext in (".doc", ".docx", ".wps", ".rtf")
 
+    def _job_is_markdown(self, job) -> bool:
+        """该任务是不是 Markdown 文档（.md/.markdown —— 可选自动 / wkhtmltopdf / 浏览器 / Pandoc）。"""
+        ext = os.path.splitext(getattr(job, 'file_path', '') or '')[1].lower()
+        return ext in (".md", ".markdown")
+
     def _selection_jobs(self, jobs, rows) -> list:
         """选区内的任务对象（按行号升序，越界忽略）。"""
         return [jobs[r] for r in rows if 0 <= r < len(jobs)]
 
+    def _job_physical_pages(self, job) -> int:
+        """该任务折算页码范围与每版多页（N-up）后的实际版数；页数未知返回 0。"""
+        eff = _GUI._count_pages_in_range(getattr(job, 'page_range', '') or "",
+                                         getattr(job, 'page_count', 0) or 0)
+        if eff <= 0:
+            return 0
+        nup = _GUI.normalize_pages_per_sheet(getattr(job, 'pages_per_sheet', 1))
+        if nup > 1 and _GUI.nup_layout.nup_applies(getattr(job, 'file_path', '') or ''):
+            return _GUI.nup_page_count(eff, nup)
+        return eff
+
     def _job_is_single_page(self, job) -> bool:
-        """该任务实际只打 1 页（整份 1 页，或页码范围恰好解析出 1 页）。
+        """该任务实际只打 1 版（整份 1 页、页码范围恰好 1 页，或 N-up 拼版后恰好 1 版）。
 
         页数未知（page_count=0 且没填范围）不算单页 —— 保持「未知就允许双面」的旧行为，
         交由打印侧按真实页数处理。"""
-        return _GUI._count_pages_in_range(getattr(job, 'page_range', '') or "",
-                                     getattr(job, 'page_count', 0) or 0) == 1
+        eff = _GUI._count_pages_in_range(getattr(job, 'page_range', '') or "",
+                                         getattr(job, 'page_count', 0) or 0)
+        if eff <= 0:
+            return False
+        nup = _GUI.normalize_pages_per_sheet(getattr(job, 'pages_per_sheet', 1))
+        if nup > 1 and _GUI.nup_layout.nup_applies(getattr(job, 'file_path', '') or ''):
+            eff = _GUI.nup_page_count(eff, nup)
+        return eff == 1
+
+    def _job_nup_applies(self, job) -> bool:
+        """该文件是否支持通用「每版多页」（PDF / Word 系 / 纯文本）。"""
+        return _GUI.nup_layout.nup_applies(getattr(job, 'file_path', '') or '')
+
+    def _sync_collate_availability(self, jobs=None, rows=None) -> bool:
+        """「对照」下拉的动态显隐与可用性：仅在份数 > 1 且选区含多版文件时显示。"""
+        lbl = getattr(self, "_label_collate", None)
+        cb = getattr(self, "_edit_collate", None)
+        if lbl is None or cb is None:
+            return False
+        if jobs is None:
+            jobs = self._get_current_jobs()
+        if rows is None:
+            rows = self._selected_rows()
+        sel = self._selection_jobs(jobs, rows)
+        copies = int(self._edit_copies.value()) if hasattr(self, "_edit_copies") else 1
+        # 多份且选区至少有一个文件不是单页/图片（物理版数 > 1 或页数未知）才需要对照
+        has_multi_side = any(
+            (not self._job_is_image(j)) and (self._job_physical_pages(j) != 1)
+            for j in sel
+        )
+        show = bool(sel) and copies > 1 and has_multi_side
+        frozen = self._is_current_tab_frozen()
+        lbl.setVisible(show)
+        cb.setVisible(show)
+        lbl.setEnabled(show and not frozen)
+        cb.setEnabled(show and not frozen)
+        self._collate_usable = show
+        return show and not frozen
+
+    def _update_color_hint(self) -> None:
+        """选中彩色模式且当前打印机为黑白机时给出友好提示（不拦下单/计费）。"""
+        hint = getattr(self, "_edit_color_hint", None)
+        cb = getattr(self, "_edit_color_mode", None)
+        if hint is None or cb is None:
+            return
+        idx = int(cb.currentIndex())
+        mode = _GUI.COLOR_MODE_VALUES[idx] if 0 <= idx < len(_GUI.COLOR_MODE_VALUES) else "grayscale"
+        if not cb.isVisible() or mode != "color":
+            hint.setText("")
+            hint.setVisible(False)
+            return
+        pname = (getattr(self._config, "printer_name", "") or "").strip()
+        supports = None
+        try:
+            prof = self._printer_profile()
+            supports = getattr(prof, "supports_color", None)
+        except Exception:
+            supports = None
+        if supports is None and pname:
+            cache = getattr(self, "_printer_color_caps", None)
+            if cache is None:
+                cache = self._printer_color_caps = {}
+            if pname not in cache:
+                try:
+                    cache[pname] = _GUI.probe_printer_color_support(pname)
+                except Exception:
+                    cache[pname] = None
+            supports = cache.get(pname)
+        if supports is False:
+            hint.setText("当前打印机为黑白机：将按彩打计费，并自动以灰度平滑出纸")
+            hint.setVisible(True)
+        else:
+            hint.setText("")
+            hint.setVisible(False)
 
     def _selection_traits(self, jobs, rows) -> tuple:
         """整片选区的共用特征 → (是否多选, 是否含图片, 是否含单页文件)。
@@ -1039,25 +1161,52 @@ class TableViewMixin:
                 any(self._job_is_single_page(j) for j in sel))
 
     def _sync_duplex_mode_availability(self, duplex_usable: bool | None = None) -> bool:
-        """「双面模式」（长/短边翻转）的可用性：**只有真的选了双面**才可用（2026-10-23 用户反馈）。
+        """「双面模式」（长/短边翻转）的可用性与显隐：**只有真的选了双面**才显示并可用。
 
-        单面打印时纸只有一面，翻转方式没有任何物理意义 —— 旧写法只跟着"选区里有没有图片/单页
-        文件"走，于是面板会出现「单面打印 + 长边翻转亮着」这种自相矛盾的状态（用户拿截图报的
-        就是这一处）。这里把标签与下拉**一起灰掉**（与图片/单页文件同一个表现：灰着、值不改、
-        也不写回），并且**每次「单/双面」切换后都要重算**（见 _auto_apply_edit）。
+        单面打印时纸只有一面，翻转方式没有任何物理意义 —— 不适用时直接隐藏并禁用，
+        并且**每次「单/双面」切换后都要重算**（见 _auto_apply_edit）。
 
-        返回是否可用，调用方据此决定要不要把下拉的值写回 job（灰着的不写）。
+        返回是否可用，调用方据此决定要不要把下拉的值写回 job（禁用/隐藏的不写）。
         """
         if not hasattr(self, '_edit_duplex_mode'):
             return False
         if duplex_usable is None:
             duplex_usable = bool(getattr(self, '_duplex_usable', True))
         usable = bool(duplex_usable) and self._edit_duplex.currentIndex() == 0
+        frozen = self._is_current_tab_frozen()
         label = getattr(self, '_label_duplex_mode', None)
         if label is not None:
-            label.setEnabled(usable)
-        self._edit_duplex_mode.setEnabled(usable)
-        return usable
+            label.setVisible(usable)
+            label.setEnabled(usable and not frozen)
+        self._edit_duplex_mode.setVisible(usable)
+        self._edit_duplex_mode.setEnabled(usable and not frozen)
+        return usable and not frozen
+
+    def _sync_simplex_availability(self) -> bool:
+        """「封面单独打印」的动态显隐与可用性：仅单选、可双面、未开启每版多页且当前选「双面打印」时显示。"""
+        chk = getattr(self, "_edit_simplex", None)
+        pages_w = getattr(self, "_edit_simplex_pages", None)
+        if chk is None or pages_w is None:
+            return False
+        nup_cb = getattr(self, "_edit_nup", None)
+        nup_val = 1
+        if nup_cb is not None and bool(getattr(self, "_nup_usable", False)):
+            _nidx = int(nup_cb.currentIndex())
+            if 0 <= _nidx < len(_GUI.NUP_PANEL_VALUES):
+                nup_val = int(_GUI.NUP_PANEL_VALUES[_nidx])
+        applicable = (
+            bool(getattr(self, "_range_usable", False))
+            and bool(getattr(self, "_duplex_usable", False))
+            and nup_val <= 1
+            and self._edit_duplex.currentIndex() == 0
+        )
+        frozen = self._is_current_tab_frozen()
+        chk.setVisible(applicable)
+        chk.setEnabled(applicable and not frozen)
+        show_pages = applicable and chk.isChecked()
+        pages_w.setVisible(show_pages)
+        pages_w.setEnabled(show_pages and not frozen)
+        return applicable and not frozen
 
     def _refresh_edit_panel_after_convert(self, row: int) -> None:
         """PDF 转换完成 → 按这一行的最新事实重画右侧「编辑选中任务」面板。
@@ -1133,14 +1282,49 @@ class TableViewMixin:
         multi, any_img, any_single = self._selection_traits(jobs, sorted(rows))
         duplex_usable = (not any_img) and (not any_single)
         range_usable = (not multi) and (not any_img)
-        # 记下"这份选区到底能不能双面"：双面能力提示（"分两趟打印 · 中途需翻纸"）是讲**打印机**的，
-        # 但选中的是图片/单页文件时双面控件整个灰掉、物理上也不会双面 ⇒ 提示跟着收起来，
-        # 免得面板一边灰着"单面"一边还写着"分两趟打印"（见 _update_duplex_label）。
+        # 记下"这份选区到底能不能双面 / 能不能选页码范围"：供动态显隐与双面提示共用
         self._duplex_usable = duplex_usable
-        # 打印缩放（2026-11-18 用户口径）：没选中文件不可点；只有选中的全是 PDF/Word 才可点
-        # —— 图片按原幅面走、表格由 Excel 版式缩放，这两类没有"页面缩放"可调。
-        # 注意缩放在物理上是**整批一个值**（合并打印一次 print_pdf），所以按"整片选区都吃
-        # 这一项"判：混选（PDF + 图片）时灰着，避免"以为只调了 PDF、其实图片也变了"。
+        self._range_usable = range_usable
+        empty_hint = getattr(self, "_edit_empty_hint", None)
+        if empty_hint is not None:
+            empty_hint.setVisible(False)
+        for _w in (getattr(self, "_label_copies", None), self._edit_copies,
+                   getattr(self, "_label_color_mode", None), getattr(self, "_edit_color_mode", None),
+                   getattr(self, "_label_dpi", None), self._edit_dpi):
+            if _w is not None:
+                _w.setVisible(True)
+        # 颜色模式：所有文件类型均可切换
+        _cm_cb = getattr(self, "_edit_color_mode", None)
+        if _cm_cb is not None:
+            _cm = _GUI.normalize_color_mode(getattr(job, "color_mode", _GUI.COLOR_MODE_DEFAULT))
+            _cm_cb.blockSignals(True)
+            _cm_cb.setCurrentIndex(_GUI._index_of(_GUI.COLOR_MODE_VALUES, _cm))
+            _cm_cb.blockSignals(False)
+        # 每版多页（N-up）：仅 PDF / Word 系 / 纯文本整片选区均适用时显示
+        _sel_jobs_for_nup = self._selection_jobs(jobs, sorted(rows))
+        _nup_usable = bool(_sel_jobs_for_nup) and all(self._job_nup_applies(j) for j in _sel_jobs_for_nup)
+        self._nup_usable = _nup_usable
+        _nup_lbl = getattr(self, "_label_nup", None)
+        _nup_cb = getattr(self, "_edit_nup", None)
+        if _nup_lbl is not None and _nup_cb is not None:
+            _nup_val = _GUI.normalize_pages_per_sheet(getattr(job, "pages_per_sheet", 1))
+            _nup_cb.blockSignals(True)
+            _nup_cb.setCurrentIndex(_GUI._index_of(_GUI.NUP_PANEL_VALUES, _nup_val))
+            _nup_cb.blockSignals(False)
+            _nup_lbl.setVisible(_nup_usable)
+            _nup_cb.setVisible(_nup_usable)
+            _nup_lbl.setEnabled(_nup_usable and not frozen)
+            _nup_cb.setEnabled(_nup_usable and not frozen)
+        # 对照（仅 copies > 1 且含多版文件时显示）
+        _col_cb = getattr(self, "_edit_collate", None)
+        if _col_cb is not None:
+            _col_cb.blockSignals(True)
+            _col_cb.setCurrentIndex(0 if bool(getattr(job, "collate", True)) else 1)
+            _col_cb.blockSignals(False)
+        # 打印缩放（2026-11-18 用户口径）：只有选中的全是 PDF/Word 才适用；其余格式直接隐藏
+        _sel_jobs_for_scale = self._selection_jobs(jobs, sorted(rows))
+        self._scale_row_visible = (
+            bool(jobs) and all(self._job_scale_applies(j) for j in _sel_jobs_for_scale))
         self._set_scale_edit_enabled(
             (not frozen) and bool(jobs)
             and all(self._job_scale_applies(j) for j in self._selection_jobs(jobs, sorted(rows))))
@@ -1149,6 +1333,8 @@ class TableViewMixin:
         self._edit_copies.blockSignals(True)
         self._edit_copies.setValue(job.copies)
         self._edit_copies.blockSignals(False)
+        self._sync_collate_availability(jobs, sorted(rows))
+        self._update_color_hint()
 
         self._edit_duplex.blockSignals(True)
         self._edit_duplex.setCurrentIndex(0 if job.duplex == "on" else 1)
@@ -1161,23 +1347,22 @@ class TableViewMixin:
         self._edit_page_range.set_total_pages(job.page_count)
         self._edit_page_range.set_ranges(job.page_range)
 
-        # 封面单独打印：勾选态与页列表都跟着选中任务走；控件只在**本选区能选页码范围**时
-        # 才可用（多选 ⇒ 页码整体禁用，这里同理）。范围外的单面页交给 simplex_page_set
-        # 求交后忽略，所以这里不做任何"超范围"的自动清理（改了范围又能改回来）。
+        # 封面单独打印：仅单选、可双面且当前为双面打印时显示；范围外单面页由打印侧求交忽略
         self._edit_simplex.blockSignals(True)
         self._edit_simplex.setChecked(bool(getattr(job, "simplex_enabled", False)))
         self._edit_simplex.blockSignals(False)
         self._edit_simplex_pages.set_total_pages(job.page_count)
         self._edit_simplex_pages.set_ranges(getattr(job, "simplex_pages", "") or "")
-        self._edit_simplex.setEnabled(range_usable and not any_img)
-        self._edit_simplex_pages.setVisible(self._edit_simplex.isChecked())
-        self._edit_simplex_pages.setEnabled(range_usable and not any_img)
+        self._sync_simplex_availability()
 
-        # 末尾空白页勾选框：检测到才可用；勾选态 = "已经排除过"（有 undo 范围）
+        # 末尾空白页勾选框：仅单选且检测到末尾空白页（或已排除待恢复）时显示
         _tail = int(getattr(job, "blank_tail", 0) or 0)
+        _has_blank_undo = getattr(job, "blank_undo_range", None) is not None
         self._edit_blank_tail.blockSignals(True)
-        self._edit_blank_tail.setChecked(getattr(job, "blank_undo_range", None) is not None)
+        self._edit_blank_tail.setChecked(_has_blank_undo)
         self._edit_blank_tail.blockSignals(False)
+        _blank_show = range_usable and (_tail > 0 or _has_blank_undo)
+        self._edit_blank_tail.setVisible(_blank_show)
         self._edit_blank_tail.setEnabled(_tail > 0 and range_usable)
         self._edit_blank_tail.setText(
             f"排除末尾空白页（{_tail} 页）" if _tail > 0 else "排除末尾空白页")
@@ -1186,16 +1371,17 @@ class TableViewMixin:
              "勾上 = 从本次打印里排掉并重算费用；再点一次恢复。") if _tail > 0 else
             "未检测到末尾空白页（或页数还没分析出来）")
 
-        # 转换引擎：选区里**只要有 Word 文件**就显示三选一（取值 = 选区里第一个 Word 文件的引擎，
-        # 改动只作用于 .doc/.docx）；Word 文件之间引擎不一致时**追加**一项「混合（各自保留）」
-        # 并选中它（显示真相，且此项不写回 = 保持各自设置）；一个 Word 文件都没有 → 只读标签显示
-        # 第一行的实际转换方式（灰）。
-        # 为什么不按「第一行」取：第一行可能是图片/PDF（它们根本没有引擎可选），照第一行取会把
-        # 面板降成只读标签（选区里的 .docx 明明能选引擎）；更要命的是此时下拉只有那一个标签项，
-        # 索引 0 会被当 "word" 写回，把 WPS 排版的文档静默改成 Word（见 _auto_apply_edit 的闸门）。
+        # 转换引擎（动态刷新）：
+        # · 仅 Word 系 → Word / WPS / LibreOffice
+        # · 仅演示文稿系 → PowerPoint / WPS 演示 / LibreOffice（含 .dps 时禁用 PowerPoint）
+        # · 仅 Markdown 系 → 自动（有公式用浏览器）/ wkhtmltopdf / 无头浏览器 / Pandoc（缺失项置灰）
+        # · 其余格式（PDF / 图片 / 表格 / 纯文本）或跨类混选 → 隐藏整行
         sel_jobs = self._selection_jobs(jobs, sorted(rows))
         word_jobs = [j for j in sel_jobs if self._job_is_word(j)]
-        if word_jobs:
+        ppt_jobs = [j for j in sel_jobs if self._job_is_presentation(j)]
+        md_jobs = [j for j in sel_jobs if self._job_is_markdown(j)]
+        if word_jobs and not ppt_jobs and not md_jobs:
+            self._engine_dropdown_kind = "word"
             engines = {(getattr(j, 'engine', '') or 'word') for j in word_jobs}
             mixed = len(engines) > 1
             items = list(_GUI.ENGINE_CHOICE_LABELS) + ([_GUI.ENGINE_MIXED_LABEL] if mixed else [])
@@ -1206,39 +1392,105 @@ class TableViewMixin:
                 len(items) - 1 if mixed else _GUI.ENGINE_INDEX_OF.get(word_jobs[0].engine, 0))
             self._edit_engine.blockSignals(False)
             self._edit_engine.setToolTip(_GUI.ENGINE_MIXED_TIP if mixed else "")
-            # 重建 addItems 会把「引擎没装 → 灰掉」的状态冲掉 ⇒ 重建后补一次（可用性结果在
-            # converter 里带缓存，重复调用很便宜）
             self._refresh_engine_availability()
+            engine_show = True
+        elif ppt_jobs and not word_jobs and not md_jobs:
+            self._engine_dropdown_kind = "ppt"
+            engines = {self._resolve_engine(j) for j in ppt_jobs}
+            mixed = len(engines) > 1
+            has_dps = any(
+                os.path.splitext(getattr(j, "file_path", "") or "")[1].lower() == ".dps"
+                for j in ppt_jobs)
+            items = list(_GUI.PPT_ENGINE_CHOICE_LABELS) + ([_GUI.ENGINE_MIXED_LABEL] if mixed else [])
+            self._edit_engine.blockSignals(True)
+            self._edit_engine.clear()
+            self._edit_engine.addItems(items)
+            first_eng = self._resolve_engine(ppt_jobs[0])
+            self._edit_engine.setCurrentIndex(
+                len(items) - 1 if mixed else _GUI.PPT_ENGINE_INDEX_OF.get(first_eng, 0))
+            self._edit_engine.blockSignals(False)
+            self._edit_engine.setToolTip(_GUI.PPT_ENGINE_MIXED_TIP if mixed else "")
+            self._refresh_ppt_engine_availability(has_dps=has_dps)
+            engine_show = True
+        elif md_jobs and not word_jobs and not ppt_jobs:
+            self._engine_dropdown_kind = "md"
+            md_entries, md_missing = _GUI._md_engine_entries()
+            self._md_engine_dropdown_values = [v for v, _lbl in md_entries]
+            engines = {self._effective_md_engine(j) for j in md_jobs}
+            mixed = len(engines) > 1
+            items = [lbl for _v, lbl in md_entries] + ([_GUI.ENGINE_MIXED_LABEL] if mixed else [])
+            self._edit_engine.blockSignals(True)
+            self._edit_engine.clear()
+            self._edit_engine.addItems(items)
+            model = self._edit_engine.model()
+            try:
+                from converter import MD_ENGINE_INSTALL_HINTS as _md_hints
+            except Exception:
+                _md_hints = {}
+            for _i, (_val, _lbl) in enumerate(md_entries):
+                _it = model.item(_i) if model is not None else None
+                if _it is not None:
+                    _avail = _val not in md_missing
+                    _it.setEnabled(_avail)
+                    if not _avail:
+                        _extra = _md_hints.get(_val, "")
+                        _it.setToolTip(
+                            f"本机未安装：{_lbl}\n{_extra}\n安装后重启本工具即可启用。"
+                            if _extra else f"本机未安装或不可用：{_lbl}")
+            first_md = self._effective_md_engine(md_jobs[0])
+            cur_idx = (len(items) - 1 if mixed
+                       else _GUI._index_of(self._md_engine_dropdown_values, first_md))
+            self._edit_engine.setCurrentIndex(cur_idx)
+            self._edit_engine.blockSignals(False)
+            _md_base_tip = (
+                "选中了使用不同 Markdown 渲染引擎的文件；选择任一引擎将统一切换并重新渲染"
+                if mixed else
+                "切换 Markdown 渲染引擎后将立即重新渲染 PDF（各引擎缓存独立隔离）")
+            if md_missing:
+                _miss_tip_lines = [
+                    _md_base_tip,
+                    "未安装项已置灰（不影响「自动」使用，缺失时自动回落）：",
+                ]
+                for _mv in md_missing:
+                    if _mv in _md_hints:
+                        _miss_tip_lines.append("• " + _md_hints[_mv])
+                _miss_tip_lines.append("安装完成后重启本工具即可启用。")
+                self._edit_engine.setToolTip("\n".join(_miss_tip_lines))
+            else:
+                self._edit_engine.setToolTip(_md_base_tip)
+            engine_show = True
         else:
+            self._engine_dropdown_kind = ""
             self._edit_engine.blockSignals(True)
             self._edit_engine.clear()
             self._edit_engine.addItems([_GUI._format_engine_label(ext)])
             self._edit_engine.setCurrentIndex(0)
             self._edit_engine.blockSignals(False)
             self._edit_engine.setToolTip("")
+            engine_show = False
 
         dpi_map = {0: 0, 200: 1, 300: 2, 400: 3, 600: 4}
         self._edit_dpi.blockSignals(True)
         self._edit_dpi.setCurrentIndex(dpi_map.get(job.dpi, 0))
         self._edit_dpi.blockSignals(False)
 
-        # 按文件类型/页数控制参数可用性（判定口径与 _selection_traits 一致 —— 看**整片选区**）：
-        # 双面 → 选区里任一文件是图片或单页 → 整体禁用（单页文件双面无意义）；
-        # 双面模式 → 上面那条 **且** 面板当前真的选着「双面打印」（单面没有翻转方式可言，
-        #            2026-10-23 用户截图反馈；见 _sync_duplex_mode_availability）；
-        # 页码范围 → 多选时整体禁用（范围对页数不同的文件没有共同含义）；单张图片也无页码；
-        # PDF转换引擎 → 选区里有 Word(doc/docx) 才可用（其余格式走各自转换路径或直接打印）；
-        # 图片方向 → 仅图片可用
+        # 按文件类型/状态动态显隐 + 同步可用性（不适用于当前格式/状态的控件直接隐藏）：
+        self._label_duplex.setVisible(duplex_usable)
+        self._edit_duplex.setVisible(duplex_usable)
         self._label_duplex.setEnabled(duplex_usable)
         self._edit_duplex.setEnabled(duplex_usable)
         self._sync_duplex_mode_availability(duplex_usable)
+        self._label_range.setVisible(range_usable)
+        self._edit_page_range.setVisible(range_usable)
         self._label_range.setEnabled(range_usable)
         self._edit_page_range.setEnabled(range_usable)
-        self._label_engine.setEnabled(bool(word_jobs))
-        self._edit_engine.setEnabled(bool(word_jobs))
+        self._label_engine.setVisible(engine_show)
+        self._edit_engine.setVisible(engine_show)
+        self._label_engine.setEnabled(engine_show)
+        self._edit_engine.setEnabled(engine_show)
         if not duplex_usable:
             self._edit_duplex.blockSignals(True)
-            self._edit_duplex.setCurrentIndex(1)  # 单面（仅显示；控件灰着，不会被写回）
+            self._edit_duplex.setCurrentIndex(1)  # 单面（仅状态归位；控件已隐藏禁用，不会写回）
             self._edit_duplex.blockSignals(False)
         if any_img:
             # 图片页码无意义 → 清空范围输入
@@ -1246,17 +1498,20 @@ class TableViewMixin:
             self._edit_page_range.set_ranges("")
             self._edit_page_range.blockSignals(False)
 
-        # 双面能力提示（"分两趟打印 · 中途需翻纸"）跟着选区的可用性收起/恢复 —— 见
-        # _update_duplex_label：选中的是图片/单页文件时双面控件整体灰掉，提示不该还挂着。
+        # 双面能力提示（"分两趟打印 · 中途需翻纸"）跟着选区的可用性收起/恢复
         self._update_duplex_label()
 
-        # 图片方向（仅图片可用）：auto=自动 / landscape=横向 / portrait=竖向
+        # 图片方向（仅选区含图片时显示）：auto=自动 / landscape=横向 / portrait=竖向
         img_ori_map = {"auto": 0, "landscape": 1, "portrait": 2}
+        first_img_job = next((j for j in sel_jobs if self._job_is_image(j)), job)
         self._edit_img_orientation.blockSignals(True)
-        self._edit_img_orientation.setCurrentIndex(img_ori_map.get(getattr(job, 'image_orientation', 'auto'), 0))
+        self._edit_img_orientation.setCurrentIndex(
+            img_ori_map.get(getattr(first_img_job, 'image_orientation', 'auto'), 0))
         self._edit_img_orientation.blockSignals(False)
-        self._edit_img_orientation.setEnabled(is_img)
-        self._label_img_orientation.setEnabled(is_img)
+        self._label_img_orientation.setVisible(any_img)
+        self._edit_img_orientation.setVisible(any_img)
+        self._edit_img_orientation.setEnabled(any_img)
+        self._label_img_orientation.setEnabled(any_img)
 
         # 表格版式面板（仅表格文件出现）：显隐/填值/启停都按**整片选区**判定
         self._sync_xlsx_panel(jobs, sorted(rows), frozen)
@@ -1334,7 +1589,41 @@ class TableViewMixin:
                     w.setVisible(False)
                 except Exception:
                     pass
-        # 没有选中任务 ⇒ 缩放行也不可点（用户口径：灰着才算对）
+        # 无选中任务：隐藏所有按文件生效的参数项，仅展示空态提示
+        # ⚠ _duplex_usable 保持 True：无选区时由上方 setVisible(False) 隐藏提示，
+        #   避免空窗口切换打印机或直接调用 _update_duplex_label() 时把能力提示吞掉。
+        self._engine_dropdown_kind = ""
+        self._duplex_usable = True
+        self._range_usable = False
+        self._collate_usable = False
+        self._nup_usable = False
+        for w in (getattr(self, "_label_copies", None), getattr(self, "_edit_copies", None),
+                  getattr(self, "_label_collate", None), getattr(self, "_edit_collate", None),
+                  getattr(self, "_label_duplex", None), getattr(self, "_edit_duplex", None),
+                  getattr(self, "_edit_duplex_hint", None),
+                  getattr(self, "_label_duplex_mode", None), getattr(self, "_edit_duplex_mode", None),
+                  getattr(self, "_label_color_mode", None), getattr(self, "_edit_color_mode", None),
+                  getattr(self, "_edit_color_hint", None),
+                  getattr(self, "_label_nup", None), getattr(self, "_edit_nup", None),
+                  getattr(self, "_edit_simplex", None), getattr(self, "_edit_simplex_pages", None),
+                  getattr(self, "_label_range", None), getattr(self, "_edit_page_range", None),
+                  getattr(self, "_edit_blank_tail", None),
+                  getattr(self, "_label_engine", None), getattr(self, "_edit_engine", None),
+                  getattr(self, "_label_dpi", None), getattr(self, "_edit_dpi", None),
+                  getattr(self, "_label_img_orientation", None), getattr(self, "_edit_img_orientation", None)):
+            if w is not None:
+                try:
+                    w.setVisible(False)
+                except Exception:
+                    pass
+        empty_hint = getattr(self, "_edit_empty_hint", None)
+        if empty_hint is not None:
+            try:
+                empty_hint.setVisible(True)
+            except Exception:
+                pass
+        # 没有选中任务 ⇒ 缩放行隐藏且不可点
+        self._scale_row_visible = False
         self._set_scale_edit_enabled(False)
 
     def _sync_edit_enabled(self, enabled: bool):
@@ -1382,10 +1671,16 @@ class TableViewMixin:
         return ext in self._SCALE_EXTS
 
     def _set_scale_edit_enabled(self, enabled: bool):
-        """整行（下拉 + 百分比）的可用性：只有选中 PDF/Word 才可调。"""
+        """整行（下拉 + 百分比）的显隐与可用性：只有选中 PDF/Word 时显示并可调。"""
         if not hasattr(self, "_edit_scale_mode"):
             return
         self._scale_row_usable = bool(enabled)
+        show = bool(getattr(self, "_scale_row_visible", False))
+        self._label_scale.setVisible(show)
+        row_w = getattr(self, "_scale_row_widget", None)
+        if row_w is not None:
+            row_w.setVisible(show)
+        self._label_scale_hint.setVisible(show)
         self._label_scale.setEnabled(self._scale_row_usable)
         self._edit_scale_mode.setEnabled(self._scale_row_usable)
         self._sync_scale_percent_state()
@@ -1557,22 +1852,44 @@ class TableViewMixin:
         finally:
             combo.blockSignals(False)
 
+    @staticmethod
+    def _set_form_row_visible(form, field_widget, visible: bool) -> None:
+        """隐藏/显示 QFormLayout 的整行（标签 + 控件），不留孤立标签或多余空行。"""
+        if form is None or field_widget is None:
+            return
+        try:
+            form.setRowVisible(field_widget, bool(visible))
+            return
+        except Exception:
+            pass
+        try:
+            lbl = form.labelForField(field_widget)
+            if lbl is not None:
+                lbl.setVisible(bool(visible))
+        except Exception:
+            pass
+        try:
+            field_widget.setVisible(bool(visible))
+        except Exception:
+            pass
+
     def _sync_xlsx_scale_enabled(self):
-        """「自定义缩放」只在缩放方式选「无缩放」时可用（其余档位百分比没有意义）。"""
+        """「自定义缩放」只在缩放方式选「无缩放」时显示并可用（其余档位直接隐藏）。"""
         try:
             _scale = getattr(self, "_xlsx_scale", None)
             if _scale is None:
                 return
             _fit_none = (self._xlsx_fit.currentIndex() == 0)   # FIT_VALUES[0] == "none"
+            _shown = bool(getattr(self, "_xlsx_panel_shown", False))
+            self._set_form_row_visible(getattr(self, "_xform", None), _scale, _shown and _fit_none)
             # 面板整体被灰掉（冻结标签页 / 没有表格选中）时，缩放也不能单独亮着
-            _panel_on = bool(getattr(self, "_xlsx_panel_shown", False)
-                             and self._xlsx_fit.isEnabled())
+            _panel_on = bool(_shown and self._xlsx_fit.isEnabled())
             _scale.setEnabled(_fit_none and _panel_on)
         except Exception:
             _GUI.logger.debug("表格版式：自定义缩放可用性刷新失败", exc_info=True)
 
     def _on_xlsx_fit_changed(self, *_args):
-        """缩放方式切换 → 自定义百分比的可用性跟着变，再把面板值落到任务上。"""
+        """缩放方式切换 → 自定义百分比的显隐/可用性跟着变，再把面板值落到任务上。"""
         try:
             self._sync_xlsx_scale_enabled()
         except Exception:
@@ -1580,17 +1897,24 @@ class TableViewMixin:
         self._auto_apply_edit()
 
     def _sync_xlsx_selection_enabled(self):
-        """「选定区域」地址框只在打印范围选「选定区域」时可用（其余档位它没有意义）。"""
+        """「选定区域」仅在打印范围=选定区域时显示；「工作表」在打印范围=整个工作簿时隐藏。"""
         try:
             edit = getattr(self, "_xlsx_selection", None)
             if edit is None:
                 return
-            _is_selection = (self._xlsx_range.currentIndex()
-                             == _GUI._index_of(_GUI.XLSX_RANGE_VALUES, "selection"))
+            _cur_range = self._xlsx_range.currentIndex()
+            _is_selection = (_cur_range == _GUI._index_of(_GUI.XLSX_RANGE_VALUES, "selection"))
+            _is_workbook = (_cur_range == _GUI._index_of(_GUI.XLSX_RANGE_VALUES, "workbook"))
+            _shown = bool(getattr(self, "_xlsx_panel_shown", False))
+            _xform = getattr(self, "_xform", None)
+            self._set_form_row_visible(_xform, edit, _shown and _is_selection)
             # 面板整体被灰掉（冻结标签页 / 没有表格选中）时，地址框也不能单独亮着
-            _panel_on = bool(getattr(self, "_xlsx_panel_shown", False)
-                             and self._xlsx_range.isEnabled())
+            _panel_on = bool(_shown and self._xlsx_range.isEnabled())
             edit.setEnabled(_is_selection and _panel_on)
+            ws_combo = getattr(self, "_xlsx_worksheet", None)
+            if ws_combo is not None:
+                self._set_form_row_visible(_xform, ws_combo, _shown and not _is_workbook)
+                ws_combo.setEnabled(_panel_on and not _is_workbook)
             self._mark_xlsx_selection_state()
         except Exception:
             _GUI.logger.debug("表格版式：选定区域可用性刷新失败", exc_info=True)
@@ -1823,9 +2147,8 @@ class TableViewMixin:
             _enable = not frozen
             for w in (getattr(self, "_xlsx_widgets", None) or []):
                 w.setEnabled(_enable)
-            if _enable:
-                self._sync_xlsx_scale_enabled()
-                self._sync_xlsx_selection_enabled()
+            self._sync_xlsx_scale_enabled()
+            self._sync_xlsx_selection_enabled()
         except Exception as e:
             _GUI.logger.debug(f"表格版式面板同步失败: {e}", exc_info=True)
 
@@ -1833,9 +2156,9 @@ class TableViewMixin:
     # 与表格版式同一套范式：面板只收集参数，真正的导出由 ppt_printer 在**临时副本**上做，
     # 用户源文件一个字节都不动；任务自己的 ppt_options 为空 = 跟随全局默认。
     def _job_is_presentation(self, job) -> bool:
-        """该任务是不是演示文稿文件（.ppt/.pptx）。"""
+        """该任务是不是演示文稿文件（.ppt/.pptx/.dps）。"""
         fp = getattr(job, "file_path", "") or ""
-        return os.path.splitext(fp)[1].lower() in (".ppt", ".pptx")
+        return os.path.splitext(fp)[1].lower() in (".ppt", ".pptx", ".dps")
 
     def _presentation_jobs(self, jobs, rows) -> list:
         """选区里的演示文稿任务（按行号升序）。"""
@@ -1857,46 +2180,82 @@ class TableViewMixin:
         return _GUI.normalize_task_options(merged)
 
     def _ppt_panel_values(self) -> dict:
-        """面板控件当前值 → ppt_printer 认的那一组键（纯读，不写任何状态）。"""
-        layout = _GUI.PPT_LAYOUT_VALUES[
-            _GUI._index_of(_GUI.PPT_LAYOUT_LABELS, self._ppt_layout.currentText())]
+        """面板控件当前值 → ppt_printer 认的那一组键（纯读，不写任何状态）。
+
+        UI 合并「幻灯片」与「讲义」：面板选「幻灯片」且每页 1 张 → layout="slides"；
+        面板选「幻灯片」且每页 2/3/4/6/9 张 → layout="handouts"。
+        """
+        panel_layout = _GUI.PPT_LAYOUT_PANEL_VALUES[
+            _GUI._index_of(_GUI.PPT_LAYOUT_PANEL_LABELS, self._ppt_layout.currentText())]
         spp = _GUI.PPT_SLIDES_PER_PAGE_VALUES[_GUI._index_of(
             _GUI.PPT_SLIDES_PER_PAGE_LABELS, self._ppt_spp.currentText())]
         order = _GUI.PPT_ORDER_VALUES[_GUI._index_of(_GUI.PPT_ORDER_LABELS, self._ppt_order.currentText())]
+        ori_cb = getattr(self, "_ppt_orientation", None)
+        orientation = (_GUI.PPT_ORIENTATION_VALUES[
+            _GUI._index_of(_GUI.PPT_ORIENTATION_LABELS, ori_cb.currentText())]
+            if ori_cb is not None else "auto")
+        if panel_layout == "slides":
+            layout = "slides" if int(spp) == 1 else "handouts"
+        else:
+            layout = panel_layout
         return {
             "layout": layout,
             "slides_per_page": int(spp),
             "handout_order": order,
+            "handout_orientation": orientation,
             "frame_slides": bool(self._ppt_frame.isChecked()),
             "print_hidden": bool(self._ppt_hidden.isChecked()),
         }
 
     def _sync_ppt_controls(self):
-        """版式联动：每页张数 / 讲义顺序只在「讲义」时可用；加框/隐藏页在「大纲」时无意义。
-
-        灰掉的控件**不写回**由 `_auto_apply_edit` 保证：它读的是整个面板值，但这些键在
-        当前 layout 下不参与选项签名/导出，写回也不会改变实际生效的版式。
+        """版式动态显隐与可用性（PowerPoint 风格合并幻灯片/讲义）：
+        · 幻灯片 + 1 张：显示「每页幻灯片数」「加框」「打印隐藏幻灯片」，隐藏「排列顺序」「纸张方向」；
+        · 幻灯片 + 2/3 张：显示「每页幻灯片数」「纸张方向」「加框」「打印隐藏幻灯片」，隐藏「排列顺序」；
+        · 幻灯片 + 4/6/9 张：显示「每页幻灯片数」「排列顺序」「纸张方向」「加框」「打印隐藏幻灯片」；
+        · 备注页：隐藏「每页幻灯片数」「排列顺序」，显示「纸张方向」「加框」「打印隐藏幻灯片」；
+        · 大纲：仅显示「纸张方向」，隐藏其余项。
         """
         try:
-            layout = _GUI.PPT_LAYOUT_VALUES[
-                _GUI._index_of(_GUI.PPT_LAYOUT_LABELS, self._ppt_layout.currentText())]
-            _panel_on = bool(getattr(self, "_ppt_panel_shown", False)
-                             and self._ppt_layout.isEnabled())
-            self._ppt_spp.setEnabled(_panel_on and layout == "handouts")
-            self._ppt_order.setEnabled(_panel_on and layout == "handouts")
-            self._ppt_frame.setEnabled(
-                _panel_on and layout in ("slides", "handouts", "notes"))
-            self._ppt_hidden.setEnabled(
-                _panel_on and layout in ("slides", "handouts", "notes"))
+            panel_layout = _GUI.PPT_LAYOUT_PANEL_VALUES[
+                _GUI._index_of(_GUI.PPT_LAYOUT_PANEL_LABELS, self._ppt_layout.currentText())]
+            spp = int(_GUI.PPT_SLIDES_PER_PAGE_VALUES[_GUI._index_of(
+                _GUI.PPT_SLIDES_PER_PAGE_LABELS, self._ppt_spp.currentText())])
+            _shown = bool(getattr(self, "_ppt_panel_shown", False))
+            _panel_on = bool(_shown and self._ppt_layout.isEnabled())
+            _is_slides = (panel_layout == "slides")
+            _show_order = _is_slides and (spp in (4, 6, 9))
+            _show_ori = (_is_slides and spp > 1) or (panel_layout in ("notes", "outline"))
+            _slide_opts = panel_layout in ("slides", "notes")
+            _pform = getattr(self, "_pform", None)
+            self._set_form_row_visible(_pform, self._ppt_spp, _shown and _is_slides)
+            self._set_form_row_visible(_pform, self._ppt_order, _shown and _show_order)
+            ori_cb = getattr(self, "_ppt_orientation", None)
+            if ori_cb is not None:
+                self._set_form_row_visible(_pform, ori_cb, _shown and _show_ori)
+                ori_cb.setEnabled(_panel_on and _show_ori)
+            self._set_form_row_visible(_pform, self._ppt_frame, _shown and _slide_opts)
+            self._set_form_row_visible(_pform, self._ppt_hidden, _shown and _slide_opts)
+            self._ppt_spp.setEnabled(_panel_on and _is_slides)
+            self._ppt_order.setEnabled(_panel_on and _show_order)
+            self._ppt_frame.setEnabled(_panel_on and _slide_opts)
+            self._ppt_hidden.setEnabled(_panel_on and _slide_opts)
         except Exception:
             _GUI.logger.debug("演示文稿版式：联动刷新失败", exc_info=True)
 
     def _on_ppt_layout_changed(self, *_args):
-        """打印内容切换 → 讲义相关控件的可用性跟着变，再把面板值落到任务上。"""
+        """打印内容切换 → 同步子控件显隐，再把面板值落到任务上。"""
         try:
             self._sync_ppt_controls()
         except Exception:
             _GUI.logger.debug("演示文稿版式：联动失败", exc_info=True)
+        self._auto_apply_edit()
+
+    def _on_ppt_spp_changed(self, *_args):
+        """每页幻灯片数切换 → 动态显隐排列顺序（4/6/9 张）与纸张方向（>1 张），再落到任务上。"""
+        try:
+            self._sync_ppt_controls()
+        except Exception:
+            _GUI.logger.debug("演示文稿版式：每页张数联动失败", exc_info=True)
         self._auto_apply_edit()
 
     def _on_ppt_follow_default(self):
@@ -1971,18 +2330,27 @@ class TableViewMixin:
             if not show:
                 return
             opts = self._effective_ppt_options(ppt_jobs[0])
+            _raw_layout = str(opts.get("ppt_layout", "slides"))
+            _panel_layout = "slides" if _raw_layout in ("slides", "handouts") else _raw_layout
+            _shown_spp = 1 if _raw_layout == "slides" else int(opts.get("ppt_slides_per_page") or 4)
             self._ppt_layout.blockSignals(True)
             self._ppt_layout.setCurrentIndex(
-                _GUI._index_of(_GUI.PPT_LAYOUT_VALUES, str(opts.get("ppt_layout", "slides"))))
+                _GUI._index_of(_GUI.PPT_LAYOUT_PANEL_VALUES, _panel_layout))
             self._ppt_layout.blockSignals(False)
             self._ppt_spp.blockSignals(True)
             self._ppt_spp.setCurrentIndex(_GUI._index_of(
-                _GUI.PPT_SLIDES_PER_PAGE_VALUES, int(opts.get("ppt_slides_per_page") or 4)))
+                _GUI.PPT_SLIDES_PER_PAGE_VALUES, _shown_spp))
             self._ppt_spp.blockSignals(False)
             self._ppt_order.blockSignals(True)
             self._ppt_order.setCurrentIndex(_GUI._index_of(
                 _GUI.PPT_ORDER_VALUES, str(opts.get("ppt_handout_order", "horizontal"))))
             self._ppt_order.blockSignals(False)
+            ori_cb = getattr(self, "_ppt_orientation", None)
+            if ori_cb is not None:
+                ori_cb.blockSignals(True)
+                ori_cb.setCurrentIndex(_GUI._index_of(
+                    _GUI.PPT_ORIENTATION_VALUES, str(opts.get("ppt_handout_orientation", "auto"))))
+                ori_cb.blockSignals(False)
             self._ppt_frame.blockSignals(True)
             self._ppt_frame.setChecked(bool(opts.get("ppt_frame_slides", False)))
             self._ppt_frame.blockSignals(False)
@@ -1992,8 +2360,7 @@ class TableViewMixin:
             _enable = not frozen
             for w in (getattr(self, "_ppt_widgets", None) or []):
                 w.setEnabled(_enable)
-            if _enable:
-                self._sync_ppt_controls()
+            self._sync_ppt_controls()
         except Exception as e:
             _GUI.logger.debug(f"演示文稿版式面板同步失败: {e}", exc_info=True)
 
@@ -2084,13 +2451,38 @@ class TableViewMixin:
         copies = self._edit_copies.value()
         duplex_on = self._edit_duplex.currentIndex() == 0
         duplex_mode = "short-edge" if self._edit_duplex_mode.currentIndex() == 1 else "long-edge"
+        _cm_cb = getattr(self, "_edit_color_mode", None)
+        _cm_idx = int(_cm_cb.currentIndex()) if _cm_cb is not None else 0
+        color_mode = (_GUI.COLOR_MODE_VALUES[_cm_idx]
+                      if 0 <= _cm_idx < len(_GUI.COLOR_MODE_VALUES) else _GUI.COLOR_MODE_DEFAULT)
+        _col_cb = getattr(self, "_edit_collate", None)
+        collate_val = (int(_col_cb.currentIndex()) == 0) if _col_cb is not None else True
+        _nup_cb = getattr(self, "_edit_nup", None)
+        _nup_idx = int(_nup_cb.currentIndex()) if _nup_cb is not None else 0
+        pages_per_sheet = (_GUI.NUP_PANEL_VALUES[_nup_idx]
+                           if 0 <= _nup_idx < len(_GUI.NUP_PANEL_VALUES) else 1)
+        nup_editable = bool(getattr(self, "_nup_usable", False))
+        collate_editable = bool(getattr(self, "_collate_usable", False))
         img_ori = {0: "auto", 1: "landscape", 2: "portrait"}.get(
             self._edit_img_orientation.currentIndex(), "auto")
         ranges_valid = self._edit_page_range.is_valid()
         ranges_str = ",".join(
             inp.text().strip() for inp in self._edit_page_range._inputs
             if inp.text().strip()) if ranges_valid else ""
-        engine = _GUI.ENGINE_BY_INDEX.get(self._edit_engine.currentIndex())   # None = 混合项/只读标签
+        engine_kind = getattr(self, "_engine_dropdown_kind", "")
+        md_engine_sel = None
+        if engine_kind == "word":
+            engine = _GUI.ENGINE_BY_INDEX.get(self._edit_engine.currentIndex())
+        elif engine_kind == "ppt":
+            engine = _GUI.PPT_ENGINE_BY_INDEX.get(self._edit_engine.currentIndex())
+        elif engine_kind == "md":
+            engine = None
+            _md_vals = getattr(self, "_md_engine_dropdown_values", None) or list(_GUI.TASK_OPTION_MD_ENGINES)
+            _idx_md = self._edit_engine.currentIndex()
+            if 0 <= _idx_md < len(_md_vals):
+                md_engine_sel = _md_vals[_idx_md]
+        else:
+            engine = None   # 混合项 / 只读标签 / 已隐藏
         dpi_map = {0: 0, 1: 200, 2: 300, 3: 400, 4: 600}
         dpi = dpi_map.get(self._edit_dpi.currentIndex(), 0)
         # 封面单独打印：**灰着的不写回**（多选/图片/冻结时控件是灰的，面板值没有共同含义）
@@ -2128,17 +2520,23 @@ class TableViewMixin:
         # 「单面打印 + 长边翻转亮着」的矛盾状态（2026-10-23 用户截图）。返回值 = 下拉可用，
         # 灰着时它的值**不写回**（与图片/单页文件同一口径：灰着的不碰）。
         mode_editable = self._sync_duplex_mode_availability(duplex_editable)
-        # 提示行（分两趟打印 · 中途需翻纸）同理随「单/双面」收起/恢复
+        # 提示行（分两趟打印 · 中途需翻纸）与「封面单独打印」同理随「单/双面」收起/恢复
         self._update_duplex_label()
         range_editable = not multi
-        # 封面单独打印的可用性与「页码范围」同口径（多选禁用），另加"含图片禁用"
-        simplex_editable = range_editable and not any_img and self._edit_simplex.isEnabled()
-        # 引擎：只有下拉**真的停在某个具体引擎**（Word/WPS/LibreOffice）且选区里有 Word 文件时
-        # 才写回。「混合（各自保留）」项与只读标签（索引 0 的「图片渲染/直接打印」）都不写 ——
-        # 后者若照索引 0 映射成 "word"，改个「份数」就把 WPS 文档静默改成 Word 渲染（串版）。
-        engine_editable = (engine is not None
-                           and any(self._job_is_word(j)
-                                   for j in self._selection_jobs(jobs, rows)))
+        self._range_usable = range_editable and not any_img
+        # 封面单独打印的显隐与可用性跟着「单/双面」与「页码范围」联动
+        simplex_editable = self._sync_simplex_availability()
+        # 引擎：只有下拉真的停在某个具体引擎且与选区文件类型匹配时才写回
+        sel_jobs_apply = self._selection_jobs(jobs, rows)
+        engine_editable = (
+            engine_kind == "word" and engine is not None
+            and any(self._job_is_word(j) for j in sel_jobs_apply))
+        ppt_engine_editable = (
+            engine_kind == "ppt" and engine is not None
+            and any(self._job_is_presentation(j) for j in sel_jobs_apply))
+        md_engine_editable = (
+            engine_kind == "md" and md_engine_sel is not None
+            and any(self._job_is_markdown(j) for j in sel_jobs_apply))
         for row in rows:
             if row >= len(jobs):
                 continue
@@ -2146,19 +2544,20 @@ class TableViewMixin:
             applied.append(row)
 
             job.copies = copies
+            job.color_mode = color_mode
+            if collate_editable:
+                job.collate = bool(collate_val)
+            if nup_editable and self._job_nup_applies(job):
+                job.pages_per_sheet = int(pages_per_sheet)
 
             # 页码范围（RangeListWidget 仅校验通过才发 rangesChanged；
             # 此处再校验一次，非法输入时不写入，保留原值，避免被其他控件联动覆盖）
             if ranges_valid and range_editable:
                 job.page_range = ranges_str
 
-            # 图片/单页文件：双面无意义，固定单面（避免被禁用的双面控件残留值误写）
-            # 单页判定含范围选 1 页（多页文件手动选 1 页 → 双面物理上即单面输出）。
-            # ⚠ 必须读**刚写入的** page_range：旧写法先算 single_page 再写范围，于是
-            # 「多页文件把范围改成 1 页」这一次不归一化 ⇒ 同一行同时写着「页数 1 页」和
-            # 「双面(长边)」，要等转换/开打才纠正（2026-10-27 现场 HN20261027-0012）。
+            # 图片/单页文件（含 N-up 拼版后仅 1 版）：双面无意义，固定单面（避免被禁用的双面控件残留值误写）
             is_img = bool(job.file_path) and os.path.splitext(job.file_path)[1].lower() in self.IMAGE_EXTS
-            single_page = _GUI._count_pages_in_range(job.page_range or "", job.page_count or 0) == 1
+            single_page = self._job_is_single_page(job)
             if is_img or single_page:
                 job.duplex = "off"
             elif duplex_editable:
@@ -2186,13 +2585,27 @@ class TableViewMixin:
                     job.cached_pdf = ""   # 旧方向 PDF 失效
                     render_changed.append(row)
 
-            # 引擎（仅 Word 文件有意义；其余格式引擎显示为转换方式，不写回 job.engine）
-            is_word = os.path.splitext(job.file_path)[1].lower() in (".doc", ".docx", ".wps", ".rtf") if job.file_path else False
+            # 引擎（Word / 演示文稿 / Markdown 各自按对应引擎表写回；其余格式不写回）
+            _job_ext = os.path.splitext(job.file_path)[1].lower() if job.file_path else ""
+            is_word = _job_ext in (".doc", ".docx", ".wps", ".rtf")
+            is_ppt = _job_ext in (".ppt", ".pptx", ".dps")
+            is_md = _job_ext in (".md", ".markdown")
             if is_word and engine_editable:
                 if (job.engine or "") != engine:
                     # 引擎换了 ⇒ 已转好的 PDF 是旧引擎的产物，必须作废重转（见下方方法）
                     engine_switched.append((row, job.engine or ""))
                 job.engine = engine
+            elif is_ppt and ppt_engine_editable:
+                if not (_job_ext == ".dps" and engine == "powerpoint"):
+                    _old_ppt_eng = self._resolve_engine(job)
+                    if _old_ppt_eng != engine:
+                        engine_switched.append((row, _old_ppt_eng))
+                    job.engine = engine
+            elif is_md and md_engine_editable:
+                _old_md_eng = self._effective_md_engine(job)
+                if _old_md_eng != md_engine_sel:
+                    engine_switched.append((row, _old_md_eng))
+                job.md_engine = md_engine_sel
 
             # DPI
             job.dpi = dpi
@@ -2225,6 +2638,18 @@ class TableViewMixin:
         for row in applied:
             self._fill_table_row(row, jobs[row])
         self._update_total_cost()
+        # 份数/N-up/颜色改动后，立刻同步「对照」「双面」「封面单面」「黑白机彩打提示」的动态显隐
+        _m2, _img2, _single2 = self._selection_traits(jobs, rows)
+        _dup_u2 = (not _img2) and (not _single2)
+        self._duplex_usable = _dup_u2
+        self._label_duplex.setVisible(_dup_u2)
+        self._edit_duplex.setVisible(_dup_u2)
+        self._label_duplex.setEnabled(_dup_u2)
+        self._edit_duplex.setEnabled(_dup_u2)
+        self._sync_duplex_mode_availability(_dup_u2)
+        self._sync_simplex_availability()
+        self._sync_collate_availability(jobs, rows)
+        self._update_color_hint()
         # 实时保存配置
         self._set_current_jobs(jobs)
         # 引擎切换 ⇒ 按新引擎重新转换（必须在 `_set_current_jobs` 之后：重转回调按
