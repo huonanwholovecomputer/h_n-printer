@@ -160,7 +160,7 @@ import agent_ops  # 控制接口的 op 实现（建页/加文件/改参数/打�
 logger = logging.getLogger(__name__)
 
 # 应用版本号（与 HN打印工具.spec 引用的 version_info.txt 保持一致，升级时两处同步递增）
-APP_VERSION = "4.9.2"
+APP_VERSION = "4.9.3"
 
 # Python 版停止维护公告（4.9.2 起在桌面端主界面与「关于」对话框常驻展示，
 # 同时写入 GitHub Release 说明与更新清单 notes；期限自 2026-12-29 起一个月）

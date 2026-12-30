@@ -759,9 +759,9 @@ class PrintWorker(QThread):
                     ok_n += 1
                     # 这份纸已经落在出纸槽里了 → 记进台账：后面的手动双面批次翻纸时要靠它
                     # 算清"槽里到底有几张"（算少了操作员就会把不属于本批的纸一起搬走）
-                    if rec["path"] and os.path.isfile(rec["path"]):
-                        self._tray_sheets += self._sheets_of_job(
-                            rec["job"], rec["copies"], rec["path"])
+                    self._tray_sheets += self._sheets_of_job(
+                        rec["job"], rec["copies"], rec["path"],
+                        pages_override=int(rec.get("print_pages") or 0))
                 else:
                     fail_n += 1
                 self.job_finished.emit(rec["idx"], ok_g, msg_g)
@@ -792,8 +792,11 @@ class PrintWorker(QThread):
         try:
             if not bool(getattr(self._manual_profile, "auto_duplex", False)):
                 return
-            sheets = sum(self._sheets_of_job(r["job"], r.get("copies", 1), r.get("path") or "")
-                         for r in recs if r.get("path"))
+            sheets = sum(
+                self._sheets_of_job(
+                    r["job"], r.get("copies", 1), r.get("path") or "",
+                    pages_override=int(r.get("print_pages") or 0))
+                for r in recs if r.get("path"))
             if sheets <= 0:
                 return
             _samples = list(getattr(self._manual_profile, "speed_samples", None) or [])
@@ -1183,7 +1186,8 @@ class PrintWorker(QThread):
         return (((getattr(job, "duplex", "off") or "off") == "on")
                 and self._effective_pages(job, item[2]) > 1)
 
-    def _sheets_of_job(self, job: _GUI.PrintJob, copies: int, print_path: str = "") -> int:
+    def _sheets_of_job(self, job: _GUI.PrintJob, copies: int, print_path: str = "",
+                       pages_override: int = 0) -> int:
         """本任务会往出纸槽里放几张纸（台账用：翻纸文案要说清"槽里共几张"）。
 
         单面 n 页 = n 张；双面 n 页 = ceil(n/2) 张 —— 但**只有驱动真的替我们双面时**
@@ -1194,8 +1198,17 @@ class PrintWorker(QThread):
         页数未知（云端任务还没分析出来）时**现数一遍实际打印的那个 PDF**，与 run()
         预估进度用的口径一致 —— 否则会按 1 页估，台账少算、文案又把人带偏。
         """
-        n_pages = max(1, int(job.page_count or 0))
-        if job.page_count <= 0:
+        n_pages = max(1, int(pages_override or job.page_count or 0))
+        _pages_precomputed = int(pages_override or 0) > 0
+        _nup_applied = bool(print_path and print_path in self._nup_applied_paths)
+        if _nup_applied and not _pages_precomputed:
+            try:
+                _actual = int(_GUI.count_pdf_pages(print_path) or 0)
+                if _actual > 0:
+                    n_pages = _actual
+            except Exception:
+                pass
+        elif job.page_count <= 0:
             for _p in (print_path, job.file_path, job.cached_pdf):
                 try:
                     if _p and os.path.isfile(_p) and str(_p).lower().endswith(".pdf"):
@@ -1203,10 +1216,13 @@ class PrintWorker(QThread):
                         break
                 except Exception:
                     pass
-        try:
-            n_sel = _GUI._count_pages_in_range(job.page_range or "", n_pages) or n_pages
-        except Exception:
+        if _nup_applied or _pages_precomputed:
             n_sel = n_pages
+        else:
+            try:
+                n_sel = _GUI._count_pages_in_range(job.page_range or "", n_pages) or n_pages
+            except Exception:
+                n_sel = n_pages
         p = self._manual_profile
         driver_duplex = bool(p is None or p.auto_duplex)
         # 「封面单独打印」⇒ 本单由程序自己分两趟（见 `_uses_manual_duplex`），驱动不配对：
@@ -1228,10 +1244,13 @@ class PrintWorker(QThread):
             n = 0
         if n <= 0:
             n = max(1, int(getattr(job, "page_count", 0) or 1))
-        try:
-            n_sel = _GUI._count_pages_in_range(getattr(job, "page_range", "") or "", n) or n
-        except Exception:
+        if path in self._nup_applied_paths:
             n_sel = n
+        else:
+            try:
+                n_sel = _GUI._count_pages_in_range(getattr(job, "page_range", "") or "", n) or n
+            except Exception:
+                n_sel = n
         # 单面文件 = 每页各占一张纸（背面留空），与 `manual_duplex.build_sheets` 一致
         return _GUI.duplex_stack.sheets_for(n_sel, False,
                                        max(1, int(getattr(job, "copies", 1) or 1)))
@@ -2722,16 +2741,18 @@ class PrintWorker(QThread):
                 if _nup > 1 and print_path and os.path.isfile(print_path):
                     import pdf_printer as _pp_nup
                     _src_total = int(_GUI.count_pdf_pages(print_path) or 0)
-                    _sel_1b = None
+                    _sel_0b = None
                     if _src_total > 0 and (job.page_range or "").strip():
                         _sel_0b = _pp_nup._parse_page_range(job.page_range, _src_total)
-                        if _sel_0b:
-                            _sel_1b = [i + 1 for i in _sel_0b]
                     _nup_out = os.path.join(
                         tempfile.gettempdir(),
                         f"hn_nup_{os.getpid()}_{idx}_{int(time.time() * 1000)}.pdf")
-                    _nup_pdf, _nup_pages = _GUI.nup_layout.build_nup_pdf(
-                        print_path, _nup, out_path=_nup_out, selected_pages=_sel_1b)
+                    _nup_pdf = _GUI.nup_layout.build_nup_pdf(
+                        print_path, _nup_out, _nup,
+                        page_indices=(list(_sel_0b) if _sel_0b else None))
+                    _nup_pages = int(_GUI.count_pdf_pages(_nup_pdf) or 0)
+                    if _nup_pages <= 0:
+                        raise RuntimeError("每版多页拼版未生成可打印页面")
                     # 旧 temp_pdf 若不是 cached_pdf，立刻释放以免泄露
                     if temp_pdf and temp_pdf != job.cached_pdf and os.path.isfile(temp_pdf):
                         try:
@@ -2801,6 +2822,7 @@ class PrintWorker(QThread):
                     "color_mode": _cm,
                     "collate": _col,
                     "sides": job_sides[idx] if idx < len(job_sides) else 1,
+                    "print_pages": self._effective_pages(job, print_path),
                     "key": (_eff_duplex, str(job.duplex_mode or ""),
                             copies, effective_dpi, _eff_range, _cm, _col),
                 })

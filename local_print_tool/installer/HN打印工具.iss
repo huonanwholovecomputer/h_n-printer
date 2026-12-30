@@ -20,7 +20,7 @@
 ; 安装目录用英文 C:\Program Files\h_n printer（避免中文路径兼容问题）。
 
 #ifndef MyAppVersion
-#define MyAppVersion "4.9.2"
+#define MyAppVersion "4.9.3"
 #endif
 
 [Setup]
@@ -31,7 +31,7 @@ AppPublisher=HN-Print
 ; 版本元数据：AppVersion 只影响"产品版本"；"文件版本"须用 VersionInfoVersion 显式设置，
 ; 否则安装包属性里"文件版本"会显示 0.0.0.0（此前版本一直如此，2026-09 修正）。
 VersionInfoVersion={#MyAppVersion}.0
-VersionInfoCopyright=Copyright (C) HN-Print
+VersionInfoCopyright=GitHub © huonanwholovecomputer 2027
 VersionInfoCompany=HN-Print
 VersionInfoProductName=HN打印工具
 VersionInfoProductVersion={#MyAppVersion}

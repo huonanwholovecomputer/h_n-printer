@@ -59,7 +59,7 @@ MP_ANCHORS = [
     ("keys", "    <!-- 管理员：生成许可密钥 -->"),
     ("tempusers", "    <!-- 管理员/超级管理员：已临时授权的普通用户（位于管理管理员下方；管理员同样位置） -->"),
     ("admins", "    <!-- 超级管理员：管理员列表 -->"),
-    ("authusers", "    <!-- 管理员/超级管理员：历史授权用户 -->"),
+    ("authusers", "    <!-- 管理员/超级管理员：小型主机控制台 + 历史授权用户 -->"),
     ("storage", "    <!-- 管理员：存储统计 -->"),
     ("security", "    <!-- 管理员：防滥用设置（DDoS 防护阈值） -->"),
 ]
@@ -80,7 +80,7 @@ APP_ANCHORS = [
     ("keys", "            <!-- 生成许可密钥 -->"),
     ("tempusers", "            <!-- 已临时授权的普通用户 -->"),
     ("admins", "            <!-- 超级管理员：管理员列表 -->"),
-    ("role", "            <!-- 角色入口（对齐小程序：历史授权用户） -->"),
+    ("role", "            <!-- 角色入口（对齐小程序：小型主机控制台 + 历史授权用户） -->"),
     ("storage", "            <!-- 服务器存储 -->"),
     ("security", "            <!-- 防滥用设置 -->"),
 ]
@@ -101,6 +101,7 @@ MP_MARK = {
     "tempusers": 'wx:for="{{tempUsers}}"',
     "admins": 'wx:for="{{admins}}"',
     "authusers": 'bindtap="onGoAuthorizedUsers"',
+    "station": 'bindtap="onOpenStationConsole"',
     "storage": 'bindtap="onSaveRetention"',
     "security": 'class="security-summary-card',
 }
@@ -116,6 +117,7 @@ APP_MARK = {
     "tempusers": 'id="tempUsersBlock"',
     "admins": 'id="adminsBlock"',
     "role": 'id="adminBlockAuth"',
+    "station": 'id="btnStationConsole"',
     "storage": 'id="adminBlockStorage"',
     "security": 'id="adminBlockSecurity"',
 }
@@ -125,7 +127,7 @@ APP_ID_SNAPSHOT = {
     "activeKeyCount", "activeKeys", "adminBlockAuth", "adminBlockKeys",
     "adminBlockSecurity", "adminBlockStorage", "adminCount", "adminList", "adminSections",
     "adminsBlock", "avatarBtn", "avatarImg", "avatarInput", "bindEntryDesc", "btnAuthorizedUsers",
-    "btnBindAccount", "btnCheckUpdate", "deleteAllFilesBtn", "generateKeyBtn",
+    "btnBindAccount", "btnCheckUpdate", "btnStationConsole", "deleteAllFilesBtn", "generateKeyBtn",
     "guestSection", "keyTypeAdmin", "keyTypeRow", "keyTypeSlider", "keyTypeTemp", "licenseBadge",
     "licenseBadgeKey", "licenseBadgeValidity", "licenseDetail", "licenseDetailCreated",
     "licenseDetailCreator", "licenseDetailExpires", "licenseDetailKey", "licenseDetailStatus",

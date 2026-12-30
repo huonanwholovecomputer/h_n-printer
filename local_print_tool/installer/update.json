@@ -1,8 +1,8 @@
 {
-  "version": "4.9.2",
-  "md5": "5319de895252069b8a27d8bdd7e55f75",
-  "sha256": "ecd06a9c4f5e72ce78eb1e41702ab3e8c5e637951747b83aaf7a44af1b9c6e2f",
-  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。v4.9.2：新增 PPT 打印、站点真机打印、云端下单工作台、移动端全站订单台账；结算页上线多纸库、评分准则与完整转账链；统一桌面、结算页与移动端界面并修复多项打印、转换与同步问题。Windows 覆盖安装不丢配置。",
+  "version": "4.9.3",
+  "md5": "856af62b84dcf8346d2bb3e5b12b5eea",
+  "sha256": "122012472eb196591f2fd8c78109e6dfa75406afff440be6b1497b064dcb99bc",
+  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。v4.9.3：Windows 本地工具新增灰度/纯黑白/彩色模式与独立彩色单价，支持每版 2/4/6/8/16 页拼版、多份对照/非对照和演示文稿引擎选择；常驻打印主机新增电脑端与手机端同级控制台、CPU/内存监视、手动双面确认与浅深主题；移动端新增主机控制台及颜色/拼版/对照下单选项。Windows 覆盖安装不丢配置。",
   "sig_algo": "ed25519",
-  "sig": "4uHZGtWfLLMTNb0jahY1B7cIFo2uHch1rHlHZa5CmYelobUv0JvB/6JJYqtpJyF3B1nhQTlL0KvnFiCjOHIoDQ=="
+  "sig": "wmtIlV1Sz6m8W9KAfI9ZEC14U2FZQR2N/BZP17ZEZ9K6KI0MvkXkTopxP63dVrmawsXmIk9M4uZ8RqJwsu9hCQ=="
 }

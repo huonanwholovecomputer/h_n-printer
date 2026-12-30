@@ -1011,12 +1011,54 @@
       "retention_config"
     ],
     [
+      "/api/station/claim",
+      [
+        "OPTIONS",
+        "POST"
+      ],
+      "station_claim"
+    ],
+    [
+      "/api/station/command",
+      [
+        "OPTIONS",
+        "POST"
+      ],
+      "station_command_post"
+    ],
+    [
+      "/api/station/command_ack",
+      [
+        "OPTIONS",
+        "POST"
+      ],
+      "station_command_ack"
+    ],
+    [
+      "/api/station/commands",
+      [
+        "GET",
+        "HEAD",
+        "OPTIONS"
+      ],
+      "station_commands_get"
+    ],
+    [
       "/api/station/event",
       [
         "OPTIONS",
         "POST"
       ],
       "station_event"
+    ],
+    [
+      "/api/station/list",
+      [
+        "GET",
+        "HEAD",
+        "OPTIONS"
+      ],
+      "station_list"
     ],
     [
       "/api/station/pause",

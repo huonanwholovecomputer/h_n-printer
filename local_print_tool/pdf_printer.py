@@ -2032,6 +2032,11 @@ def print_pdf(
         #   拿不到"每张纸打哪一面"的序列，降级过去会把整份文件按它自己的页序再打一遍
         #   —— 手动双面最怕的重复/错位就是这么来的。这种情况只用 GDI + 应用层循环。
         sumatra = None if pages_override is not None else _find_sumatra_pdf()
+        if sumatra and (str(color_mode or "").strip() or color_slots
+                        or (not collate and max(1, int(copies or 1)) > 1)):
+            logger.info("SumatraPDF 降级无法保证颜色/对照设置，跳过并改用应用层循环兜底")
+            print("[打印] ⚠ SumatraPDF 无法保证本次颜色/非对照设置，跳过并改用应用层循环兜底")
+            sumatra = None
         if sumatra:
             print(f"[打印] 方案2: 降级为 SumatraPDF ({sumatra})")
             logger.info(f"原生 GDI 失败，降级 SumatraPDF: {sumatra}")
@@ -2056,7 +2061,9 @@ def print_pdf(
         ok, msg = _print_via_loop(pdf_path, printer_name, duplex, duplex_mode, page_range, copies,
                                   orientation, progress_callback, dpi, pages_override, rotate_180,
                                   rotate_slots, landscape_fill, paper,
-                                  scale_mode, scale_percent, coverage_sink)
+                                  scale_mode, scale_percent, coverage_sink,
+                                  collate=collate, color_mode=color_mode,
+                                  color_slots=color_slots)
         print(f"[打印] {'✓ 成功' if ok else '✗ 失败'} ({msg})")
         return ok, msg
     else:
@@ -3092,6 +3099,8 @@ def _print_via_loop(
     scale_percent: int = SCALE_PERCENT_DEFAULT,
     coverage_sink=None,
     color_mode: str = "",
+    collate: bool = True,
+    color_slots: Optional[list[str]] = None,
 ) -> tuple[bool, str]:
     """终极兜底：应用层循环打印，每次只打 1 份。成功率最高。
 
@@ -3099,6 +3108,26 @@ def _print_via_loop(
     必须逐趟保持一致，这里只是把"份数"拆成多次单份调用，序列本身不受影响）。
     缩放同理：多份之间绝不能一张缩、一张不缩。"""
     print(f"[循环打印] 共 {copies} 份，每次 1 份...")
+    if not collate and int(copies or 1) > 1 and pages_override is None:
+        try:
+            total_pages = int(get_pdf_info(pdf_path).get("page_count", 0) or 0)
+            pages_to_print = _parse_page_range(page_range, total_pages) if total_pages > 0 else []
+            seq = build_render_sequence(
+                pages_to_print, int(copies or 1), duplex, None, collate=False)
+        except Exception as e:
+            return False, f"非对照打印序列生成失败: {e}"
+        ok, msg = _print_pdf_native(
+            pdf_path, printer_name, duplex, duplex_mode, page_range, 1,
+            orientation, progress_callback, dpi, seq, rotate_180, rotate_slots,
+            landscape_fill, paper, scale_mode, scale_percent, coverage_sink,
+            color_mode=color_mode, collate=False)
+        if ok:
+            print(f"[循环打印] ✓ 非对照序列一次完成（{copies} 份）")
+            return True, f"循环打印完成 ({copies} 份，非对照)"
+        print(f"[循环打印] ✗ 非对照打印失败: {msg}")
+        if msg.startswith(DUPLEX_UNSUPPORTED_MARKER):
+            return False, msg
+        return False, f"非对照打印失败: {msg}"
     # 覆盖率：每份都是一次独立的 _print_pdf_native（copy_index 从 0 重新数），
     # 用份号做偏移包一层，避免同一 (页, 0) 被去重吞掉第 2 份以后的墨量。
     if coverage_sink is not None and copies > 1:
@@ -3114,7 +3143,9 @@ def _print_via_loop(
         ok, msg = _print_pdf_native(pdf_path, printer_name, duplex, duplex_mode, page_range,
                                     1, orientation, progress_callback, dpi, pages_override,
                                     rotate_180, rotate_slots, landscape_fill, paper,
-                                    scale_mode, scale_percent, _sink)
+                                    scale_mode, scale_percent, _sink,
+                                    collate=collate, color_mode=color_mode,
+                                    color_slots=color_slots)
         if not ok:
             print(f"[循环打印] ✗ 第 {i + 1} 份失败: {msg}")
             # 双面不可用是终止型失败：原样上抛，别被改写成"第 N 份失败"而丢掉语义
