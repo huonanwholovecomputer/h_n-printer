@@ -279,4 +279,227 @@ public class ComOfficeEngineTests
         Assert.False(File.Exists(Path.Combine(dir, "out.pdf")));
         Directory.Delete(dir, true);
     }
+
+    private sealed class FakeWordOptions
+    {
+        public bool UpdateLinksAtOpen { get; set; } = true;
+    }
+
+    private sealed class FakeWordApplication
+    {
+        private int _automationSecurity;
+
+        public FakeWordApplication(bool supportAutomationSecurity)
+        {
+            SupportAutomationSecurity = supportAutomationSecurity;
+            Documents = new FakeWordDocuments(this);
+        }
+
+        public bool SupportAutomationSecurity { get; }
+        public bool Visible { get; set; }
+        public object? DisplayAlerts { get; set; }
+        public object Options { get; } = new FakeWordOptions();
+        public FakeWordDocuments Documents { get; }
+        public bool QuitCalled { get; private set; }
+        public bool DocumentsOpened => Documents.Opened;
+
+        public int AutomationSecurity
+        {
+            get => _automationSecurity;
+            set
+            {
+                if (!SupportAutomationSecurity)
+                {
+                    throw new InvalidOperationException("AutomationSecurity is not supported by this fake COM server");
+                }
+
+                _automationSecurity = value;
+            }
+        }
+
+        public void Quit(object? saveChanges)
+        {
+            QuitCalled = true;
+        }
+
+        public void Quit()
+        {
+            QuitCalled = true;
+        }
+    }
+
+    private sealed class FakeWordDocuments
+    {
+        public FakeWordDocuments(FakeWordApplication application)
+        {
+            _application = application;
+        }
+
+        private readonly FakeWordApplication _application;
+        public bool Opened { get; private set; }
+
+        public object Open(
+            object? p1 = null, object? p2 = null, object? p3 = null, object? p4 = null,
+            object? p5 = null, object? p6 = null, object? p7 = null, object? p8 = null,
+            object? p9 = null, object? p10 = null, object? p11 = null, object? p12 = null,
+            object? p13 = null, object? p14 = null, object? p15 = null, object? p16 = null)
+        {
+            Opened = true;
+            return new FakeWordDocument(_application);
+        }
+    }
+
+    private sealed class FakeWordDocument
+    {
+        public FakeWordDocument(FakeWordApplication application)
+        {
+            _application = application;
+        }
+
+        private readonly FakeWordApplication _application;
+
+        public void ExportAsFixedFormat(
+            object? p1 = null, object? p2 = null, object? p3 = null, object? p4 = null,
+            object? p5 = null, object? p6 = null, object? p7 = null, object? p8 = null,
+            object? p9 = null, object? p10 = null, object? p11 = null, object? p12 = null,
+            object? p13 = null, object? p14 = null)
+        {
+            if (p1 is string path)
+            {
+                File.WriteAllText(path, "%PDF-com-real-fake");
+            }
+        }
+
+        public void Close(object? saveChanges = null)
+        {
+        }
+    }
+
+    private sealed class FakeExcelApplication
+    {
+        public bool Visible { get; set; }
+        public object? DisplayAlerts { get; set; }
+        public object Options { get; } = new FakeWordOptions();
+        public bool QuitCalled { get; private set; }
+
+        public int AutomationSecurity
+        {
+            get => 0;
+            set => throw new InvalidOperationException("AutomationSecurity is not supported by this fake COM server");
+        }
+
+        public void Quit()
+        {
+            QuitCalled = true;
+        }
+    }
+
+    [Fact]
+    public async Task Real_runner_cloud_fails_closed_when_automation_security_cannot_be_set_but_local_still_converts()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "hn-com-harden-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var input = Path.Combine(temp, "cloud.doc");
+            File.WriteAllText(input, "dummy");
+            var output = Path.Combine(temp, "cloud.pdf");
+
+            var cloudApp = new FakeWordApplication(supportAutomationSecurity: false);
+            var cloudRunner = new OutOfProcessComOfficeRunner(null, _ => cloudApp);
+            var cloudEngine = new ComOfficeEngine("word", "Word.Application", cloudRunner);
+            var cloudResult = await cloudEngine.ConvertAsync(input, output, default, fromCloud: true);
+            Assert.False(cloudResult.Ok);
+            Assert.Equal("COM_HARDENING_FAILED", cloudResult.Code);
+            Assert.Contains("AutomationSecurity", cloudResult.Error);
+            Assert.Contains("fail-closed", cloudResult.Error);
+            Assert.False(cloudApp.DocumentsOpened); // 拒绝在 Documents.Open 之前
+            Assert.False(File.Exists(output));
+            Assert.True(cloudApp.QuitCalled);
+
+            // 本地来源保持原行为：AutomationSecurity 不支持也继续转换（仅加固，不拦本机文件）。
+            var localApp = new FakeWordApplication(supportAutomationSecurity: false);
+            var localRunner = new OutOfProcessComOfficeRunner(null, _ => localApp);
+            var localEngine = new ComOfficeEngine("word", "Word.Application", localRunner);
+            var localResult = await localEngine.ConvertAsync(input, output, default, fromCloud: false);
+            Assert.True(localResult.Ok, localResult.Error);
+            Assert.True(localApp.DocumentsOpened);
+            Assert.Equal("%PDF-com-real-fake", File.ReadAllText(output));
+            Assert.False(((FakeWordOptions)localApp.Options).UpdateLinksAtOpen);
+            Assert.True(localApp.QuitCalled);
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
+    }
+
+    [Fact]
+    public void Real_runner_excel_cloud_fails_closed_when_automation_security_cannot_be_set()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "hn-com-excel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var input = Path.Combine(temp, "book.xlsx");
+            File.WriteAllText(input, "dummy");
+            var output = Path.Combine(temp, "book.pdf");
+            var app = new FakeExcelApplication();
+            var runner = new OutOfProcessComOfficeRunner(null, _ => app);
+            var result = runner.Run("KET.Application", input, output, TimeSpan.FromSeconds(5), CancellationToken.None, fromCloud: true);
+            Assert.False(result.Ok);
+            Assert.Equal("COM_HARDENING_FAILED", result.Code);
+            Assert.Contains("AutomationSecurity", result.Error);
+            Assert.Contains("fail-closed", result.Error);
+            Assert.False(File.Exists(output));
+            Assert.True(app.QuitCalled);
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
+    }
+
+    [Fact]
+    public async Task Orchestrator_propagates_from_cloud_to_real_com_runner_and_blocks_unsafe_cloud_document()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "hn-com-orch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var input = Path.Combine(temp, "cloud.doc");
+            File.WriteAllText(input, "dummy");
+
+            var cloudOutput = Path.Combine(temp, "cloud.pdf");
+            var cloudApp = new FakeWordApplication(supportAutomationSecurity: false);
+            var cloudEngine = new ComOfficeEngine(
+                "word", "Word.Application", new OutOfProcessComOfficeRunner(null, _ => cloudApp));
+            var cloudOrchestrator = new OfficeConversionOrchestrator(
+                new IOfficeConversionEngine[] { cloudEngine },
+                new OfficeConversionOptions(FromCloud: true, AllowCloudCom: true));
+            var cloudResult = await cloudOrchestrator.ConvertAsync(input, cloudOutput);
+            Assert.False(cloudResult.Ok);
+            Assert.Equal("ALL_ENGINES_FAILED", cloudResult.Code);
+            Assert.Contains("AutomationSecurity", cloudResult.Error);
+            Assert.Contains("fail-closed", cloudResult.Error);
+            Assert.False(cloudApp.DocumentsOpened);
+            Assert.False(File.Exists(cloudOutput));
+
+            var localOutput = Path.Combine(temp, "local.pdf");
+            var localApp = new FakeWordApplication(supportAutomationSecurity: false);
+            var localEngine = new ComOfficeEngine(
+                "word", "Word.Application", new OutOfProcessComOfficeRunner(null, _ => localApp));
+            var localOrchestrator = new OfficeConversionOrchestrator(
+                new IOfficeConversionEngine[] { localEngine },
+                new OfficeConversionOptions(FromCloud: false));
+            var localResult = await localOrchestrator.ConvertAsync(input, localOutput);
+            Assert.True(localResult.Ok, localResult.Error);
+            Assert.Equal("word", localResult.Engine);
+            Assert.Equal("%PDF-com-real-fake", File.ReadAllText(localOutput));
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
+    }
 }

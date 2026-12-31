@@ -27,6 +27,13 @@ public interface IOfficeConversionEngine
     bool IsSpreadsheetComEngine => false;
 
     Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 带来源标记的重载（编排器传入 FromCloud）。默认转发到三参签名，兼容既有引擎/测试假实现；
+    /// COM 引擎覆写该重载把来源传给 runner，云端无法落实 AutomationSecurity=3 时 fail-closed。
+    /// </summary>
+    Task<ExternalConversionResult> ConvertAsync(string inputPath, string outputPdfPath, CancellationToken cancellationToken, bool fromCloud)
+        => ConvertAsync(inputPath, outputPdfPath, cancellationToken);
 }
 
 /// <summary>LibreOffice 无头引擎（包装 <see cref="LibreOfficeConverter"/>，可配置显式可执行路径）。</summary>
@@ -275,7 +282,7 @@ public sealed class OfficeConversionOrchestrator
                 ExternalConversionResult result;
                 try
                 {
-                    result = await engine.ConvertAsync(conversionInput, attemptPdf, cancellationToken).ConfigureAwait(false);
+                    result = await engine.ConvertAsync(conversionInput, attemptPdf, cancellationToken, Options.FromCloud).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {

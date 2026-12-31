@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Hn.Core.Duplex;
+using Hn.Core.Printing;
 
 namespace Hn.Persistence;
 
@@ -306,7 +307,12 @@ public sealed class DuplexRemedyLedger
             }
 
             recs[index] = fixedRecord;
-            TryWriteManifest(ManifestPath, recs, read.TopLevelExtra, nowDt);
+            if (!TryWriteManifest(ManifestPath, recs, read.TopLevelExtra, nowDt))
+            {
+                // Save/Update 失败必须明确返回 null：调用方据此阻断，不得报成功/清状态/报云端终态。
+                return null;
+            }
+
             return fixedRecord;
         }
     }
@@ -362,6 +368,12 @@ public sealed class DuplexRemedyLedger
                 rec.LastError = note;
             }
         }, now);
+        if (updated is null)
+        {
+            // 状态写回失败：保留记录与半成品 PDF 快照，绝不删除证据。
+            return null;
+        }
+
         DeletePdfFile(existing.Pdf);
         return updated;
     }
@@ -376,7 +388,7 @@ public sealed class DuplexRemedyLedger
             var target = read.Records.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal));
             var keep = read.Records.Where(r => !string.Equals(r.Id, id, StringComparison.Ordinal)).ToList();
             var ok = TryWriteManifest(ManifestPath, keep, read.TopLevelExtra, nowDt);
-            if (deletePdf && target is not null)
+            if (ok && deletePdf && target is not null)
             {
                 DeletePdfFile(target.Pdf);
             }
@@ -1527,11 +1539,21 @@ public sealed class DuplexRemedyLedger
                     secondRotate = record.Rotate;
                 }
 
+                var colorMode = ReadExtensionColorMode(fp.ExtensionData);
+                if (string.IsNullOrWhiteSpace(colorMode))
+                {
+                    colorMode = ReadExtensionColorMode(record.ExtensionData);
+                }
+
+                colorMode = string.IsNullOrWhiteSpace(colorMode)
+                    ? string.Empty
+                    : ColorModes.Normalize(colorMode);
                 plans.Add(new FilePlan(
                     string.IsNullOrEmpty(fp.Label) ? "文件" : fp.Label,
                     pages,
                     fp.Duplex,
-                    secondRotate));
+                    secondRotate,
+                    colorMode));
             }
 
             if (plans.Count == 0)
@@ -1585,16 +1607,34 @@ public sealed class DuplexRemedyLedger
                 continue;
             }
 
-            result.Add(new DuplexRemedyFilePlan
+            var model = new DuplexRemedyFilePlan
             {
                 Label = string.IsNullOrEmpty(fp.Label) ? "文件" : fp.Label,
                 Pages = fp.Pages is null ? new List<int>() : new List<int>(fp.Pages),
                 Duplex = fp.Duplex,
                 SecondRotate = fp.SecondRotate,
-            });
+            };
+            if (!string.IsNullOrWhiteSpace(fp.ColorMode))
+            {
+                model.ExtensionData["color_mode"] = JsonSerializer.SerializeToElement(fp.ColorMode);
+            }
+
+            result.Add(model);
         }
 
         return result;
+    }
+
+    private static string ReadExtensionColorMode(IReadOnlyDictionary<string, JsonElement>? extensions)
+    {
+        if (extensions is not null
+            && extensions.TryGetValue("color_mode", out var value)
+            && value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString() ?? string.Empty;
+        }
+
+        return string.Empty;
     }
 
     /// <summary>构造一条记录（不落盘；落盘用 <see cref="Add"/>），对齐 Python make_record。</summary>

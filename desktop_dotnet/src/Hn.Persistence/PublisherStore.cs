@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Hn.Core.Printing;
 using Microsoft.Data.Sqlite;
 
 namespace Hn.Persistence;
@@ -32,7 +33,11 @@ public sealed record PublisherFileIntent(
     int SortIndex = 0,
     string BundleId = "",
     string BundleLabel = "",
-    int PageCount = 0);
+    int PageCount = 0,
+    string ColorMode = "grayscale",
+    bool Collate = true,
+    int PagesPerSheet = 1,
+    string PptOptionsJson = "{}");
 
 public sealed record PublisherSubmissionOptions(
     string TargetClientId = "",
@@ -195,6 +200,10 @@ public sealed class PublisherStore
                 ["sort_index"] = file.SortIndex,
                 ["bundle_id"] = file.BundleId ?? "",
                 ["bundle_label"] = file.BundleLabel ?? "",
+                ["color_mode"] = ColorModes.Normalize(file.ColorMode),
+                ["collate"] = file.Collate,
+                ["pages_per_sheet"] = NupLayout.NormalizePagesPerSheet(file.PagesPerSheet),
+                ["ppt_options"] = PptTaskOptions.NormalizeOverrideJson(file.PptOptionsJson),
             });
         }
 

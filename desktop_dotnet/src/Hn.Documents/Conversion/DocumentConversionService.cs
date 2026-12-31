@@ -1,5 +1,7 @@
 using Hn.Documents.External;
 using Hn.Documents.Generation;
+using Hn.Core.Presentation;
+using Hn.Documents.Presentation;
 using UglyToad.PdfPig;
 
 namespace Hn.Documents.Conversion;
@@ -35,6 +37,15 @@ public sealed record DocumentConversionOptions
 
     /// <summary>显式 Office 转换引擎偏好（空/auto=默认；word/wps/libreoffice/excel/wps-excel）。</summary>
     public string OfficeEngine { get; init; } = "";
+
+    /// <summary>演示文稿版式（.ppt/.pptx/.dps/.odp；null = 默认每页 1 张幻灯片）。</summary>
+    public PptLayoutOptions? PptLayout { get; init; }
+
+    /// <summary>PPT 转换缓存目录（非空才启用缓存；key = md5 + 方向 + 引擎 + 版式签名）。</summary>
+    public string? ConversionCacheDirectory { get; init; }
+
+    /// <summary>测试注入点：覆盖 PptPrinter 的探测/COM runner/外部进程 runner。</summary>
+    internal PptPrinterBackend? PptBackend { get; init; }
 }
 
 /// <summary>主窗口表格版式面板保存到 FileRow.AgentXlsxOptionsJson 的字段（paper_size/orientation/fit/print_range/center_h/header/footer/sheet）。</summary>
@@ -50,7 +61,7 @@ public sealed record XlsxLayoutOptions
     public string Sheet { get; init; } = "";
 }
 
-/// <summary>统一转换结果：Engine = text/csv/image/markdown/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
+/// <summary>统一转换结果：Engine = text/csv/image/markdown/powerpoint/wps/libreoffice/none；失败带可读中文 Error 与稳定 Code。</summary>
 public sealed record DocumentConversionResult(
     bool Ok,
     string? Error,
@@ -59,23 +70,32 @@ public sealed record DocumentConversionResult(
     string? Code = null,
     Exception? Failure = null,
     int PageCount = 0,
-    int RemovedRemoteRefs = 0);
+    int RemovedRemoteRefs = 0,
+    bool OptionsHonored = true,
+    string? Warning = null,
+    bool CacheHit = false);
 
 /// <summary>
 /// 文档转换门面（P1-03）：按扩展名路由到纯 C# 转换器或外部工具适配器，对齐 Python UniversalConverter.CONVERSION_MAP：
 ///   · .txt/.csv → PdfGenerator（UTF-8/UTF-16/UTF-32 BOM 自动识别；GBK 暂不自动回退，明确报 TEXT_DECODE_FAILED）；
 ///   · .png/.jpg/.jpeg/.bmp → ImagePdfConverter（EXIF 摆正、方向/等比居中）；
 ///   · .md → MarkdownToPdfConverter（含公式明确 MARKDOWN_MATH_UNSUPPORTED）；
-    ///   · .doc/.docx/.xls/.xlsx/.ppt/.pptx/.wps/.rtf/.et → Office 编排（当前唯一引擎 LibreOffice，.docx 先剥离外部引用）；
+///   · .doc/.docx/.xls/.xlsx/.wps/.rtf/.et → Office 编排（.docx 先剥离外部引用）；
+///   · .ppt/.pptx/.dps/.odp → PptPrinter（PowerPoint COM → WPS 演示 COM → LibreOffice + 版式选项 + 缓存隔离）；
 ///   · .html/.htm → 按 D-2 永久拒绝直接转换（HTML_FILE_REJECTED），只能经 Markdown 内部管线；
 ///   · 其余（含 GIF/TIFF/WebP 图片，C# 版暂未实现）→ UNSUPPORTED_FORMAT。
-/// 注意：Office 的 Word/WPS COM out-of-proc、GIF/TIFF/WebP、xlsx_printer 专用排版仍属 P1-03 未完成项。
+/// 注意：旧 Office 编排的 Word/WPS COM 默认仅在 HN_OFFICE_COM=1 时启用；表格版式由 XlsxLayout 驱动。
 /// </summary>
 public static class DocumentConversionService
 {
     private static readonly HashSet<string> OfficeExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".wps", ".rtf", ".et",
+        ".doc", ".docx", ".xls", ".xlsx", ".wps", ".rtf", ".et",
+    };
+
+    private static readonly HashSet<string> PresentationExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ppt", ".pptx", ".dps", ".odp",
     };
 
     private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -93,12 +113,13 @@ public static class DocumentConversionService
         ".gif", ".webp", ".tif", ".tiff",
     };
 
-    /// <summary>主窗口可先转换再打印的输入扩展名（HTML 仍永久拒绝；Office 依赖本机 LibreOffice，.txt/.csv/图片/Markdown 走既有管线）。</summary>
+    /// <summary>主窗口可先转换再打印的输入扩展名（HTML 仍永久拒绝；演示文稿支持 .ppt/.pptx/.dps/.odp；.txt/.csv/图片/Markdown 走既有管线）。</summary>
     public static bool IsPrintableSource(string? path)
     {
         var ext = Path.GetExtension(path ?? "");
         return ext is ".pdf" or ".txt" or ".csv" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".md" or ".gif" or ".webp" or ".tif" or ".tiff"
-            || OfficeExtensions.Contains(ext);
+            || OfficeExtensions.Contains(ext)
+            || PresentationExtensions.Contains(ext);
     }
 
     public static async Task<DocumentConversionResult> ConvertFileAsync(
@@ -185,6 +206,41 @@ public static class DocumentConversionService
                 return new DocumentConversionResult(result.Ok, result.Error, result.OutputPath, "libreoffice", result.Code, result.Failure, pages);
             }
 
+            if (PresentationExtensions.Contains(ext))
+            {
+                var backend = opt.PptBackend ?? PptPrinterBackend.Default;
+                if (runner is not null)
+                {
+                    backend = backend with { ExternalRunner = runner };
+                }
+
+                var result = await PptPrinter.ExportToPdfAsync(
+                    backend,
+                    inputFull,
+                    outputFull,
+                    opt.PptLayout,
+                    opt.FromCloud,
+                    opt.AllowCloudCom,
+                    opt.OfficeEngine,
+                    opt.ConversionCacheDirectory,
+                    opt.ImageOrientation,
+                    opt.LibreOfficePath,
+                    cancellationToken).ConfigureAwait(false);
+                var pages = result.Ok ? TryCountPdfPages(result.PdfPath) : 0;
+                return new DocumentConversionResult(
+                    result.Ok,
+                    result.Error,
+                    result.Ok ? result.PdfPath : outputFull,
+                    string.IsNullOrEmpty(result.Engine) ? "none" : result.Engine,
+                    result.Code,
+                    result.Failure,
+                    pages,
+                    0,
+                    result.OptionsHonored,
+                    result.Warning,
+                    result.CacheHit);
+            }
+
             if (OfficeExtensions.Contains(ext))
             {
                 var orchestrator = OfficeConversionOrchestrator.CreateDefault(
@@ -252,6 +308,7 @@ public static class DocumentConversionService
         if (SupportedImageExtensions.Contains(ext)) return "image";
         if (ExternalImageExtensions.Contains(ext)) return "libreoffice";
         if (string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase)) return "markdown";
+        if (PresentationExtensions.Contains(ext)) return "none";
         if (OfficeExtensions.Contains(ext)) return "libreoffice";
         return "none";
     }

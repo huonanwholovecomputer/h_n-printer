@@ -24,6 +24,10 @@ public sealed class AgentHostJob
     public string ImageOrientation { get; set; } = "auto";
     public string MdEngine { get; set; } = "";
     public JsonObject XlsxOptions { get; set; } = new();
+    public JsonObject PptOptions { get; set; } = new();
+    public string ColorMode { get; set; } = "grayscale";
+    public bool Collate { get; set; } = true;
+    public int PagesPerSheet { get; set; } = 1;
 }
 
 public sealed class AgentHostStatus

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -355,22 +356,82 @@ public class CloudDesktopRuntimeTests
     public async Task Minimal_print_task_notification_triggers_http_pull_and_no_claim_when_take_orders_false()
     {
         var dir = TempDir();
+        var firstPullRelease = new ManualResetEventSlim(false);
         try
         {
             var pulls = 0;
+            var serveTask = 0;
+            var connectedEvents = 0;
+            var firstPullStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var connectedTwice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var initialSyncCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            HttpResponseMessage Pull()
+            {
+                var count = Interlocked.Increment(ref pulls);
+                if (count == 1)
+                {
+                    firstPullStarted.TrySetResult(true);
+                    if (!firstPullRelease.Wait(TimeSpan.FromSeconds(5)))
+                    {
+                        throw new TimeoutException("测试门控超时：首轮拉单未放行");
+                    }
+
+                    return Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[]}");
+                }
+
+                return Interlocked.Exchange(ref serveTask, 0) == 1
+                    ? Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[{\"task_id\":301,\"order_id\":31,\"file_name\":\"TEST-301.pdf\",\"source\":\"wechat\",\"options\":{\"copies\":1,\"duplex\":\"off\"},\"auto_print\":true}]}")
+                    : Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[]}");
+            }
+
             var handler = new RoutedHandler((request, _) => request.RequestUri!.AbsolutePath switch
             {
-                "/api/pull_queued_orders" => Interlocked.Increment(ref pulls) == 1
-                    ? Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[]}")
-                    : Json(HttpStatusCode.OK, "{\"success\":true,\"orders\":[{\"task_id\":301,\"order_id\":31,\"file_name\":\"TEST-301.pdf\",\"source\":\"wechat\",\"options\":{\"copies\":1,\"duplex\":\"off\"},\"auto_print\":true}]}"),
+                "/api/pull_queued_orders" => Pull(),
                 "/api/pricing" => Json(HttpStatusCode.OK, "{\"success\":true,\"pricing\":{}}"),
                 _ => Json(HttpStatusCode.NotFound, "{}"),
             });
             var channel = new StubChannel();
-            await using var runtime = new CloudDesktopRuntime(Options(), dir, new HttpClient(handler), () => channel, delay: (_, _) => Task.CompletedTask);
+            await using var runtime = new CloudDesktopRuntime(
+                Options(),
+                dir,
+                new HttpClient(handler),
+                () => channel,
+                delay: (_, cancellationToken) => Task.Delay(TimeSpan.FromMinutes(1), cancellationToken));
+            runtime.ConnectionStateChanged += (_, e) =>
+            {
+                if (e.State == RealtimeChannelState.Connected && Interlocked.Increment(ref connectedEvents) >= 2)
+                {
+                    connectedTwice.TrySetResult(true);
+                }
+            };
+            runtime.OnOfflineOrdersFlushAsync = _ =>
+            {
+                initialSyncCompleted.TrySetResult(true);
+                return Task.CompletedTask;
+            };
+
             runtime.Start();
-            await WaitUntilAsync(() => runtime.Session.State == RealtimeChannelState.Connected && pulls == 1, "连接首次拉单");
+            // 首轮拉单先卡在门里：等 StubChannel 建连事件和 session 自带的 Connected 事件都走完，
+            // 并确保第二轮自动同步被 _syncRunning 合并，之后放开首轮同步，避免后台同步抢走推送后的拉单。
+            await firstPullStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await connectedTwice.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // ConnectionStateChanged 在 OnSupervisorStateChanged 内先于 TriggerAutoSync 触发：
+            // 让出极短一拍，确保第二次 Connected 的 TriggerAutoSync 已在首轮同步仍占用时被合并。
+            await Task.Delay(50);
+            firstPullRelease.Set();
+            await initialSyncCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var syncRunning = typeof(CloudDesktopRuntime).GetField("_syncRunning", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("CloudDesktopRuntime._syncRunning 字段不存在");
+            await WaitUntilAsync(
+                () => (int)syncRunning.GetValue(runtime)! == 0,
+                "初始同步收尾（_syncRunning 归零）");
+
+            Assert.Equal(1, Volatile.Read(ref pulls));
             Assert.DoesNotContain(handler.Requests, r => r.Path == "/api/printer/claim");
+            Assert.False(runtime.TryGetPending(301, out _));
+            var pullsBeforeNotification = Volatile.Read(ref pulls);
+            Volatile.Write(ref serveTask, 1);
 
             // C# Hn.Backend 的推送只有 order_id/target_client_id，没有 task_id；客户端应触发 HTTP 拉单。
             channel.Emit(CloudEventNames.PrintTask, new JsonObject
@@ -378,12 +439,18 @@ public class CloudDesktopRuntimeTests
                 ["order_id"] = 31, ["order_number"] = "HN-TEST-31", ["target_client_id"] = "client-1", ["server_ts"] = 123,
             });
             await WaitUntilAsync(() => runtime.TryGetPending(301, out _), "通知触发 HTTP 拉单");
-            Assert.True(pulls >= 2);
+            await WaitUntilAsync(
+                () => (int)syncRunning.GetValue(runtime)! == 0,
+                "通知拉单同步收尾（_syncRunning 归零）");
+            // PullQueuedOrdersAsync 每轮只收 1 条：收到 301 后还会再拉 1 轮确认队列为空。
+            Assert.Equal(pullsBeforeNotification + 2, Volatile.Read(ref pulls));
+            Assert.DoesNotContain(handler.Requests, r => r.Path == "/api/printer/claim");
             Assert.True(runtime.TryGetPending(301, out var task));
             Assert.True(task!.AutoPrint);
         }
         finally
         {
+            firstPullRelease.Set();
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
     }

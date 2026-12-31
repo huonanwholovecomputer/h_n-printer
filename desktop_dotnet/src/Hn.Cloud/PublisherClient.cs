@@ -146,13 +146,26 @@ public sealed class PublisherClient : IDisposable
     public Task<JsonObject> PricingAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/pricing", null, null, ct);
     public Task<JsonObject> DevicesAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Get, "/api/printer/devices", null, null, ct);
 
-    public async Task<JsonObject> UploadAsync(string path, string? fileName = null, int retentionHours = 0, string? targetClientId = null, CancellationToken ct = default)
+    public async Task<JsonObject> UploadAsync(
+        string path,
+        string? fileName = null,
+        int retentionHours = 0,
+        string? targetClientId = null,
+        CancellationToken ct = default,
+        string? colorMode = null,
+        bool? collate = null,
+        int? pagesPerSheet = null,
+        string? pptOptionsJson = null)
     {
         if (!File.Exists(path)) throw new PublisherException("文件不存在：" + path, "FILE_MISSING", 0);
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(retentionHours.ToString(CultureInfo.InvariantCulture)), "retention_hours");
         if (!string.IsNullOrWhiteSpace(targetClientId)) form.Add(new StringContent(targetClientId!), "target_client_id");
+        if (!string.IsNullOrWhiteSpace(colorMode)) form.Add(new StringContent(colorMode!), "color_mode");
+        if (collate.HasValue) form.Add(new StringContent(collate.Value ? "true" : "false"), "collate");
+        if (pagesPerSheet.HasValue) form.Add(new StringContent(pagesPerSheet.Value.ToString(CultureInfo.InvariantCulture)), "pages_per_sheet");
+        if (pptOptionsJson is not null) form.Add(new StringContent(pptOptionsJson), "ppt_options");
         var fileContent = new StreamContent(stream);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         form.Add(fileContent, "file", string.IsNullOrWhiteSpace(fileName) ? Path.GetFileName(path) : fileName!);

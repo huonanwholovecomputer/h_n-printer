@@ -52,11 +52,25 @@ public class ExternalConverterTests
         var output = Path.Combine(temp.Combine("out"), "final.pdf");
         var runner = new FakeRunner();
         string? workDir = null;
+        string? profileDir = null;
         runner.Handler = (spec, _) =>
         {
             workDir = ArgAfter(spec, "--outdir");
             Assert.True(Directory.Exists(workDir));
             Assert.Contains(input, spec.Arguments);
+            var profileArgs = spec.Arguments
+                .Where(argument => argument.StartsWith("-env:UserInstallation=", StringComparison.Ordinal))
+                .ToList();
+            var profileArgument = Assert.Single(profileArgs);
+            Assert.StartsWith("-env:UserInstallation=file://", profileArgument);
+            profileDir = new Uri(profileArgument["-env:UserInstallation=".Length..]).LocalPath;
+            Assert.Equal(Path.Combine(workDir!, "profile"), Path.GetFullPath(profileDir));
+            Assert.True(Directory.Exists(profileDir));
+            Assert.NotNull(spec.Environment);
+            Assert.Equal(workDir, spec.Environment!["HOME"]);
+            Assert.All(
+                new[] { "--norestore", "--nologo", "--nodefault", "--nolockcheck", "--nofirststartwizard" },
+                flag => Assert.Contains(flag, spec.Arguments));
             var generated = Path.Combine(workDir!, "报告 2026.pdf");
             File.WriteAllText(generated, "%PDF-fake");
             return Task.FromResult(new ExternalProcessResult(true, 0, "ok", string.Empty, false, false, false));
@@ -70,6 +84,8 @@ public class ExternalConverterTests
         Assert.Equal(new[] { "--headless", "--convert-to", "pdf", "--outdir" }, spec.Arguments.Take(4));
         Assert.Equal(60_000, spec.TimeoutMs);
         Assert.False(Directory.Exists(workDir));
+        Assert.NotNull(profileDir);
+        Assert.False(Directory.Exists(profileDir));
     }
 
     [Fact]
@@ -146,6 +162,7 @@ public class ExternalConverterTests
         Assert.Equal("CANCELLED", cancelled.Code);
         Assert.Equal("old-output", File.ReadAllText(output));
         Assert.All(capturedDirs, dir => Assert.False(Directory.Exists(dir)));
+        Assert.All(capturedDirs, dir => Assert.False(Directory.Exists(Path.Combine(dir, "profile"))));
         Assert.Equal(4, capturedDirs.Count);
     }
 
@@ -181,8 +198,13 @@ public class ExternalConverterTests
         Assert.Equal("%PDF-from:" + file1, File.ReadAllText(out1));
         Assert.Equal("%PDF-from:" + file2, File.ReadAllText(out2));
         var dirs = runner.Specs.Select(s => ArgAfter(s, "--outdir")).ToList();
+        var profiles = runner.Specs
+            .Select(spec => Assert.Single(spec.Arguments.Where(argument => argument.StartsWith("-env:UserInstallation=", StringComparison.Ordinal))))
+            .ToList();
         Assert.Equal(2, dirs.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(2, profiles.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.All(dirs, dir => Assert.False(Directory.Exists(dir)));
+        Assert.All(dirs, dir => Assert.False(Directory.Exists(Path.Combine(dir, "profile"))));
     }
 
     [Fact]

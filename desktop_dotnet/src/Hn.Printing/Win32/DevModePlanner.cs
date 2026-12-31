@@ -1,4 +1,5 @@
 using Hn.Printing.Win32;
+using Hn.Core.Printing;
 
 namespace Hn.Printing.Win32;
 
@@ -20,7 +21,8 @@ public static class DevModePlanner
         int copies,
         bool monochrome,
         string? paper = "A4",
-        string? orientation = "portrait")
+        string? orientation = "portrait",
+        string? colorMode = null)
     {
         var dm = baseDevMode;
         if (dm.dmSize == 0)
@@ -43,7 +45,11 @@ public static class DevModePlanner
         dm.dmFields |= DevModeConstants.DM_COPIES;
         dm.u.Print.Copies = (short)Math.Clamp(copies, 1, 99);
         dm.dmFields |= DevModeConstants.DM_COLOR;
-        dm.dmColor = monochrome ? DevModeConstants.DMCOLOR_MONOCHROME : DevModeConstants.DMCOLOR_COLOR;
+        // colorMode 非空时按三态覆盖：color ⇒ COLOR，grayscale/bw ⇒ MONOCHROME；空=沿用旧 bool 入参。
+        var effectiveMonochrome = string.IsNullOrWhiteSpace(colorMode)
+            ? monochrome
+            : ColorModes.Normalize(colorMode) != ColorModes.Color;
+        dm.dmColor = effectiveMonochrome ? DevModeConstants.DMCOLOR_MONOCHROME : DevModeConstants.DMCOLOR_COLOR;
         var paperCode = PaperCodeFor(paper);
         if (paperCode is not null)
         {

@@ -56,14 +56,14 @@ public sealed class BlankSplitTests
         Assert.Equal(71.05263157894737, stat.Percent);
         Assert.True(stat.Splittable);
 
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 40%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(stat, 0.40));
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 60%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥60% 或 张数 ≥30 张）。",
             BlankSplit.Describe(stat, 0.60));
 
         var hint = BlankSplit.Describe(stat, 0.40);
         var head = BlankSplit.AskHead(hint, stat.Percent, stat.Sheets, stat.Blanks);
-        Assert.Equal("这一单共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 40%）。", head);
+        Assert.Equal("这一单共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。", head);
         Assert.Equal(1, head.Split("71%").Length - 1);
 
         Assert.True(BlankSplit.ShouldSplit(stat, 0.40));
@@ -92,7 +92,7 @@ public sealed class BlankSplitTests
         Assert.Equal(100.0, simplexOnly.Percent);
         Assert.False(simplexOnly.Splittable);
         Assert.False(BlankSplit.ShouldSplit(simplexOnly, 0.40));
-        Assert.Equal("共 8 张纸，其中 8 张有一面是空白（空白页率 100%，阈值 40%）。",
+        Assert.Equal("共 8 张纸，其中 8 张有一面是空白（空白页率 100%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(simplexOnly, 0.40));
 
         var duplexOnly = BlankSplit.Summarize(new[]
@@ -110,7 +110,7 @@ public sealed class BlankSplitTests
         Assert.Equal(22.22222222222222, duplexOnly.Percent);
         Assert.False(duplexOnly.Splittable);
         Assert.False(BlankSplit.ShouldSplit(duplexOnly, 0.10));
-        Assert.Equal("共 9 张纸，其中 2 张有一面是空白（空白页率 22%，阈值 40%）。",
+        Assert.Equal("共 9 张纸，其中 2 张有一面是空白（空白页率 22%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(duplexOnly, 0.40));
     }
 
@@ -425,8 +425,64 @@ public sealed class BlankSplitTests
     {
         Assert.Equal(0.40, BlankSplit.ThresholdManual);
         Assert.Equal(0.60, BlankSplit.ThresholdAuto);
+        Assert.Equal(30, BlankSplit.ThresholdBlanks);
         Assert.Equal(0.40, BlankSplit.ThresholdFor(false));
         Assert.Equal(0.60, BlankSplit.ThresholdFor(true));
+    }
+
+    [Fact]
+    public void Min_blanks_threshold_triggers_even_below_ratio_threshold()
+    {
+        // 2026-12-31 现场同款：60 页单面（60 张全空背面）+ 416 页双面（208 张）
+        // ⇒ 268 张里 60 张空白 = 22%，不到 40% 但张数 ≥30，仍应触发拆单。
+        var entries = new[]
+        {
+            E("simplex_60p.pdf", Pages(1, 60), duplex: false),
+            E("duplex_416p.pdf", Pages(1, 416)),
+        };
+        var stat = BlankSplit.Summarize(entries);
+        Assert.Equal(268, stat.Sheets);
+        Assert.Equal(60, stat.Blanks);
+        Assert.Equal(60, stat.SimplexSheets);
+        Assert.Equal(208, stat.DuplexSheets);
+        Assert.True(stat.Splittable);
+        Assert.False(stat.Ratio >= 0.40);
+
+        Assert.True(BlankSplit.ShouldSplit(stat, 0.40, 30));
+        Assert.True(BlankSplit.ShouldSplit(stat, 0.40)); // 默认张数阈值 30
+        Assert.True(BlankSplit.ShouldSplit(stat, BlankSplit.ThresholdFor(false)));
+        Assert.True(BlankSplit.ShouldSplit(stat, 0.0, 30)); // 只靠张数触发
+        Assert.True(BlankSplit.ShouldSplit(stat, 0.99, 30));
+        Assert.True(BlankSplit.ShouldSplit(stat, 0.40, 60)); // 达到即触发
+        Assert.False(BlankSplit.ShouldSplit(stat, 0.40, 61)); // 比例张数都没到
+        Assert.False(BlankSplit.ShouldSplit(stat, 0.40, 0)); // 张数触发关掉
+        Assert.False(BlankSplit.ShouldSplit(stat, 0.0, 0)); // 两条都关掉
+
+        Assert.Equal(
+            "共 268 张纸，其中 60 张有一面是空白（空白页率 22%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
+            BlankSplit.Describe(stat, 0.40, 30));
+        Assert.Equal(
+            "共 268 张纸，其中 60 张有一面是空白（空白页率 22%，触发阈值：比例 ≥40%）。",
+            BlankSplit.Describe(stat, 0.40, 0));
+        Assert.Equal(
+            "共 268 张纸，其中 60 张有一面是空白（空白页率 22%，触发阈值：张数 ≥30 张）。",
+            BlankSplit.Describe(stat, 0, 30));
+        Assert.Equal(
+            "共 268 张纸，其中 60 张有一面是空白（空白页率 22%，触发阈值：已关闭）。",
+            BlankSplit.Describe(stat, 0, 0));
+
+        // Python 宽容口径：min_blanks=None / 坏值回落 30；字符串数字可转；0/负数关掉张数触发。
+        Assert.True(BlankSplit.ShouldSplit(stat, "0.40", null));
+        Assert.True(BlankSplit.ShouldSplit(stat, "0.40", "30"));
+        Assert.True(BlankSplit.ShouldSplit(stat, "0.40", "30.9"));
+        Assert.False(BlankSplit.ShouldSplit(stat, "0.40", "61"));
+        Assert.False(BlankSplit.ShouldSplit(stat, "0.40", 0));
+        Assert.False(BlankSplit.ShouldSplit(stat, "0.40", -5));
+        Assert.True(BlankSplit.ShouldSplit(stat, "0.40", "abc")); // 坏值 ⇒ 默认 30
+        Assert.True(BlankSplit.ShouldSplit(stat, "0.40", (object?)null));
+        Assert.True(BlankSplit.ShouldSplit(stat, "nan", "nan")); // 比例坏值不触发，张数坏值回落 30 仍触发
+        Assert.False(BlankSplit.ShouldSplit(stat, "nan", 0)); // 比例 NaN、张数关掉 ⇒ 不拆
+        Assert.False(BlankSplit.ShouldSplit(stat, "0.40", (object?)61.9)); // 浮点按 int 截断 61
     }
 
     [Fact]
@@ -436,46 +492,46 @@ public sealed class BlankSplitTests
         Assert.Equal("没有可统计的纸张。", BlankSplit.Describe(new BlankStat(0, 0, 0, 0), 0.40));
         Assert.Equal("没有可统计的纸张。", BlankSplit.Describe(new BlankStat(0, 5, 0, 0), 0.40));
 
-        Assert.Equal("共 10 张纸，其中 4 张有一面是空白（空白页率 40%，阈值 40%）。",
+        Assert.Equal("共 10 张纸，其中 4 张有一面是空白（空白页率 40%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(10, 4, 0, 0), 0.40));
-        Assert.Equal("共 10 张纸，其中 6 张有一面是空白（空白页率 60%，阈值 40%）。",
+        Assert.Equal("共 10 张纸，其中 6 张有一面是空白（空白页率 60%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(10, 6, 0, 0), 0.40));
-        Assert.Equal("共 8 张纸，其中 1 张有一面是空白（空白页率 12%，阈值 40%）。",
+        Assert.Equal("共 8 张纸，其中 1 张有一面是空白（空白页率 12%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(8, 1, 0, 0), 0.40)); // 12.5 → 12
-        Assert.Equal("共 8 张纸，其中 7 张有一面是空白（空白页率 88%，阈值 40%）。",
+        Assert.Equal("共 8 张纸，其中 7 张有一面是空白（空白页率 88%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(8, 7, 0, 0), 0.40)); // 87.5 → 88
-        Assert.Equal("共 3 张纸，其中 1 张有一面是空白（空白页率 33%，阈值 40%）。",
+        Assert.Equal("共 3 张纸，其中 1 张有一面是空白（空白页率 33%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(3, 1, 0, 0), 0.40));
-        Assert.Equal("共 30 张纸，其中 26 张有一面是空白（空白页率 87%，阈值 40%）。",
+        Assert.Equal("共 30 张纸，其中 26 张有一面是空白（空白页率 87%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(30, 26, 0, 0), 0.40));
-        Assert.Equal("共 10 张纸，其中 0 张有一面是空白（空白页率 0%，阈值 40%）。",
+        Assert.Equal("共 10 张纸，其中 0 张有一面是空白（空白页率 0%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(10, 0, 0, 0), 0.40));
 
         var site = BlankSplit.Summarize(SiteEntries());
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 40%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(site, 0.405)); // 40.5 → 40
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 42%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥42% 或 张数 ≥30 张）。",
             BlankSplit.Describe(site, 0.415)); // 41.5 → 42
     }
 
     [Fact]
     public void Describe_handles_negative_stats_and_special_thresholds()
     {
-        Assert.Equal("共 -5 张纸，其中 1 张有一面是空白（空白页率 -20%，阈值 40%）。",
+        Assert.Equal("共 -5 张纸，其中 1 张有一面是空白（空白页率 -20%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(-5, 1, 0, 0), 0.40));
-        Assert.Equal("共 -5 张纸，其中 0 张有一面是空白（空白页率 -0%，阈值 40%）。",
+        Assert.Equal("共 -5 张纸，其中 0 张有一面是空白（空白页率 -0%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
             BlankSplit.Describe(new BlankStat(-5, 0, 0, 0), 0.40));
 
         var site = BlankSplit.Summarize(SiteEntries());
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 nan%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：张数 ≥30 张）。",
             BlankSplit.Describe(site, double.NaN));
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 inf%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥inf% 或 张数 ≥30 张）。",
             BlankSplit.Describe(site, double.PositiveInfinity));
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 -inf%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：张数 ≥30 张）。",
             BlankSplit.Describe(site, double.NegativeInfinity));
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 -0%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：张数 ≥30 张）。",
             BlankSplit.Describe(site, -0.001));
-        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 0%）。",
+        Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥0% 或 张数 ≥30 张）。",
             BlankSplit.Describe(site, 0.001));
     }
 
@@ -916,9 +972,9 @@ public sealed class BlankSplitTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
             var stat = new BlankStat(38, 27, 25, 13);
-            Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，阈值 40%）。",
+            Assert.Equal("共 38 张纸，其中 27 张有一面是空白（空白页率 71%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
                 BlankSplit.Describe(stat, 0.40));
-            Assert.Equal("共 -5 张纸，其中 1 张有一面是空白（空白页率 -20%，阈值 40%）。",
+            Assert.Equal("共 -5 张纸，其中 1 张有一面是空白（空白页率 -20%，触发阈值：比例 ≥40% 或 张数 ≥30 张）。",
                 BlankSplit.Describe(new BlankStat(-5, 1, 0, 0), 0.40));
             Assert.Equal("这一单共 30 张纸，其中 26 张有一面是空白（空白页率 87%）。",
                 BlankSplit.AskHead(string.Empty, 87.0, 30, 26));

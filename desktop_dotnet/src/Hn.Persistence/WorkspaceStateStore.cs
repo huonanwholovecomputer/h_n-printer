@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Hn.Core.Printing;
 
 namespace Hn.Persistence;
 
@@ -18,7 +19,11 @@ public sealed class SavedWorkspaceFile
     [JsonPropertyName("dpi")] public int Dpi { get; set; }
     [JsonPropertyName("image_orientation")] public string ImageOrientation { get; set; } = "auto";
     [JsonPropertyName("md_engine")] public string MdEngine { get; set; } = "";
+    [JsonPropertyName("color_mode")] public string ColorMode { get; set; } = ColorModes.Default;
+    [JsonPropertyName("collate")] public bool Collate { get; set; } = true;
+    [JsonPropertyName("pages_per_sheet")] public int PagesPerSheet { get; set; } = 1;
     [JsonPropertyName("xlsx_options_json")] public string XlsxOptionsJson { get; set; } = "{}";
+    [JsonPropertyName("ppt_options_json")] public string PptOptionsJson { get; set; } = "{}";
     [JsonPropertyName("blank_tail_exclude")] public bool BlankTailExclude { get; set; }
     [JsonPropertyName("bundle_id")] public string BundleId { get; set; } = "";
     [JsonPropertyName("remedy_pending")] public string RemedyPending { get; set; } = "";
@@ -77,11 +82,45 @@ public static class WorkspaceStateStore
         try
         {
             var json = File.ReadAllText(path, Encoding.UTF8);
-            return JsonSerializer.Deserialize<SavedWorkspaceState>(json, JsonOptions);
+            var state = JsonSerializer.Deserialize<SavedWorkspaceState>(json, JsonOptions);
+            NormalizeLoaded(state);
+            return state;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return null;
+        }
+    }
+
+    /// <summary>旧工作区文件缺 color_mode/collate/pages_per_sheet 时保留属性默认值，并归一显式写坏的颜色/N-up。</summary>
+    private static void NormalizeLoaded(SavedWorkspaceState? state)
+    {
+        if (state?.Tabs is null)
+        {
+            return;
+        }
+
+        foreach (var tab in state.Tabs)
+        {
+            if (tab?.Files is null)
+            {
+                continue;
+            }
+
+            foreach (var file in tab.Files)
+            {
+                if (file is null)
+                {
+                    continue;
+                }
+
+                file.ColorMode = ColorModes.Normalize(file.ColorMode);
+                file.PagesPerSheet = NupLayout.NormalizePagesPerSheet(file.PagesPerSheet);
+                if (string.IsNullOrWhiteSpace(file.PptOptionsJson))
+                {
+                    file.PptOptionsJson = "{}";
+                }
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Hn.Core.Printing;
 
 namespace Hn.Persistence;
 
@@ -27,6 +28,9 @@ public sealed record DefaultTaskOptions
 
     public required string Duplex { get; init; }
     public required string DuplexMode { get; init; }
+    public required string ColorMode { get; init; }
+    public required bool Collate { get; init; }
+    public required int PagesPerSheet { get; init; }
     public required string Paper { get; init; }
     public required string Orientation { get; init; }
     public required double MarginTopCm { get; init; }
@@ -48,12 +52,21 @@ public sealed record DefaultTaskOptions
     public required bool SimplexEnabled { get; init; }
     public required string SimplexPages { get; init; }
     public required string MdEngine { get; init; }
+    public required string PptLayout { get; init; }
+    public required int PptSlidesPerPage { get; init; }
+    public required string PptHandoutOrder { get; init; }
+    public required string PptHandoutOrientation { get; init; }
+    public required bool PptFrameSlides { get; init; }
+    public required bool PptPrintHidden { get; init; }
 
-    /// <summary>与 Python DEFAULT_TASK_OPTIONS 相同的 23 个默认值。</summary>
+    /// <summary>与 Python DEFAULT_TASK_OPTIONS 相同的 32 个默认值。</summary>
     public static DefaultTaskOptions Default { get; } = new()
     {
         Duplex = DuplexOn,
         DuplexMode = "",
+        ColorMode = ColorModes.Default,
+        Collate = true,
+        PagesPerSheet = 1,
         Paper = PrintConfigSettings.DefaultPaperSize,
         Orientation = OrientationPortrait,
         MarginTopCm = 1.0,
@@ -75,6 +88,12 @@ public sealed record DefaultTaskOptions
         SimplexEnabled = false,
         SimplexPages = "",
         MdEngine = MdEngineAuto,
+        PptLayout = "slides",
+        PptSlidesPerPage = 4,
+        PptHandoutOrder = "horizontal",
+        PptHandoutOrientation = "auto",
+        PptFrameSlides = false,
+        PptPrintHidden = false,
     };
 
     /// <summary>从保真文档读取 default_task_options 并归一；缺失/非对象 → 完整默认值；不改文档。</summary>
@@ -100,6 +119,9 @@ public sealed record DefaultTaskOptions
         {
             Duplex = Choice(src, "duplex", new[] { DuplexOn, DuplexOff }, d.Duplex),
             DuplexMode = Choice(src, "duplex_mode", new[] { "long-edge", "short-edge" }, d.DuplexMode),
+            ColorMode = CoerceColorMode(Node(src, "color_mode")),
+            Collate = PrintConfigNormalizer.BoolOrDefault(Node(src, "collate"), d.Collate),
+            PagesPerSheet = CoercePagesPerSheet(Node(src, "pages_per_sheet")),
             Paper = PrintConfigNormalizer.NormalizePaperSize(Node(src, "paper")),
             Orientation = Choice(src, "orientation", new[] { OrientationPortrait, OrientationLandscape }, d.Orientation),
             MarginTopCm = CoerceNum(src, "margin_top_cm", d.MarginTopCm, 0.0, 20.0),
@@ -121,6 +143,12 @@ public sealed record DefaultTaskOptions
             SimplexEnabled = PrintConfigNormalizer.BoolOrDefault(Node(src, "simplex_enabled"), d.SimplexEnabled),
             SimplexPages = CoerceSimplexPages(Node(src, "simplex_pages")),
             MdEngine = Choice(src, "md_engine", new[] { "auto", "wkhtmltopdf", "browser", "pandoc" }, d.MdEngine),
+            PptLayout = Choice(src, "ppt_layout", new[] { "slides", "handouts", "notes", "outline" }, d.PptLayout),
+            PptSlidesPerPage = IntChoice(Node(src, "ppt_slides_per_page"), d.PptSlidesPerPage, new[] { 1, 2, 3, 4, 6, 9 }),
+            PptHandoutOrder = Choice(src, "ppt_handout_order", new[] { "horizontal", "vertical" }, d.PptHandoutOrder),
+            PptHandoutOrientation = Choice(src, "ppt_handout_orientation", new[] { "auto", "portrait", "landscape" }, d.PptHandoutOrientation),
+            PptFrameSlides = PrintConfigNormalizer.BoolOrDefault(Node(src, "ppt_frame_slides"), d.PptFrameSlides),
+            PptPrintHidden = PrintConfigNormalizer.BoolOrDefault(Node(src, "ppt_print_hidden"), d.PptPrintHidden),
         };
     }
 
@@ -130,6 +158,9 @@ public sealed record DefaultTaskOptions
         {
             ["duplex"] = Duplex,
             ["duplex_mode"] = DuplexMode,
+            ["color_mode"] = ColorMode,
+            ["collate"] = Collate,
+            ["pages_per_sheet"] = PagesPerSheet,
             ["paper"] = Paper,
             ["orientation"] = Orientation,
             ["margin_top_cm"] = MarginTopCm,
@@ -151,10 +182,130 @@ public sealed record DefaultTaskOptions
             ["simplex_enabled"] = SimplexEnabled,
             ["simplex_pages"] = SimplexPages,
             ["md_engine"] = MdEngine,
+            ["ppt_layout"] = PptLayout,
+            ["ppt_slides_per_page"] = PptSlidesPerPage,
+            ["ppt_handout_order"] = PptHandoutOrder,
+            ["ppt_handout_orientation"] = PptHandoutOrientation,
+            ["ppt_frame_slides"] = PptFrameSlides,
+            ["ppt_print_hidden"] = PptPrintHidden,
         };
     }
 
     private static JsonNode? Node(JsonObject src, string key) => src.TryGetPropertyValue(key, out var node) ? node : null;
+
+    /// <summary>Python _int_choice_or_default：int(value) 容错，不在白名单 → default。</summary>
+    private static int IntChoice(JsonNode? node, int fallback, int[] choices)
+    {
+        if (!TryPythonInt(node, out var parsed) || !choices.Contains(parsed))
+        {
+            return fallback;
+        }
+
+        return parsed;
+    }
+
+    private static bool TryPythonInt(JsonNode? node, out int value)
+    {
+        value = 0;
+        if (node is not JsonValue v)
+        {
+            return false;
+        }
+
+        if (v.TryGetValue<bool>(out var flag))
+        {
+            value = flag ? 1 : 0;
+            return true;
+        }
+
+        if (v.TryGetValue<int>(out var i))
+        {
+            value = i;
+            return true;
+        }
+
+        if (v.TryGetValue<long>(out var l))
+        {
+            if (l < int.MinValue || l > int.MaxValue) return false;
+            value = (int)l;
+            return true;
+        }
+
+        if (v.TryGetValue<decimal>(out var dec))
+        {
+            var truncated = decimal.Truncate(dec);
+            if (truncated < int.MinValue || truncated > int.MaxValue) return false;
+            value = (int)truncated;
+            return true;
+        }
+
+        if (v.TryGetValue<double>(out var d))
+        {
+            if (double.IsNaN(d) || double.IsInfinity(d)) return false;
+            var truncated = Math.Truncate(d);
+            if (truncated < int.MinValue || truncated > int.MaxValue) return false;
+            value = (int)truncated;
+            return true;
+        }
+
+        if (v.TryGetValue<string>(out var text))
+        {
+            var trimmed = text.Trim();
+            if (trimmed.Length == 0) return false;
+            return int.TryParse(trimmed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+        }
+
+        return false;
+    }
+
+    /// <summary>Python normalize_color_mode：只认字符串，别名/非法/非字符串一律回落 grayscale。</summary>
+    private static string CoerceColorMode(JsonNode? node)
+    {
+        return node is JsonValue value && value.TryGetValue<string>(out var text)
+            ? ColorModes.Normalize(text)
+            : ColorModes.Default;
+    }
+
+    /// <summary>Python normalize_pages_per_sheet：int() 容错，非法不在枚举内回落 1。</summary>
+    private static int CoercePagesPerSheet(JsonNode? node)
+    {
+        if (node is not JsonValue value)
+        {
+            return 1;
+        }
+
+        if (value.TryGetValue<string>(out var text))
+        {
+            return NupLayout.NormalizePagesPerSheet(text);
+        }
+
+        if (value.TryGetValue<bool>(out var flag))
+        {
+            return NupLayout.NormalizePagesPerSheet(flag);
+        }
+
+        if (value.TryGetValue<int>(out var i))
+        {
+            return NupLayout.NormalizePagesPerSheet(i);
+        }
+
+        if (value.TryGetValue<long>(out var l))
+        {
+            return NupLayout.NormalizePagesPerSheet(l);
+        }
+
+        if (value.TryGetValue<decimal>(out var dec))
+        {
+            return NupLayout.NormalizePagesPerSheet(dec);
+        }
+
+        if (value.TryGetValue<double>(out var d))
+        {
+            return NupLayout.NormalizePagesPerSheet(d);
+        }
+
+        return 1;
+    }
 
     /// <summary>Python _choice_or_default：str(value or "").strip().lower() 后查白名单，否则 default。</summary>
     private static string Choice(JsonObject src, string key, string[] choices, string fallback)
@@ -316,7 +467,7 @@ public sealed record DefaultTaskOptions
 }
 
 /// <summary>
-/// W1 设置与数据：default_task_options 写回器。仅当 dirty=true 时写；把 23 个已知键归一后覆盖/补齐，
+/// W1 设置与数据：default_task_options 写回器。仅当 dirty=true 时写；把 32 个已知键归一后覆盖/补齐，
 /// 同时保留 default_task_options 内用户未来版本新增的未知键（不因 C# 保存而丢字段），
 /// 不动 print_config.json 的其它键。
 /// </summary>
@@ -324,11 +475,13 @@ public static class DefaultTaskOptionsWriter
 {
     public static readonly IReadOnlyList<string> KnownKeys = new[]
     {
-        "duplex", "duplex_mode", "paper", "orientation",
+        "duplex", "duplex_mode", "color_mode", "collate", "pages_per_sheet", "paper", "orientation",
         "margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm",
         "header_cm", "footer_cm", "center_h", "center_v",
         "fit", "scale", "print_range", "selection", "worksheet", "dpi",
         "image_orientation", "blank_tail", "simplex_enabled", "simplex_pages", "md_engine",
+        "ppt_layout", "ppt_slides_per_page", "ppt_handout_order", "ppt_handout_orientation",
+        "ppt_frame_slides", "ppt_print_hidden",
     };
 
     private static readonly HashSet<string> KnownKeySet = new(KnownKeys, StringComparer.Ordinal);
@@ -361,7 +514,7 @@ public static class DefaultTaskOptionsWriter
         return keys;
     }
 
-    /// <summary>兼容入口：dirty=true 时写全部 23 键；false 不写。</summary>
+    /// <summary>兼容入口：dirty=true 时写全部 32 键；false 不写。</summary>
     public static bool ApplyTo(PrintConfigDocument document, DefaultTaskOptions options, bool dirty)
     {
         if (!dirty)

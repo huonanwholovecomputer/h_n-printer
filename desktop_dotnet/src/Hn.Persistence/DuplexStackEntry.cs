@@ -303,7 +303,8 @@ public sealed partial class DuplexStackEntry
         plan.Label ?? string.Empty,
         (plan.Pages ?? new List<int>()).ToList(),
         plan.Duplex,
-        plan.SecondRotate);
+        plan.SecondRotate,
+        DuplexStackJson.ReadColorMode(plan.ExtensionData));
 
     private JsonArray BuildFilePlansJson()
     {

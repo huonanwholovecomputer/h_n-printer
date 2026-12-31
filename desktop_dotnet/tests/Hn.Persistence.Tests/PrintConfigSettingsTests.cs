@@ -76,6 +76,52 @@ public class PrintConfigSettingsTests
         Assert.True(PrintConfigNormalizer.NormalizeBigJobGuard(null, null, null, N("2")).HealthGate);
     }
 
+    [Theory]
+    [InlineData(null, 30)]
+    [InlineData("30", 30)]
+    [InlineData("0", 0)]
+    [InlineData("-1", 30)]
+    [InlineData("999", 999)]
+    [InlineData("1000", 999)]
+    [InlineData("12.9", 12)]
+    [InlineData("true", 1)]
+    [InlineData("\"60\"", 60)]
+    [InlineData("\"bad\"", 30)]
+    public void NormalizeBlankSplitMinBlanks_matches_python(string? raw, int want)
+    {
+        Assert.Equal(want, PrintConfigNormalizer.NormalizeBlankSplitMinBlanks(N(raw)));
+    }
+
+    [Fact]
+    public void BlankSplitMinBlanks_defaults_to_30_and_writes_only_when_dirty()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-settings-minblanks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var doc = ReadDoc(dir, "{\"paper_size\":\"A4\"}", out var path);
+            var loaded = PrintConfigSettings.Read(doc);
+            Assert.Equal(30, loaded.BlankSplitMinBlanks);
+            Assert.False(doc.Contains(SettingKeys.BlankSplitMinBlanks));
+
+            var edited = loaded with { BlankSplitMinBlanks = 45 };
+            var written = PrintConfigSettingsWriter.ApplyTo(doc, edited, new[] { SettingKeys.BlankSplitMinBlanks });
+            Assert.Equal(new[] { SettingKeys.BlankSplitMinBlanks }, written);
+            Assert.Equal(45, doc.GetNode(SettingKeys.BlankSplitMinBlanks)!.GetValue<int>());
+            PrintConfigStore.Save(path, doc);
+            Assert.Equal(45, PrintConfigSettings.Read(PrintConfigStore.Read(path)).BlankSplitMinBlanks);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     [Fact]
     public void Normalizers_handle_programmatic_json_values_created_from_clr_numbers()
     {

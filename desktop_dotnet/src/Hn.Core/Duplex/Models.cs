@@ -8,7 +8,8 @@ public sealed record FilePlan(
     string Label,
     IReadOnlyList<int> Pages,
     bool Duplex = true,
-    bool? SecondRotate = null);
+    bool? SecondRotate = null,
+    string ColorMode = "");
 
 /// <summary>
 /// 一张纸：<see cref="SideA"/> = 先出现的那一页，<see cref="SideB"/> = 后出现的那一页（null = 该面空白）。
@@ -18,7 +19,8 @@ public sealed record Sheet(
     string Label,
     int? SideA,
     int? SideB,
-    bool RotateSecond = false);
+    bool RotateSecond = false,
+    string ColorMode = "");
 
 /// <summary>
 /// 一趟里的一个槽位 = 进纸盒里被抽走的一张纸。<see cref="Page"/> 为 null 表示打一张空白占位页。
@@ -28,7 +30,8 @@ public sealed record PassSlot(
     string Label,
     int? Page,
     int SheetIndex,
-    bool Rotate = false);
+    bool Rotate = false,
+    string ColorMode = "");
 
 /// <summary>
 /// 两趟打印计划。页码全程 1-based；<see cref="PassPageIndices"/> 是唯一一处 1-based → 0-based 的转换。
@@ -88,6 +91,13 @@ public sealed class PrintPlan
     /// </summary>
     public IReadOnlyList<int?> PassPageIndices(int which) =>
         PassSlots(which).Select(s => s.Page is null ? (int?)null : s.Page.Value - 1).ToList();
+
+    /// <summary>
+    /// 第 <paramref name="which"/> 趟逐面的颜色模式表（对齐 Python <c>pass_color_modes</c>）；
+    /// 空串表示沿用作业默认配色；空白占位槽继承同纸颜色。
+    /// </summary>
+    public IReadOnlyList<string> PassColorModes(int which) =>
+        PassSlots(which).Select(s => s.ColorMode ?? string.Empty).ToList();
 
     private static int CountBlanks(IReadOnlyList<PassSlot> slots) => slots.Count(s => s.Page is null);
 }

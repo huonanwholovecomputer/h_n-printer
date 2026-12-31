@@ -34,9 +34,29 @@ internal struct PdfiumSizeF
     public float Height;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct PdfiumMatrix
+{
+    public float A;
+    public float B;
+    public float C;
+    public float D;
+    public float E;
+    public float F;
+}
+
+/// <summary>FPDF_FILEWRITE 头布局（fpdf_save.h）：version + 回调指针；后续 State 为本实现私有的非托管状态指针。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct PdfiumFileWrite
+{
+    public int Version;
+    public delegate* unmanaged[Cdecl]<PdfiumFileWrite*, byte*, uint, int> WriteBlock;
+    public IntPtr State;
+}
+
 /// <summary>
 /// 原生 pdfium.dll 的 C ABI 声明（P1-00 定版：直接 P/Invoke，不经 Docnet 托管封装）。
-/// 目前只含 pdf.inspect 需要的函数；P1-02 渲染层在同一文件补 FPDFBitmap_*/FPDFPageObj_*。
+/// 含 inspect/渲染/文本抽取与矢量 N-up（form XObject）所需函数。
 /// </summary>
 internal static class PdfiumNative
 {
@@ -122,6 +142,73 @@ internal static class PdfiumNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int FPDFPageObj_GetStrokeWidth(IntPtr pageObj, out float width);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_GetBounds(IntPtr pageObj, out float left, out float bottom, out float right, out float top);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPath_GetDrawMode(IntPtr pathObj, out int fillMode, out int strokeMode);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPath_SetDrawMode(IntPtr pathObj, int fillMode, int strokeMode);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFPageObj_CreateNewRect(float x, float y, float width, float height);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_SetStrokeColor(IntPtr pageObj, uint r, uint g, uint b, uint a);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_SetFillColor(IntPtr pageObj, uint r, uint g, uint b, uint a);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_SetStrokeWidth(IntPtr pageObj, float width);
+
+    // ---- 矢量 N-up（fpdf_edit.h / fpdf_save.h）----
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDF_CreateNewDocument();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDF_NewXObjectFromPage(IntPtr destDoc, IntPtr srcDoc, int srcPageIndex);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDF_NewFormObjectFromXObject(IntPtr xobject);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDF_CloseXObject(IntPtr xobject);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFPage_New(IntPtr document, int pageIndex, double width, double height);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDFPage_InsertObject(IntPtr page, IntPtr pageObj);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPage_GenerateContent(IntPtr page);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFPageObj_SetMatrix(IntPtr pageObj, ref PdfiumMatrix matrix);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDFPageObj_Destroy(IntPtr pageObj);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDF_SaveAsCopy(IntPtr document, IntPtr fileWrite, uint flags);
+
+    // ---- 文本抽取（fpdf_text.h）----
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFText_LoadPage(IntPtr page);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void FPDFText_ClosePage(IntPtr textPage);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFText_CountChars(IntPtr textPage);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFText_GetText(IntPtr textPage, int startIndex, int count, IntPtr result);
 }
 
 /// <summary>一页的 PDFium 句柄（必须 Dispose；不持有位图）。</summary>

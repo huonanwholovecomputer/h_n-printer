@@ -19,7 +19,7 @@ public sealed record CloudUploadResult(
     int PageCount,
     long ServerTs,
     string? Error);
-public sealed record CloudThumbnailResult(bool Success, string? Error);
+public sealed record CloudThumbnailResult(bool Success, string? Error, int Status = 0);
 public sealed record CloudTakeOrdersResult(bool Success, int Status, string Message);
 
 public sealed record CloudOrderNumberResult(bool Success, int Status, string OrderNumber, string Message);
@@ -41,10 +41,21 @@ public sealed class CloudHttpClient
     private readonly string _apiBase;
     private readonly string _clientId;
     private readonly CloudDeviceTokenRecovery _recovery;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private static readonly TimeSpan[] LocalOrderThumbRetryDelays =
+    {
+        TimeSpan.FromSeconds(1.5),
+        TimeSpan.FromSeconds(3.0),
+    };
     /// <summary>向上报本机可用 Markdown 引擎（逗号分隔，随 pull 查询传给后端设备能力）。null/空 = 不下发参数（旧契约）。</summary>
     public Func<string>? MdEnginesReport { get; set; }
 
-    public CloudHttpClient(HttpClient http, string apiBaseUrl, string clientId, CloudDeviceTokenRecovery recovery)
+    public CloudHttpClient(
+        HttpClient http,
+        string apiBaseUrl,
+        string clientId,
+        CloudDeviceTokenRecovery recovery,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         if (!Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var baseUri)
@@ -61,6 +72,7 @@ public sealed class CloudHttpClient
         _apiBase = apiBaseUrl.TrimEnd('/');
         _clientId = clientId;
         _recovery = recovery ?? throw new ArgumentNullException(nameof(recovery));
+        _delay = delay ?? Task.Delay;
     }
 
     /// <summary>
@@ -606,7 +618,20 @@ public sealed class CloudHttpClient
             ["fmt"] = fmt,
             ["data"] = Convert.ToBase64String(data),
         };
-        return await PostThumbnailAsync("/api/local/order_thumb", payload, cancellationToken).ConfigureAwait(false);
+        // 首页若遇到 404「订单不存在」，多半是 /api/local_orders 仍在上报/刚提交完（离线补报与打印收尾并发）：
+        // 对齐 Python cloud_client.upload_order_thumb_pages，短退避重试 2 次（1.5s → 3s）；其它失败立即返回。
+        // 延迟可经构造函数注入，测试不真的等待。
+        var delays = page == 1 ? LocalOrderThumbRetryDelays : Array.Empty<TimeSpan>();
+        CloudThumbnailResult result;
+        for (var attempt = 0; ; attempt++)
+        {
+            result = await PostThumbnailAsync("/api/local/order_thumb", payload, cancellationToken).ConfigureAwait(false);
+            if (result.Success || result.Status != 404 || attempt >= delays.Length)
+            {
+                return result;
+            }
+            await _delay(delays[attempt], cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<CloudThumbnailResult> PostThumbnailAsync(string path, JsonObject payload, CancellationToken cancellationToken)
@@ -619,11 +644,12 @@ public sealed class CloudHttpClient
             }, cancellationToken).ConfigureAwait(false);
         if (response is null)
         {
-            return new CloudThumbnailResult(false, "HTTP 缩略图上传异常：" + sendError);
+            return new CloudThumbnailResult(false, "HTTP 缩略图上传异常：" + sendError, 0);
         }
 
         using (response)
         {
+            var status = (int)response.StatusCode;
             string text;
             try
             {
@@ -635,7 +661,7 @@ public sealed class CloudHttpClient
             }
             catch (Exception exception) when (exception is IOException or HttpRequestException or TaskCanceledException)
             {
-                return new CloudThumbnailResult(false, "HTTP 缩略图响应读取失败：" + exception.Message);
+                return new CloudThumbnailResult(false, "HTTP 缩略图响应读取失败：" + exception.Message, status);
             }
 
             JsonObject? root = null;
@@ -643,10 +669,10 @@ public sealed class CloudHttpClient
             if (!response.IsSuccessStatusCode || root is null || !(root["success"] is JsonValue sv && sv.TryGetValue<bool>(out var ok) && ok))
             {
                 var message = root?["message"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : $"HTTP {(int)response.StatusCode}";
-                return new CloudThumbnailResult(false, "HTTP 缩略图上传失败：" + message);
+                return new CloudThumbnailResult(false, "HTTP 缩略图上传失败：" + message, status);
             }
 
-            return new CloudThumbnailResult(true, null);
+            return new CloudThumbnailResult(true, null, status);
         }
     }
 

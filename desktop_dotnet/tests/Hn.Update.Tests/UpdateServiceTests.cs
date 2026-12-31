@@ -181,6 +181,14 @@ public class UpdateServiceTests
             Assert.Contains("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-", text);
             Assert.Contains(setup, text);
             Assert.Contains("tasklist /FI \"IMAGENAME eq hn-desktop.exe\"", text);
+            Assert.Contains($"start \"\" /wait \"%SETUP%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=\"C:\\Program Files\\h_n printer\"", text);
+            Assert.Contains("if errorlevel 1 goto install_failed", text);
+            Assert.Contains("Hn.Desktop.exe", text);
+            Assert.Contains("INSTALL_FAILED.txt", text);
+            Assert.Contains("update_rollback_note.txt", text);
+            Assert.Contains("请勿删除或覆盖", text);
+            Assert.DoesNotContain("del /q", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("move /y", text, StringComparison.OrdinalIgnoreCase);
             Assert.Empty(handler.Urls);
         }
         finally

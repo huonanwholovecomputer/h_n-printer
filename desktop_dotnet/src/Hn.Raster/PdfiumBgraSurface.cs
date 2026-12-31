@@ -104,6 +104,35 @@ public sealed unsafe class PdfiumBgraSurface : IDisposable
 
     public int CoverageMilli() => CoverageMilliCore(0, 0, Width, Height);
 
+    /// <summary>
+    /// 灰度模式落到彩色设备（BGRA 表面）：按 ITU-R 601 亮度就地反饱和，R=G=B（无彩）；
+    /// alpha 保持 255，覆盖率口径与 <see cref="CoverageMilliCore"/> 一致。
+    /// </summary>
+    public void DesaturateToLuminance()
+    {
+        if (_buffer == null)
+        {
+            return;
+        }
+
+        for (var y = 0; y < Height; y++)
+        {
+            var row = _buffer + (long)y * Stride;
+            for (var x = 0; x < Width; x++)
+            {
+                var index = x * 4;
+                var b = row[index];
+                var g = row[index + 1];
+                var r = row[index + 2];
+                var gray = (byte)((19595 * r + 38470 * g + 7471 * b + 0x8000) >> 16);
+                row[index] = gray;
+                row[index + 1] = gray;
+                row[index + 2] = gray;
+                row[index + 3] = 0xFF;
+            }
+        }
+    }
+
     public void Dispose()
     {
         lock (PdfiumRuntime.SyncRoot)

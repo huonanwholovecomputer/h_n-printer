@@ -6,7 +6,9 @@ namespace Hn.Documents.External;
 
 /// <summary>
 /// Markdown → Pandoc 自包含 HTML → wkhtmltopdf → PDF（P1-03，对齐 Python <c>_convert_md_via_pandoc</c>）：
-///   · pandoc 参数固定：-t html5 --standalone --embed-resources --resource-path=&lt;源目录&gt; --metadata title=... -o output.html；
+///   · pandoc 参数固定：-t html5 --standalone --metadata title=... -o output.html；
+///     **不传** --embed-resources / --resource-path（Y11：否则 pandoc 会自行抓取远程资源/内嵌外部文件绕过安全管线），
+///     生成的 HTML 统一过 <see cref="WkhtmltopdfConverter"/> 的 HtmlSafety（远程引用剥离 + 源目录内本地图片内联）；
 ///   · 临时 input.md / output.html 全部清理，pandoc 90 秒超时杀进程树；
 ///   · pandoc 产物注入统一页面 CSS 后必须重新过 HtmlSafety（危险语法拒绝/本地图片内联/远程引用剥离）再走 wkhtmltopdf；
 ///   · pandoc 缺失/失败时由上层回落 auto 引擎。
@@ -52,8 +54,6 @@ public static class PandocMarkdownConverter
                     inputMd,
                     "-t", "html5",
                     "--standalone",
-                    "--embed-resources",
-                    "--resource-path=" + sourceDir,
                     "--metadata", "title=" + (string.IsNullOrWhiteSpace(title) ? "document" : title),
                     "-o", outputHtml,
                 },

@@ -24,6 +24,8 @@ public enum MonochromeRenderChoice
 {
     /// <summary>彩色机：渲 RGB 24bit。</summary>
     ColorRgb,
+    /// <summary>彩色机 + grayscale：灰度 8bit 语义，输出等值 R=G=B（无彩）。</summary>
+    GrayscaleRgb,
     /// <summary>黑白机 + 纯黑文字/线条：8bit 灰度 → 1bit 硬阈值 136。</summary>
     GrayHardMono1,
     /// <summary>黑白机 + 图片/非黑文字/灰底纹/彩填充/Shading：8bit 灰度 → 1bit Floyd–Steinberg 抖动。</summary>
@@ -186,5 +188,32 @@ public static class RasterPlanner
         }
 
         return needsDither ? MonochromeRenderChoice.GrayDitherMono1 : MonochromeRenderChoice.GrayHardMono1;
+    }
+
+    /// <summary>
+    /// 三态颜色规划（对齐 Python pdf_printer 逐面颜色分支）：
+    ///   · bw：任意设备都强制硬阈值 1bit（不抖动）；
+    ///   · color：彩色机 RGB/BGRA，黑白机降级为抖动 1bit；
+    ///   · grayscale：黑白机沿用 NeedsDither 自适应（抖动/硬阈值），彩色机输出 8bit 灰度等值 RGB。
+    /// </summary>
+    public static MonochromeRenderChoice ChooseColorMode(bool monochromeDevice, bool needsDither, string? colorMode)
+    {
+        var mode = Hn.Core.Printing.ColorModes.Normalize(colorMode);
+        if (!monochromeDevice)
+        {
+            return mode switch
+            {
+                Hn.Core.Printing.ColorModes.Color => MonochromeRenderChoice.ColorRgb,
+                Hn.Core.Printing.ColorModes.Bw => MonochromeRenderChoice.GrayHardMono1,
+                _ => MonochromeRenderChoice.GrayscaleRgb,
+            };
+        }
+
+        return mode switch
+        {
+            Hn.Core.Printing.ColorModes.Bw => MonochromeRenderChoice.GrayHardMono1,
+            Hn.Core.Printing.ColorModes.Color => MonochromeRenderChoice.GrayDitherMono1,
+            _ => needsDither ? MonochromeRenderChoice.GrayDitherMono1 : MonochromeRenderChoice.GrayHardMono1,
+        };
     }
 }

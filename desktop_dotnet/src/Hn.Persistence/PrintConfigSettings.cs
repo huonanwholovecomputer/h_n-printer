@@ -12,10 +12,15 @@ public static class SettingKeys
     public const string BlankSplitAsk = "blank_split_ask";
     public const string BlankSplitThresholdManual = "blank_split_threshold_manual";
     public const string BlankSplitThresholdAuto = "blank_split_threshold_auto";
+    public const string BlankSplitMinBlanks = "blank_split_min_blanks";
     public const string BigJobChunkSides = "big_job_chunk_sides";
     public const string BigJobChunkThreshold = "big_job_chunk_threshold";
     public const string BigJobChunkPauseMs = "big_job_chunk_pause_ms";
     public const string PrinterHealthGate = "printer_health_gate";
+    public const string SimplexPrice = "simplex_price";
+    public const string DuplexPrice = "duplex_price";
+    public const string ColorSimplexPrice = "color_simplex_price";
+    public const string ColorDuplexPrice = "color_duplex_price";
 }
 
 /// <summary>W1 归一后的设置快照（只读视图；修改经 ApplyTo 且必须先声明 dirty 键）。</summary>
@@ -31,6 +36,9 @@ public sealed record PrintConfigSettings
     public const int ScalePercentMax = 400;
     public const double BlankThresholdManualDefault = 0.40;
     public const double BlankThresholdAutoDefault = 0.60;
+    public const int BlankSplitMinBlanksDefault = 30;
+    public const int BlankSplitMinBlanksMin = 0;
+    public const int BlankSplitMinBlanksMax = 999;
     public const int ChunkSidesDefault = 40;
     public const int ChunkSidesMin = 0;
     public const int ChunkSidesMax = 400;
@@ -40,6 +48,10 @@ public sealed record PrintConfigSettings
     public const int ChunkPauseDefault = 400;
     public const int ChunkPauseMin = 0;
     public const int ChunkPauseMax = 5000;
+    public const decimal SimplexPriceDefault = 0.2m;
+    public const decimal DuplexPriceDefault = 0.3m;
+    public const decimal ColorSimplexPriceDefault = 0.4m;
+    public const decimal ColorDuplexPriceDefault = 0.6m;
 
     public required string PaperSize { get; init; }
     public required string ScaleMode { get; init; }
@@ -47,10 +59,15 @@ public sealed record PrintConfigSettings
     public required bool BlankSplitAsk { get; init; }
     public required double BlankSplitThresholdManual { get; init; }
     public required double BlankSplitThresholdAuto { get; init; }
+    public required int BlankSplitMinBlanks { get; init; }
     public required int BigJobChunkSides { get; init; }
     public required int BigJobChunkThreshold { get; init; }
     public required int BigJobChunkPauseMs { get; init; }
     public required bool PrinterHealthGate { get; init; }
+    public decimal SimplexPrice { get; init; } = SimplexPriceDefault;
+    public decimal DuplexPrice { get; init; } = DuplexPriceDefault;
+    public decimal ColorSimplexPrice { get; init; } = ColorSimplexPriceDefault;
+    public decimal ColorDuplexPrice { get; init; } = ColorDuplexPriceDefault;
 
     /// <summary>从保真文档读取并归一（等价 Python master 的 PrinterConfig.load + 各属性口径）；不改文档。</summary>
     public static PrintConfigSettings Read(PrintConfigDocument document)
@@ -70,10 +87,19 @@ public sealed record PrintConfigSettings
             BlankSplitAsk = PrintConfigNormalizer.BoolOrDefault(document.GetNode(SettingKeys.BlankSplitAsk), defaultValue: true),
             BlankSplitThresholdManual = PrintConfigNormalizer.NormalizeBlankSplitThreshold(document.GetNode(SettingKeys.BlankSplitThresholdManual), autoDuplex: false),
             BlankSplitThresholdAuto = PrintConfigNormalizer.NormalizeBlankSplitThreshold(document.GetNode(SettingKeys.BlankSplitThresholdAuto), autoDuplex: true),
+            BlankSplitMinBlanks = PrintConfigNormalizer.NormalizeBlankSplitMinBlanks(document.GetNode(SettingKeys.BlankSplitMinBlanks)),
             BigJobChunkSides = sides,
             BigJobChunkThreshold = threshold,
             BigJobChunkPauseMs = pause,
             PrinterHealthGate = health,
+            SimplexPrice = PrintConfigNormalizer.NormalizePrice(
+                document.GetNode(SettingKeys.SimplexPrice), SimplexPriceDefault),
+            DuplexPrice = PrintConfigNormalizer.NormalizePrice(
+                document.GetNode(SettingKeys.DuplexPrice), DuplexPriceDefault),
+            ColorSimplexPrice = PrintConfigNormalizer.NormalizePrice(
+                document.GetNode(SettingKeys.ColorSimplexPrice), ColorSimplexPriceDefault),
+            ColorDuplexPrice = PrintConfigNormalizer.NormalizePrice(
+                document.GetNode(SettingKeys.ColorDuplexPrice), ColorDuplexPriceDefault),
         };
     }
 }
@@ -183,6 +209,53 @@ public static class PrintConfigNormalizer
         return value;
     }
 
+    /// <summary>
+    /// 空白页张数阈值（<c>blank_split_min_blanks</c>）：与比例阈值是「或」关系，0 = 关掉张数触发。
+    /// 口径对齐 Python <c>PrinterConfig.blank_split_min_blanks_value()</c>：缺键/坏值/负数回落 30，
+    /// 上限 999；浮点按 int 截断，字符串数字可转。
+    /// </summary>
+    public static int NormalizeBlankSplitMinBlanks(JsonNode? node)
+    {
+        var value = PrintConfigSettings.BlankSplitMinBlanksDefault;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<int>(out var i))
+            {
+                value = i;
+            }
+            else if (v.TryGetValue<long>(out var l))
+            {
+                value = l > int.MaxValue ? int.MaxValue : l < int.MinValue ? int.MinValue : (int)l;
+            }
+            else if (v.TryGetValue<bool>(out var b))
+            {
+                value = b ? 1 : 0;
+            }
+            else if (v.TryGetValue<double>(out var d) && double.IsFinite(d))
+            {
+                var truncated = Math.Truncate(d);
+                value = truncated >= int.MaxValue ? int.MaxValue : truncated <= int.MinValue ? int.MinValue : (int)truncated;
+            }
+            else if (v.TryGetValue<decimal>(out var dec))
+            {
+                var truncated = Math.Truncate(dec);
+                value = truncated >= int.MaxValue ? int.MaxValue : truncated <= int.MinValue ? int.MinValue : (int)truncated;
+            }
+            else if (v.TryGetValue<string>(out var s)
+                     && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = parsed;
+            }
+        }
+
+        if (value < 0)
+        {
+            return PrintConfigSettings.BlankSplitMinBlanksDefault;
+        }
+
+        return Math.Min(PrintConfigSettings.BlankSplitMinBlanksMax, value);
+    }
+
     public static (int Sides, int Threshold, int PauseMs, bool HealthGate) NormalizeBigJobGuard(
         JsonNode? sidesNode,
         JsonNode? thresholdNode,
@@ -209,6 +282,51 @@ public static class PrintConfigNormalizer
             return flag;
         }
 
+        if (value.TryGetValue<int>(out var integer))
+        {
+            if (integer == 0)
+            {
+                return false;
+            }
+
+            if (integer == 1)
+            {
+                return true;
+            }
+
+            return defaultValue;
+        }
+
+        if (value.TryGetValue<long>(out var longNumber))
+        {
+            if (longNumber == 0)
+            {
+                return false;
+            }
+
+            if (longNumber == 1)
+            {
+                return true;
+            }
+
+            return defaultValue;
+        }
+
+        if (value.TryGetValue<decimal>(out var decimalNumber))
+        {
+            if (decimalNumber == 0m)
+            {
+                return false;
+            }
+
+            if (decimalNumber == 1m)
+            {
+                return true;
+            }
+
+            return defaultValue;
+        }
+
         if (value.TryGetValue<double>(out var number))
         {
             if (number == 0.0)
@@ -223,6 +341,73 @@ public static class PrintConfigNormalizer
         }
 
         return defaultValue;
+    }
+
+    /// <summary>
+    /// Python <c>_num_or_default(value, default, float)</c>：缺键/null/非数值/NaN/Inf 回落默认，
+    /// 数值（bool/int/float）与数字字符串采用原值（不做正数夹取）。
+    /// </summary>
+    public static decimal NormalizePrice(JsonNode? node, decimal fallback)
+    {
+        if (node is not JsonValue value)
+        {
+            return fallback;
+        }
+
+        if (value.TryGetValue<bool>(out var flag))
+        {
+            return flag ? 1m : 0m;
+        }
+
+        if (value.TryGetValue<int>(out var i))
+        {
+            return i;
+        }
+
+        if (value.TryGetValue<long>(out var l))
+        {
+            return l;
+        }
+
+        if (value.TryGetValue<decimal>(out var dec))
+        {
+            return dec;
+        }
+
+        if (value.TryGetValue<double>(out var d))
+        {
+            if (!double.IsFinite(d))
+            {
+                return fallback;
+            }
+
+            try
+            {
+                return (decimal)d;
+            }
+            catch (OverflowException)
+            {
+                return fallback;
+            }
+        }
+
+        if (value.TryGetValue<string>(out var text))
+        {
+            var trimmed = text.Trim();
+            if (trimmed.Length == 0)
+            {
+                return fallback;
+            }
+
+            if (decimal.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return parsed;
+            }
+
+            return fallback;
+        }
+
+        return fallback;
     }
 
     private static int IntInRange(JsonNode? node, int defaultValue, int min, int max)
@@ -311,9 +496,11 @@ public static class PrintConfigSettingsWriter
     private static readonly HashSet<string> KnownKeys = new(StringComparer.Ordinal)
     {
         SettingKeys.PaperSize, SettingKeys.ScaleMode, SettingKeys.ScalePercent, SettingKeys.BlankSplitAsk,
-        SettingKeys.BlankSplitThresholdManual, SettingKeys.BlankSplitThresholdAuto,
+        SettingKeys.BlankSplitThresholdManual, SettingKeys.BlankSplitThresholdAuto, SettingKeys.BlankSplitMinBlanks,
         SettingKeys.BigJobChunkSides, SettingKeys.BigJobChunkThreshold, SettingKeys.BigJobChunkPauseMs,
         SettingKeys.PrinterHealthGate,
+        SettingKeys.SimplexPrice, SettingKeys.DuplexPrice,
+        SettingKeys.ColorSimplexPrice, SettingKeys.ColorDuplexPrice,
     };
 
     /// <summary>按 dirtyKeys 把 settings 的归一值写回 doc；返回实际写入的键（未知键忽略）。</summary>
@@ -350,6 +537,9 @@ public static class PrintConfigSettingsWriter
                 case SettingKeys.BlankSplitThresholdAuto:
                     document.BlankSplitThresholdAuto = settings.BlankSplitThresholdAuto;
                     break;
+                case SettingKeys.BlankSplitMinBlanks:
+                    document.BlankSplitMinBlanks = settings.BlankSplitMinBlanks;
+                    break;
                 case SettingKeys.BigJobChunkSides:
                     document.BigJobChunkSides = settings.BigJobChunkSides;
                     break;
@@ -362,11 +552,65 @@ public static class PrintConfigSettingsWriter
                 case SettingKeys.PrinterHealthGate:
                     document.PrinterHealthGate = settings.PrinterHealthGate;
                     break;
+                case SettingKeys.SimplexPrice:
+                    document.SimplexPrice = settings.SimplexPrice;
+                    break;
+                case SettingKeys.DuplexPrice:
+                    document.DuplexPrice = settings.DuplexPrice;
+                    break;
+                case SettingKeys.ColorSimplexPrice:
+                    document.ColorSimplexPrice = settings.ColorSimplexPrice;
+                    break;
+                case SettingKeys.ColorDuplexPrice:
+                    document.ColorDuplexPrice = settings.ColorDuplexPrice;
+                    break;
             }
 
             written.Add(key);
         }
 
         return written;
+    }
+}
+
+/// <summary>
+/// print_config.json 四个单价的保真读写器（主窗/设置页可直接调用）：
+/// 读取 Python 配置里的 simplex_price / duplex_price / color_simplex_price / color_duplex_price
+/// （缺失/损坏值按 <c>_num_or_default</c> 回落 0.2/0.3/0.4/0.6），
+/// 写回只改这四个键并保留其余未知键与嵌套字段。
+/// </summary>
+public static class PrintConfigPrices
+{
+    public const decimal SimplexDefault = PrintConfigSettings.SimplexPriceDefault;
+    public const decimal DuplexDefault = PrintConfigSettings.DuplexPriceDefault;
+    public const decimal ColorSimplexDefault = PrintConfigSettings.ColorSimplexPriceDefault;
+    public const decimal ColorDuplexDefault = PrintConfigSettings.ColorDuplexPriceDefault;
+
+    public static (decimal Simplex, decimal Duplex, decimal ColorSimplex, decimal ColorDuplex) ReadPrices(string configPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+        var document = PrintConfigStore.Read(configPath);
+        return (
+            PrintConfigNormalizer.NormalizePrice(document.GetNode(SettingKeys.SimplexPrice), SimplexDefault),
+            PrintConfigNormalizer.NormalizePrice(document.GetNode(SettingKeys.DuplexPrice), DuplexDefault),
+            PrintConfigNormalizer.NormalizePrice(document.GetNode(SettingKeys.ColorSimplexPrice), ColorSimplexDefault),
+            PrintConfigNormalizer.NormalizePrice(document.GetNode(SettingKeys.ColorDuplexPrice), ColorDuplexDefault));
+    }
+
+    public static void WritePrices(
+        string configPath,
+        decimal simplex,
+        decimal duplex,
+        decimal colorSimplex,
+        decimal colorDuplex)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+        PrintConfigStore.Update(configPath, document =>
+        {
+            document.SimplexPrice = simplex;
+            document.DuplexPrice = duplex;
+            document.ColorSimplexPrice = colorSimplex;
+            document.ColorDuplexPrice = colorDuplex;
+        });
     }
 }

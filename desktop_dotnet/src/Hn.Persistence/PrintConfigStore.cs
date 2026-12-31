@@ -78,6 +78,44 @@ public sealed class PrintConfigDocument
         return null;
     }
 
+    public decimal? GetDecimal(string key)
+    {
+        var node = GetNode(key);
+        if (node is not JsonValue value)
+        {
+            return null;
+        }
+
+        if (value.TryGetValue<decimal>(out var dec))
+        {
+            return dec;
+        }
+
+        if (value.TryGetValue<int>(out var i))
+        {
+            return i;
+        }
+
+        if (value.TryGetValue<long>(out var l))
+        {
+            return l;
+        }
+
+        if (value.TryGetValue<double>(out var d) && double.IsFinite(d))
+        {
+            try
+            {
+                return (decimal)d;
+            }
+            catch (OverflowException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
     public void SetString(string key, string? value)
     {
         if (value is null)
@@ -103,6 +141,18 @@ public sealed class PrintConfigDocument
     }
 
     public void SetDouble(string key, double? value)
+    {
+        if (value is null)
+        {
+            Root.Remove(key);
+        }
+        else
+        {
+            Root[key] = JsonValue.Create(value.Value);
+        }
+    }
+
+    public void SetDecimal(string key, decimal? value)
     {
         if (value is null)
         {
@@ -145,10 +195,15 @@ public sealed class PrintConfigDocument
     public bool? BlankSplitAsk { get => GetBool("blank_split_ask"); set => SetBool("blank_split_ask", value); }
     public double? BlankSplitThresholdManual { get => GetDouble("blank_split_threshold_manual"); set => SetDouble("blank_split_threshold_manual", value); }
     public double? BlankSplitThresholdAuto { get => GetDouble("blank_split_threshold_auto"); set => SetDouble("blank_split_threshold_auto", value); }
+    public int? BlankSplitMinBlanks { get => GetInt("blank_split_min_blanks"); set => SetInt("blank_split_min_blanks", value); }
     public int? BigJobChunkSides { get => GetInt("big_job_chunk_sides"); set => SetInt("big_job_chunk_sides", value); }
     public int? BigJobChunkThreshold { get => GetInt("big_job_chunk_threshold"); set => SetInt("big_job_chunk_threshold", value); }
     public int? BigJobChunkPauseMs { get => GetInt("big_job_chunk_pause_ms"); set => SetInt("big_job_chunk_pause_ms", value); }
     public bool? PrinterHealthGate { get => GetBool("printer_health_gate"); set => SetBool("printer_health_gate", value); }
+    public decimal? SimplexPrice { get => GetDecimal("simplex_price"); set => SetDecimal("simplex_price", value); }
+    public decimal? DuplexPrice { get => GetDecimal("duplex_price"); set => SetDecimal("duplex_price", value); }
+    public decimal? ColorSimplexPrice { get => GetDecimal("color_simplex_price"); set => SetDecimal("color_simplex_price", value); }
+    public decimal? ColorDuplexPrice { get => GetDecimal("color_duplex_price"); set => SetDecimal("color_duplex_price", value); }
     public bool? CloudEnabled { get => GetBool("cloud_enabled"); set => SetBool("cloud_enabled", value); }
 
     private static int? ReadInt(JsonNode? node)

@@ -47,9 +47,12 @@ public sealed class PublisherSubmitWorker
             try { opts = JsonNode.Parse(submission.PayloadJson) as JsonObject ?? new JsonObject(); }
             catch (System.Text.Json.JsonException) { opts = new JsonObject(); }
             var retention = ReadInt(opts["retention_hours"], 0);
-            foreach (var row in rows)
+            var fileOptions = opts["files"] as JsonArray;
+            for (var idx = 0; idx < rows.Count; idx++)
             {
+                var row = rows[idx];
                 cancellationToken.ThrowIfCancellationRequested();
+                var fileOpt = fileOptions is not null && idx < fileOptions.Count ? fileOptions[idx] as JsonObject : null;
                 if (!File.Exists(row.Path))
                 {
                     _store.SetFileState(submissionId, row.Path, "failed", "文件已不存在，请重新选择");
@@ -67,7 +70,16 @@ public sealed class PublisherSubmitWorker
                 }
 
                 _progress?.Invoke("正在上传：" + Path.GetFileName(row.Path));
-                var response = await _client.UploadAsync(row.Path, Path.GetFileName(row.Path), retention, submission.TargetClientId, cancellationToken).ConfigureAwait(false);
+                var response = await _client.UploadAsync(
+                    row.Path,
+                    Path.GetFileName(row.Path),
+                    retention,
+                    submission.TargetClientId,
+                    cancellationToken,
+                    NormalizeColorMode(Text(fileOpt?["color_mode"])),
+                    ReadCollate(fileOpt?["collate"]),
+                    NormalizePagesPerSheet(ReadInt(fileOpt?["pages_per_sheet"], 1)),
+                    NormalizePptOptionsJson(fileOpt?["ppt_options"])).ConfigureAwait(false);
                 var fileId = Text(response["file_id"]);
                 if (fileId.Length == 0) throw new PublisherException("服务器没有返回 file_id", "BAD_RESPONSE", 0);
                 var pageCount = ReadInt(response["page_count"], row.PageCount);
@@ -175,6 +187,10 @@ public sealed class PublisherSubmitWorker
                 ["sort_index"] = ReadInt(fileOpt?["sort_index"], idx),
                 ["bundle_id"] = Text(fileOpt?["bundle_id"]),
                 ["bundle_label"] = Text(fileOpt?["bundle_label"]),
+                ["color_mode"] = NormalizeColorMode(Text(fileOpt?["color_mode"])),
+                ["collate"] = ReadCollate(fileOpt?["collate"]),
+                ["pages_per_sheet"] = NormalizePagesPerSheet(ReadInt(fileOpt?["pages_per_sheet"], 1)),
+                ["ppt_options"] = NormalizePptOptionsObject(fileOpt?["ppt_options"]),
             });
         }
 
@@ -222,6 +238,22 @@ public sealed class PublisherSubmitWorker
     }
 
     public static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    private static JsonObject NormalizePptOptionsObject(JsonNode? node)
+    {
+        return node switch
+        {
+            JsonObject obj => PptTaskOptions.NormalizeOverrideJson(obj),
+            JsonValue value when value.TryGetValue<string>(out var text) => PptTaskOptions.NormalizeOverrideJson(text),
+            _ => new JsonObject(),
+        };
+    }
+
+    private static string NormalizePptOptionsJson(JsonNode? node)
+    {
+        var normalized = NormalizePptOptionsObject(node);
+        return normalized.Count == 0 ? "{}" : normalized.ToJsonString();
+    }
 
     public static int ReadInt(JsonNode? node, int fallback)
     {
@@ -275,6 +307,35 @@ public sealed class PublisherSubmitWorker
 
         return false;
     }
+
+    /// <summary>多份对照：缺省（旧载荷）保持 true；bool / 0-1 / 常见字符串均容错。</summary>
+    public static bool ReadCollate(JsonNode? node)
+    {
+        if (node is JsonValue value)
+        {
+            if (value.TryGetValue<bool>(out var b)) return b;
+            if (value.TryGetValue<int>(out var i)) return i != 0;
+            if (value.TryGetValue<long>(out var l)) return l != 0;
+            if (value.TryGetValue<string>(out var s))
+            {
+                var text = s.Trim().ToLowerInvariant();
+                if (text is "0" or "false" or "no" or "off") return false;
+                if (text is "1" or "true" or "yes" or "on") return true;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>颜色模式 wire 归一（与 Python COLOR_MODES 同口径）。</summary>
+    public static string NormalizeColorMode(string? value)
+    {
+        var raw = (value ?? "").Trim().ToLowerInvariant();
+        return raw is "grayscale" or "bw" or "color" ? raw : "grayscale";
+    }
+
+    /// <summary>每版页数 wire 归一（与 Python NUP_CHOICES 同口径）。</summary>
+    public static int NormalizePagesPerSheet(int value) => value is 1 or 2 or 4 or 6 or 8 or 16 ? value : 1;
 }
 
 public sealed record PublisherPollResult(bool Success, string? Error, IReadOnlyList<JsonObject> Orders);

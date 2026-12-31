@@ -187,6 +187,37 @@ internal static class DuplexStackJson
     };
 
     /// <summary>
+    /// Python <c>_plan_rotate</c> 口径的三态读取：缺键/null → null；bool 原样；
+    /// 数字非 0 为 true；字符串 1/true/yes/on 为 true；其它脏值按 false（与 Python 一致）。
+    /// </summary>
+    internal static bool? PlanRotate(JsonElement? el)
+    {
+        if (el is null)
+        {
+            return null;
+        }
+
+        var value = el.Value;
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Null:
+            case JsonValueKind.Undefined:
+                return null;
+            case JsonValueKind.True:
+                return true;
+            case JsonValueKind.False:
+                return false;
+            case JsonValueKind.Number:
+                return value.TryGetDouble(out var number) && number != 0;
+            case JsonValueKind.String:
+                var text = (value.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                return text is "1" or "true" or "yes" or "on";
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
     /// Python `[int(p) for p in (obj.get(name) or [])]`：缺键/NULL/假值 → 空列表；
     /// 数组里任意一项不可转整数 ⇒ 整个计划作废（返回 false），而不是留半截页序。
     /// </summary>
@@ -324,6 +355,22 @@ internal static class DuplexStackJson
         return array;
     }
 
+    internal static string ReadColorMode(IReadOnlyDictionary<string, JsonElement>? extensionData)
+    {
+        if (extensionData is not null
+            && extensionData.TryGetValue("color_mode", out var value)
+            && value.ValueKind == JsonValueKind.String)
+        {
+            var raw = value.GetString();
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                return Hn.Core.Printing.ColorModes.Normalize(raw);
+            }
+        }
+
+        return string.Empty;
+    }
+
     internal static void CopyExtensions(
         JsonObject target,
         IReadOnlyDictionary<string, JsonElement>? extensionData)
@@ -349,6 +396,9 @@ internal static class DuplexStackJson
 /// </summary>
 public sealed class DuplexStackFilePlan
 {
+    private bool? _secondRotate;
+    private bool _secondRotateSpecified;
+
     [JsonPropertyName("label")]
     public string Label { get; set; } = string.Empty;
 
@@ -367,7 +417,25 @@ public sealed class DuplexStackFilePlan
     /// <summary>null = 跟随整叠名义方向（旧清单没有该字段的情形）。</summary>
     [JsonPropertyName("second_rotate")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public bool? SecondRotate { get; set; }
+    public bool? SecondRotate
+    {
+        get => _secondRotate;
+        set
+        {
+            _secondRotate = value;
+            _secondRotateSpecified = true;
+        }
+    }
+
+    /// <summary>JSON 里是否显式出现了 second_rotate 键（显式 null 与旧清单缺省区分，用于无损往返）。</summary>
+    [JsonIgnore]
+    internal bool SecondRotateSpecified => _secondRotateSpecified;
+
+    internal void SetSecondRotate(bool? value, bool specified)
+    {
+        _secondRotate = value;
+        _secondRotateSpecified = specified;
+    }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement> ExtensionData { get; set; } = new();
@@ -393,10 +461,11 @@ public sealed class DuplexStackFilePlan
             Duplex = DuplexStackJson.TryProp(fp, "duplex", out var duplex)
                 ? DuplexStackJson.PyTruthy(duplex)
                 : true,
-            SecondRotate = DuplexStackJson.TryProp(fp, "second_rotate", out var secondRotate)
-                ? DuplexStackJson.BoolOnly(secondRotate)
-                : null,
         };
+        if (DuplexStackJson.TryProp(fp, "second_rotate", out var secondRotate))
+        {
+            plan.SetSecondRotate(DuplexStackJson.PlanRotate(secondRotate), specified: true);
+        }
 
         if (DuplexStackJson.TryReadPages(fp, "file_pages", out var own) && own.Count == pages.Count)
         {
@@ -429,6 +498,11 @@ public sealed class DuplexStackFilePlan
             item.FilePages = filePages.ToList();
         }
 
+        if (!string.IsNullOrWhiteSpace(plan.ColorMode))
+        {
+            item.ExtensionData["color_mode"] = JsonSerializer.SerializeToElement(plan.ColorMode);
+        }
+
         return item;
     }
 
@@ -440,8 +514,8 @@ public sealed class DuplexStackFilePlan
             Pages = Pages?.ToList() ?? new List<int>(),
             Duplex = Duplex,
             FilePages = FilePages?.ToList(),
-            SecondRotate = SecondRotate,
         };
+        copy.SetSecondRotate(SecondRotate, SecondRotateSpecified);
         foreach (var pair in ExtensionData ?? new Dictionary<string, JsonElement>())
         {
             copy.ExtensionData[pair.Key] = pair.Value;
@@ -463,9 +537,12 @@ public sealed class DuplexStackFilePlan
             obj["file_pages"] = DuplexStackJson.ToIntArray(FilePages);
         }
 
-        if (SecondRotate.HasValue)
+        // True/False 显式落盘；显式 null 也写回 null；旧清单缺键则省略（缺键读取仍为 null 兜底）。
+        if (SecondRotate.HasValue || SecondRotateSpecified)
         {
-            obj["second_rotate"] = SecondRotate.Value;
+            obj["second_rotate"] = SecondRotate.HasValue
+                ? JsonValue.Create(SecondRotate.Value)
+                : null;
         }
 
         DuplexStackJson.CopyExtensions(obj, ExtensionData);

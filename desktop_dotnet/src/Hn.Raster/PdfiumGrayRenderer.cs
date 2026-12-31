@@ -76,6 +76,57 @@ public sealed class PdfiumGrayDocument : IDisposable
         }
     }
 
+    /// <summary>抽取该页文本（含 Form XObject 内文本；用于 N-up 选页/矢量保真断言）。</summary>
+    public string ExtractPageText(int zeroBasedIndex)
+    {
+        using var page = PdfiumPageHandle.Load(_document, zeroBasedIndex);
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            var textPage = PdfiumNative.FPDFText_LoadPage(page.Handle);
+            if (textPage == IntPtr.Zero)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                var count = PdfiumNative.FPDFText_CountChars(textPage);
+                if (count <= 0)
+                {
+                    return string.Empty;
+                }
+
+                var buffer = new ushort[count + 2];
+                int written;
+                unsafe
+                {
+                    fixed (ushort* ptr = buffer)
+                    {
+                        written = PdfiumNative.FPDFText_GetText(textPage, 0, count, (IntPtr)ptr);
+                    }
+                }
+
+                var length = Math.Min(count, Math.Max(0, written - 1));
+                if (length <= 0)
+                {
+                    return string.Empty;
+                }
+
+                var chars = new char[length];
+                for (var i = 0; i < length; i++)
+                {
+                    chars[i] = (char)buffer[i];
+                }
+
+                return new string(chars);
+            }
+            finally
+            {
+                PdfiumNative.FPDFText_ClosePage(textPage);
+            }
+        }
+    }
+
     private sealed class ObjectAccumulator
     {
         public int Text;

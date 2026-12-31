@@ -1,4 +1,5 @@
 using Hn.Core.Duplex;
+using Hn.Core.Printing;
 
 namespace Hn.Printing;
 
@@ -29,6 +30,12 @@ public sealed record PrintSequenceOptions
     public string Orientation { get; init; } = "portrait";
     public string DuplexMode { get; init; } = string.Empty;
     public bool Monochrome { get; init; } = true;
+    /// <summary>颜色模式：grayscale(默认)/bw/color；与 Monochrome 的兼容解析见 <see cref="EffectiveColorMode"/>。</summary>
+    public string ColorMode { get; init; } = ColorModes.Default;
+    /// <summary>多份对照（true=逐份 1,2 1,2；false=逐页/逐张连续 1,1 2,2）。默认 true。</summary>
+    public bool Collate { get; init; } = true;
+    /// <summary>有效颜色：显式 bw/color 优先；grayscale + Monochrome=false（旧调用）⇒ color；否则 grayscale。</summary>
+    public string EffectiveColorMode => PrintColorResolver.Effective(ColorMode, Monochrome);
     /// <summary>null = 按模式默认（单面/自动双面允许分块；手动双面两趟一律不分块）。</summary>
     public bool? SplitAllowed { get; init; }
     public int ChunkSides { get; init; } = 40;
@@ -45,6 +52,8 @@ public sealed record PrintSequenceOptions
 public sealed record PrintSequencePlan
 {
     public required string Mode { get; init; }
+    /// <summary>作业级有效颜色模式（逐面颜色见各 PrintSide.ColorMode / PassColorModes）。</summary>
+    public string ColorMode { get; init; } = ColorModes.Grayscale;
     public PrintJobSpec? SingleJob { get; init; }
     public IReadOnlyList<PrintSide>? SingleSides { get; init; }
     public PrintJobSpec? Pass1Job { get; init; }
@@ -55,6 +64,17 @@ public sealed record PrintSequencePlan
     public int TotalSides { get; init; }
     public int BlankPlaceholders { get; init; }
     public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+
+    /// <summary>第 pass 趟（1=单面/第1趟，2=手动第2趟）逐面颜色模式（空白占位同样携带所属纸颜色）。</summary>
+    public IReadOnlyList<string> PassColorModes(int pass)
+    {
+        IReadOnlyList<PrintSide>? sides = pass == 1
+            ? (SingleSides ?? Pass1Sides)
+            : Pass2Sides;
+        return sides is null
+            ? Array.Empty<string>()
+            : sides.Select(side => side.ColorMode).ToList();
+    }
 }
 
 /// <summary>
@@ -115,20 +135,36 @@ public static class PrintSequencePlanner
     {
         var sides = new List<PrintSide>();
         var index = 0;
-        for (var copy = 0; copy < options.Copies; copy++)
+        var colorMode = options.EffectiveColorMode;
+        var monochrome = colorMode != ColorModes.Color;
+        void AddSimplex(int page)
         {
+            sides.Add(new PrintSide
+            {
+                PageNumber = page,
+                SheetIndex = index,
+                Pass = 1,
+                Rotation = PrintRotation.None,
+                Label = label,
+                Monochrome = monochrome,
+                ColorMode = colorMode,
+            });
+            index++;
+        }
+
+        if (!options.Collate && options.Copies > 1)
+        {
+            // 非对照：逐页连续 copies 次（1,1,1 2,2,2）。
             foreach (var page in options.Pages)
             {
-                sides.Add(new PrintSide
-                {
-                    PageNumber = page,
-                    SheetIndex = index,
-                    Pass = 1,
-                    Rotation = PrintRotation.None,
-                    Label = label,
-                    Monochrome = options.Monochrome,
-                });
-                index++;
+                for (var copy = 0; copy < options.Copies; copy++) AddSimplex(page);
+            }
+        }
+        else
+        {
+            for (var copy = 0; copy < options.Copies; copy++)
+            {
+                foreach (var page in options.Pages) AddSimplex(page);
             }
         }
 
@@ -136,6 +172,7 @@ public static class PrintSequencePlanner
         return new PrintSequencePlan
         {
             Mode = "simplex",
+            ColorMode = colorMode,
             SingleJob = job,
             SingleSides = sides,
             Sheets = sides.Count,
@@ -146,16 +183,43 @@ public static class PrintSequencePlanner
     private static PrintSequencePlan BuildAutoDuplex(PrintSequenceOptions options, string label)
     {
         var sequence = new List<int?>();
-        var separator = options.Copies > 1 && options.Pages.Count % 2 == 1;
-        for (var copy = 0; copy < options.Copies; copy++)
+        if (!options.Collate && options.Copies > 1)
         {
-            sequence.AddRange(options.Pages.Select(page => (int?)page));
-            if (separator && copy < options.Copies - 1)
+            // 非对照：按整张纸（两面一对）连续重复 copies 次；
+            // 末张奇数页在前 copies-1 份补空白背面，保证每张纸正反配对不错乱。
+            for (var i = 0; i < options.Pages.Count; i += 2)
             {
-                sequence.Add(null);
+                var sideA = options.Pages[i];
+                var sideB = i + 1 < options.Pages.Count ? options.Pages[i + 1] : (int?)null;
+                for (var copy = 0; copy < options.Copies; copy++)
+                {
+                    sequence.Add(sideA);
+                    if (sideB is not null)
+                    {
+                        sequence.Add(sideB);
+                    }
+                    else if (copy < options.Copies - 1)
+                    {
+                        sequence.Add(null);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var separator = options.Copies > 1 && options.Pages.Count % 2 == 1;
+            for (var copy = 0; copy < options.Copies; copy++)
+            {
+                sequence.AddRange(options.Pages.Select(page => (int?)page));
+                if (separator && copy < options.Copies - 1)
+                {
+                    sequence.Add(null);
+                }
             }
         }
 
+        var colorMode = options.EffectiveColorMode;
+        var monochrome = colorMode != ColorModes.Color;
         var sides = new List<PrintSide>(sequence.Count);
         for (var i = 0; i < sequence.Count; i++)
         {
@@ -166,7 +230,8 @@ public static class PrintSequencePlanner
                 Pass = 1,
                 Rotation = PrintRotation.None,
                 Label = label,
-                Monochrome = options.Monochrome,
+                Monochrome = monochrome,
+                ColorMode = colorMode,
             });
         }
 
@@ -174,6 +239,7 @@ public static class PrintSequencePlanner
         return new PrintSequencePlan
         {
             Mode = "auto",
+            ColorMode = colorMode,
             SingleJob = job,
             SingleSides = sides,
             Sheets = (sequence.Count + 1) / 2,
@@ -184,12 +250,15 @@ public static class PrintSequencePlanner
 
     private static PrintSequencePlan BuildManualDuplex(PrintSequenceOptions options, string label)
     {
+        var colorMode = options.EffectiveColorMode;
+        var monochrome = colorMode != ColorModes.Color;
         var plan = ManualDuplexPlanner.PlanPasses(
-            new[] { new FilePlan(label, options.Pages, Duplex: true) },
+            new[] { new FilePlan(label, options.Pages, Duplex: true, SecondRotate: null, ColorMode: colorMode) },
             options.Copies,
             options.First,
             options.ReverseSecond,
-            options.SecondRotate180);
+            options.SecondRotate180,
+            options.Collate);
 
         var pass1 = plan.FirstPass.Select(slot => new PrintSide
         {
@@ -198,7 +267,8 @@ public static class PrintSequencePlanner
             Pass = 1,
             Rotation = PrintRotation.None,
             Label = label,
-            Monochrome = options.Monochrome,
+            Monochrome = monochrome,
+            ColorMode = string.IsNullOrWhiteSpace(slot.ColorMode) ? colorMode : ColorModes.Normalize(slot.ColorMode),
         }).ToList();
         var pass2 = plan.SecondPass.Select(slot => new PrintSide
         {
@@ -207,7 +277,8 @@ public static class PrintSequencePlanner
             Pass = 2,
             Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
             Label = label,
-            Monochrome = options.Monochrome,
+            Monochrome = monochrome,
+            ColorMode = string.IsNullOrWhiteSpace(slot.ColorMode) ? colorMode : ColorModes.Normalize(slot.ColorMode),
         }).ToList();
 
         // 手动双面两趟都必须按单面驱动（Duplex=off），且不分块：翻纸前必须保证整趟已经送完。
@@ -216,6 +287,7 @@ public static class PrintSequencePlanner
         return new PrintSequencePlan
         {
             Mode = "manual",
+            ColorMode = colorMode,
             Pass1Job = job1,
             Pass1Sides = pass1,
             Pass2Job = job2,
@@ -236,7 +308,8 @@ public static class PrintSequencePlanner
         Paper = options.Paper,
         Orientation = options.Orientation,
         Copies = 1,
-        Monochrome = options.Monochrome,
+        Monochrome = options.EffectiveColorMode != ColorModes.Color,
+        ColorMode = options.EffectiveColorMode,
         SplitAllowed = splitAllowed,
         ChunkSides = options.ChunkSides,
         ChunkThreshold = options.ChunkThreshold,

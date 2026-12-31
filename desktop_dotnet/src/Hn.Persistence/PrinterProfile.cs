@@ -63,6 +63,20 @@ public sealed class PrinterProfile
     [JsonPropertyName("next_order_gate")]
     public bool NextOrderGate { get; set; }
 
+    /// <summary>彩色打印能力：true=彩色机 / false=黑白机 / null=未知（由探测决定）。</summary>
+    [JsonPropertyName("supports_color")]
+    public bool? SupportsColor { get; set; }
+
+    private string _defaultColorMode = string.Empty;
+
+    /// <summary>本机默认颜色模式覆写：""=跟随全局 | grayscale | bw | color（setter 归一非法值为 ""）。</summary>
+    [JsonPropertyName("default_color_mode")]
+    public string DefaultColorMode
+    {
+        get => _defaultColorMode;
+        set => _defaultColorMode = PrinterColorPolicy.NormalizeOverride(value);
+    }
+
     /// <summary>未知字段：从旧/新版本 Python 写下的键全部原样保留（回退 Python 不丢键）。</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement> ExtensionData { get; set; } = new();

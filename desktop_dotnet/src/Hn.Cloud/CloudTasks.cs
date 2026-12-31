@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Hn.Core.Presentation;
 
 namespace Hn.Cloud;
 
@@ -43,7 +44,11 @@ public sealed record CloudPrintTask(
     bool CoverPage,
     double CoverPagePrice,
     JsonObject Raw,
-    string MdEngine = "");
+    string MdEngine = "",
+    string ColorMode = "grayscale",
+    bool Collate = true,
+    int PagesPerSheet = 1,
+    string PptOptionsJson = "{}");
 
 /// <summary>print_task 载荷解析（容错：字段缺失用 Python CloudTask 同口径默认；缺 task_id/非正数视为无法识别的任务）。</summary>
 public static class CloudPrintTaskParser
@@ -66,6 +71,11 @@ public static class CloudPrintTaskParser
         string? Opt(string name) => options?.TryGetPropertyValue(name, out var n) == true ? StringValue(n) : null;
         string? Top(string name) => root.TryGetPropertyValue(name, out var n) ? StringValue(n) : null;
         string? OptOrTop(string name) => Opt(name) ?? Top(name);
+        JsonNode? OptOrTopNode(string name)
+        {
+            if (options?.TryGetPropertyValue(name, out var n) == true && n is not null) return n;
+            return root.TryGetPropertyValue(name, out var t) && t is not null ? t : null;
+        }
 
         var copies = 1;
         if (options?.TryGetPropertyValue("copies", out var oc) == true && oc is not null)
@@ -89,6 +99,13 @@ public static class CloudPrintTaskParser
             // Python: float(data.get("cover_page_price", 0.10) or 0.10)
             coverPagePrice = 0.10;
         }
+
+        var colorNode = OptOrTopNode("color_mode");
+        var colorMode = NormalizeColorMode(colorNode is null ? null : StringValue(colorNode));
+        var collateNode = OptOrTopNode("collate");
+        var collate = collateNode is null ? true : BoolLoose(collateNode);
+        var pagesPerSheet = NormalizePagesPerSheet(OptOrTopNode("pages_per_sheet"));
+        var pptOptionsJson = NormalizePptOptionsJson(OptOrTopNode("ppt_options"));
 
         task = new CloudPrintTask(
             TaskId: taskId,
@@ -124,7 +141,11 @@ public static class CloudPrintTaskParser
             CoverPage: BoolLoose(root["cover_page"]),
             CoverPagePrice: coverPagePrice,
             Raw: (JsonObject)root.DeepClone(),
-            MdEngine: (OptOrTop("md_engine") ?? "").Trim().ToLowerInvariant() is var md && md is "auto" or "wkhtmltopdf" or "browser" or "pandoc" ? md : "");
+            MdEngine: (OptOrTop("md_engine") ?? "").Trim().ToLowerInvariant() is var md && md is "auto" or "wkhtmltopdf" or "browser" or "pandoc" ? md : "",
+            ColorMode: colorMode,
+            Collate: collate,
+            PagesPerSheet: pagesPerSheet,
+            PptOptionsJson: pptOptionsJson);
 
         return true;
     }
@@ -233,6 +254,52 @@ public static class CloudPrintTaskParser
 
         return false;
     }
+
+    private static string NormalizeColorMode(string? value)
+    {
+        var raw = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return raw is "grayscale" or "bw" or "color" ? raw : "grayscale";
+    }
+
+    private static int NormalizePagesPerSheet(JsonNode? node)
+    {
+        var parsed = IntValue(node);
+        return parsed is 1 or 2 or 4 or 6 or 8 or 16 ? parsed.Value : 1;
+    }
+
+    private static string NormalizePptOptionsJson(JsonNode? node)
+    {
+        JsonObject? raw = node switch
+        {
+            JsonObject obj => obj,
+            JsonValue value when value.TryGetValue<string>(out var text) => ParsePptOptionsText(text),
+            _ => null,
+        };
+        if (raw is null || raw.Count == 0)
+        {
+            return "{}";
+        }
+
+        var normalized = PptOptions.FromJson(raw);
+        return normalized is null ? "{}" : PptOptions.ToJson(normalized).ToJsonString();
+    }
+
+    private static JsonObject? ParsePptOptionsText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>print_success 上报数据（实际打印配置；backend 会同步 order_files 的实际份数/单双面/范围/页数/归属/覆盖率）。</summary>
@@ -243,7 +310,11 @@ public sealed record CloudTaskSuccessData(
     int PageCount,
     string? OwnerName = null,
     bool IsAdminPrint = false,
-    JsonNode? Coverage = null);
+    JsonNode? Coverage = null,
+    string ColorMode = "grayscale",
+    bool Collate = true,
+    int PagesPerSheet = 1,
+    string PptOptionsJson = "{}");
 
 public enum CloudTaskOutcome
 {
@@ -276,6 +347,9 @@ public static class CloudTaskReportPayloads
             ["page_range"] = data.PageRange,
             ["page_count"] = data.PageCount,
             ["is_admin_print"] = data.IsAdminPrint,
+            ["color_mode"] = NormalizeColorMode(data.ColorMode),
+            ["collate"] = data.Collate,
+            ["pages_per_sheet"] = NormalizePagesPerSheet(data.PagesPerSheet),
         };
         if (!string.IsNullOrEmpty(data.OwnerName))
         {
@@ -287,7 +361,47 @@ public static class CloudTaskReportPayloads
             payload["coverage"] = data.Coverage.DeepClone();
         }
 
+        var pptOptions = NormalizePptOptionsText(data.PptOptionsJson);
+        if (pptOptions is not null)
+        {
+            payload["ppt_options"] = pptOptions;
+        }
+
         return payload;
+    }
+
+    private static string NormalizeColorMode(string? value)
+    {
+        var raw = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return raw is "grayscale" or "bw" or "color" ? raw : "grayscale";
+    }
+
+    private static int NormalizePagesPerSheet(int value) => value is 1 or 2 or 4 or 6 or 8 or 16 ? value : 1;
+
+    private static JsonObject? NormalizePptOptionsText(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        JsonObject? raw;
+        try
+        {
+            raw = JsonNode.Parse(json) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (raw is null || raw.Count == 0)
+        {
+            return null;
+        }
+
+        var normalized = PptOptions.FromJson(raw);
+        return normalized is null ? null : PptOptions.ToJson(normalized);
     }
 
     public static JsonObject BuildFailure(int taskId, string error)

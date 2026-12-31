@@ -82,6 +82,10 @@ public static class LocalOrdersProjection
                 var files = new JsonArray();
                 var totalPages = 0;
                 var totalSheets = 0;
+                var colorPages = 0;
+                var colorSheets = 0;
+                var bwPages = 0;
+                var bwSheets = 0;
                 var coverPages = 0;
                 var coverWeighted = 0.0;
                 var coverEquiv = 0.0;
@@ -93,20 +97,30 @@ public static class LocalOrdersProjection
                         for (var i = 0; i < parsed.Count; i++)
                         {
                             if (parsed[i] is not JsonObject f) continue;
-                            var seq = f["seq"] ?? f["id"] ?? ("f" + files.Count);
+                            var seq = f["seq"] ?? f["id"];
+                            if (seq is null || (seq is JsonValue seqValue && seqValue.TryGetValue<string>(out var seqText) && seqText.Length == 0))
+                            {
+                                seq = "f" + files.Count;
+                            }
                             var copies = IntOf(f["copies"], 1);
-                            var pageCount = IntOf(f["page_count"], 0);
+                            if (copies <= 0) copies = 1;
+                            var pageCount = Math.Max(0, IntOf(f["page_count"], 0));
                             var cost = DoubleOf(f["cost"], 0);
                             var isFree = BoolOf(f["is_free"], false);
-                            var duplex = StringOf(f["duplex"], "on");
+                            var duplexRaw = StringOf(f["duplex"], "on").Trim();
+                            var duplex = duplexRaw.Length == 0 ? "on" : duplexRaw;
                             var pageRange = StringOf(f["page_range"], "");
                             var simplexPages = StringOf(f["simplex_pages"], "");
-                            var (eff, perSheets) = SettlementMath.FileSheets(pageCount, duplex, pageRange, simplexPages);
+                            var colorMode = StringOf(f["color_mode"], "grayscale").Trim().ToLowerInvariant();
+                            if (colorMode is not ("grayscale" or "bw" or "color")) colorMode = "grayscale";
+                            var collate = BoolOf(f["collate"], true);
+                            var pagesPerSheet = SettlementMath.NormalizePagesPerSheet(IntOf(f["pages_per_sheet"], 1));
+                            var (eff, perSheets) = SettlementMath.FileSheets(pageCount, duplex, pageRange, simplexPages, pagesPerSheet);
                             var fileCoveragePages = IntOf(f["coverage_pages"], 0);
                             var fileCoverageAvg = DoubleOf(f["coverage_avg"], 0);
                             var fileCoverageEquiv = DoubleOf(f["coverage_equiv"], 0);
                             var fileCoverageEst = IntOf(f["coverage_estimated_pages"], 0);
-                            files.Add(new JsonObject
+                            var fileObject = new JsonObject
                             {
                                 ["id"] = seq.DeepClone(),
                                 ["file_name"] = StringOf(f["file_name"], ""),
@@ -115,6 +129,9 @@ public static class LocalOrdersProjection
                                 ["duplex"] = duplex,
                                 ["page_range"] = pageRange,
                                 ["simplex_pages"] = simplexPages,
+                                ["color_mode"] = colorMode,
+                                ["collate"] = collate,
+                                ["pages_per_sheet"] = pagesPerSheet,
                                 ["total_price"] = Math.Round(cost, 2, MidpointRounding.AwayFromZero),
                                 ["status"] = rowStatus,
                                 ["is_free"] = isFree,
@@ -126,9 +143,25 @@ public static class LocalOrdersProjection
                                 ["coverage_equiv"] = Math.Round(fileCoverageEquiv, 2),
                                 ["coverage_pages"] = fileCoveragePages,
                                 ["coverage_estimated_pages"] = fileCoverageEst,
-                            });
+                            };
+                            // v7.54 页面目前不消费 ppt_options，但离线库载荷如有该字段则原样透传（旧库无此键保持缺省）。
+                            if (f["ppt_options"] is JsonObject pptOptions)
+                            {
+                                fileObject["ppt_options"] = pptOptions.DeepClone();
+                            }
+                            files.Add(fileObject);
                             totalPages += eff * copies;
                             totalSheets += perSheets * copies;
+                            if (colorMode == "color")
+                            {
+                                colorPages += eff * copies;
+                                colorSheets += perSheets * copies;
+                            }
+                            else
+                            {
+                                bwPages += eff * copies;
+                                bwSheets += perSheets * copies;
+                            }
                             if (fileCoveragePages > 0)
                             {
                                 coverPages += fileCoveragePages;
@@ -144,6 +177,10 @@ public static class LocalOrdersProjection
                     files = new JsonArray();
                     totalPages = 0;
                     totalSheets = 0;
+                    colorPages = 0;
+                    colorSheets = 0;
+                    bwPages = 0;
+                    bwSheets = 0;
                     coverPages = 0;
                     coverWeighted = 0;
                     coverEquiv = 0;
@@ -157,6 +194,11 @@ public static class LocalOrdersProjection
                     ["created_at"] = createdAt,
                     ["total_page_count"] = totalPages,
                     ["total_sheet_count"] = totalSheets,
+                    ["color_pages"] = colorPages,
+                    ["color_sheets"] = colorSheets,
+                    ["bw_pages"] = bwPages,
+                    ["bw_sheets"] = bwSheets,
+                    ["has_color"] = colorPages > 0,
                     ["files_count"] = files.Count,
                     ["coverage_avg"] = coverPages > 0 ? Math.Round(coverWeighted / coverPages, 2) : 0.0,
                     ["coverage_equiv"] = Math.Round(coverEquiv, 2),

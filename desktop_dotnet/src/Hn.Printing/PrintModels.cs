@@ -1,3 +1,5 @@
+using Hn.Core.Printing;
+
 namespace Hn.Printing;
 
 /// <summary>真实打印作业开始后的设备度量（在 BeginJob 之后可用）。</summary>
@@ -37,6 +39,10 @@ public sealed record PrintJobSpec
     public string Orientation { get; init; } = "portrait";
     public int Copies { get; init; } = 1;
     public bool Monochrome { get; init; } = true;
+    /// <summary>颜色模式：grayscale(默认)/bw/color；显式 bw/color 优先，grayscale + Monochrome=false 兼容旧调用按 color。</summary>
+    public string ColorMode { get; init; } = ColorModes.Default;
+    /// <summary>解析后的有效颜色模式（兼容旧 Monochrome 属性）。</summary>
+    public string EffectiveColorMode => PrintColorResolver.Effective(ColorMode, Monochrome);
 
     /// <summary>是否允许按大作业分块（手动双面/攒批第 1 趟/校准/虚拟打印机必须 false）。</summary>
     public bool SplitAllowed { get; init; } = true;
@@ -59,6 +65,8 @@ public sealed record PrintSide
     public string Label { get; init; } = string.Empty;
     public bool Monochrome { get; init; }
     public bool NeedsDither { get; init; }
+    /// <summary>逐面颜色模式（空串 = 沿用作业/设备默认）；非空时覆盖作业颜色。</summary>
+    public string ColorMode { get; init; } = string.Empty;
     public bool BlankPlaceholder => PageNumber is null;
     public int PixelWidth { get; init; }
     public int PixelHeight { get; init; }
@@ -74,6 +82,8 @@ public sealed record PrintPageCommand
     public int SideIndexInChunk { get; init; }
     public int GlobalSideIndex { get; init; }
     public PrintSide Side { get; init; } = new();
+    /// <summary>本面最终生效的颜色模式（写命令时已解析，供后端/录单审计）。</summary>
+    public string ColorMode { get; init; } = string.Empty;
     public PrintBitmapFormat BitmapFormat { get; init; } = PrintBitmapFormat.Gray8;
     public byte[]? PixelBytes { get; init; }
     /// <summary>非托管像素缓冲（P1-02b 原生渲染帧）；仅在 PrintPage 调用期间有效，后端不得保留。</summary>
@@ -103,3 +113,28 @@ public sealed record PrintJobRunResult(
     int PagesSent,
     IReadOnlyList<PrintChunkPlan> Chunks,
     IReadOnlyList<DrainResult> Drains);
+
+/// <summary>大作业分块：一块开始送印时的信息（只报告事件，绝不因回调异常中断打印）。</summary>
+public sealed record PrintChunkStartInfo(int Index, int Total, int Sides, int AllSides);
+
+/// <summary>大作业分块：一块出完/排空后、下一块开始前的确认信息。</summary>
+public sealed record PrintChunkGateInfo(
+    int IndexDone,
+    int Total,
+    int SidesDone,
+    int NextIndex,
+    int NextSides,
+    int AllSides,
+    bool Drained);
+
+/// <summary>
+/// 一次打印运行的观察钩子（2026-12-31 拆单/大作业常驻窗）：
+///   · <see cref="OnProgress"/>：(本次运行已送面数, 本次运行总面数)，每送一面回调一次；
+///   · <see cref="OnChunkStart"/>：大作业分块（块数 &gt; 1）每块开始送印时回调一次；
+///   · <see cref="ChunkGate"/>：每块出纸/排空后、下一块开始前回调；返回 false = 操作员停止后续分块。
+///     未提供 / 返回异常一律按旧行为自动继续（fail-open）；无人值守路径不挂 ChunkGate。
+/// </summary>
+public sealed record PrintChunkHooks(
+    Action<PrintChunkStartInfo>? OnChunkStart = null,
+    Func<PrintChunkGateInfo, bool>? ChunkGate = null,
+    Action<int, int>? OnProgress = null);

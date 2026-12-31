@@ -11,7 +11,7 @@ public sealed record CloudPricingCacheEntry(JsonObject Pricing, string Source, s
 /// <summary>
 /// 云端定价本地兜底缓存（对齐 Python local_print_tool/pricing_cache.py）：
 ///   · 文件 `<dataDir>/pricing_cache.json`，内容 {pricing, source, fetched_at}；
-///   · Normalize 只收计价字段：simplex_price/duplex_price（必须 > 0）、cover_page_price（允许 0）、
+///   · Normalize 只收计价字段：simplex_price/duplex_price/color_simplex_price/color_duplex_price（必须 > 0）、cover_page_price（允许 0）、
 ///     delivery_percentages / urgency_prices（键→数字映射，只收数字且非空）；拒绝字符串/布尔/负价等；
 ///   · Save 对无有效字段的输入不覆盖旧缓存；原子写（同目录临时文件 + 覆盖移动）；
 ///   · Load/LoadWithMeta 对缺失/损坏/非对象/无有效字段返回 null；
@@ -19,7 +19,7 @@ public sealed record CloudPricingCacheEntry(JsonObject Pricing, string Source, s
 /// </summary>
 public static class CloudPricing
 {
-    private static readonly string[] ScalarFields = { "simplex_price", "duplex_price", "cover_page_price" };
+    private static readonly string[] ScalarFields = { "simplex_price", "duplex_price", "cover_page_price", "color_simplex_price", "color_duplex_price" };
     private static readonly string[] MapFields = { "delivery_percentages", "urgency_prices" };
 
     public static JsonObject Normalize(JsonNode? pricing)

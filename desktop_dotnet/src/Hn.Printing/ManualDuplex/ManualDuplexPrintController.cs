@@ -39,6 +39,7 @@ public sealed class ManualDuplexPrintController : IDisposable
     private readonly ManualDuplexJobPlan _plan;
     private readonly IManualDuplexOutcomeSink? _outcomeSink;
     private readonly Func<PrintSide, RenderedPrintFrame?>? _frameProvider;
+    private readonly PrintChunkHooks? _hooks;
     private CancellationTokenSource? _outputWaitCts;
     private Task<DrainResult?>? _outputWaitTask;
     private PrintJobRunResult? _pass1Result;
@@ -53,7 +54,8 @@ public sealed class ManualDuplexPrintController : IDisposable
         ManualDuplexSession session,
         ManualDuplexJobPlan plan,
         IManualDuplexOutcomeSink? outcomeSink = null,
-        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null)
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null,
+        PrintChunkHooks? hooks = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _session = session ?? throw new ArgumentNullException(nameof(session));
@@ -65,6 +67,7 @@ public sealed class ManualDuplexPrintController : IDisposable
 
         _outcomeSink = outcomeSink;
         _frameProvider = frameProvider;
+        _hooks = hooks;
     }
 
     public ManualDuplexSession Session => _session;
@@ -92,7 +95,7 @@ public sealed class ManualDuplexPrintController : IDisposable
         _session.Announce(_plan.EstimateSeconds, _plan.GateRatio, _plan.GateExtra, _plan.Sheets);
         try
         {
-            _pass1Result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass1.Job, _plan.Pass1.Sides, _frameProvider, cancellationToken);
+            _pass1Result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass1.Job, _plan.Pass1.Sides, _frameProvider, cancellationToken, _hooks);
         }
         catch (Exception exception)
         {
@@ -162,7 +165,7 @@ public sealed class ManualDuplexPrintController : IDisposable
 
         try
         {
-            var result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass2.Job, _plan.Pass2.Sides, _frameProvider, cancellationToken);
+            var result = ChunkedPrintOrchestrator.Execute(_backend, _plan.Pass2.Job, _plan.Pass2.Sides, _frameProvider, cancellationToken, _hooks);
             _session.Finish();
             NotifyOutcome(ManualDuplexOutcomeKind.Completed, result, null);
             return result;

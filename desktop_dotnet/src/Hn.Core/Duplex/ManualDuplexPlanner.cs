@@ -25,36 +25,61 @@ public static class ManualDuplexPlanner
     public static List<Sheet> BuildSheets(
         IReadOnlyList<FilePlan> files,
         int copies = 1,
-        bool defaultRotate = false)
+        bool defaultRotate = false,
+        bool collate = true)
     {
-        var sheets = new List<Sheet>();
         var repeat = Math.Max(1, copies);
-        for (var c = 0; c < repeat; c++)
+        var singleCopySheets = new List<Sheet>();
+        foreach (var fp in files)
         {
-            foreach (var fp in files)
+            var pages = fp.Pages;
+            if (pages is null || pages.Count == 0)
             {
-                var pages = fp.Pages;
-                if (pages is null || pages.Count == 0)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var rot = fp.SecondRotate is null ? defaultRotate : fp.SecondRotate.Value;
-                if (fp.Duplex)
+            var rot = fp.SecondRotate is null ? defaultRotate : fp.SecondRotate.Value;
+            var colorMode = fp.ColorMode ?? string.Empty;
+            if (fp.Duplex)
+            {
+                for (var i = 0; i < pages.Count; i += 2)
                 {
-                    for (var i = 0; i < pages.Count; i += 2)
-                    {
-                        var sideB = i + 1 < pages.Count ? pages[i + 1] : (int?)null;
-                        sheets.Add(new Sheet(fp.Label, pages[i], sideB, rot));
-                    }
+                    var sideB = i + 1 < pages.Count ? pages[i + 1] : (int?)null;
+                    singleCopySheets.Add(new Sheet(fp.Label, pages[i], sideB, rot, colorMode));
                 }
-                else
+            }
+            else
+            {
+                foreach (var page in pages)
                 {
-                    foreach (var page in pages)
-                    {
-                        sheets.Add(new Sheet(fp.Label, page, null, rot));
-                    }
+                    singleCopySheets.Add(new Sheet(fp.Label, page, null, rot, colorMode));
                 }
+            }
+        }
+
+        if (singleCopySheets.Count == 0)
+        {
+            return new List<Sheet>();
+        }
+
+        var sheets = new List<Sheet>();
+        if (collate || repeat <= 1)
+        {
+            // 对照（或只有一份）：整批文件按份重复（1,2,3 1,2,3）。
+            for (var c = 0; c < repeat; c++)
+            {
+                sheets.AddRange(singleCopySheets);
+            }
+
+            return sheets;
+        }
+
+        // 非对照：每张物理纸连续重复 repeat 次（1,1 2,2 3,3）；正反两面同属这张纸。
+        foreach (var sheet in singleCopySheets)
+        {
+            for (var c = 0; c < repeat; c++)
+            {
+                sheets.Add(sheet);
             }
         }
 
@@ -72,7 +97,8 @@ public static class ManualDuplexPlanner
         int copies = 1,
         string first = FirstOdd,
         bool reverseSecond = true,
-        bool secondRotate180 = true)
+        bool secondRotate180 = true,
+        bool collate = true)
     {
         if (first != FirstEven && first != FirstOdd)
         {
@@ -81,7 +107,7 @@ public static class ManualDuplexPlanner
                 nameof(first));
         }
 
-        var sheets = BuildSheets(files, copies, secondRotate180);
+        var sheets = BuildSheets(files, copies, secondRotate180, collate);
         var firstPass = new List<PassSlot>(sheets.Count);
         var secondPass = new List<PassSlot>(sheets.Count);
         for (var idx = 0; idx < sheets.Count; idx++)
@@ -92,8 +118,8 @@ public static class ManualDuplexPlanner
                 ? (sheet.SideB, sheet.SideA)
                 : (sheet.SideA, sheet.SideB);
             // 第 1 趟永远不转（补偿只针对"翻纸后的那一面"）。
-            firstPass.Add(new PassSlot(sheet.Label, head, idx, false));
-            secondPass.Add(new PassSlot(sheet.Label, tail, idx, sheet.RotateSecond));
+            firstPass.Add(new PassSlot(sheet.Label, head, idx, false, sheet.ColorMode ?? string.Empty));
+            secondPass.Add(new PassSlot(sheet.Label, tail, idx, sheet.RotateSecond, sheet.ColorMode ?? string.Empty));
         }
 
         if (reverseSecond)
@@ -122,6 +148,91 @@ public static class ManualDuplexPlanner
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// 把单个文件（或一段 FilePlan）按份数与「对照/非对照」展开成逐份/逐张 FilePlan 列表
+    /// —— 逐字镜像 Python <c>manual_duplex.expand_plans_for_copies</c>：
+    ///   · collate=true：整批按份重复，label 加“（第 N 份）”（空 label 为“第 N 份”）；
+    ///   · collate=false：双面按 2 页一组（尾单页降为 simplex）、单面按 1 页一组，每组连续重复 copies 次；
+    ///   · 保留 duplex / second_rotate / color_mode。
+    /// </summary>
+    public static List<FilePlan> ExpandPlansForCopies(
+        IReadOnlyList<FilePlan> plans,
+        int copies = 1,
+        bool collate = true)
+    {
+        if (plans is null || plans.Count == 0)
+        {
+            return new List<FilePlan>();
+        }
+
+        var nCopies = Math.Max(1, copies);
+        if (nCopies <= 1)
+        {
+            return plans.ToList();
+        }
+
+        if (collate)
+        {
+            var outPlans = new List<FilePlan>(plans.Count * nCopies);
+            for (var ci = 0; ci < nCopies; ci++)
+            {
+                foreach (var fp in plans)
+                {
+                    var label = string.IsNullOrEmpty(fp.Label)
+                        ? $"第{ci + 1}份"
+                        : $"{fp.Label}（第{ci + 1}份）";
+                    outPlans.Add(new FilePlan(
+                        label,
+                        fp.Pages?.ToList() ?? new List<int>(),
+                        fp.Duplex,
+                        fp.SecondRotate,
+                        fp.ColorMode ?? string.Empty));
+                }
+            }
+
+            return outPlans;
+        }
+
+        var expanded = new List<FilePlan>();
+        foreach (var fp in plans)
+        {
+            var pages = fp.Pages?.ToList() ?? new List<int>();
+            if (pages.Count == 0)
+            {
+                continue;
+            }
+
+            if (fp.Duplex)
+            {
+                for (var i = 0; i < pages.Count; i += 2)
+                {
+                    var pair = pages.GetRange(i, Math.Min(2, pages.Count - i));
+                    var subDuplex = pair.Count > 1;
+                    var subPlan = new FilePlan(
+                        fp.Label, pair, subDuplex, fp.SecondRotate, fp.ColorMode ?? string.Empty);
+                    for (var c = 0; c < nCopies; c++)
+                    {
+                        expanded.Add(subPlan);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var page in pages)
+                {
+                    var subPlan = new FilePlan(
+                        fp.Label, new List<int> { page }, false, fp.SecondRotate, fp.ColorMode ?? string.Empty);
+                    for (var c = 0; c < nCopies; c++)
+                    {
+                        expanded.Add(subPlan);
+                    }
+                }
+            }
+        }
+
+        return expanded;
     }
 
     /// <summary>
@@ -187,7 +298,8 @@ public static class ManualDuplexPlanner
         IEnumerable<int>? pages,
         bool duplex = true,
         IEnumerable<int>? simplexPages = null,
-        bool? secondRotate = null)
+        bool? secondRotate = null,
+        string? colorMode = null)
     {
         var pageList = pages?.ToList() ?? new List<int>();
         if (pageList.Count == 0)
@@ -195,19 +307,20 @@ public static class ManualDuplexPlanner
             return new List<FilePlan>();
         }
 
+        var cm = colorMode ?? string.Empty;
         if (!duplex)
         {
-            return new List<FilePlan> { new(label, pageList, false, secondRotate) };
+            return new List<FilePlan> { new(label, pageList, false, secondRotate, cm) };
         }
 
         var runs = SplitSimplexRuns(pageList, simplexPages);
         if (runs.All(run => run.Duplex))
         {
             // 全段都是双面（= 没有单面页，或单面页只落在范围外）⇒ 保持老口径的一条计划。
-            return new List<FilePlan> { new(label, pageList, true, secondRotate) };
+            return new List<FilePlan> { new(label, pageList, true, secondRotate, cm) };
         }
 
-        return runs.Select(run => new FilePlan(label, run.Pages, run.Duplex, secondRotate)).ToList();
+        return runs.Select(run => new FilePlan(label, run.Pages, run.Duplex, secondRotate, cm)).ToList();
     }
 
     /// <summary>这批页在纸叠里占几张纸（含单面页独张、双面段尾落单的那张）。</summary>

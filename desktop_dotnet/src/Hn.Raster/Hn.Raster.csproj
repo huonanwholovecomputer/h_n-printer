@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 纯逻辑层（颜色模式 / N-up 网格与缓存键）；Core 不反向引用任何项目。 -->
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="$(PkgDocnet_Core)\runtimes\win-x64\native\pdfium.dll" Link="pdfium.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

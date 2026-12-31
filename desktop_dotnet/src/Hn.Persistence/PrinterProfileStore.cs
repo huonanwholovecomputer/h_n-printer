@@ -169,6 +169,16 @@ public static class PrinterProfileStore
                 case "next_order_gate":
                     p.NextOrderGate = BoolOrDefault(prop.Value, false);
                     break;
+                case "supports_color":
+                    p.SupportsColor = prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False
+                        ? prop.Value.GetBoolean()
+                        : null;
+                    break;
+                case "default_color_mode":
+                    p.DefaultColorMode = prop.Value.ValueKind == JsonValueKind.String
+                        ? prop.Value.GetString() ?? string.Empty
+                        : string.Empty;
+                    break;
                 default:
                     p.ExtensionData[prop.Name] = prop.Value.Clone();
                     break;
@@ -304,6 +314,48 @@ public static class PrinterProfileStore
         WriteFile(path, merged, disk.TopLevelExtra);
     }
 
+    /// <summary>
+    /// 按队列名只更新 <see cref="PrinterProfile.SupportsColor"/> 与
+    /// <see cref="PrinterProfile.DefaultColorMode"/>，其余档案字段、其它队列、顶层扩展字段与未知字段原样保留。
+    /// <paramref name="configPath"/> 是 print_config.json 的路径（档案文件由 <see cref="ProfilesPathFor"/> 推导）。
+    /// </summary>
+    public static PrinterProfile UpdateQueueColorSettings(
+        string configPath,
+        string queueName,
+        bool? supportsColor,
+        string? defaultColorMode,
+        bool createBackup = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
+        var path = ProfilesPathFor(configPath);
+        var read = ReadFile(path);
+        var profiles = new Dictionary<string, PrinterProfile>(StringComparer.Ordinal);
+        foreach (var pair in read.Profiles)
+        {
+            profiles[pair.Key] = pair.Value;
+        }
+
+        if (!profiles.TryGetValue(queueName, out var profile))
+        {
+            profile = new PrinterProfile();
+            profiles[queueName] = profile;
+        }
+
+        profile.SupportsColor = supportsColor;
+        profile.DefaultColorMode = defaultColorMode ?? string.Empty;
+        if (createBackup)
+        {
+            WriteFileWithBackup(path, profiles, read.TopLevelExtra);
+        }
+        else
+        {
+            WriteFile(path, profiles, read.TopLevelExtra);
+        }
+
+        return profile;
+    }
+
     private static void WriteProfile(Utf8JsonWriter writer, PrinterProfile p)
     {
         writer.WriteStartObject();
@@ -338,6 +390,8 @@ public static class PrinterProfileStore
         writer.WriteNumber("flip_ready_sec", p.FlipReadySec);
         writer.WriteBoolean("landscape_fill", p.LandscapeFill);
         writer.WriteBoolean("next_order_gate", p.NextOrderGate);
+        WriteNullableBool(writer, "supports_color", p.SupportsColor);
+        writer.WriteString("default_color_mode", PrinterColorPolicy.NormalizeOverride(p.DefaultColorMode));
         foreach (var pair in p.ExtensionData)
         {
             if (IsKnown(pair.Key))
@@ -356,7 +410,8 @@ public static class PrinterProfileStore
         "auto_duplex" or "capability_source" or "manual_duplex" or "first" or "reverse_second" or
         "second_rotate_180" or "verified_at" or "verified_by" or "note" or "speed_samples" or
         "stack_capacity" or "stack_warn_after_sec" or "speed_manual_a" or "speed_manual_b" or
-        "gate_ratio" or "flip_ready_sec" or "landscape_fill" or "next_order_gate";
+        "gate_ratio" or "flip_ready_sec" or "landscape_fill" or "next_order_gate" or
+        "supports_color" or "default_color_mode";
 
     private static void WriteNullableBool(Utf8JsonWriter writer, string name, bool? value)
     {

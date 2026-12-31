@@ -36,6 +36,10 @@ public sealed record LocalSettlementOptions
     public string ClientId { get; init; } = "";
     public string DeviceName { get; init; } = "";
     public bool TakeOrders { get; init; }
+    /// <summary>跨机缩略图回源（/api/admin/local_order_thumb）的单次请求超时；默认 15s（测试可调小）。</summary>
+    public TimeSpan ThumbProxyTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>跨机缩略图回源允许的最大字节数；默认 4MiB（与 stats_server._LOCAL_ORDER_THUMB_MAX_BYTES 一致）。</summary>
+    public int ThumbProxyMaxBytes { get; init; } = 4 * 1024 * 1024;
 }
 
 /// <summary>
@@ -47,9 +51,9 @@ public sealed record LocalSettlementOptions
 ///   · POST /api/local/external_prints/status|meta：人工订正只允许终态/归属/类型；只认 confirmed 记录；坏账本 500 明确不假装成功；
 ///   · /api/proxy/*：严格白名单 + 归一化拒绝越界；出站 thread token 走 X-Printer-Token 头；缩略图/预览端点绝不在代理白名单；
 ///   · /api/local/file_preview/<id>：独立只读二进制路由（不进 /api/proxy）；校验 file_id/page；
-///   · GET /api/local/data：读本地 print_data（剥离 _finance_credentials；缺失 exists=false）。
-/// 尚未承接（诚实边界）：财务密码会话/HMAC 完整性锁/审计轮转、离线本地订单库 /api/local/orders 的 SQLite 投影、
-/// 本地订单缩略图 /api/local/order_thumb、绑定写入、云端改价镜像、完整耗材/折旧/覆盖率前端接口矩阵。
+///   · GET /api/local/data：读本地 print_data（剥离 _finance_credentials；缺失 exists=false）；
+///   · GET /api/local/order_thumb/<订单号>：命中本机返回 X-Thumb-Source: local；本机缺失且配置 CloudApiUrl+CloudToken 时
+///     回源 GET /api/admin/local_order_thumb（限体积/类型/超时，401/403/404/502 中文 message，成功带 X-Thumb-Source: cloud）。
 /// </summary>
 public sealed class LocalSettlementServer : IAsyncDisposable
 {
@@ -76,6 +80,9 @@ public sealed class LocalSettlementServer : IAsyncDisposable
     private readonly string _localDbFile;
     private readonly FinanceSecurity _finance;
     private readonly LocalThumbStore _thumbs;
+    private readonly HttpClient _thumbClient;
+    private readonly TimeSpan _thumbTimeout;
+    private readonly int _thumbMaxBytes;
 
     private LocalSettlementServer(LocalSettlementOptions options, LocalHttpHost host, string launchToken)
     {
@@ -92,6 +99,15 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         _localDbFile = Path.GetFullPath(string.IsNullOrWhiteSpace(options.LocalDbPath) ? Path.Combine(_dataDirectory, "printer-local.db") : options.LocalDbPath);
         _finance = new FinanceSecurity(_dataFile, string.IsNullOrWhiteSpace(options.LogsDirectory) ? Path.Combine(_dataDirectory, "logs") : options.LogsDirectory, options.FinanceMode);
         _thumbs = new LocalThumbStore(_dataDirectory);
+        _thumbTimeout = options.ThumbProxyTimeout > TimeSpan.Zero ? options.ThumbProxyTimeout : TimeSpan.FromSeconds(15);
+        _thumbMaxBytes = options.ThumbProxyMaxBytes > 0 ? options.ThumbProxyMaxBytes : 4 * 1024 * 1024;
+        _thumbClient = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        })
+        { Timeout = _thumbTimeout };
     }
 
     public LocalHttpHost Host => _host;
@@ -616,20 +632,203 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         var page = int.TryParse(context.Request.Query["page"].ToString(), out var parsed) ? parsed : 1;
         page = Math.Clamp(page, 1, 999);
         var result = _thumbs.Read(orderNumber, name, page);
-        if (result is null || result.Value.Data is null)
+        if (result.Data is null)
         {
-            var message = result?.Error is { Length: > 0 } error ? error : "这一单还没有本地缩略图（换新版本地工具重打一次即可生成）";
-            await WriteJsonAsync(context, 404, new JsonObject { ["success"] = false, ["message"] = message }).ConfigureAwait(false);
+            if (result.Status != 404)
+            {
+                await WriteJsonAsync(context, result.Status, new JsonObject
+                {
+                    ["success"] = false,
+                    ["message"] = result.Error is { Length: > 0 } error ? error : "本机缩略图文件异常",
+                }).ConfigureAwait(false);
+                return;
+            }
+            var apiUrl = (_options.CloudApiUrl ?? "").Trim().TrimEnd('/');
+            var token = (_options.CloudToken ?? "").Trim();
+            if (apiUrl.Length > 0 && token.Length > 0)
+            {
+                await ProxyCloudLocalOrderThumbAsync(context, apiUrl, token, orderNumber, name, page, result.Pages).ConfigureAwait(false);
+                return;
+            }
+            await WriteJsonAsync(context, 404, new JsonObject
+            {
+                ["success"] = false,
+                ["message"] = result.Error is { Length: > 0 } msg
+                    ? msg
+                    : "本机未找到该单缩略图（当前未连接云端，无法查看其他电脑的本地单；若是本机旧单，重打一次即可生成）",
+            }).ConfigureAwait(false);
             return;
         }
-        var data = result.Value.Data;
+        var data = result.Data;
         context.Response.StatusCode = 200;
-        context.Response.ContentType = result.Value.ContentType;
+        context.Response.ContentType = result.ContentType;
         context.Response.ContentLength = data.Length;
         context.Response.Headers["X-Preview-Page"] = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        context.Response.Headers["X-Preview-Pages"] = result.Value.Pages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        context.Response.Headers["X-Preview-Pages"] = result.Pages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        context.Response.Headers["X-Thumb-Source"] = "local";
         context.Response.Headers["Cache-Control"] = "no-store";
         await context.Response.Body.WriteAsync(data, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private async Task ProxyCloudLocalOrderThumbAsync(
+        HttpContext context, string apiUrl, string token, string orderNumber, string name, int page, int localPages)
+    {
+        if (!Uri.TryCreate(apiUrl, UriKind.Absolute, out var baseUri)
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            await WriteJsonAsync(context, 502, new JsonObject
+            {
+                ["success"] = false,
+                ["message"] = "本机未找到该单缩略图，尝试从云端拉取失败（请检查网络连接后重试）",
+            }).ConfigureAwait(false);
+            return;
+        }
+        var url = $"{apiUrl}/api/admin/local_order_thumb?order_number={Uri.EscapeDataString(orderNumber)}"
+            + $"&name={Uri.EscapeDataString(name)}&page={page.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("X-Printer-Token", token);
+        HttpResponseMessage response;
+        try
+        {
+            response = await _thumbClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException or InvalidOperationException)
+        {
+            await WriteJsonAsync(context, 502, new JsonObject
+            {
+                ["success"] = false,
+                ["message"] = "本机未找到该单缩略图，尝试从云端拉取失败（请检查网络连接后重试）",
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        using (response)
+        {
+            var status = (int)response.StatusCode;
+            var contentType = (response.Content.Headers.ContentType?.MediaType ?? "").Trim().ToLowerInvariant();
+            if (status == 200 && contentType is "image/webp" or "image/jpeg" or "image/png")
+            {
+                byte[]? body;
+                bool tooLarge;
+                try
+                {
+                    (body, tooLarge) = await ReadContentLimitedAsync(response.Content, _thumbMaxBytes, context.RequestAborted).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException or InvalidOperationException)
+                {
+                    await WriteJsonAsync(context, 502, new JsonObject
+                    {
+                        ["success"] = false,
+                        ["message"] = "本机未找到该单缩略图，尝试从云端拉取失败（请检查网络连接后重试）",
+                    }).ConfigureAwait(false);
+                    return;
+                }
+
+                if (tooLarge || body is null || body.Length == 0)
+                {
+                    await WriteJsonAsync(context, 502, new JsonObject
+                    {
+                        ["success"] = false,
+                        ["message"] = "云端返回的缩略图异常（体积超限）",
+                    }).ConfigureAwait(false);
+                    return;
+                }
+
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = contentType;
+                context.Response.ContentLength = body.Length;
+                context.Response.Headers["X-Preview-Page"] = SafeHeaderValue(response, "X-Preview-Page", page);
+                context.Response.Headers["X-Preview-Pages"] = SafeHeaderValue(response, "X-Preview-Pages", page);
+                context.Response.Headers["X-Thumb-Source"] = "cloud";
+                context.Response.Headers["Cache-Control"] = "no-store";
+                await context.Response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+
+            // 明确区分各类原因：旧服务端未部署接口 / 权限不足 / 云端无图或已过期清理。
+            string cloudMessage = "";
+            var isJson = false;
+            try
+            {
+                var (errorBody, _) = await ReadContentLimitedAsync(response.Content, 256 * 1024, context.RequestAborted).ConfigureAwait(false);
+                if (errorBody is { Length: > 0 } && JsonNode.Parse(errorBody) is JsonObject errorObject)
+                {
+                    isJson = true;
+                    cloudMessage = errorObject["message"] is JsonValue messageValue && messageValue.TryGetValue<string>(out var message)
+                        ? message.Trim()
+                        : "";
+                }
+            }
+            catch (Exception exception) when (exception is JsonException or HttpRequestException or TaskCanceledException or OperationCanceledException or IOException or InvalidOperationException or NotSupportedException)
+            {
+                isJson = false;
+                cloudMessage = "";
+            }
+
+            if (status is 401 or 403)
+            {
+                var reason = cloudMessage.Length > 0 ? cloudMessage : "打印机令牌缺少管理员权限或已失效";
+                await WriteJsonAsync(context, status, new JsonObject
+                {
+                    ["success"] = false,
+                    ["message"] = $"本机未找到该单缩略图；云端拒绝访问（{reason}）",
+                }).ConfigureAwait(false);
+                return;
+            }
+
+            if (status == 404)
+            {
+                string message;
+                if (!isJson)
+                {
+                    message = "本机未找到该单缩略图，且云端尚未更新跨机本地缩略图接口（请更新服务端后重试）";
+                }
+                else if (cloudMessage.Length > 0)
+                {
+                    message = $"本机未找到该单缩略图；{cloudMessage}";
+                }
+                else if (page > 1 && localPages > 0)
+                {
+                    message = $"这一页没有本地缩略图（本机共 {localPages} 页，云端也未找到第 {page} 页）";
+                }
+                else
+                {
+                    message = "本机和云端均未找到该单缩略图（可能打印时离线、版本过旧未回传，或已按保留期清理）";
+                }
+                await WriteJsonAsync(context, 404, new JsonObject { ["success"] = false, ["message"] = message }).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(context, 502, new JsonObject
+            {
+                ["success"] = false,
+                ["message"] = $"本机未找到该单缩略图；云端返回异常（HTTP {status}）",
+            }).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<(byte[]? Data, bool TooLarge)> ReadContentLimitedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength is long declared && declared > maxBytes) return (null, true);
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > maxBytes) return (null, true);
+            buffer.Write(chunk, 0, read);
+        }
+        return (buffer.ToArray(), false);
+    }
+
+    private static string SafeHeaderValue(HttpResponseMessage response, string headerName, int fallback)
+    {
+        var fallbackText = fallback.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!response.Headers.TryGetValues(headerName, out var values)) return fallbackText;
+        var text = string.Join(",", values).Trim();
+        if (text.Length == 0 || text.Length > 16 || text.Any(c => c < ' ' || c == '\x7f')) return fallbackText;
+        return text;
     }
 
     private async Task<bool> ProbeCloudHealthAsync(CancellationToken cancellationToken)
@@ -966,5 +1165,9 @@ public sealed class LocalSettlementServer : IAsyncDisposable
         _ => "application/octet-stream",
     };
 
-    public async ValueTask DisposeAsync() => await _host.DisposeAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        _thumbClient.Dispose();
+        await _host.DisposeAsync().ConfigureAwait(false);
+    }
 }

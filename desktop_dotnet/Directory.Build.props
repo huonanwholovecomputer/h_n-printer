@@ -21,6 +21,7 @@
     <AssemblyVersion>$(HnAppVersion).0</AssemblyVersion>
     <FileVersion>$(HnAppVersion).0</FileVersion>
     <InformationalVersion>$(HnAppVersion)</InformationalVersion>
+    <Copyright>GitHub © huonanwholovecomputer 2027</Copyright>
   </PropertyGroup>
 
 </Project>

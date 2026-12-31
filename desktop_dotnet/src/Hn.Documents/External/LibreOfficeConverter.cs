@@ -4,8 +4,9 @@ namespace Hn.Documents.External;
 
 /// <summary>
 /// LibreOffice 无头模式转换（P1-03，对齐 Python converter._convert_office_via_libreoffice）：
-/// 每次调用创建独立临时输出目录（并发同名文件不互相覆盖）、超时 60s 起每 MB +5s 上限 600s、
-/// 不论成功失败都清理临时目录；失败绝不覆盖已有输出文件。
+/// 每次调用创建独立临时输出目录 + 独立 <c>-env:UserInstallation=…/profile</c>（并发同名文件/已打开的用户
+/// LibreOffice 实例不互相干扰）、HOME 指向本次临时目录、超时 60s 起每 MB +5s 上限 600s、
+/// 不论成功失败都在 finally 清理临时目录（含 profile）；失败绝不覆盖已有输出文件。
 /// </summary>
 public static class LibreOfficeConverter
 {
@@ -57,6 +58,9 @@ public static class LibreOfficeConverter
         var timeoutSeconds = ComputeTimeoutSeconds(new FileInfo(inputFull).Length);
         var workDir = Path.Combine(Path.GetTempPath(), "hn_lo_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workDir);
+        var profileDir = Path.Combine(workDir, "profile");
+        Directory.CreateDirectory(profileDir);
+        var profileUri = new Uri(Path.GetFullPath(profileDir), UriKind.Absolute).AbsoluteUri;
         string? strippedTemp = null;
         try
         {
@@ -107,8 +111,21 @@ public static class LibreOfficeConverter
 
             var spec = new ExternalProcessSpec(
                 executable,
-                new[] { "--headless", "--convert-to", "pdf", "--outdir", workDir, conversionInput },
-                TimeoutMs: timeoutSeconds * 1000);
+                new[]
+                {
+                    "--headless",
+                    "--convert-to", "pdf",
+                    "--outdir", workDir,
+                    "--norestore",
+                    "--nologo",
+                    "--nodefault",
+                    "--nolockcheck",
+                    "--nofirststartwizard",
+                    "-env:UserInstallation=" + profileUri,
+                    conversionInput,
+                },
+                TimeoutMs: timeoutSeconds * 1000,
+                Environment: new Dictionary<string, string> { ["HOME"] = workDir });
             ExternalProcessResult result;
             try
             {

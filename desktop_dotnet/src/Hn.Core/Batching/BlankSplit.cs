@@ -150,8 +150,11 @@ public sealed record Block
 /// <list type="bullet">
 ///   <item><description><c>blanks</c> = 纸叠里至少有一面是空白的纸张数（恒等于两趟空白槽位之和）；</description></item>
 ///   <item><description><c>sheets</c> = 纸叠总张数（含份数）；<c>ratio = blanks / sheets</c>；</description></item>
-///   <item><description>阈值：无自动双面器（人工翻纸）默认 40%，自动双面机型默认 60%；
+///   <item><description>比例阈值：无自动双面器（人工翻纸）默认 40%，自动双面机型默认 60%；
 ///     「达到或超过」触发（<c>ratio &gt;= threshold</c>），不是「超过才触发」；</description></item>
+///   <item><description>张数阈值：空白页张数默认 ≥30 张（<see cref="BlankSplit.ThresholdBlanks"/>，两种机型共用）；
+///     与比例阈值是「或」关系 —— 比例没到但空白背面总量够多（如 268 张里 60 张，22%）也触发；
+///     比例阈值 0 关掉比例那一条，张数阈值 0 关掉张数那一条；</description></item>
 ///   <item><description>张数只走 <see cref="ManualDuplexPlanner.FilePlansForPages"/> +
 ///     <see cref="ManualDuplexPlanner.BuildSheets"/> 数出来，不在这里重写配对公式。</description></item>
 /// </list>
@@ -175,6 +178,9 @@ public static class BlankSplit
 
     /// <summary>自动双面机型的默认阈值：60%。</summary>
     public const double ThresholdAuto = 0.60;
+
+    /// <summary>空白页张数阈值（两种机型共用；不管比例，够多就拆）。</summary>
+    public const int ThresholdBlanks = 30;
 
     /// <summary>
     /// 数一单的纸：总张数 / 有一面空白的张数 / 两个组各占多少张。
@@ -243,18 +249,20 @@ public static class BlankSplit
 
     /// <summary>
     /// 是否该把这一单拆成「先单面 / 取走 / 再双面」两次。两条同时成立才拆：
-    /// ① 空白页率达到阈值（<c>ratio &gt;= threshold</c>，等于也触发）；
-    /// ② 单面组和双面组都存在（<see cref="BlankStat.Splittable"/>）。
-    /// <c>threshold &lt;= 0</c>（0 = 关掉）或 NaN 都不拆。
+    /// ① 单面组和双面组都存在（<see cref="BlankStat.Splittable"/>）；
+    /// ② 空白够多：比例达标（<c>ratio &gt;= threshold</c>）或 张数达标（<c>blanks &gt;= minBlanks</c>）任一满足。
+    /// <c>threshold &lt;= 0</c> 关掉比例触发，<c>minBlanks &lt;= 0</c> 关掉张数触发，两者都关不拆。
     /// </summary>
-    public static bool ShouldSplit(BlankStat? stat, double threshold) => Decide(stat, threshold);
+    public static bool ShouldSplit(BlankStat? stat, double threshold, int minBlanks = ThresholdBlanks)
+        => Decide(stat, threshold, minBlanks);
 
     /// <summary>
-    /// <see cref="ShouldSplit(BlankStat?, double)"/> 的 Python 宽容重载：
+    /// <see cref="ShouldSplit(BlankStat?, double, int)"/> 的 Python 宽容重载：
     /// 允许 <c>null</c>、字符串数字（如 <c>"0.60"</c>）等，按 Python <c>float(threshold)</c> 转换；
-    /// 转换失败（TypeError / ValueError）时回落人工翻纸默认阈值 40%。负数 / 0 不拆。
+    /// 转换失败（TypeError / ValueError）时回落人工翻纸默认阈值 40%。负数 / 0 关掉对应触发条件。
+    /// <paramref name="minBlanks"/> 按 Python <c>int(min_blanks)</c> 宽容转换，null 或转换失败回落默认 30 张。
     /// </summary>
-    public static bool ShouldSplit(BlankStat? stat, object? threshold)
+    public static bool ShouldSplit(BlankStat? stat, object? threshold, object? minBlanks = null)
     {
         if (stat is null || !stat.Splittable)
         {
@@ -262,7 +270,8 @@ public static class BlankSplit
         }
 
         var th = TryToDouble(threshold, out var parsed) ? parsed : ThresholdManual;
-        return Decide(stat, th);
+        var mb = ToMinBlanks(minBlanks);
+        return Decide(stat, th, mb);
     }
 
     /// <summary>按机型取默认阈值（人工翻纸 40% / 自动双面 60%）。</summary>
@@ -272,17 +281,30 @@ public static class BlankSplit
     /// 给人看的一句话（对话框 / 日志共用）。<paramref name="stat"/> 为 null 或 <c>Sheets == 0</c>
     /// 时返回「没有可统计的纸张。」；百分比与阈值按 Python <c>%.0f</c> 四舍五入（银行家舍入、
     /// 固定 <see cref="CultureInfo.InvariantCulture"/>，不受当前系统区域影响）。
+    /// 触发阈值按 Python 文案列出「比例 ≥40% 或 张数 ≥30 张」；0 关掉的一项不列，两项都关写「已关闭」。
     /// </summary>
-    public static string Describe(BlankStat? stat, double threshold)
+    public static string Describe(BlankStat? stat, double threshold, int minBlanks = ThresholdBlanks)
     {
         if (stat is null || stat.Sheets == 0)
         {
             return "没有可统计的纸张。";
         }
 
+        var parts = new List<string>();
+        if (threshold > 0)
+        {
+            parts.Add("比例 ≥" + FormatFixed0(threshold * 100.0) + "%");
+        }
+
+        if (minBlanks > 0)
+        {
+            parts.Add("张数 ≥" + FormatInt(minBlanks) + " 张");
+        }
+
+        var condition = parts.Count > 0 ? string.Join(" 或 ", parts) : "已关闭";
         return "共 " + FormatInt(stat.Sheets) + " 张纸，其中 " + FormatInt(stat.Blanks)
-            + " 张有一面是空白（空白页率 " + FormatFixed0(stat.Percent) + "%，阈值 "
-            + FormatFixed0(threshold * 100.0) + "%）。";
+            + " 张有一面是空白（空白页率 " + FormatFixed0(stat.Percent) + "%，触发阈值："
+            + condition + "）。";
     }
 
     /// <summary>机型短句（日志 / 提示里用）：本机双面是「人工翻纸」还是「自动双面」。</summary>
@@ -468,19 +490,50 @@ public static class BlankSplit
         return string.Join("、", parts) + "。";
     }
 
-    private static bool Decide(BlankStat? stat, double threshold)
+    private static bool Decide(BlankStat? stat, double threshold, int minBlanks)
     {
         if (stat is null || !stat.Splittable)
         {
             return false;
         }
 
-        if (threshold <= 0)
-        {
-            return false;
-        }
+        var ratioHit = threshold > 0 && stat.Ratio >= threshold;
+        var countHit = minBlanks > 0 && stat.Blanks >= minBlanks;
+        return ratioHit || countHit;
+    }
 
-        return stat.Ratio >= threshold;
+    /// <summary>Python <c>_as_min_blanks</c>：None / 坏值回落默认 30；允许 0 / 负数（= 关掉张数触发）。</summary>
+    private static int ToMinBlanks(object? value)
+    {
+        switch (value)
+        {
+            case null:
+                return ThresholdBlanks;
+            case bool b:
+                return b ? 1 : 0;
+            case byte or sbyte or short or ushort or int or uint or long or ulong:
+                try { return Convert.ToInt32(value, CultureInfo.InvariantCulture); }
+                catch (OverflowException) { return ThresholdBlanks; }
+            case float or double or decimal:
+                var d = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                if (double.IsNaN(d) || double.IsInfinity(d)) return ThresholdBlanks;
+                if (d >= int.MaxValue) return int.MaxValue;
+                if (d <= int.MinValue) return int.MinValue;
+                return (int)Math.Truncate(d);
+            case string s:
+                var trimmed = TrimPythonWhitespace(s);
+                if (trimmed.Length == 0 || trimmed.Contains('.') || !double.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedNumber))
+                {
+                    return ThresholdBlanks;
+                }
+
+                if (double.IsNaN(parsedNumber) || double.IsInfinity(parsedNumber)) return ThresholdBlanks;
+                if (parsedNumber >= int.MaxValue) return int.MaxValue;
+                if (parsedNumber <= int.MinValue) return int.MinValue;
+                return (int)parsedNumber;
+            default:
+                return ThresholdBlanks;
+        }
     }
 
     private static string FormatInt(int value) => value.ToString(CultureInfo.InvariantCulture);

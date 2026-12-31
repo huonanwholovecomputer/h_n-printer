@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -13,22 +15,129 @@ namespace Hn.PrintWatch;
 ///   · SetPages（pages_source=confirmed）、SetStatus（new/confirmed/ignored）、SetManualStatus（sent/pending/failed/cancelled，不动 status）、
 ///     SetManualMeta（owner trim/≤32、type receive/self）均原子落盘；索引无效返回 null；非法状态抛 ArgumentException；
 ///   · Save/Clear 原子写（同目录临时文件 + 覆盖移动），UTF-8 无 BOM、缩进；
+///   · 跨线程 + 跨进程共享锁：以规范化全路径（case-insensitive）的 SHA256 命名 Mutex，
+///     同进程多实例共享进程内锁；写操作锁内强制重读合并磁盘最新记录后再原子替换；
+///     锁对象创建/获取异常时保留进程内锁降级，不让缓存清理/写入损坏文件；
 ///   · 类不自行决定默认路径（构造必须显式 path），测试不碰真实 %APPDATA%。
 /// </summary>
 public sealed class ExternalPrintStore
 {
     public const int MaxEntries = 2000;
+    private static readonly ConcurrentDictionary<string, object> ProcessPathGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _path;
     private readonly object _gate = new();
+    private readonly object _processGate;
+    private readonly string _sharedLockName;
     private List<ExternalPrintRecord>? _items;
 
     public ExternalPrintStore(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("账本路径不能为空", nameof(path));
         _path = Path.GetFullPath(path);
+        var normalizedKey = NormalizePathForLock(_path);
+        _sharedLockName = LockNameForPath(_path);
+        _processGate = ProcessPathGates.GetOrAdd(normalizedKey, _ => new object());
     }
 
     public string LedgerPath => _path;
+    public string SharedLockName => _sharedLockName;
+
+    /// <summary>规范化全路径（case-insensitive）的 SHA256 → Windows 命名 Mutex 名。</summary>
+    public static string LockNameForPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("账本路径不能为空", nameof(path));
+        var normalized = NormalizePathForLock(Path.GetFullPath(path));
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
+        return @"Local\HN_ExternalPrintStore_Lock_" + hash;
+    }
+
+    private static string NormalizePathForLock(string fullPath)
+    {
+        // 要求 full path + case-insensitive：Windows 同一文件的大小写/相对路径写法必须落到同一把锁。
+        return fullPath.Replace('/', '\\').ToUpperInvariant();
+    }
+
+    private StoreLock AcquireLock() => StoreLock.Acquire(_gate, _processGate, _sharedLockName);
+
+    /// <summary>实例锁（_gate）+ 同路径进程内锁 + 命名 Mutex（跨进程）；异常安全降级。</summary>
+    private sealed class StoreLock : IDisposable
+    {
+        private readonly object _instanceGate;
+        private readonly object? _processGate;
+        private Mutex? _mutex;
+        private bool _holdsMutex;
+        private bool _disposed;
+
+        private StoreLock(object instanceGate, object? processGate, Mutex? mutex, bool holdsMutex)
+        {
+            _instanceGate = instanceGate;
+            _processGate = processGate;
+            _mutex = mutex;
+            _holdsMutex = holdsMutex;
+        }
+
+        public static StoreLock Acquire(object instanceGate, object processGate, string mutexName)
+        {
+            Monitor.Enter(instanceGate);
+            var processEntered = false;
+            Mutex? mutex = null;
+            var holds = false;
+            try
+            {
+                Monitor.Enter(processGate);
+                processEntered = true;
+                try
+                {
+                    mutex = new Mutex(false, mutexName);
+                    try
+                    {
+                        holds = mutex.WaitOne();
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        // 前一个持锁进程崩溃：Mutex 所有权已转到本线程，可安全继续。
+                        holds = true;
+                    }
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // 命名对象不可用（权限/系统异常）：降级为仅进程内锁，不损坏文件也不阻断写入。
+                    try { mutex?.Dispose(); } catch (Exception) { }
+                    mutex = null;
+                    holds = false;
+                }
+            }
+            catch (Exception)
+            {
+                // 实际只会在 Monitor.Enter 极端失败时抛出；清理已获取的部分并继续上抛由调用方处理。
+                if (processEntered) Monitor.Exit(processGate);
+                Monitor.Exit(instanceGate);
+                throw;
+            }
+
+            return new StoreLock(instanceGate, processGate, mutex, holds);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try
+            {
+                if (_holdsMutex && _mutex is not null)
+                {
+                    try { _mutex.ReleaseMutex(); } catch (ApplicationException) { }
+                }
+            }
+            finally
+            {
+                try { _mutex?.Dispose(); } catch (Exception) { }
+                _mutex = null;
+                if (_processGate is not null) Monitor.Exit(_processGate);
+                Monitor.Exit(_instanceGate);
+            }
+        }
+    }
 
     public static JsonObject ToJson(ExternalPrintRecord record)
     {
@@ -99,7 +208,8 @@ public sealed class ExternalPrintStore
 
     public IReadOnlyList<ExternalPrintRecord> Load(bool force = false)
     {
-        lock (_gate) return LoadUnlocked(force).ToArray();
+        using var _ = AcquireLock();
+        return LoadUnlocked(force).ToArray();
     }
 
     public IReadOnlyList<ExternalPrintRecord> Items() => Load();
@@ -108,7 +218,8 @@ public sealed class ExternalPrintStore
 
     public HashSet<(string Printer, int JobId, long Submitted)> KnownJobKeys()
     {
-        lock (_gate) return LoadUnlocked().Select(i => i.Identity).ToHashSet();
+        using var _ = AcquireLock();
+        return LoadUnlocked().Select(i => i.Identity).ToHashSet();
     }
 
     public bool Has(string printer, int jobId, long? submitted = null)
@@ -124,44 +235,38 @@ public sealed class ExternalPrintStore
     {
         ArgumentNullException.ThrowIfNull(item);
         var normalized = ExternalPrintRules.Normalize(item);
-        lock (_gate)
-        {
-            var items = LoadUnlocked();
-            if (items.Any(x => x.Key == normalized.Key)) return false;
-            items.Add(normalized);
-            if (items.Count > MaxEntries) items.RemoveRange(0, items.Count - MaxEntries);
-            _items = items;
-            SaveUnlocked(items);
-            return true;
-        }
+        using var _ = AcquireLock();
+        var items = LoadUnlocked(force: true); // 锁内强制重读，合并其它实例/进程刚写入的记录
+        if (items.Any(x => x.Key == normalized.Key)) return false;
+        items.Add(normalized);
+        if (items.Count > MaxEntries) items.RemoveRange(0, items.Count - MaxEntries);
+        _items = items;
+        SaveUnlocked(items);
+        return true;
     }
 
     public bool Update(ExternalPrintRecord item)
     {
         ArgumentNullException.ThrowIfNull(item);
         var normalized = ExternalPrintRules.Normalize(item);
-        lock (_gate)
-        {
-            var items = LoadUnlocked();
-            var index = items.FindIndex(x => x.Key == normalized.Key);
-            if (index < 0) return false;
-            items[index] = normalized;
-            SaveUnlocked(items);
-            return true;
-        }
+        using var _ = AcquireLock();
+        var items = LoadUnlocked(force: true);
+        var index = items.FindIndex(x => x.Key == normalized.Key);
+        if (index < 0) return false;
+        items[index] = normalized;
+        SaveUnlocked(items);
+        return true;
     }
 
     private ExternalPrintRecord? Mutate(int index, Func<ExternalPrintRecord, ExternalPrintRecord> change)
     {
-        lock (_gate)
-        {
-            var items = LoadUnlocked();
-            if (index < 0 || index >= items.Count) return null;
-            var updated = ExternalPrintRules.Normalize(change(items[index]));
-            items[index] = updated;
-            SaveUnlocked(items);
-            return updated;
-        }
+        using var _ = AcquireLock();
+        var items = LoadUnlocked(force: true);
+        if (index < 0 || index >= items.Count) return null;
+        var updated = ExternalPrintRules.Normalize(change(items[index]));
+        items[index] = updated;
+        SaveUnlocked(items);
+        return updated;
     }
 
     public ExternalPrintRecord? SetPages(int index, int pages) =>
@@ -205,11 +310,11 @@ public sealed class ExternalPrintStore
 
     public void Clear()
     {
-        lock (_gate)
-        {
-            _items = new List<ExternalPrintRecord>();
-            SaveUnlocked(_items);
-        }
+        using var _ = AcquireLock();
+        var items = LoadUnlocked(force: true);
+        items.Clear();
+        _items = items;
+        SaveUnlocked(_items);
     }
 
     private void SaveUnlocked(List<ExternalPrintRecord> items)
@@ -233,6 +338,9 @@ public sealed class ExternalPrintStore
 
     public void Save()
     {
-        lock (_gate) SaveUnlocked(LoadUnlocked());
+        using var _ = AcquireLock();
+        var items = LoadUnlocked(force: true);
+        _items = items;
+        SaveUnlocked(items);
     }
 }

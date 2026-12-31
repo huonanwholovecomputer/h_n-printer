@@ -56,10 +56,34 @@ public static class SettlementMath
     /// <summary>有效页数：只调用 PageRange.Count（对齐 _count_pages_in_range；空/非法范围回落整份）。</summary>
     public static int EffectivePages(string? pageRange, int pageCount) => PageRange.Count(pageRange, pageCount);
 
-    /// <summary>单个文件的 (有效页数, 张数)：对齐 stats_server._file_sheets（双面走 _simplex_set + charge_units）。</summary>
-    public static (int EffectivePages, int Sheets) FileSheets(int pageCount, string? duplex, string? pageRange = "", string? simplexPages = "")
+    /// <summary>每版打印 N 页归一（对齐 printer_config.normalize_pages_per_sheet）：只认 {1,2,4,6,8,16}，其余回落 1。</summary>
+    public static int NormalizePagesPerSheet(int pagesPerSheet) =>
+        pagesPerSheet is 1 or 2 or 4 or 6 or 8 or 16 ? pagesPerSheet : 1;
+
+    /// <summary>拼版后的物理面数（对齐 printer_config.nup_page_count）：ceil(sourcePages / N)，N=1 原样。</summary>
+    public static int NupPageCount(int sourcePages, int pagesPerSheet = 1)
+    {
+        var pages = Math.Max(0, sourcePages);
+        if (pages == 0) return 0;
+        var nup = NormalizePagesPerSheet(pagesPerSheet);
+        return nup <= 1 ? pages : (pages + nup - 1) / nup;
+    }
+
+    /// <summary>
+    /// 单个文件的 (有效页数, 张数)：对齐 stats_server._file_sheets。
+    ///   · N-up（pages_per_sheet &gt; 1）：先按 ceil(eff / N) 得物理面数；单面或物理面 ≤1 张数=面数，否则 (phys+1)/2；
+    ///   · 1 合 1：双面走 _simplex_set + charge_units（封面单面页各占 1 张单面），单面按有效页数。
+    /// </summary>
+    public static (int EffectivePages, int Sheets) FileSheets(int pageCount, string? duplex, string? pageRange = "", string? simplexPages = "", int pagesPerSheet = 1)
     {
         var eff = EffectivePages(pageRange, pageCount);
+        var nup = NormalizePagesPerSheet(pagesPerSheet);
+        if (nup > 1 && eff > 0)
+        {
+            var physical = NupPageCount(eff, nup);
+            if (!string.Equals(duplex, "on", StringComparison.Ordinal) || physical <= 1) return (physical, physical);
+            return (physical, (physical + 1) / 2);
+        }
         if (!string.Equals(duplex, "on", StringComparison.Ordinal)) return (eff, eff);
         var selected = PageRange.SelectedPages(pageRange, pageCount);
         var simplex = PageRange.SimplexPageSet(pageRange, pageCount, simplexPages);

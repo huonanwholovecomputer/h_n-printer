@@ -11,7 +11,7 @@ public class PandocMarkdownConverterTests
         public string? WkHtml { get; private set; }
         public bool InputExisted { get; private set; }
         public string? InputText { get; private set; }
-        public string PandocHtml { get; set; } = "<html><head><title>x</title></head><body><h1>Pandoc 标题</h1><img src=\"pic.png\"></body></html>";
+        public string PandocHtml { get; set; } = "<html><head><title>x</title></head><body><h1>Pandoc 标题</h1><img src=\"pic.png\"><img src=\"https://remote.invalid/x.png\"></body></html>";
         public string Mode { get; set; } = "ok";
 
         public Task<ExternalProcessResult> RunAsync(ExternalProcessSpec spec, CancellationToken cancellationToken = default)
@@ -79,8 +79,9 @@ public class PandocMarkdownConverterTests
         Assert.Contains("# 原文", runner.InputText);
         Assert.Contains("html5", pandoc.Arguments);
         Assert.Contains("--standalone", pandoc.Arguments);
-        Assert.Contains("--embed-resources", pandoc.Arguments);
-        Assert.Contains("--resource-path=" + temp.Path, pandoc.Arguments);
+        // H-1/Y11：pandoc 不得自行内嵌资源/抓取远程资源，所有资源统一交给后面的 HtmlSafety 处理。
+        Assert.DoesNotContain("--embed-resources", pandoc.Arguments);
+        Assert.DoesNotContain(pandoc.Arguments, argument => argument.StartsWith("--resource-path", StringComparison.Ordinal));
         Assert.Contains("title=文档标题", pandoc.Arguments);
         Assert.False(File.Exists(pandoc.Arguments[0])); // 临时 input.md 目录已清理
         Assert.False(Directory.Exists(Path.GetDirectoryName(pandoc.Arguments[0])!));
@@ -91,6 +92,8 @@ public class PandocMarkdownConverterTests
         Assert.Contains("<h1>Pandoc 标题</h1>", runner.WkHtml);
         Assert.Contains("@page { size: A4; margin: 12mm; }", runner.WkHtml);
         Assert.Contains("data:image/png;base64," + Convert.ToBase64String(pic), runner.WkHtml);
+        Assert.DoesNotContain("remote.invalid", runner.WkHtml);
+        Assert.Equal(1, result.RemovedRemoteRefs);
     }
 
     [Fact]

@@ -18,15 +18,18 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
     private readonly DuplexRemedyLedger _ledger;
     private readonly Func<ManualDuplexOutcomeEvent, DuplexRemedyRecord?> _recordFactory;
     private readonly Action<string, string>? _jobStalled;
+    private readonly Action<string>? _log;
 
     public DuplexRemedyOutcomeSink(
         DuplexRemedyLedger ledger,
         Func<ManualDuplexOutcomeEvent, DuplexRemedyRecord?> recordFactory,
-        Action<string, string>? jobStalled = null)
+        Action<string, string>? jobStalled = null,
+        Action<string>? log = null)
     {
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
         _recordFactory = recordFactory ?? throw new ArgumentNullException(nameof(recordFactory));
         _jobStalled = jobStalled;
+        _log = log;
     }
 
     public DuplexRemedyRecord? LastRecord { get; private set; }
@@ -34,6 +37,9 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
     public ManualDuplexOutcomeKind? LastOutcome { get; private set; }
     public int CompletedCount { get; private set; }
     public int StalledCount { get; private set; }
+    public int SaveFailureCount { get; private set; }
+    public bool LastSaveFailed { get; private set; }
+    public string LastError { get; private set; } = string.Empty;
 
     public void OnOutcome(ManualDuplexOutcomeEvent outcome)
     {
@@ -43,6 +49,8 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
         }
 
         LastOutcome = outcome.Kind;
+        LastError = string.Empty;
+        LastSaveFailed = false;
         if (outcome.Kind == ManualDuplexOutcomeKind.Completed)
         {
             CompletedCount++;
@@ -90,9 +98,20 @@ public sealed class DuplexRemedyOutcomeSink : IManualDuplexOutcomeSink
         var saved = _ledger.Add(record);
         if (saved is null)
         {
+            // L2-4 / Save false：台账没落盘就绝不能假装已有可补打记录（不返回 id、不标记完成）；
+            // 明确中文报错并仍发失败/困住信号，让调用方与操作员知道要人工核对，可重试。
+            LastRecord = null;
+            LastSaveFailed = true;
+            SaveFailureCount++;
+            StalledCount++;
+            LastError = "半成品补救台账记录失败：写入失败（记录未落盘，不得报成功或清空任务；"
+                + "请检查磁盘空间/权限并人工核对出纸槽后重试）：" + record.Reason;
+            _log?.Invoke(LastError);
+            _jobStalled?.Invoke(string.Empty, LastError);
             return;
         }
 
+        LastSaveFailed = false;
         LastRecord = saved;
         StalledCount++;
         _jobStalled?.Invoke(saved.Id, saved.Reason);

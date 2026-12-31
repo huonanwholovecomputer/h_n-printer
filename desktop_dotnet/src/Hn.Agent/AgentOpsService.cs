@@ -1,7 +1,10 @@
 using System.Text.Json.Nodes;
 using Hn.Core.Duplex;
 using Hn.Core.Pages;
+using Hn.Core.Presentation;
 using Hn.Core.Pricing;
+using Hn.Core.Printing;
+using Hn.Persistence;
 
 namespace Hn.Agent;
 
@@ -11,6 +14,8 @@ public sealed record AgentOpsOptions
     public string AppVersion { get; init; } = "";
     public double SimplexPrice { get; init; } = 0.2;
     public double DuplexPrice { get; init; } = 0.3;
+    public double ColorSimplexPrice { get; init; } = 0.4;
+    public double ColorDuplexPrice { get; init; } = 0.6;
     public int MaxFilesPerCall { get; init; } = 50;
     public Func<JsonObject, Task<JsonObject?>>? CloudOrdersAsync { get; init; }
     public Func<JsonObject, Task<JsonObject?>>? CloudOrderOwnerAsync { get; init; }
@@ -42,11 +47,12 @@ public sealed record AgentOpsOptions
 /// </summary>
 public sealed class AgentOpsService
 {
-    private static readonly HashSet<string> AllowedExts = new(StringComparer.OrdinalIgnoreCase) { ".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".txt", ".md", ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
+    private static readonly HashSet<string> AllowedExts = new(StringComparer.OrdinalIgnoreCase) { ".pdf", ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx", ".dps", ".odp", ".txt", ".md", ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
     private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
     private static readonly HashSet<string> JobFields = new(StringComparer.Ordinal)
     {
         "copies", "duplex", "duplex_mode", "page_range", "simplex_enabled", "simplex_pages", "display_name", "remark", "engine", "dpi", "image_orientation", "xlsx_options", "md_engine",
+        "color_mode", "collate", "pages_per_sheet", "ppt_options",
     };
     private static readonly HashSet<string> DeliveryFields = new(StringComparer.Ordinal)
     {
@@ -71,6 +77,10 @@ public sealed class AgentOpsService
         public string ImageOrientation = "auto";
         public string MdEngine = "";
         public JsonObject XlsxOptions = new();
+        public JsonObject PptOptions = new();
+        public string ColorMode = ColorModes.Default;
+        public bool Collate = true;
+        public int PagesPerSheet = 1;
         public string BundleId = "";
         public string SourcePath = "";
         public int TaskId { get; set; }
@@ -179,6 +189,9 @@ public sealed class AgentOpsService
                 InspectErrorCode = h.InspectErrorCode, InspectErrorMessage = h.InspectErrorMessage,
                 SimplexEnabled = h.SimplexEnabled, SimplexPages = h.SimplexPages, Remark = h.Remark,
                 Engine = h.Engine, Dpi = h.Dpi, ImageOrientation = h.ImageOrientation, MdEngine = h.MdEngine ?? "", XlsxOptions = (JsonObject)h.XlsxOptions.DeepClone(),
+                PptOptions = PptTaskOptions.NormalizeOverrideJson(h.PptOptions),
+                ColorMode = ColorModes.Normalize(h.ColorMode), Collate = h.Collate,
+                PagesPerSheet = NupLayout.Applies(h.Path) ? NupLayout.NormalizePagesPerSheet(h.PagesPerSheet) : 1,
             }).ToList();
         }
     }
@@ -194,6 +207,8 @@ public sealed class AgentOpsService
                 InspectErrorCode = j.InspectErrorCode, InspectErrorMessage = j.InspectErrorMessage,
                 SimplexEnabled = j.SimplexEnabled, SimplexPages = j.SimplexPages, Remark = j.Remark,
                 Engine = j.Engine, Dpi = j.Dpi, ImageOrientation = j.ImageOrientation, MdEngine = j.MdEngine, XlsxOptions = (JsonObject)j.XlsxOptions.DeepClone(),
+                PptOptions = (JsonObject)j.PptOptions.DeepClone(),
+                ColorMode = j.ColorMode, Collate = j.Collate, PagesPerSheet = j.PagesPerSheet,
             }).ToList();
         }
     }
@@ -380,15 +395,33 @@ public sealed class AgentOpsService
 
     private (int EffectivePages, int Sheets, double Cost) JobCalc(Job job)
     {
-        var (cost, _) = PrintPriceCalculator.CalcCost(job.PageCount, job.Copies, job.Duplex, (decimal)_options.SimplexPrice, (decimal)_options.DuplexPrice, job.PageRange, job.SimplexPages);
+        var (cost, _) = PrintPriceCalculator.CalcCost(
+            job.PageCount,
+            job.Copies,
+            job.Duplex,
+            (decimal)_options.SimplexPrice,
+            (decimal)_options.DuplexPrice,
+            job.PageRange,
+            job.SimplexPages,
+            ColorModes.Normalize(job.ColorMode),
+            (decimal)_options.ColorSimplexPrice,
+            (decimal)_options.ColorDuplexPrice,
+            job.PagesPerSheet);
         var eff = PageRange.Count(job.PageRange, job.PageCount);
-        var (_, sheets) = EffectiveSheets(job.PageCount, job.Duplex, job.PageRange, job.SimplexPages);
+        var (_, sheets) = EffectiveSheets(job.PageCount, job.Duplex, job.PageRange, job.SimplexPages, job.PagesPerSheet);
         return (eff, sheets, (double)cost);
     }
 
-    private static (int EffectivePages, int Sheets) EffectiveSheets(int pageCount, string duplex, string pageRange, string simplexPages)
+    private static (int EffectivePages, int Sheets) EffectiveSheets(int pageCount, string duplex, string pageRange, string simplexPages, int pagesPerSheet = 1)
     {
         var eff = PageRange.Count(pageRange, pageCount);
+        var nup = NupLayout.NormalizePagesPerSheet(pagesPerSheet);
+        if (eff > 0 && nup > 1)
+        {
+            var physical = NupLayout.PageCount(eff, nup);
+            if (!string.Equals(duplex, "on", StringComparison.Ordinal) || physical <= 1) return (physical, physical);
+            return (physical, (physical + 1) / 2);
+        }
         if (!string.Equals(duplex, "on", StringComparison.Ordinal)) return (eff, eff);
         var selected = PageRange.SelectedPages(pageRange, pageCount);
         var simplex = PageRange.SimplexPageSet(pageRange, pageCount, simplexPages);
@@ -452,6 +485,9 @@ public sealed class AgentOpsService
             ["copies"] = job.Copies,
             ["duplex"] = job.Duplex,
             ["duplex_mode"] = job.DuplexMode,
+            ["color_mode"] = ColorModes.Normalize(job.ColorMode),
+            ["collate"] = job.Collate,
+            ["pages_per_sheet"] = NupLayout.NormalizePagesPerSheet(job.PagesPerSheet),
             ["page_range"] = job.PageRange,
             ["page_count"] = pages,
             ["pages_selected"] = job.PagesKnown ? calc.EffectivePages : 0,
@@ -468,9 +504,31 @@ public sealed class AgentOpsService
             ["md_engine"] = job.MdEngine,
             ["xlsx_options"] = job.XlsxOptions.DeepClone(),
             ["xlsx_print_options"] = null,
+            ["ppt_options"] = job.PptOptions.DeepClone(),
+            ["ppt_print_options"] = ResolvePptPrintOptions(job),
             ["cost"] = Round2(calc.Cost),
             ["order_id"] = null,
         };
+    }
+
+    private JsonObject? ResolvePptPrintOptions(Job job)
+    {
+        DefaultTaskOptions? global = null;
+        var configPath = _options.ConfigPath;
+        if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
+        {
+            try
+            {
+                global = DefaultTaskOptions.Read(PrintConfigStore.Read(configPath));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException or InvalidDataException)
+            {
+                global = null;
+            }
+        }
+
+        global ??= DefaultTaskOptions.Default;
+        return PptTaskOptions.Resolve(global, job.PptOptions);
     }
 
     private static JsonArray OrderSnapshot(List<Job> jobs)
@@ -672,7 +730,17 @@ public sealed class AgentOpsService
         }
         if (options["duplex"] is not null && !(options["duplex"] is JsonValue dv && dv.TryGetValue<string>(out var ds) && ds.ToLowerInvariant() is "on" or "off")) throw Error("invalid", "duplex 只能是 on / off");
         if (options["duplex_mode"] is not null && !(options["duplex_mode"] is JsonValue mv && mv.TryGetValue<string>(out var ms) && ms is "long-edge" or "short-edge" or "")) throw Error("invalid", "duplex_mode 只能是 long-edge / short-edge");
+        if (options["color_mode"] is not null && !(options["color_mode"] is JsonValue cmv && cmv.TryGetValue<string>(out var cms) && cms.Trim().ToLowerInvariant() is "grayscale" or "bw" or "color"))
+            throw Error("invalid", "color_mode 只能是 grayscale / bw / color");
+        if (options["collate"] is not null && !(options["collate"] is JsonValue colv && colv.TryGetValue<bool>(out _)))
+            throw Error("invalid", "collate 必须是 true / false");
+        if (options["pages_per_sheet"] is not null)
+        {
+            var nup = AsInt(options["pages_per_sheet"], "pages_per_sheet");
+            if (!NupLayout.Choices.Contains(nup)) throw Error("invalid", "pages_per_sheet 只能是 1, 2, 4, 6, 8, 16");
+        }
         if (options["engine"] is JsonValue ev && ev.TryGetValue<string>(out var es) && es is not ("word" or "wps" or "libreoffice")) throw Error("invalid", "engine 只能是 libreoffice, word, wps");
+        if (options["ppt_options"] is not null) CheckPptOptions(options["ppt_options"]);
         if (options["dpi"] is not null)
         {
             var dpi = AsInt(options["dpi"], "dpi");
@@ -685,9 +753,104 @@ public sealed class AgentOpsService
         }
     }
 
+    /// <summary>校验演示文稿版式输入：未知键/非法枚举/非布尔布尔值一律 invalid（绝不静默变默认）。</summary>
+    private static void CheckPptOptions(JsonNode? node)
+    {
+        if (node is not JsonObject ppt) throw Error("invalid", "ppt_options 必须是 JSON 对象");
+        var unknown = ppt.Select(pair => pair.Key)
+            .Where(key => !PptTaskOptions.Keys.Contains(key, StringComparer.Ordinal))
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
+        if (unknown.Count > 0)
+        {
+            throw Error("invalid", $"ppt_options 里有未知键: {string.Join(", ", unknown)}（可用: {string.Join(", ", PptTaskOptions.Keys)}）");
+        }
+
+        if (ppt.TryGetPropertyValue("layout", out var layoutNode))
+        {
+            if (layoutNode is not JsonValue lv || !lv.TryGetValue<string>(out var layout) || !PptOptions.Layouts.Contains(layout, StringComparer.Ordinal))
+                throw Error("invalid", "ppt_options.layout 只能是 slides / handouts / notes / outline");
+        }
+
+        if (ppt.TryGetPropertyValue("slides_per_page", out var sppNode))
+        {
+            if (!TryParsePptInt(sppNode, out var spp))
+                throw Error("invalid", "ppt_options.slides_per_page 必须是整数");
+            if (!PptOptions.SlidesPerPageChoices.Contains(spp))
+                throw Error("invalid", "ppt_options.slides_per_page 只能是 1 / 2 / 3 / 4 / 6 / 9");
+        }
+
+        if (ppt.TryGetPropertyValue("handout_order", out var orderNode))
+        {
+            if (orderNode is not JsonValue ov || !ov.TryGetValue<string>(out var order) || !PptOptions.HandoutOrders.Contains(order, StringComparer.Ordinal))
+                throw Error("invalid", "ppt_options.handout_order 只能是 horizontal / vertical");
+        }
+
+        if (ppt.TryGetPropertyValue("handout_orientation", out var oriNode))
+        {
+            if (oriNode is not JsonValue rv || !rv.TryGetValue<string>(out var orientation) || !PptOptions.HandoutOrientations.Contains(orientation, StringComparer.Ordinal))
+                throw Error("invalid", "ppt_options.handout_orientation 只能是 auto / portrait / landscape");
+        }
+
+        foreach (var key in new[] { "frame_slides", "print_hidden" })
+        {
+            if (ppt.TryGetPropertyValue(key, out var boolNode)
+                && !(boolNode is JsonValue bv && bv.TryGetValue<bool>(out _)))
+                throw Error("invalid", $"ppt_options.{key} 必须是 true / false");
+        }
+    }
+
+    private static bool TryParsePptInt(JsonNode? node, out int value)
+    {
+        value = 0;
+        if (node is not JsonValue v)
+        {
+            return false;
+        }
+
+        if (v.TryGetValue<bool>(out var flag)) { value = flag ? 1 : 0; return true; }
+        if (v.TryGetValue<int>(out var i)) { value = i; return true; }
+        if (v.TryGetValue<long>(out var l))
+        {
+            if (l < int.MinValue || l > int.MaxValue) return false;
+            value = (int)l;
+            return true;
+        }
+        if (v.TryGetValue<decimal>(out var dec))
+        {
+            var truncated = decimal.Truncate(dec);
+            if (truncated < int.MinValue || truncated > int.MaxValue) return false;
+            value = (int)truncated;
+            return true;
+        }
+        if (v.TryGetValue<double>(out var d))
+        {
+            if (!double.IsFinite(d)) return false;
+            var truncated = Math.Truncate(d);
+            if (truncated < int.MinValue || truncated > int.MaxValue) return false;
+            value = (int)truncated;
+            return true;
+        }
+        if (v.TryGetValue<string>(out var text))
+        {
+            var trimmed = text.Trim();
+            return trimmed.Length > 0 && int.TryParse(trimmed, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        return false;
+    }
+
     private void ApplyJobOptions(Job job, JsonObject options)
     {
         if (options["copies"] is not null) job.Copies = AsInt(options["copies"], "copies");
+        if (options["color_mode"] is JsonValue cmv && cmv.TryGetValue<string>(out var colorMode)) job.ColorMode = ColorModes.Normalize(colorMode);
+        if (options["collate"] is JsonValue colv && colv.TryGetValue<bool>(out var collate)) job.Collate = collate;
+        if (options["pages_per_sheet"] is not null)
+        {
+            var nup = NupLayout.NormalizePagesPerSheet(AsInt(options["pages_per_sheet"], "pages_per_sheet"));
+            if (nup > 1 && !NupLayout.Applies(job.Path)) throw Error("invalid", "当前文件格式不支持 pages_per_sheet 多页合一");
+            job.PagesPerSheet = nup;
+        }
         if (options["display_name"] is JsonValue nv && nv.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name)) job.Name = name.Trim();
         if (options["remark"] is JsonValue rv && rv.TryGetValue<string>(out var remark)) job.Remark = remark;
         if (options["page_range"] is JsonValue prv && prv.TryGetValue<string>(out var range))
@@ -715,8 +878,17 @@ public sealed class AgentOpsService
             if (ext is not (".xls" or ".xlsx" or ".et")) throw Error("invalid", "xlsx_options 只对 .xls/.xlsx/.et 有效");
             job.XlsxOptions = xlsx.DeepClone().AsObject();
         }
-        // 单页硬闸门：图片或有效页数==1 → 双面 off（硬规矩 1）
-        if (ImageExts.Contains(Path.GetExtension(job.Path)) || PageRange.Count(job.PageRange, job.PageCount) == 1) job.Duplex = "off";
+        if (options["ppt_options"] is JsonObject ppt)
+        {
+            if (!PptOptions.IsPresentation(job.Path))
+                throw Error("invalid", "ppt_options 只对 .ppt/.pptx/.dps/.odp 演示文稿有效");
+            job.PptOptions = PptTaskOptions.NormalizeOverrideJson(ppt);
+        }
+        // 单页硬闸门：图片或有效页数==1（N-up 后按物理版数）→ 双面 off（硬规矩 1）
+        var effPages = PageRange.Count(job.PageRange, job.PageCount);
+        var nupValue = NupLayout.NormalizePagesPerSheet(job.PagesPerSheet);
+        if (effPages > 0 && nupValue > 1) effPages = NupLayout.PageCount(effPages, nupValue);
+        if (ImageExts.Contains(Path.GetExtension(job.Path)) || effPages == 1) job.Duplex = "off";
     }
 
     private JsonObject OpFilesAdd(JsonObject p)

@@ -415,7 +415,7 @@ public sealed unsafe class WinGdiPrintBackend : IPrintBackend
 
             var dm = Marshal.PtrToStructure<DevModeW>(devMode);
             // 份数已由上层展开到 sides；DEVMODE 固定 Copies=1 防止份数平方。
-            dm = DevModePlanner.Apply(dm, duplexOn, job.DuplexMode, copies: 1, job.Monochrome, job.Paper, job.Orientation);
+            dm = DevModePlanner.Apply(dm, duplexOn, job.DuplexMode, copies: 1, job.Monochrome, job.Paper, job.Orientation, job.EffectiveColorMode);
             Marshal.StructureToPtr(dm, devMode, false);
             var merged = _native.DocumentProperties(
                 IntPtr.Zero,

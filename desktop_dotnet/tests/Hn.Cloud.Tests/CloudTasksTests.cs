@@ -178,4 +178,56 @@ public class CloudTasksTests
         Assert.Equal(2, received.Count);
         Assert.Throws<ArgumentOutOfRangeException>(() => CloudTaskReportPayloads.BuildSuccess(0, new CloudTaskSuccessData(1, "off", "", 1)));
     }
+
+    [Fact]
+    public void Parser_and_report_payloads_forward_color_collate_pages_per_sheet_with_defaults()
+    {
+        var optionsPayload = JsonNode.Parse("""
+        {
+          "task_id": 201,
+          "options": { "color_mode": "COLOR", "collate": false, "pages_per_sheet": "4" }
+        }
+        """);
+        Assert.True(CloudPrintTaskParser.TryParse(optionsPayload, out var optionTask));
+        Assert.Equal("color", optionTask!.ColorMode);
+        Assert.False(optionTask.Collate);
+        Assert.Equal(4, optionTask.PagesPerSheet);
+
+        var rootPayload = JsonNode.Parse("""
+        {
+          "task_id": 202,
+          "color_mode": "bw", "collate": 0, "pages_per_sheet": 3
+        }
+        """);
+        Assert.True(CloudPrintTaskParser.TryParse(rootPayload, out var rootTask));
+        Assert.Equal("bw", rootTask!.ColorMode);
+        Assert.False(rootTask.Collate);
+        Assert.Equal(1, rootTask.PagesPerSheet); // 非 {1,2,4,6,8,16} 回落 1
+
+        var defaultsPayload = JsonNode.Parse("""{ "task_id": 203 }""");
+        Assert.True(CloudPrintTaskParser.TryParse(defaultsPayload, out var defaults));
+        Assert.Equal("grayscale", defaults!.ColorMode);
+        Assert.True(defaults.Collate);
+        Assert.Equal(1, defaults.PagesPerSheet);
+
+        var invalidPayload = JsonNode.Parse("""{ "task_id": 204, "color_mode": "bogus", "collate": true, "pages_per_sheet": 8 }""");
+        Assert.True(CloudPrintTaskParser.TryParse(invalidPayload, out var invalid));
+        Assert.Equal("grayscale", invalid!.ColorMode);
+        Assert.True(invalid.Collate);
+        Assert.Equal(8, invalid.PagesPerSheet);
+
+        var success = CloudTaskReportPayloads.BuildSuccess(201, new CloudTaskSuccessData(
+            2, "on", "1-4", 4, OwnerName: null, IsAdminPrint: false, Coverage: null,
+            ColorMode: "color", Collate: false, PagesPerSheet: 4));
+        Assert.Equal("color", success["color_mode"]!.GetValue<string>());
+        Assert.False(success["collate"]!.GetValue<bool>());
+        Assert.Equal(4, success["pages_per_sheet"]!.GetValue<int>());
+        Assert.False(success.ContainsKey("source"));
+
+        // 旧构造调用仍兼容，默认输出灰度/对照/1-up
+        var legacy = CloudTaskReportPayloads.BuildSuccess(202, new CloudTaskSuccessData(1, "off", "", 1));
+        Assert.Equal("grayscale", legacy["color_mode"]!.GetValue<string>());
+        Assert.True(legacy["collate"]!.GetValue<bool>());
+        Assert.Equal(1, legacy["pages_per_sheet"]!.GetValue<int>());
+    }
 }

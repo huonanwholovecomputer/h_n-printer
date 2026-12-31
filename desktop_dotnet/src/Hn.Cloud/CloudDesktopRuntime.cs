@@ -4,6 +4,9 @@ using System.Text.Json.Nodes;
 
 namespace Hn.Cloud;
 
+/// <summary>本地单成功上报 /api/local_orders 后的通知（供桌面端补传本机 LocalThumbStore 中该单缩略图）。</summary>
+public sealed record CloudLocalOrderSubmitted(string OrderNumber, JsonObject Payload);
+
 /// <summary>
 /// W2 桌面云端运行时组合根：把配置 → 实时连接（Supervisor）→ 事件分发/任务箱 → HTTP 拉单/定价/outbox 重放
 /// → 下载缓存 → ACK 超时转 outbox 串成一条线，供桌面 UI/探针直接使用。
@@ -87,7 +90,7 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
 
         var issuer = new CloudHttpDeviceTokenIssuer(_http, _options.ApiUrl, _options.ClientId, _options.DeviceName);
         _recovery = new CloudDeviceTokenRecovery(_options.ToCredentials(), issuer, OnTokenPersistedAsync);
-        _httpApi = new CloudHttpClient(_http, _options.ApiUrl, _options.ClientId, _recovery);
+        _httpApi = new CloudHttpClient(_http, _options.ApiUrl, _options.ClientId, _recovery, delay);
 
         var wsBaseUrl = !string.IsNullOrWhiteSpace(_options.WsUrl)
             && Uri.TryCreate(_options.WsUrl, UriKind.Absolute, out var parsedWsUri)
@@ -163,6 +166,12 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public event EventHandler<JsonObject>? PricingUpdated;
     public event EventHandler<JsonObject>? PrinterStateReceived;
     public event EventHandler<JsonObject>? OrderCanceled;
+    /// <summary>本地单成功上报后触发（在线打印收尾与离线补报共用；上层据此补传本机缩略图）。</summary>
+    public event EventHandler<CloudLocalOrderSubmitted>? LocalOrderSubmitted;
+    /// <summary>云端下发储存保留期（storage_config_updated）时触发，参数为夹紧后的 1..168 小时。</summary>
+    public event EventHandler<int>? StorageRetentionChanged;
+    /// <summary>管理员清空服务器缓存（clear_local_cache）推送时触发；上层同步清空本机缩略图等缓存。</summary>
+    public event EventHandler<string>? ClearLocalCacheRequested;
 
     /// <summary>由上层注入当前接单/转换/暂停模式；设置后每次连上与切换暂停时上报后端。</summary>
     public Func<(bool AcceptOrders, bool ConvertWorker, string PauseSource, string PauseReason, string PauseUntil)>? DeviceModeProvider { get; set; }
@@ -238,6 +247,30 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
             var onum = cancelObj["order_number"] is JsonValue nv && nv.TryGetValue<string>(out var s) ? s : null;
             _inbox.RemovePendingByOrder(oid, onum);
             OrderCanceled?.Invoke(this, (JsonObject)cancelObj.DeepClone());
+            return;
+        }
+
+        if (e.Name == "storage_config_updated" && e.Payload is JsonObject storageObj)
+        {
+            var days = storageObj["retention_days"] is JsonValue dv && dv.TryGetValue<int>(out var parsedDays) ? parsedDays : (int?)null;
+            var hours = storageObj["retention_hours"] is JsonValue hv && hv.TryGetValue<int>(out var parsedHours) ? parsedHours : (int?)null;
+            if (days is not null && hours is not null)
+            {
+                // 对齐 Python retention.effective_hours：0/负数回落 24h，封顶 168h（本地副本不得永久驻留）。
+                var raw = days.Value * 24 + hours.Value;
+                var clamped = raw <= 0 ? 24 : Math.Min(raw, 168);
+                StorageRetentionChanged?.Invoke(this, clamped);
+            }
+            return;
+        }
+
+        if (e.Name == "clear_local_cache")
+        {
+            var message = e.Payload is JsonObject cacheObj && cacheObj["message"] is JsonValue mv && mv.TryGetValue<string>(out var text)
+                ? text
+                : (e.Payload is JsonValue sv && sv.TryGetValue<string>(out var plain) ? plain : "管理员清空缓存");
+            ClearLocalCacheRequested?.Invoke(this, message);
+            return;
         }
     }
 
@@ -503,9 +536,27 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     public Task<CloudOrderNumberResult> ReserveOrderNumberAsync(JsonObject payload, CancellationToken cancellationToken = default) =>
         _httpApi.PostNextOrderNumberAsync(payload, cancellationToken);
 
-    /// <summary>上报本地打印订单（POST /api/local_orders）。</summary>
-    public Task<CloudLocalOrderResult> SubmitLocalOrderAsync(JsonObject payload, CancellationToken cancellationToken = default) =>
-        _httpApi.PostLocalOrderAsync(payload, cancellationToken);
+    /// <summary>上报本地打印订单（POST /api/local_orders）；成功后通知上层（在线与离线补报共用补传缩略图入口）。</summary>
+    public async Task<CloudLocalOrderResult> SubmitLocalOrderAsync(JsonObject payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var result = await _httpApi.PostLocalOrderAsync(payload, cancellationToken).ConfigureAwait(false);
+        if (result.Success)
+        {
+            var orderNumber = !string.IsNullOrWhiteSpace(result.OrderNumber)
+                ? result.OrderNumber
+                : (payload["order_number"] is JsonValue nv && nv.TryGetValue<string>(out var number) ? number : "").Trim();
+            try
+            {
+                LocalOrderSubmitted?.Invoke(this, new CloudLocalOrderSubmitted(orderNumber, payload));
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                SyncFailed?.Invoke(this, exception);
+            }
+        }
+        return result;
+    }
 
     /// <summary>放弃已预占但未打印的云端订单号（POST /api/abandon_reserved_order）。</summary>
     public Task<CloudTakeOrdersResult> AbandonReservedOrderAsync(string orderNumber, CancellationToken cancellationToken = default) =>

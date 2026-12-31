@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Hn.Cloud;
 using Hn.Persistence;
+using Microsoft.Data.Sqlite;
 
 namespace Hn.Cloud.Tests;
 
@@ -40,6 +41,17 @@ public class PublisherTests
         new(new PublisherClientOptions { ApiUrl = "https://hn-space.cn", Token = "TEST-PUB-TOKEN", ClientId = clientId }, new HttpClient(script));
 
     private static PublisherStore NewStore(string dir) => new(Path.Combine(dir, "publisher.db"));
+
+    private static bool MultipartHas(string body, string name, string value)
+    {
+        var idx = body.IndexOf("name=" + name, StringComparison.Ordinal);
+        if (idx < 0) return false;
+        var sep = body.IndexOf("\r\n\r\n", idx, StringComparison.Ordinal);
+        if (sep < 0) return false;
+        var start = sep + 4;
+        return body.AsSpan(start).StartsWith(value, StringComparison.Ordinal)
+            && (start + value.Length == body.Length || body[start + value.Length] is '\r' or '\n');
+    }
 
     [Fact]
     public void Store_persists_submission_and_files_with_idempotency_key_wal_and_unknown_payload_fields()
@@ -81,6 +93,10 @@ public class PublisherTests
             Assert.Equal("1", savedFile["simplex_pages"]!.GetValue<string>());
             Assert.True(savedFile["blank_tail_exclude"]!.GetValue<bool>());
             Assert.Equal("TEST-Bundle", savedFile["bundle_label"]!.GetValue<string>());
+            // 旧构造默认值：灰度 / 对照 / 1-up
+            Assert.Equal("grayscale", savedFile["color_mode"]!.GetValue<string>());
+            Assert.True(savedFile["collate"]!.GetValue<bool>());
+            Assert.Equal(1, savedFile["pages_per_sheet"]!.GetValue<int>());
 
             // reopen separately (WAL read) and update file/submission state
             var reopened = NewStore(dir);
@@ -322,6 +338,82 @@ public class PublisherTests
             Assert.NotNull(loaded.Me);
             Assert.NotNull(loaded.Pricing);
             Assert.Equal(0.3, PublisherSubmitWorker.ReadDouble(loaded.Pricing!["simplex_price"], 0));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task Submit_worker_forwards_color_collate_nup_to_upload_and_order_and_defaults_old_payloads()
+    {
+        var dir = TempDir();
+        try
+        {
+            var file = Path.Combine(dir, "TEST-color-nup.pdf");
+            File.WriteAllBytes(file, Encoding.ASCII.GetBytes("TEST-COLOR-NUP-DATA"));
+            var store = NewStore(dir);
+            var (sid, _) = store.CreateSubmission(new[]
+            {
+                new PublisherFileIntent(
+                    file, "TEST-color-nup.pdf", 2, "on", "1-6", "", false, "auto", 0, "", "", 8,
+                    ColorMode: "color", Collate: false, PagesPerSheet: 4),
+            }, new PublisherSubmissionOptions("TEST-TARGET", "at", "2026-12-30 18:30", 0, false, 24, "TEST-COLOR"));
+
+            var storedFile = JsonNode.Parse(store.GetSubmission(sid)!.PayloadJson)!["files"]![0]!.AsObject();
+            Assert.Equal("color", storedFile["color_mode"]!.GetValue<string>());
+            Assert.False(storedFile["collate"]!.GetValue<bool>());
+            Assert.Equal(4, storedFile["pages_per_sheet"]!.GetValue<int>());
+
+            var script = new Script();
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"file_id\":\"TEST-FILE-COLOR\",\"page_count\":8}"));
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"order_id\":601,\"order_number\":\"HN-COLOR-601\"}"));
+            using var client = Client(script);
+            var result = await new PublisherSubmitWorker(client, store).SubmitAsync(sid);
+            Assert.True(result.Success, result.Error);
+
+            var uploadBody = script.Requests[0].Body;
+            Assert.True(MultipartHas(uploadBody, "color_mode", "color"), uploadBody);
+            Assert.True(MultipartHas(uploadBody, "collate", "false"), uploadBody);
+            Assert.True(MultipartHas(uploadBody, "pages_per_sheet", "4"), uploadBody);
+
+            var orderPayload = JsonNode.Parse(script.Requests[1].Body)!.AsObject();
+            var orderFile = orderPayload["files"]![0]!.AsObject();
+            Assert.Equal("color", orderFile["color_mode"]!.GetValue<string>());
+            Assert.False(orderFile["collate"]!.GetValue<bool>());
+            Assert.Equal(4, orderFile["pages_per_sheet"]!.GetValue<int>());
+
+            // 旧持久化文件（payload_json 的 files[] 缺新键）→ 上传/建单按灰度/对照/1-up 兼容
+            var (sid2, _) = store.CreateSubmission(new[]
+            {
+                new PublisherFileIntent(file, "TEST-legacy.pdf", 1, "off"),
+            }, new PublisherSubmissionOptions("TEST-TARGET", "now"));
+            using (var connection = new SqliteConnection($"Data Source={store.DatabasePath}"))
+            {
+                connection.Open();
+                using var read = connection.CreateCommand();
+                read.CommandText = "SELECT payload_json FROM submissions WHERE id = $sid";
+                read.Parameters.AddWithValue("$sid", sid2);
+                var raw = (string)read.ExecuteScalar()!;
+                var payload = JsonNode.Parse(raw)!.AsObject();
+                var legacyFile = payload["files"]![0]!.AsObject();
+                legacyFile.Remove("color_mode");
+                legacyFile.Remove("collate");
+                legacyFile.Remove("pages_per_sheet");
+                using var write = connection.CreateCommand();
+                write.CommandText = "UPDATE submissions SET payload_json = $json WHERE id = $sid";
+                write.Parameters.AddWithValue("$json", payload.ToJsonString());
+                write.Parameters.AddWithValue("$sid", sid2);
+                write.ExecuteNonQuery();
+            }
+
+            script.Responses.Enqueue(_ => Json("{\"success\":true,\"order_id\":602,\"order_number\":\"HN-LEGACY-602\"}"));
+            var legacyResult = await new PublisherSubmitWorker(client, store).SubmitAsync(sid2);
+            Assert.True(legacyResult.Success, legacyResult.Error);
+            Assert.Equal("/api/publisher/orders", script.Requests[^1].PathAndQuery); // 命中上传缓存，仅建单
+            var legacyPayload = JsonNode.Parse(script.Requests[^1].Body)!.AsObject();
+            var legacyFileNode = legacyPayload["files"]![0]!.AsObject();
+            Assert.Equal("grayscale", legacyFileNode["color_mode"]!.GetValue<string>());
+            Assert.True(legacyFileNode["collate"]!.GetValue<bool>());
+            Assert.Equal(1, legacyFileNode["pages_per_sheet"]!.GetValue<int>());
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }

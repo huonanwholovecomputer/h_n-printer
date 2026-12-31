@@ -8,7 +8,8 @@ public sealed record ExternalProcessSpec(
     string FileName,
     IReadOnlyList<string> Arguments,
     string? WorkingDirectory = null,
-    int TimeoutMs = 90_000);
+    int TimeoutMs = 90_000,
+    IReadOnlyDictionary<string, string>? Environment = null);
 
 public sealed record ExternalProcessResult(
     bool Started,
@@ -64,6 +65,14 @@ public sealed class SystemExternalProcessRunner : IExternalProcessRunner
         if (!string.IsNullOrWhiteSpace(spec.WorkingDirectory))
         {
             startInfo.WorkingDirectory = spec.WorkingDirectory;
+        }
+
+        if (spec.Environment is not null)
+        {
+            foreach (var pair in spec.Environment)
+            {
+                startInfo.Environment[pair.Key] = pair.Value;
+            }
         }
 
         Process? process;

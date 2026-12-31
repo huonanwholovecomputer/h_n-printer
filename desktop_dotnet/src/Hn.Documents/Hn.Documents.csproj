@@ -24,4 +24,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Hn.Documents.Tests" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- M3：PPT 加框后处理（PDFium 矢量矩形叠加，不栅格化）复用 Hn.Raster。 -->
+    <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
+  </ItemGroup>
 </Project>

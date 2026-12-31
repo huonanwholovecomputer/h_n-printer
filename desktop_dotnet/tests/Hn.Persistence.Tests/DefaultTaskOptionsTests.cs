@@ -27,7 +27,7 @@ public class DefaultTaskOptionsTests
     }
 
     [Fact]
-    public void Missing_or_non_object_uses_all_23_python_defaults()
+    public void Missing_or_non_object_uses_all_26_python_defaults()
     {
         var dir = Path.Combine(Path.GetTempPath(), "hn-task-defaults-" + Guid.NewGuid().ToString("N"));
         try
@@ -41,9 +41,12 @@ public class DefaultTaskOptionsTests
                 var options = DefaultTaskOptions.Read(doc);
                 Assert.Equal(DefaultTaskOptions.Default, options);
                 var json = options.ToJsonObject();
-                Assert.Equal(23, json.Count);
+                Assert.Equal(32, json.Count);
                 Assert.Equal("on", json["duplex"]!.GetValue<string>());
                 Assert.Equal("", json["duplex_mode"]!.GetValue<string>());
+                Assert.Equal("grayscale", json["color_mode"]!.GetValue<string>());
+                Assert.True(json["collate"]!.GetValue<bool>());
+                Assert.Equal(1, json["pages_per_sheet"]!.GetValue<int>());
                 Assert.Equal("A4", json["paper"]!.GetValue<string>());
                 Assert.Equal("portrait", json["orientation"]!.GetValue<string>());
                 Assert.Equal(1.0, json["margin_top_cm"]!.GetValue<double>());

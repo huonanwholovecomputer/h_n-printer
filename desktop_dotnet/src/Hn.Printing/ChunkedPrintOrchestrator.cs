@@ -1,4 +1,5 @@
 using Hn.Core.Batching;
+using Hn.Core.Printing;
 
 namespace Hn.Printing;
 
@@ -13,9 +14,10 @@ public static class ChunkedPrintOrchestrator
         IPrintBackend backend,
         PrintJobSpec job,
         IReadOnlyList<PrintSide> sides,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PrintChunkHooks? hooks = null)
     {
-        return Execute(backend, job, sides, frameProvider: null, cancellationToken);
+        return Execute(backend, job, sides, frameProvider: null, cancellationToken, hooks);
     }
 
     /// <summary>
@@ -27,7 +29,8 @@ public static class ChunkedPrintOrchestrator
         PrintJobSpec job,
         IReadOnlyList<PrintSide> sides,
         Func<PrintSide, RenderedPrintFrame?>? frameProvider,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PrintChunkHooks? hooks = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(job);
@@ -57,6 +60,12 @@ public static class ChunkedPrintOrchestrator
                 var chunk = chunks[ci];
                 chunksStarted++;
                 backend.BeginChunk(chunk, job);
+                if (chunks.Count > 1 && hooks?.OnChunkStart is { } onChunkStart)
+                {
+                    TryNotify(() => onChunkStart(new PrintChunkStartInfo(
+                        chunk.Index + 1, chunk.TotalChunks, chunk.Sides, sides.Count)));
+                }
+
                 try
                 {
                     for (var sideIndex = chunk.StartSide; sideIndex < chunk.EndSide; sideIndex++)
@@ -75,12 +84,17 @@ public static class ChunkedPrintOrchestrator
                                 }
                             }
 
+                            var effectiveColorMode = string.IsNullOrWhiteSpace(side.ColorMode)
+                                ? job.EffectiveColorMode
+                                : ColorModes.Normalize(side.ColorMode);
+                            var fallback = PrintColorResolver.FallbackFormat(effectiveColorMode, side.Monochrome);
                             var command = new PrintPageCommand
                             {
                                 ChunkIndex = chunk.Index,
                                 TotalChunks = chunk.TotalChunks,
                                 SideIndexInChunk = sideIndex - chunk.StartSide,
                                 GlobalSideIndex = sideIndex,
+                                ColorMode = effectiveColorMode,
                                 Side = frame is null
                                     ? side
                                     : side with
@@ -89,16 +103,22 @@ public static class ChunkedPrintOrchestrator
                                         PixelHeight = frame.Height,
                                         CoverageMilli = frame.CoverageMilli ?? side.CoverageMilli,
                                     },
-                                BitmapFormat = frame?.Format ?? (side.Monochrome ? PrintBitmapFormat.Mono1 : PrintBitmapFormat.Gray8),
+                                BitmapFormat = frame?.Format ?? fallback.Format,
                                 PixelBytes = null,
                                 PixelPointer = frame?.PixelPointer ?? IntPtr.Zero,
                                 Stride = frame?.Stride ?? 0,
-                                BitsPerPixel = frame?.BitsPerPixel ?? (side.Monochrome ? 1 : 8),
+                                BitsPerPixel = frame?.BitsPerPixel ?? fallback.BitsPerPixel,
                                 DrawWidth = frame?.DrawWidth ?? side.PixelWidth,
                                 DrawHeight = frame?.DrawHeight ?? side.PixelHeight,
                             };
                             backend.PrintPage(command, job);
                             pagesSent++;
+                            if (hooks?.OnProgress is { } onProgress)
+                            {
+                                var sent = pagesSent;
+                                var total = sides.Count;
+                                TryNotify(() => onProgress(sent, total));
+                            }
                         }
                         finally
                         {
@@ -129,6 +149,39 @@ public static class ChunkedPrintOrchestrator
                     {
                         SafeAbort(backend, job, PrintErrorCodes.Stopped);
                         throw new PrintBackendException(PrintErrorCodes.Stopped, "操作员取消，停止后续分块", pagesSent, chunksStarted);
+                    }
+
+                    // 2026-12-31：块边界交调用方确认是否开始下一块（大作业分块常驻窗）。
+                    // 未提供 = 旧行为（自动继续）；回调异常 fail-open；只有明确返回 false 才停后续分块。
+                    if (hooks?.ChunkGate is { } chunkGate)
+                    {
+                        var info = new PrintChunkGateInfo(
+                            chunk.Index + 1,
+                            chunk.TotalChunks,
+                            chunk.Sides,
+                            chunk.Index + 2,
+                            chunks[ci + 1].Sides,
+                            sides.Count,
+                            drain.Drained);
+                        var go = true;
+                        try
+                        {
+                            go = chunkGate(info);
+                        }
+                        catch (Exception)
+                        {
+                            go = true;
+                        }
+
+                        if (!go)
+                        {
+                            SafeAbort(backend, job, PrintErrorCodes.Stopped);
+                            throw new PrintBackendException(
+                                PrintErrorCodes.Stopped,
+                                "操作员停止后续分块，已停止下发下一块",
+                                pagesSent,
+                                chunksStarted);
+                        }
                     }
 
                     // timeout / unknown 属 fail-open（与 Python wait_print_queue_drained 同口径）：记进结果，继续下一块。
@@ -180,6 +233,18 @@ public static class ChunkedPrintOrchestrator
         catch (Exception)
         {
             // 清理失败不能覆盖原始硬错误。
+        }
+    }
+
+    private static void TryNotify(Action notify)
+    {
+        try
+        {
+            notify();
+        }
+        catch (Exception)
+        {
+            // 观察者（进度/窗口更新）失败绝不能中断打印；fail-open。
         }
     }
 

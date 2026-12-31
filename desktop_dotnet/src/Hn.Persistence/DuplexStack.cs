@@ -100,7 +100,12 @@ public static class DuplexStackPlans
             return new List<int?>();
         }
 
-        var core = new FilePlan(plan.Label ?? string.Empty, pages.ToList(), plan.Duplex, plan.SecondRotate);
+        var core = new FilePlan(
+            plan.Label ?? string.Empty,
+            pages.ToList(),
+            plan.Duplex,
+            plan.SecondRotate,
+            DuplexStackJson.ReadColorMode(plan.ExtensionData));
         var printPlan = ManualDuplexPlanner.PlanPasses(
             new[] { core },
             copies: 1,
@@ -665,7 +670,8 @@ public sealed class DuplexStack
                 fp.Label ?? string.Empty,
                 (fp.Pages ?? new List<int>()).ToList(),
                 fp.Duplex,
-                fp.SecondRotate))
+                fp.SecondRotate,
+                DuplexStackJson.ReadColorMode(fp.ExtensionData)))
             .ToList();
         var plan = ManualDuplexPlanner.PlanPasses(
             corePlans,
@@ -743,7 +749,8 @@ public sealed class DuplexStack
                     fp.Label ?? string.Empty,
                     pages,
                     fp.Duplex,
-                    fp.SecondRotate));
+                    fp.SecondRotate,
+                    DuplexStackJson.ReadColorMode(fp.ExtensionData)));
             }
 
             offset += Math.Max(0, entry.PageCount);

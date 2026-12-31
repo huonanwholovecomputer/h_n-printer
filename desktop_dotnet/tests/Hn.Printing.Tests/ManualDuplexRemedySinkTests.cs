@@ -239,4 +239,38 @@ public class ManualDuplexRemedySinkTests
         Assert.Empty(stalled);
         Assert.Equal(1, backend.Pass2Jobs);
     }
+
+    [Fact]
+    public void Ledger_add_failure_blocks_false_success_and_surfaces_chinese_error_without_pending_id()
+    {
+        using var temp = new TempDir();
+        var ledger = DuplexRemedyLedger.ForConfig(Path.Combine(temp.Path, "print_config.json"));
+        Directory.CreateDirectory(ledger.ManifestPath); // 让清单落盘必然失败（目标路径是目录）
+        var backend = new ScriptedBackend();
+        var session = new ManualDuplexSession(() => 0);
+        var stalled = new List<(string Id, string Reason)>();
+        var logs = new List<string>();
+        var sink = new DuplexRemedyOutcomeSink(
+            ledger,
+            ev => MakeRecord(ev, "翻纸未确认/被跳过"),
+            (id, reason) => stalled.Add((id, reason)),
+            logs.Add);
+        using var controller = new ManualDuplexPrintController(backend, session, MakePlan(), sink);
+        controller.RunPass1();
+        controller.Skip();
+
+        Assert.True(sink.LastSaveFailed);
+        Assert.Equal(1, sink.SaveFailureCount);
+        Assert.Null(sink.LastRecord);
+        Assert.Null(sink.LastRecordId);
+        Assert.Contains("写入失败", sink.LastError);
+        Assert.NotEmpty(sink.LastError);
+        var stall = Assert.Single(stalled);
+        Assert.Equal(string.Empty, stall.Id);
+        Assert.Contains("写入失败", stall.Reason);
+        Assert.Contains(logs, line => line.Contains("写入失败", StringComparison.Ordinal));
+        Assert.Equal(1, sink.StalledCount);
+        Assert.Empty(ledger.Load());
+        Assert.Equal(0, backend.Pass2Jobs);
+    }
 }

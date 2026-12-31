@@ -101,4 +101,42 @@ public class CloudPricingCacheTests
             Cleanup(dir);
         }
     }
+
+    [Fact]
+    public void Color_prices_are_normalized_only_when_positive_and_roundtrip_through_cache()
+    {
+        var normalized = CloudPricing.Normalize(JsonNode.Parse("""
+        {
+          "simplex_price": 0.3, "duplex_price": 0.4,
+          "color_simplex_price": 0.5, "color_duplex_price": 0.8
+        }
+        """));
+        Assert.Equal(0.5, normalized["color_simplex_price"]!.GetValue<double>(), 9);
+        Assert.Equal(0.8, normalized["color_duplex_price"]!.GetValue<double>(), 9);
+
+        var rejected = CloudPricing.Normalize(JsonNode.Parse("""
+        {
+          "color_simplex_price": 0, "color_duplex_price": -0.1
+        }
+        """));
+        Assert.False(rejected.ContainsKey("color_simplex_price"));
+        Assert.False(rejected.ContainsKey("color_duplex_price"));
+
+        var dir = TempDir();
+        try
+        {
+            var cache = new CloudPricingCache(dir);
+            Assert.NotNull(cache.Save(JsonNode.Parse("""
+            { "simplex_price": 0.3, "duplex_price": 0.4, "color_simplex_price": 0.45, "color_duplex_price": 0.65 }
+            """)));
+            var loaded = cache.Load();
+            Assert.NotNull(loaded);
+            Assert.Equal(0.45, loaded!["color_simplex_price"]!.GetValue<double>(), 9);
+            Assert.Equal(0.65, loaded["color_duplex_price"]!.GetValue<double>(), 9);
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
 }

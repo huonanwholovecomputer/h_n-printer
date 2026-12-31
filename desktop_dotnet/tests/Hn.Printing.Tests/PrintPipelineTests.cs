@@ -132,6 +132,85 @@ public class PrintPipelineTests
         Assert.Empty(backend.Events);
     }
 
+    [Fact]
+    public void Chunk_hooks_report_each_chunk_boundary_and_progress_per_side()
+    {
+        using var backend = new RecordOnlyBackend();
+        var starts = new List<PrintChunkStartInfo>();
+        var gates = new List<PrintChunkGateInfo>();
+        var progress = new List<(int Sent, int Total)>();
+        var hooks = new PrintChunkHooks(
+            OnChunkStart: starts.Add,
+            ChunkGate: info => { gates.Add(info); return true; },
+            OnProgress: (sent, total) => progress.Add((sent, total)));
+        var result = ChunkedPrintOrchestrator.Execute(backend, Job(), MakeSides(100), hooks: hooks);
+        Assert.Equal(100, result.PagesSent);
+        Assert.Equal(new[] { 1, 2, 3 }, starts.Select(s => s.Index).ToArray());
+        Assert.Equal(new[] { 40, 40, 20 }, starts.Select(s => s.Sides).ToArray());
+        Assert.All(starts, s => Assert.Equal((3, 100), (s.Total, s.AllSides)));
+        Assert.Equal(2, gates.Count);
+        Assert.Equal(new PrintChunkGateInfo(1, 3, 40, 2, 40, 100, true), gates[0]);
+        Assert.Equal(new PrintChunkGateInfo(2, 3, 40, 3, 20, 100, true), gates[1]);
+        Assert.Equal(100, progress.Count);
+        Assert.Equal((1, 100), progress[0]);
+        Assert.Equal((100, 100), progress[^1]);
+    }
+
+    [Fact]
+    public void Single_chunk_does_not_fire_chunk_start_or_gate_but_reports_progress()
+    {
+        using var backend = new RecordOnlyBackend();
+        var starts = 0;
+        var gates = 0;
+        var progress = 0;
+        var hooks = new PrintChunkHooks(
+            OnChunkStart: _ => starts++,
+            ChunkGate: _ => { gates++; return false; },
+            OnProgress: (_, _) => progress++);
+        var result = ChunkedPrintOrchestrator.Execute(backend, Job(), MakeSides(60), hooks: hooks);
+        Assert.Equal(60, result.PagesSent);
+        Assert.Equal(0, starts);
+        Assert.Equal(0, gates);
+        Assert.Equal(60, progress);
+    }
+
+    [Fact]
+    public void Chunk_gate_returning_false_stops_before_next_chunk_and_aborts_job()
+    {
+        using var backend = new RecordOnlyBackend();
+        var gateCalls = 0;
+        var hooks = new PrintChunkHooks(ChunkGate: info =>
+        {
+            gateCalls++;
+            Assert.Equal(1, info.IndexDone);
+            return false;
+        });
+        var ex = Assert.Throws<PrintBackendException>(() =>
+            ChunkedPrintOrchestrator.Execute(backend, Job(), MakeSides(100), hooks: hooks));
+        Assert.Equal(PrintErrorCodes.Stopped, ex.Code);
+        Assert.Equal(40, ex.PagesEmitted);
+        Assert.Equal(1, ex.ChunksStarted);
+        Assert.Contains("停止后续分块", ex.Message);
+        Assert.Equal(1, gateCalls);
+        Assert.Equal(40, backend.PagesRecorded);
+        Assert.Contains(backend.Events, e => e.Kind == PrintRecordKind.AbortJob);
+        Assert.DoesNotContain(backend.Events, e => e.Kind == PrintRecordKind.BeginChunk && e.ChunkIndex == 1);
+    }
+
+    [Fact]
+    public void Chunk_gate_exception_and_start_listener_exception_fail_open()
+    {
+        using var backend = new RecordOnlyBackend();
+        var gates = 0;
+        var hooks = new PrintChunkHooks(
+            OnChunkStart: _ => throw new InvalidOperationException("boom"),
+            ChunkGate: _ => { gates++; throw new InvalidOperationException("boom"); });
+        var result = ChunkedPrintOrchestrator.Execute(backend, Job(), MakeSides(100), hooks: hooks);
+        Assert.Equal(100, result.PagesSent);
+        Assert.Equal(3, result.Chunks.Count);
+        Assert.Equal(2, gates);
+    }
+
     private sealed class ScriptedBackend : IPrintBackend
     {
         private readonly Action<string, int>? _onEvent;
