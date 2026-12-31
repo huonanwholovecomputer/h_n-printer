@@ -1,0 +1,66 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        控制台浅色扩展 token（基础色板来自共享 M1 Tokens.xaml：中性浅色 #f5f6f8/#ffffff/
+        #18181b/#6b7280/#e5e7eb/#2563eb）。深色同名覆盖见 Tokens.Dark.xaml。
+    -->
+    <SolidColorBrush x:Key="OnSuccessForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="OnWarningForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="OnDangerForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="HeroCardBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="TopBarPillBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ConsoleSeparatorBrush" Color="#E5E7EB" />
+    <SolidColorBrush x:Key="FeedbackInfoBackgroundBrush" Color="#F3F4F6" />
+    <SolidColorBrush x:Key="FeedbackInfoForegroundBrush" Color="#3F3F46" />
+    <SolidColorBrush x:Key="FeedbackSuccessBackgroundBrush" Color="#ECFDF5" />
+    <SolidColorBrush x:Key="FeedbackSuccessForegroundBrush" Color="#15803D" />
+    <SolidColorBrush x:Key="FeedbackErrorBackgroundBrush" Color="#FEF2F2" />
+    <SolidColorBrush x:Key="FeedbackErrorForegroundBrush" Color="#DC2626" />
+    <SolidColorBrush x:Key="FeedbackWarningBackgroundBrush" Color="#FFFBEB" />
+    <SolidColorBrush x:Key="FeedbackWarningForegroundBrush" Color="#B45309" />
+
+    <!-- 语义按钮（Python status_ui 五色按钮变体） -->
+    <SolidColorBrush x:Key="SemanticGreenBackgroundBrush" Color="#16A34A" />
+    <SolidColorBrush x:Key="SemanticGreenHoverBrush" Color="#15803D" />
+    <SolidColorBrush x:Key="SemanticGreenPressedBrush" Color="#15803D" />
+    <SolidColorBrush x:Key="SemanticGreenForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SemanticGreenBorderBrush" Color="#16A34A" />
+    <SolidColorBrush x:Key="SemanticAmberBackgroundBrush" Color="#D97706" />
+    <SolidColorBrush x:Key="SemanticAmberHoverBrush" Color="#B45309" />
+    <SolidColorBrush x:Key="SemanticAmberPressedBrush" Color="#B45309" />
+    <SolidColorBrush x:Key="SemanticAmberForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SemanticAmberBorderBrush" Color="#D97706" />
+    <SolidColorBrush x:Key="SemanticRedBackgroundBrush" Color="#DC2626" />
+    <SolidColorBrush x:Key="SemanticRedHoverBrush" Color="#B91C1C" />
+    <SolidColorBrush x:Key="SemanticRedPressedBrush" Color="#B91C1C" />
+    <SolidColorBrush x:Key="SemanticRedForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SemanticRedBorderBrush" Color="#DC2626" />
+    <SolidColorBrush x:Key="SemanticBlueBackgroundBrush" Color="#2563EB" />
+    <SolidColorBrush x:Key="SemanticBlueHoverBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="SemanticBluePressedBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="SemanticBlueForegroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SemanticBlueBorderBrush" Color="#2563EB" />
+    <SolidColorBrush x:Key="SemanticNeutralBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="SemanticNeutralHoverBrush" Color="#F3F4F6" />
+    <SolidColorBrush x:Key="SemanticNeutralPressedBrush" Color="#F1F3F6" />
+    <SolidColorBrush x:Key="SemanticNeutralForegroundBrush" Color="#18181B" />
+    <SolidColorBrush x:Key="SemanticNeutralBorderBrush" Color="#D1D5DB" />
+
+    <!-- Hero 级别色（竖条 / 标题） -->
+    <SolidColorBrush x:Key="HeroOkBrush" Color="#15803D" />
+    <SolidColorBrush x:Key="HeroInfoBrush" Color="#1D4ED8" />
+    <SolidColorBrush x:Key="HeroWarnBrush" Color="#B45309" />
+    <SolidColorBrush x:Key="HeroErrorBrush" Color="#B91C1C" />
+    <SolidColorBrush x:Key="HeroNeutralBrush" Color="#18181B" />
+    <SolidColorBrush x:Key="HeroBarOkBrush" Color="#16A34A" />
+    <SolidColorBrush x:Key="HeroBarInfoBrush" Color="#2563EB" />
+    <SolidColorBrush x:Key="HeroBarWarnBrush" Color="#D97706" />
+    <SolidColorBrush x:Key="HeroBarErrorBrush" Color="#DC2626" />
+    <SolidColorBrush x:Key="HeroBarNeutralBrush" Color="#9CA3AF" />
+
+    <!-- 控制台卡片/表格阴影保持极轻，贴近 M1 中性哑光观感。 -->
+    <DropShadowEffect x:Key="ConsoleCardShadowEffect" Color="#000000" Opacity="0.06"
+                      BlurRadius="10" ShadowDepth="2" Direction="270" RenderingBias="Quality" />
+
+</ResourceDictionary>

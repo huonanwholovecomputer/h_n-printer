@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Hn.Station.Tests</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hn.Station\Hn.Station.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Persistence\Hn.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Backend\Hn.Backend.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Cloud\Hn.Cloud.csproj" />
+    <ProjectReference Include="..\..\src\Hn.Station.Cli\Hn.Station.Cli.csproj" />
+  </ItemGroup>
+</Project>

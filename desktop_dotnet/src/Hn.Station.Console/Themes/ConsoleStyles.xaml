@@ -1,0 +1,383 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:Hn.Station.Console">
+
+    <local:BoolToVisibilityConverter x:Key="BoolToVis" />
+    <local:InverseBoolToVisibilityConverter x:Key="InverseBoolToVis" />
+
+    <!--
+        主机控制台样式：语义五色按钮（绿/琥珀/红/蓝/中性）、Hero 卡片、数据卡、表格、文本层级。
+        基础控件（Button/TextBox/ComboBox/CheckBox/RadioButton/DataGrid/ScrollBar）来自共享 M1 Styles.xaml。
+    -->
+    <ControlTemplate x:Key="SemanticButtonTemplate" TargetType="Button">
+        <Border x:Name="bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{DynamicResource ControlCornerRadius}"
+                SnapsToDevicePixels="True">
+            <ContentPresenter x:Name="content"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Margin="{TemplateBinding Padding}"
+                              RecognizesAccessKey="True"
+                              SnapsToDevicePixels="True" />
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource InputFocusBorderBrush}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style x:Key="SemanticButtonBaseStyle" TargetType="Button">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template" Value="{StaticResource SemanticButtonTemplate}" />
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Cursor" Value="Arrow" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="GreenButtonStyle" TargetType="Button" BasedOn="{StaticResource SemanticButtonBaseStyle}">
+        <Setter Property="Background" Value="{DynamicResource SemanticGreenBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemanticGreenBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemanticGreenForegroundBrush}" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticGreenHoverBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource SemanticGreenHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticGreenPressedBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="AmberButtonStyle" TargetType="Button" BasedOn="{StaticResource SemanticButtonBaseStyle}">
+        <Setter Property="Background" Value="{DynamicResource SemanticAmberBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemanticAmberBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemanticAmberForegroundBrush}" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticAmberHoverBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource SemanticAmberHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticAmberPressedBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="RedButtonStyle" TargetType="Button" BasedOn="{StaticResource SemanticButtonBaseStyle}">
+        <Setter Property="Background" Value="{DynamicResource SemanticRedBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemanticRedBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemanticRedForegroundBrush}" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticRedHoverBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource SemanticRedHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticRedPressedBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="BlueButtonStyle" TargetType="Button" BasedOn="{StaticResource SemanticButtonBaseStyle}">
+        <Setter Property="Background" Value="{DynamicResource SemanticBlueBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemanticBlueBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemanticBlueForegroundBrush}" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticBlueHoverBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource SemanticBlueHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticBluePressedBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="NeutralButtonStyle" TargetType="Button" BasedOn="{StaticResource SemanticButtonBaseStyle}">
+        <Setter Property="Background" Value="{DynamicResource SemanticNeutralBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource SemanticNeutralBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource SemanticNeutralForegroundBrush}" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticNeutralHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SemanticNeutralPressedBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- 表格头部/小号按钮（开始出纸等） -->
+    <Style x:Key="SmallGreenButtonStyle" TargetType="Button" BasedOn="{StaticResource GreenButtonStyle}">
+        <Setter Property="Padding" Value="10,4" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="MinHeight" Value="27" />
+    </Style>
+
+    <Style x:Key="SmallNeutralButtonStyle" TargetType="Button" BasedOn="{StaticResource NeutralButtonStyle}">
+        <Setter Property="Padding" Value="10,4" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="MinHeight" Value="27" />
+    </Style>
+
+    <!-- 文本层级 -->
+    <Style x:Key="ConsoleTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="22" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="ConsoleCardLabelStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource SubtleForegroundBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="ConsoleCardValueStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="None" />
+    </Style>
+
+    <Style x:Key="ConsoleCardDetailStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource SubtleForegroundBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="None" />
+    </Style>
+
+    <Style x:Key="ConsoleTableTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- 卡片外壳 -->
+    <Style x:Key="ConsoleCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource PanelCornerRadius}" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <Style x:Key="HeroCardStyle" TargetType="Border" BasedOn="{StaticResource ConsoleCardStyle}">
+        <Setter Property="Background" Value="{DynamicResource HeroCardBackgroundBrush}" />
+        <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <Style x:Key="DataCardStyle" TargetType="Border" BasedOn="{StaticResource ConsoleCardStyle}">
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <Style x:Key="TableCardStyle" TargetType="Border" BasedOn="{StaticResource ConsoleCardStyle}">
+        <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
+        <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <!-- 图标 -->
+    <Style x:Key="ConsoleButtonIconStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource ForegroundBrush}" />
+    </Style>
+
+    <Style x:Key="IconOnSemanticStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="#FFFFFF" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=Button}}" Value="False">
+                <Setter Property="Stroke" Value="{DynamicResource DisabledForegroundBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- DataGrid：列头/行/单元格样式，继承共享 M1 模板 -->
+    <Style x:Key="ConsoleColumnHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource DataGridColumnHeaderStyle}">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="9,8" />
+        <Setter Property="MinHeight" Value="34" />
+        <Setter Property="HorizontalContentAlignment" Value="Left" />
+    </Style>
+
+    <Style x:Key="ConsoleCenterColumnHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ConsoleColumnHeaderStyle}">
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="ConsoleDataGridRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DataGridRowStyle}">
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="ToolTip" Value="{x:Null}" />
+    </Style>
+
+    <Style x:Key="ConsoleCellTextStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="None" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource SubtleForegroundBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type DataGridCell}}}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource RowSelectedForegroundBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="ConsoleWrapCellTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ConsoleCellTextStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+    </Style>
+
+    <Style x:Key="StartToneCellTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ConsoleCellTextStyle}">
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding StartTone}" Value="warn">
+                <Setter Property="Foreground" Value="{DynamicResource HeroWarnBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartTone}" Value="info">
+                <Setter Property="Foreground" Value="{DynamicResource HeroInfoBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StartTone}" Value="muted">
+                <Setter Property="Foreground" Value="{DynamicResource SubtleForegroundBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type DataGridCell}}}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource RowSelectedForegroundBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="StatusToneCellTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ConsoleCellTextStyle}">
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding StatusTone}" Value="ok">
+                <Setter Property="Foreground" Value="{DynamicResource HeroOkBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusTone}" Value="error">
+                <Setter Property="Foreground" Value="{DynamicResource HeroErrorBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusTone}" Value="info">
+                <Setter Property="Foreground" Value="{DynamicResource HeroInfoBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusTone}" Value="warn">
+                <Setter Property="Foreground" Value="{DynamicResource HeroWarnBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusTone}" Value="muted">
+                <Setter Property="Foreground" Value="{DynamicResource SubtleForegroundBrush}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type DataGridCell}}}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource RowSelectedForegroundBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="ConsoleDataGridStyle" TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="SelectionMode" Value="Single" />
+        <Setter Property="CanUserSortColumns" Value="False" />
+        <Setter Property="CanUserResizeColumns" Value="False" />
+        <Setter Property="MinColumnWidth" Value="30" />
+        <Setter Property="RowHeaderWidth" Value="0" />
+        <Setter Property="HeadersVisibility" Value="Column" />
+        <Setter Property="GridLinesVisibility" Value="Horizontal" />
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource TableGridLineBrush}" />
+        <Setter Property="VerticalGridLinesBrush" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TableBorderBrush}" />
+        <Setter Property="BorderThickness" Value="0,1,0,0" />
+        <Setter Property="Background" Value="{DynamicResource TableBackgroundBrush}" />
+        <Setter Property="RowBackground" Value="{DynamicResource TableBackgroundBrush}" />
+        <Setter Property="AlternatingRowBackground" Value="{DynamicResource TableAlternateBackgroundBrush}" />
+        <Setter Property="ColumnHeaderStyle" Value="{StaticResource ConsoleColumnHeaderStyle}" />
+        <Setter Property="RowStyle" Value="{StaticResource ConsoleDataGridRowStyle}" />
+        <Setter Property="CellStyle" Value="{StaticResource DataGridCellStyle}" />
+        <Setter Property="ScrollViewer.CanContentScroll" Value="False" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+    </Style>
+
+    <!--
+        滚动容器：保留 WPF ScrollViewer 的 PART_ScrollContentPresenter / PART_VerticalScrollBar /
+        PART_HorizontalScrollBar 契约与 DataGrid 虚拟化；仅把横纵滚动条交汇角原本的主题系统白底
+        （SystemColors.ControlBrushKey）改为 Transparent，由外层 Log/Table/Input 底色透出，
+        消除深色模式下右下角白点。
+    -->
+    <Style TargetType="ScrollViewer">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid Background="{TemplateBinding Background}" SnapsToDevicePixels="True">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                                Grid.Row="0" Grid.Column="0"
+                                                Margin="{TemplateBinding Padding}"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}"
+                                                CanHorizontallyScroll="False"
+                                                CanVerticallyScroll="False"
+                                                Content="{TemplateBinding Content}"
+                                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                                SnapsToDevicePixels="True" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar"
+                                   Grid.Row="0" Grid.Column="1"
+                                   Orientation="Vertical"
+                                   Minimum="0"
+                                   Maximum="{TemplateBinding ScrollableHeight}"
+                                   ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                                   Cursor="Arrow" />
+                        <ScrollBar x:Name="PART_HorizontalScrollBar"
+                                   Grid.Row="1" Grid.Column="0"
+                                   Orientation="Horizontal"
+                                   Minimum="0"
+                                   Maximum="{TemplateBinding ScrollableWidth}"
+                                   ViewportSize="{TemplateBinding ViewportWidth}"
+                                   Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"
+                                   Cursor="Arrow" />
+                        <Rectangle x:Name="Corner" Grid.Row="1" Grid.Column="1"
+                                   Fill="Transparent" IsHitTestVisible="False" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+</ResourceDictionary>

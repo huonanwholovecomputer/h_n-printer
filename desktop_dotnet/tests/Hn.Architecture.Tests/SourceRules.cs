@@ -33,6 +33,7 @@ public static class SourceRules
             }
 
             var isDesktop = rel.StartsWith("src/Hn.Desktop/", StringComparison.Ordinal);
+            var isStationConsole = rel.StartsWith("src/Hn.Station.Console/", StringComparison.Ordinal);
             var isEngine = rel.StartsWith("src/Hn.Engine.Client/", StringComparison.Ordinal);
             var isDocumentsExternal = rel.StartsWith("src/Hn.Documents/External/", StringComparison.Ordinal);
             var isBackend = rel.StartsWith("src/Hn.Backend/", StringComparison.Ordinal);
@@ -45,9 +46,10 @@ public static class SourceRules
                 violations.Add($"[{rel}] Core 出现 UI/IO/网络/原生进程引用");
             }
 
-            if (!isDesktop && WpfUsing.IsMatch(code))
+            // WPF 仅允许 M1 主桌面与 M5b 主机控制台（Hn.Station 核心仍保持纯 net10.0，不引用 WPF）。
+            if (!(isDesktop || isStationConsole) && WpfUsing.IsMatch(code))
             {
-                violations.Add($"[{rel}] 非 Desktop 项目引用 System.Windows（WPF）");
+                violations.Add($"[{rel}] 非 Desktop / Station.Console 项目引用 System.Windows（WPF）");
             }
 
             if (rel.Contains("src/Hn.Desktop/SelfTest/", StringComparison.Ordinal) ||

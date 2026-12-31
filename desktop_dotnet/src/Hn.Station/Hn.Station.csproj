@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Hn.Station</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Core\Hn.Core.csproj" />
+    <ProjectReference Include="..\Hn.Persistence\Hn.Persistence.csproj" />
+    <ProjectReference Include="..\Hn.Documents\Hn.Documents.csproj" />
+    <ProjectReference Include="..\Hn.Raster\Hn.Raster.csproj" />
+    <ProjectReference Include="..\Hn.Printing\Hn.Printing.csproj" />
+  </ItemGroup>
+</Project>

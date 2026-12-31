@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Hn.Station.Console</RootNamespace>
+    <ApplicationIcon>Assets\HN_printer.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hn.Station\Hn.Station.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Hn.Station.Console.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 与 M1 桌面端共享的原始主题/控件样式（链接进本程序集，保持单一真相，不引用 Desktop 项目）。 -->
+    <Page Include="..\Hn.Desktop\Themes\Tokens.xaml" Link="Themes\Tokens.xaml" />
+    <Page Include="..\Hn.Desktop\Themes\Styles.xaml" Link="Themes\Styles.xaml" />
+    <Page Include="..\Hn.Desktop\Themes\Icons.xaml" Link="Themes\Icons.xaml" />
+    <Resource Include="Assets\HN_printer.ico" />
+  </ItemGroup>
+
+</Project>

@@ -186,6 +186,9 @@ public class ArchitectureGuardTests
             var allowedLauncher = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Desktop", "Preferences", "ControlledProcessLauncher.cs");
             Directory.CreateDirectory(Path.GetDirectoryName(allowedLauncher)!);
             File.WriteAllText(allowedLauncher, "using System.Diagnostics;\nclass L { void F() { var p = new ProcessStartInfo(\"explorer.exe\"); } }");
+            var allowedStationConsole = Path.Combine(temp, "desktop_dotnet", "src", "Hn.Station.Console", "MainWindow.xaml.cs");
+            Directory.CreateDirectory(Path.GetDirectoryName(allowedStationConsole)!);
+            File.WriteAllText(allowedStationConsole, "using System.Windows;\nclass C { }");
 
             var violations = SourceRules.EvaluateSources(temp);
             Assert.Contains(violations, v => v.Contains("src/Hn.Core/Bad.cs"));
@@ -197,6 +200,7 @@ public class ArchitectureGuardTests
             Assert.DoesNotContain(violations, v => v.Contains("Hn.Documents/External/ExternalProcess.cs"));
             Assert.DoesNotContain(violations, v => v.Contains("ControlledProcessLauncher.cs"));
             Assert.DoesNotContain(violations, v => v.Contains("Hn.Engine.Client/EngineClient.cs"));
+            Assert.DoesNotContain(violations, v => v.Contains("Hn.Station.Console/MainWindow.xaml.cs"));
             Assert.Contains(violations, v => v.Contains("Engine/Bad.cs"));
         }
         finally
