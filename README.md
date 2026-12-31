@@ -1,298 +1,232 @@
-# HN 打印系统
+# HN 打印系统（C# / .NET 10 重构版 · v5.0）
 
-一套面向"云端提交、本地自动打印"场景的打印管理解决方案，包含两个共享定价模型与打印管线的子系统：
+一套面向「云端提交、本地批量打印与无人值守主机出纸」场景的全栈打印管理解决方案，采用 **.NET 10 / C#** 全面重构桌面端、常驻打印主机与云端后端（运行时零 Python 依赖），并与移动端（微信小程序 / Android App）共享定价模型与打印契约。
 
-| 子系统 | 目录 | 入口 | 用途 |
-|--------|------|------|------|
-| **本地打印工具** | `local_print_tool/` | `python main.py` | Windows 桌面应用（PySide6），拖放文件一键批量打印，同时接收云端打印任务 |
-| **云打印系统** | `mobile_apps/` | 见下文 | 三组件：微信小程序 + Android App + Flask 后端 |
+| 子系统 | 位置 | 技术栈 / 入口 | 用途 |
+|--------|------|---------------|------|
+| **桌面打印工具** | `desktop_dotnet/src/Hn.Desktop/` | .NET 10 + WPF（`Hn.Desktop.exe`） | Windows 桌面主程序：拖放/粘贴一键批量打印、手动双面与攒批、收支清算本地服务、云端接单与下单工作台 |
+| **常驻打印主机** | `desktop_dotnet/src/Hn.Station*` | .NET 10 CLI + WPF 状态屏 | 无人值守/小型 Windows 打印主机（`Hn.Station.Cli` 守护进程 + `Hn.Station.Console` 大屏状态与控制） |
+| **云打印后端** | `desktop_dotnet/src/Hn.Backend/` | ASP.NET Core 10 + SQLite WAL | 订单/文件/定价/权限/字体库/站控/清算统计与实时推送服务（完全兼容旧版 HTTP 与实时协议） |
+| **移动端** | `mobile_apps/h_n_print/`、`mobile_apps/android_app/` | 微信小程序 / Capacitor WebView | 顾客与管理员提交云端任务、管理接单设备/打印主机、兑换许可密钥、查看订单与缩略图 |
 
-**桥接点**：`local_print_tool/cloud_client.py` 让本地打印工具也能接收云端任务（SocketIO 长连接 + HTTP 拉取双通道），但本地工具的主职仍是手动批量打印。
+> **版本与分支说明**：当前分支为 C# 5.0（`desktop_dotnet/version.txt` = `5.0.0`）。桌面端安装包与后端部署产物**不包含任何 Python 运行时或 `.py` 脚本**；仓库中暂留的 `local_print_tool/`、`mobile_apps/printer-backend/` 与 `other/tests/` 仅作为重构期只读对照基线（Parity / 差分测试）与公开仓库脱敏门禁使用。
 
 ---
 
 ## 目录结构
 
-```
+```text
 .
-├── local_print_tool/            # 本地打印工具（Windows 桌面应用）
-│   ├── main.py                  # 程序入口
-│   ├── gui.py                   # PySide6 主窗口
-│   ├── converter.py             # 通用文件转 PDF（多引擎降级）
-│   ├── pdf_printer.py           # PDF 静默打印（三级降级）
-│   ├── printer_config.py        # PrintJob 数据类 / 配置读写 / 计费
-│   ├── order_tabs.py            # Tab 标签栏 + 文件卡片组件
-│   ├── cloud_client.py          # 云端任务接收（SocketIO + HTTP 双通道）
-│   ├── offline_sync.py          # 离线订单暂存与自动上传
-│   ├── single_instance.py       # 单实例锁（重复启动时置前既有窗口）
-│   ├── paths.py                 # 用户数据目录管理（%APPDATA%）+ 旧版数据迁移
-│   ├── updater.py               # 自更新（检查 / 下载 / MD5 校验 / 静默安装）
-│   ├── stats_server.py          # 内置 HTTP 服务器（收支清算页 + API 代理）
-│   ├── finance/settlement.html  # 收支清算页面
-│   └── theme_manager.py         # 浅色/深色/跟随系统主题
-├── mobile_apps/                 # 云打印系统
-│   ├── h_n_print/               # 微信小程序（原生框架）
-│   ├── android_app/             # Android App（Capacitor WebView，无需微信）
-│   └── printer-backend/         # Flask + Flask-SocketIO + SQLite 后端
+├── desktop_dotnet/                    # C# / .NET 10 核心工程（v5.0.0）
+│   ├── Hn.Desktop.sln                 # 桌面端 + 常驻主机 + 全套类库与测试解决方案
+│   ├── Hn.Backend.sln                 # 云端后端与后端测试解决方案
+│   ├── version.txt                    # 产品唯一版本源（5.0.0）
+│   ├── src/
+│   │   ├── Hn.Core/                   # 纯领域核心（计费、页码解析、手动双面页序、N-up、拆单、PPT/表格选项，零 IO/UI）
+│   │   ├── Hn.Contracts/              # 跨模块契约 DTO 与错误码
+│   │   ├── Hn.Raster/                 # PDF 页面光栅化（直接 P/Invoke 原生 pdfium.dll）
+│   │   ├── Hn.Printing/               # Windows GDI 静默打印、DEVMODE、分块排空、打印机健康探针与校准
+│   │   ├── Hn.Documents/              # 全格式转换引擎（Word/Excel/PPT COM、LibreOffice、Markdown 多引擎、纯 C# 图片/文本）
+│   │   ├── Hn.Persistence/            # 配置/主题/工作区/打印机档案/补救台账/离线队列持久化与旧版迁移
+│   │   ├── Hn.Cloud/                  # 云端实时通道、HTTP 客户端、定价缓存、字体库与下单工作台客户端
+│   │   ├── Hn.LocalServer/            # 内置回环 HTTP 服务（收支清算页 + 云端代理 + 本地缩略图回源）
+│   │   ├── Hn.PrintWatch/             # 外部打印监视与账本（捕获绕过本工具的直接打印）
+│   │   ├── Hn.Agent/                  # 智能助手（DSH）本机回环控制服务（127.0.0.1 + 令牌鉴权）
+│   │   ├── Hn.Agent.Client/           # 智能助手控制口客户端 SDK
+│   │   ├── Hn.Update/                 # Ed25519 + SHA-256 自更新校验、暂存、回滚与安装引导
+│   │   ├── Hn.Desktop.ViewModels/     # 桌面端打印编排、攒批、空白页拆单与更新 ViewModel
+│   │   ├── Hn.Desktop/                # WPF 主窗口、设置/校准/补救/拆单/下单工作台与内嵌结算页（v7.54）
+│   │   ├── Hn.Station/                # 常驻打印主机核心（任务执行、三模式控制面、账本、状态快照）
+│   │   ├── Hn.Station.Cli/            # 常驻打印主机无头守护进程
+│   │   ├── Hn.Station.Console/        # 常驻打印主机大屏状态与控制界面（WPF）
+│   │   ├── Hn.Backend/                # ASP.NET Core 10 云端后端（含 --migrate-python-db 数据迁移工具）
+│   │   └── Hn.Engine.Client/          # 仅测试引用的 Python 差分对照客户端（不进入发布产物）
+│   ├── tests/                         # 15 个 xUnit 测试与独立自检宿主（含 Hn.Architecture.Tests 架构守卫）
+│   ├── installer/HN打印工具.iss       # Inno Setup 安装脚本（覆盖升级兼容旧版 %APPDATA% 用户数据）
+│   ├── deploy/                        # Linux 后端发布、systemd（2 GB 内存预算）、Nginx 灰度与 SQLite 备份脚本
+│   └── tools/                         # 统一门禁 parity.ps1、安装包构建 build-installer.ps1、环境引导等
+├── mobile_apps/                       # 移动端与旧版后端基线
+│   ├── h_n_print/                     # 微信小程序（原生框架，Component 模式 + 自定义 tabBar）
+│   ├── android_app/                   # Android App（Capacitor WebView，纯 HTML/CSS/JS）
+│   └── printer-backend/               # 旧版 Flask 后端（对照参考）
+├── local_print_tool/                  # 旧版 Python 桌面端（对照参考）
+├── docs/screenshots/                  # README 对外演示截图（模拟数据生成）
+└── other/                             # 仓库脱敏检查（verify_repo_redaction.py）、截图工具与对照验收脚本
 ```
 
 ---
 
-## 本地打印工具（`local_print_tool/`）
+## 桌面打印工具（`desktop_dotnet/src/Hn.Desktop`）
 
-Windows 桌面应用：拖放文件 / Ctrl+V 粘贴，自动转换格式后静默打印。
+Windows 原生 WPF 桌面应用（.NET 10）：拖放文件 / `Ctrl+V` 粘贴，自动转换格式后直接经原生 `pdfium.dll` + Windows GDI 静默出纸。
 
-> 下面几张界面图都用**模拟数据**渲染生成（脚本在 `other/tools/readme_screenshots/`，可重放），不是真实订单。
+> 下方界面图均由**模拟数据**离屏渲染生成（不连云端、不触碰真实配置，见 `other/tools/readme_screenshots/README.md`），不是真实订单。
 
 ![本地打印工具主界面](docs/screenshots/local-print-tool.png)
 
-### 打印管线
+### 打印与格式转换管线
 
-```
-文件 → 类型检测 → 转换引擎 → PDF → Windows GDI 打印（三级降级）
+```text
+源文件 → 类型检测 → 格式转换引擎（Hn.Documents） → PDF → 原生 pdfium.dll 1:1 渲染（Hn.Raster） → Windows GDI 打印（Hn.Printing）
 ```
 
-| 输入类型 | 转换方式 |
-|----------|----------|
-| PDF | PyMuPDF 渲染 300 DPI 位图 → GDI 打印（DEVMODE 配置） |
-| Word | COM 自动化（Word → WPS → LibreOffice 兜底） |
-| 图片 | reportlab 排入单页 PDF |
-| Markdown / HTML | markdown 库 → wkhtmltopdf |
-| TXT / CSV | reportlab 简单排版 |
+| 输入格式 | 转换 / 渲染方式 |
+|----------|----------------|
+| **PDF** | `Hn.Raster` 直接 P/Invoke 原生 `pdfium.dll`，按**打印机原生设备像素 1:1 渲染**（灰度抖动 / 纯黑白硬阈值 / 彩色 RGB + `DMCOLOR_COLOR`），逐页流式释放内存，不再依赖 SumatraPDF |
+| **Word / WPS / RTF**（`.doc` / `.docx` / `.wps` / `.rtf`） | Microsoft Word COM → WPS 文字 COM → LibreOffice（独立临时 profile）降级；`.docx` 预处理剥离外部引用；云端文档 COM 宏安全 `AutomationSecurity=3` 强制 fail-closed |
+| **Excel / ET**（`.xls` / `.xlsx` / `.et`） | Excel / WPS 表格 COM（支持工作表选择、纸张/方向/缩放/页眉页脚等 `XlsxLayoutOptions`）→ LibreOffice 兜底 |
+| **演示文稿**（`.ppt` / `.pptx` / `.dps` / `.odp`） | PowerPoint COM → WPS 演示 COM → LibreOffice 兜底；支持幻灯片 / 讲义（2/3/4/6/9 张每页、排列方向、加框、隐藏页）/ 备注页 / 大纲，并按引擎与版式签名隔离缓存 |
+| **图片**（`.png` / `.jpg` / `.jpeg` / `.bmp`；`.gif` / `.webp` / `.tif`） | 常用位图走纯 C# `ImagePdfConverter`（EXIF 摆正 + 自动/横/竖向排入单页 PDF）；动图/多帧图走 LibreOffice 兜底 |
+| **Markdown**（`.md`） | 多引擎自动路由与切换：`auto` / `wkhtmltopdf` / 无头浏览器（Edge/Chrome + 本地 KaTeX 渲染公式与 CSP 隔离）/ `pandoc`（禁用危险的资源内联参数）；`.html/.htm` 按安全策略拒绝直接转换 |
+| **纯文本 / 表格文本**（`.txt` / `.csv`） | 纯 C# `PdfGenerator` 自动识别编码（UTF-8 / UTF-16 / GBK / Latin-1）排版生成 PDF |
 
 ### 核心特性
 
-- **多引擎转换降级**：Microsoft Word COM → WPS COM → LibreOffice 三级智能降级，COM 后台预热
-- **三级打印降级**：Windows GDI 原生 → SumatraPDF → 应用层循环
-- **标签页系统**：每标签页独立文件列表与计费设置，`PrintJob.sent=True` 后锁定不可编辑
-- **逐文件参数**：份数 / 双面 / 页码范围 / 渲染 DPI / 图片方向（自动/横向/竖向）
-- **自动计费**：单面 0.3 元/页，双面 0.4 元/张（与后端 `calculate_price` 核心逻辑一致）
-- **价格云端同步**：单双面/首页/派送/加急以云端 `pricing.json` 为权威（首页费默认 0.10），本地工具启动/连线/每 5 分钟自动校验同步，小程序 / APP 单价经 `/api/pricing` 同步（不再硬编码）
-- **云任务接收**：SocketIO 长连接实时推送 + HTTP 拉取补充，断线自动重连
-- **多设备接单唯一接管**：多台设备共连服务器时，仅「启用接单」的设备接收订单（同一时间唯一接管者，被占用时提示接管者名称与所有者）
-- **云端订单归属**：绑定用户按绑定成员显示归属，未绑定普通用户显示「普通用户」；云端订单标签页的归属/自打/附加服务来自下单方，本地不可调整
-- **设备授权**：收支清算「授权」页绑定本设备所有者（新建标签页默认归属该所有者、默认关闭「管理员自行打印」）并查看所有云端设备在线状态；设备列表可删除历史遗留设备（升级/重装产生的重复 client_id，删除接单设备时自动清空接管）
-- **无障碍后台打印**：无障碍订单自动创建的标签页在后台进行，不打断当前操作
-- **离线同步**：离线订单暂存本地 SQLite，联网后自动上传，最多重试 5 次
-- **主题**：浅色 / 深色 / 跟随系统，写 `theme_settings.json`
-- **单实例锁**：同一时间仅允许一个实例运行；重复启动时自动把既有实例的窗口置于前台（Windows 命名互斥体 + 命名事件通知，`single_instance.py`）
-- **收支清算**：内置 `finance/settlement.html`，日期流水自动归月、分模块密码（含「授权」独立密码）、多人均摊、云端成员维度统计、设备授权与设备列表
-- **在线设备日志收集**：本地工具「日志管理」可一键收集所有在线打印设备的本机日志（后端 `/api/log/collect_all` 中转，SocketIO `request_log`/`logs` 事件聚合回报）
-- **本地订单归属**：用户任务列表（历史授权用户 / 管理管理员 / 我的订单）与密钥记录「关联订单」计数并入归属成员的本地打印订单，与收支清算成员口径一致
+#### 1. 排版、色彩与计费
+- **三种颜色模式与彩打计价**：支持 `灰度`（默认）、`纯黑白`、`彩色`；按打印队列探测彩色能力并支持按队列覆盖默认颜色；黑白与彩打独立单双面定价，自动汇总费用、耗纸张数与预估耗时
+- **每版多页拼版（N-up）**：支持文档类 `1 / 2 / 4 / 6 / 8 / 16` 页合一，自动按拼版后物理页数折算费用、单页硬闸门、双面页序与出纸槽台账，且 `N > 1` 时自动停用封面单独打印
+- **多份对照 / 非对照（`collate`）**：多份且多版时可切换逐份成套（`1,2,3 1,2,3`）或逐页连续（`1,1,1 2,2,2`），跨单面/双面统一展开页序
+- **逐文件精细参数**：份数、单/双面、长/短边翻页、封面单独打印（多段单面页）、移动端风格页码点选器、全局缩放（适合可打印区 / 实际大小 / 自定义百分比）、逐文件 DPI、图片方向、表格/PPT 专属版式面板
+- **多标签页与云端定价同步**：每标签页独立订单/文件/派送/加急/首页/归属与备注；打印完成后自动冻结为只读；单价以云端 `pricing.json` 为权威自动同步，页数未确认前禁止复制价格与计费明细
+
+#### 2. 手动双面、攒批与统一拆单防护
+- **手动双面页序单一真相（`ManualDuplexPlanner`）**：1 页文件请求双面强制降单面；无自动双面器机型自动分两趟打印，翻纸窗按出纸进度解锁按钮且**仅认操作员点击放行第 2 趟**；内置「实机双面校准向导」，按打印队列名持久化能力并跨端同步人工确认结论
+- **攒批模式（`DuplexStackCoordinator`）**：手动双面机型可将多单并入同一纸叠统一打第 1 趟、人到机前统一翻纸打第 2 趟，严格保证出纸槽独占与落盘续打
+- **半成品补救台账（`DuplexRemedyLedger`）**：翻纸跳过、取消或第 2 趟异常不直接误判整单失败，而是记入补救台账支持后续补打或显式作废
+- **统一拆单与大作业分块弹窗（`SplitPrintDialog`）**：
+  - **空白页率拆单**：支持「空白页占比 + 空白页张数」双阈值提示拆单，先打单面组 → 提示取走并扣减出纸槽台账 → 再打双面组
+  - **大作业分块与健康闸门**：超阈值大作业自动按块提交（双面按偶数面切分），块间只读轮询 spooler 等上一块出纸排空再继续；检测到卡纸/缺纸/盖未关/脱机等硬错误立即拦截不降级
+- **打印队列不丢活**：打印机忙时新发起的批次自动进入可排序、可落盘重启续打的打印列表；支持文件排序、单面优先与捆绑集合、末尾空白页检测与排除
+
+#### 3. 印前检查、协同工作台与周边能力
+- **字体缺失检测与云端字体库**：检测文档缺字并在文件名旁徽标提示，支持从云端字体库检索、一键安装到当前用户字体目录或上报自装字体
+- **云端下单工作台（`PublisherSubmitWindow`）**：直接从桌面端将选中文件提交为标准云端订单（支持立即/定时/倒计时预约），或直发到指定常驻打印主机
+- **云端接单与暂停计划**：支持多设备唯一接管（仅启用接单的设备收单）、按时段自动暂停接单（暂停期切「仅转换」）、离线订单与状态本地持久化补报、在线设备日志一键聚合收集
+- **智能助手（DSH）本机控制接口（`Hn.Agent`）**：仅监听 `127.0.0.1` 随机端口 + 令牌校验（`agent_api.json`），支持受控建单、调参、查询与统计，开关即时生效
+- **系统集成与主题**：中性冷灰哑光深/浅/跟随系统主题 + 原生标题栏联动 + 单色矢量图标、托盘常驻、开机自启、跨新旧版本的单实例防双开锁（兼容检测旧 Python 版互斥体）
+
+#### 4. 收支清算与外部打印监视
+- 内置 `Hn.LocalServer` 托管 `Static/finance/settlement.html`（**v7.54**）：支持多纸库管理与 A4 纸采购双向预测、完整转账链、服务评分准则（两位小数 + 一键自动算分）、月结冻结、打印机折旧与耗材摊销、按成员/来源统计、设备授权与设备列表
+- **外部打印监视（`Hn.PrintWatch`）**：监控绕过本工具直接发往打印机的作业并记入外部打印账本，支持人工确认入账与终态订正
+- **本地单缩略图闭环**：本地打印订单自动生成预览缩略图并支持上传云端、跨机管理端代理回源与按保留期自动清理
 
 ![收支清算 · 云端数据展示](docs/screenshots/cloud-settlement.jpg)
 
-### 外部依赖（Windows，需安装到系统）
+---
 
-- **Microsoft Word / WPS** — Office 文档转 PDF 首选引擎（比 LibreOffice 更可靠）
-- **LibreOffice** — Office 转 PDF 兜底引擎（`soffice --headless`）
-- **wkhtmltopdf** — HTML/Markdown 转 PDF
-- **SumatraPDF** — Windows 静默打印二级兜底
+## 常驻打印主机（`desktop_dotnet/src/Hn.Station*`）
 
-### 快速开始
+面向无人值守 / 小型 Windows 主机（如 N100 迷你主机）的独立常驻打印终端，完全复用 `Hn.Core`、`Hn.Documents`、`Hn.Raster`、`Hn.Printing` 引擎：
 
-```bash
-cd local_print_tool
-pip install -r requirements.txt
-python main.py
-```
-
-### 打包发布
-
-正式发布走一体化构建脚本（PyInstaller API 调用 + Inno Setup 7 一步完成，规避中文 argv 传参问题）：
-
-```bash
-cd local_print_tool
-python build_installer.py            # 产出 dist/h_n-printer_setup_v{版本}.exe
-python build_installer.py --skip-pyinstaller   # dist 已是最新时跳过重打包
-```
-
-发布流程：
-
-1. **版本号两处同步递增**：`gui.py` 的 `APP_VERSION` + `version_info.txt`
-2. **构建**：`python build_installer.py`（依赖 Inno Setup 7 的 ISCC.exe，脚本自动探测安装路径）
-3. **MD5 填入** `installer/update.json`（`version` / `url` / `md5` / `notes`），`url` 指向 COS 对象地址
-4. **分发**：安装包 exe 上传**腾讯云 COS**（`hn-printer-updates-1324480550`，公有读；exe 不受 COS 默认域名限制，仅 APK/IPA 被禁）→ 仅 `update.json` 上传服务器 `/home/printer-backend/updates/`（nginx 静态，客户端先取清单再按 `url` 从 COS 高速下载）
-5. 自更新链路由 `updater.py` 完成：检查版本 → 下载到 `%TEMP%` → **MD5 校验** → `update.cmd` 静默安装 → 重启新版本
-
-详细发布步骤见 `local_print_tool/发布流程.md`。
-
-两个 PyInstaller `.spec` 文件仍在（`build_installer.py` 内部以 API 方式调用）：
-
-- `HN打印工具.spec` — Release 打包（无控制台）
-- `HN打印工具_debug.spec` — Debug 打包（带控制台，用于现场排查崩溃）
-
-构建输出在 `local_print_tool/dist/` 与 `local_print_tool/build/`。
-
-**用户数据与程序目录解耦**：所有运行时数据（`print_config.json` / `theme_settings.json` / 收支数据 / 日志 / PDF 缓存等）统一存 `%APPDATA%\HN打印工具\`（`paths.py`，旧版绿色版数据启动时自动迁移），覆盖安装 / 卸载重装不丢配置。注意 `installer/HN打印工具.iss` 的 `Excludes` 必须排除全部用户数据文件，否则会把开发机的服务器地址与打印机 token 打进安装包。
-
-### 已完成订单自动清理
-
-`PrintJob.sent=True`（打印成功回报后置位并持久化）标记"已完成"，是清理与云端放弃的唯一判据：
-
-- **退出时**（`closeEvent`）：若所有标签页的 job 全部 `sent` → 自动清空已完成订单（不弹窗；已完成云端任务不 `abandon`，仅清理 PDF 缓存）；存在未完成 job → 弹窗确认后清空并放弃未打印的云端任务/预留订单。
-- **启动时**（`__init__`）：兜底清除上次崩溃/强杀遗留的"全部 job 已 `sent`"标签页。
-- 部分完成（有 `sent` 有未 `sent`）的标签页一律保留，仍走退出确认弹窗。
+- **`Hn.Station.Cli`**：无头常驻守护进程，负责心跳保活、拉取并执行云端任务与远程控制指令（`station_commands` / `command_ack`）、本地账本持久化与硬件故障 `FAULT` 自动停机
+- **`Hn.Station.Console`**：配套 WPF 大屏状态与操作界面，实时展示主机状态、排队任务、故障提示，支持**自动出纸 / 人工确认起打 / 手动双面**三种模式及深浅主题切换
 
 ---
 
-## 云打印系统（`mobile_apps/`）
+## 云打印系统（`Hn.Backend` + `mobile_apps/`）
 
-微信小程序 / Android App 提交打印任务 → Flask 后端存储分发 → Windows 本地工具自动打印。
+微信小程序 / Android App / 桌面下单工作台提交任务 → `Hn.Backend`（ASP.NET Core 10）存储、鉴权与调度 → 桌面工具或常驻打印主机自动出纸。
 
 | 小程序 / APP · 打印界面 | 小程序 / APP · 我的 |
 |---|---|
 | ![小程序/APP 打印界面](docs/screenshots/mini-program-print.jpg) | ![小程序/APP 我的](docs/screenshots/mini-program-me.jpg) |
 
-```
-mobile_apps/
-├── h_n_print/              # 微信小程序（原生框架，Component 模式 + 自定义 tabBar）
-├── android_app/            # Android App（Capacitor WebView，纯 HTML/CSS/JS，无需微信）
-└── printer-backend/        # Flask + Flask-SocketIO + SQLite + APScheduler 后端
-```
+### C# 云端后端（`desktop_dotnet/src/Hn.Backend/`）
 
-### 父子订单模型
-
-后端用两张表建模一次提交包含多个文件的场景：
-
-- `orders` — 父订单容器，存聚合状态和附加服务参数（派送/加急/首页/地址）
-- `order_files` — 子任务，每个文件一行，有独立的 `copies`、`page_range`、`duplex`、`status`
-
-父订单状态通过 `aggregate_order_status()` 从子任务聚合：优先级 `failed > printing > queued > sent > canceled`，全部 `sent` 才算完成。本地工具的 `PrintJob` 数据类也对应子任务概念，`task_id` 字段存 `order_files.id`（0 = 本地任务）。
-
-### 双通道任务分发
-
-云端任务通过两条路径到达打印机：
-
-1. **SocketIO 实时推送** — `push_print_task_to_client()` 原子标记子任务为 `printing` 后 `emit("print_task", ...)`
-2. **HTTP 拉取** — `GET /api/pull_queued_orders`，`fetch_and_lock_task()` 用 `db_lock` + `BEGIN IMMEDIATE` 保证多打印机并发拉取不重复分配
-
-两种路径都遵循"先锁后推"原则。
-
-**接单唯一接管（v4.3/v5.22）**：多台设备同时连接服务器时，两条分发路径都只发给「启用接单」的设备（`printer_claim.json` 持久化唯一接管者，`get_active_printer_client()` 判定）。未启用接单的设备不接收订单；页数分析、预约单文件下发同样只走接单设备。后端 `devices.json` 记录每台设备的计算机名 / 所有者绑定 / 在线时间，供收支清算「授权」页展示。
-
-### MD5 文件去重
-
-后端 `uploads/md5_index.json` 索引所有上传文件。同 MD5 文件复用磁盘存储，不同用户/订单共享同一物理文件，索引兼容新旧两种格式。本地工具 `cloud_client.py` 也有独立的 PDF 缓存（`pdf_cache/`），按源文件 MD5 索引，避免重复转换 Office 文档。
-
-### 页数分析流程
-
-Word 文档上传后页数未知（后端返回 0）：
-
-1. 后端通过 SocketIO 推 `analyze_page_count` → 本地工具下载 → COM 转 PDF 统计页数 → 回报后端
-2. 后端更新 `files.page_count` + `files.page_count_verified`，写入 MD5 索引
-3. 下次同 MD5 文件上传直接复用已验证页数
-
-PDF 等后端可直接数页的类型：上传时即用 pypdf 数页返回；`/api/file_page` 轮询时若页数缺失会服务端补数，不依赖本地工具（本地工具离线也不显示「无法返回页数」警告，保持等待中）。
-
-### 断线恢复（多层防护）
-
-- 客户端 `disconnect` → 回滚该客户端名下所有 `printing` 子任务 → `queued`
-- `check_printing_timeout`（60s 定时）：超过 3 分钟未反馈的推送任务标记 `failed`
-- `recover_orphaned_printing_tasks`（2min 定时）：超过 5 分钟的孤儿 `printing` 任务回退 `queued`
-- 启动时 `recover_stale_printing_tasks()`：进程崩溃后残留的 `printing` 全部重置
-
-### 角色与许可系统
-
-`compute_role(openid)` → `super_admin` / `admin` / `user` / `guest`：
-
-- `admin` 创建限时许可密钥（8 位字母数字，1-10 分钟有效），`guest` 兑换后获得临时 `temp_until`
-- 提交订单时消费临时授权（`temp_until` 清空，关联 `license_keys.order_id`）
-- `admin` 类型的永久密钥仅超级管理员可创建
-
-**密钥即授权记录，已使用后永不删除**：`license_keys` 增加 `status` 列（unused/used/revoked/finished/archived）；作废、结束只改状态，不再硬删；`users` 增加 `removed_at`/`removed_by` 记录移除。已使用密钥（哪怕已过期）是授权历史，展示在"历史授权用户"（`/api/authorized_users`）。订单接口附带 `license_info`（订单消费的临时密钥）。
-
-### 无障碍打印与预约打印（自动打印 + 指定时间/倒计时）
-
-跨端三阶段：小程序提交 → 后端调度 → 本地到点自触发。涉及 `auto_print`、`schedule_mode`、`scheduled_at`、`schedule_frozen` 四个跨端字段。
-
-- **小程序**：`auto_print` 开关（仅管理员可见）+ 开始方式 `schedule_mode = now | at | countdown`。倒计时秒数由前端换算随提交携带。
-- **后端**（`process_scheduled_orders()`，30s 定时）：
-  1. **阶段①文件下发**：提交时无在线打印机 → 子任务 `scheduled`；出现在线客户端时推送文件（`scheduled_download=True`）→ `downloading` → 下载完成 `waiting`。
-  2. **到点兜底**：`waiting` 且 `scheduled_ts` 已到、未冻结 → 发 `start_print`（幂等冗余）。客户端超时未就绪 → 置 `schedule_frozen`，恢复在线后 `schedule_freeze_resume` 续排。
-- **本地工具**（`gui.py`）：`_scheduled_orders` 状态机（每个 `order_id` 一个 dict），由 1s 定时器 `_check_scheduled_timeouts` 驱动，按 `scheduled_ts` 自触发打印、到点文件未就绪则冻结等待。`_auto_print_retry` 队列：打印机忙时暂存订单，当前批次完成后自动补打（只打未完成项）。
-
-### 定价模型（两端共享）
-
-单面 0.3 元/页，双面 0.4 元/张（每张印两页，奇数页最后一张按单面 0.3 元计费）。附加服务（派送百分比、加急费、首页费）在两端的 config 中都有对应字段，价格以云端 `pricing.json` 为权威（首页费默认 0.10），本地工具定期校验同步。管理员提交的订单 `is_free=1`，不计费。
+- **协议 100% 兼容**：完整承接父子订单模型（`orders` / `order_files`）、MD5 文件去重、双通道分发（实时推送 + HTTP 锁单拉取）、多设备唯一接管、页数分析与待定状态回填、断线恢复与超时兜底、角色与不可删除的许可密钥历史（`super_admin` / `admin` / `user` / `guest`）、无障碍与预约打印、全站订单台账检索与终态人工订正、云端字体库、本地单缩略图治理、打印主机控制面
+- **轻量与可观测**：面向 2 GB 内存 Linux 主机优化（`DOTNET_GCHeapHardLimit` 硬上限、SQLite WAL 模式、1 MiB 请求体闸门与转换并发锁、`/healthz` 与 `/api/health` 探针）
+- **平滑数据迁移**：内置 `Hn.Backend --migrate-python-db <旧后端数据目录> <新数据库.db>`，无损迁移旧 Flask 版多库/JSON 状态并做完整性与账单对账校验
 
 ---
 
 ## 语音助手「小印」（附属项目）
 
-本地打印工具配了一个语音入口：说一句「小印」或按热键（默认 `Ctrl+Alt+J`），屏幕底部弹出浮窗开始听，本机识别成文字后送进 DSH 的一个固定会话，回答贴回同一个窗里。它围着这套系统的产物转：只读台账 `ledger.db` 与打印机日志（**只读不写**），用来回答「这份文件是谁发的」「这个群该不该查」这类问题；没有那套数据，它就退化成外接 DSH 会话的语音开麦工具。
+桌面打印工具配套语音入口：说出唤醒词「小印」或按热键（默认 `Ctrl+Alt+J`），屏幕底部弹出浮窗进行本地语音识别，并将指令送入 DSH 固定会话；通过只读访问台账与日志（**只读不写**）辅助查询订单与排查问题。
 
 - 仓库：[huonanwholovecomputer/dsh-voice-copilot](https://github.com/huonanwholovecomputer/dsh-voice-copilot)
-- 安装：复制 `cordis.patch.example.yml` 为 `cordis.patch.yml`（改 `dataDir` / `agentPreset` / `cwd` 三个值），再用 `dsh plugin --profile <profile> add <本目录>` 装成 bundle，重启桌面端浮窗自动起来
-- 仓库不含唤醒词/识别模型（`models/`，约 2 GB）与本机路径配置（`.gitignore` 挡在外面），换机器要自己拷
+- 仓库不含唤醒词/识别模型与本机路径配置，换机部署按该仓库 README 配置即可
 
 ---
 
-## 开发
+## 外部依赖（Windows 桌面端与主机）
 
-### 本地打印工具
+C# 5.0 **无需安装 Python、无需安装 SumatraPDF**。仅在需要转换特定格式时按需调用以下系统软件：
 
-```bash
-cd local_print_tool
-pip install -r requirements.txt
-python main.py
-```
-
-### 云打印后端（开发模式）
-
-```bash
-cd mobile_apps/printer-backend
-pip install -r requirements.txt
-cp config.py.example config.py   # 填写微信/服务器配置
-python app.py                    # Flask 开发服务器，127.0.0.1:5000
-```
-
-### 微信小程序
-
-用微信开发者工具打开 `mobile_apps/h_n_print/`。API 地址在 `utils/config.js` 的 `BASE_URL`，本地开发时在同目录创建 `config.local.js`（已排除 git）覆盖默认值：
-
-```js
-const LOCAL_CONFIG = { BASE_URL: 'https://你的地址' }
-module.exports = { LOCAL_CONFIG }
-```
-
-### Android App（Capacitor WebView，无需微信）
-
-```bash
-cd mobile_apps/android_app
-npx cap sync android && npx cap open android
-# 开发预览：直接用浏览器打开 index.html
-```
-
-后端地址默认见 `www/app.js` 的 `DEFAULT_BASE_URL`；本地调试用测试钩子 `window.__HN_TEST_BASE_URL__ = 'http://127.0.0.1:端口'`（S2-09 起不再支持 localStorage 覆盖）。一键构建：`.\build-apk.ps1`（debug 包）；`.\build-release-apk.ps1`（发布包，正式签名 + 混淆，见 `android_app/README.md` 的「发布」章节）。
+- **Microsoft Office（Word / Excel / PowerPoint）或 WPS Office** — Office / 表格 / 演示文稿转 PDF 首选 COM 引擎（支持表格与 PPT 版式）
+- **LibreOffice** — Office / 演示文稿 / 扩展图片转 PDF 兜底引擎（`soffice --headless`，每次转换使用独立临时 profile）
+- **Microsoft Edge / Chrome**（系统自带）或 **wkhtmltopdf** / **Pandoc** — Markdown 转 PDF 引擎（含公式自动走无头浏览器 + 本地 KaTeX）
 
 ---
 
-## 部署（生产环境）
+## 开发与验证
 
-需自行准备 Linux 服务器（Ubuntu 22.04+），配置域名指向、SSL 证书和反向代理。
+### 环境要求
+- **.NET 10 SDK**（见 `desktop_dotnet/global.json`，当前锁定 `10.0.405`）
+- **PowerShell 7+**（推荐，用于运行构建与门禁脚本）
+- 可选：**Inno Setup 6 / 7**（编译 Windows 安装包）、**Node.js**（移动端 Capacitor 构建与截图生成）
 
-```bash
-# 后端打包 + 上传 + 重启（替换 YOUR_SERVER 为你的服务器地址）
-cd mobile_apps/printer-backend
-tar czf - --exclude='orders.db' --exclude='users.db' \
-    --exclude='uploads' --exclude='__pycache__' \
-    --exclude='venv' --exclude='*.pyc' . \
-  | ssh root@YOUR_SERVER \
-    "cd /home/printer-backend && tar xzf - && systemctl restart printer-backend"
+### 常用开发命令
 
-# 验证
-ssh root@YOUR_SERVER "systemctl status printer-backend --no-pager"
-ssh root@YOUR_SERVER "curl -s http://127.0.0.1:5000/api/ping"
-ssh root@YOUR_SERVER "journalctl -u printer-backend --since '5 minutes ago' --no-pager | tail -50"
+```powershell
+# 1. 构建并运行桌面端
+dotnet build desktop_dotnet/Hn.Desktop.sln -c Debug
+dotnet run --project desktop_dotnet/src/Hn.Desktop/Hn.Desktop.csproj
+
+# 2. 构建并运行云端后端（开发模式）
+dotnet build desktop_dotnet/Hn.Backend.sln -c Debug
+dotnet run --project desktop_dotnet/src/Hn.Backend/Hn.Backend.csproj
+
+# 3. 运行常驻打印主机（CLI / 控制台界面）
+dotnet run --project desktop_dotnet/src/Hn.Station.Cli/Hn.Station.Cli.csproj -- --help
+dotnet run --project desktop_dotnet/src/Hn.Station.Console/Hn.Station.Console.csproj
+
+# 4. 一键统一门禁（构建 0 警告 + 全量桌面/后端测试 + 架构守卫 + 独立自检宿主 + Parity 对账）
+pwsh -NoLogo -NoProfile -File desktop_dotnet/tools/parity.ps1
 ```
 
-生产环境建议（参照实际运行配置）：
+### 移动端开发
 
-- 服务以 systemd 托管，gunicorn + eventlet 运行（venv 与仓库分离）
-- Nginx 反向代理（HTTPS），`/api/upload` 30r/m、其余 `/api/` 60r/m 的 IP 限速
-- 每天凌晨备份数据库（`backup.sh` + crontab）
-- 服务器上必须保留、不能被覆盖的运行时文件：`config.py`（含微信密钥/管理员 openid）、`uploads/`、`orders.db`、`users.db`、`venv/`、`logs/` 等（tar 打包时排除或只单独上传变更文件）
+- **微信小程序**：用微信开发者工具打开 `mobile_apps/h_n_print/`；本地覆盖后端地址可在同目录创建 `utils/config.local.js`（已排除 git）
+- **Android App（Capacitor WebView）**：
+  ```powershell
+  cd mobile_apps/android_app
+  npx cap sync android && npx cap open android
+  # 打包：.\build-apk.ps1（Debug）或 .\build-release-apk.ps1（Release，内含 cap sync）
+  ```
+
+---
+
+## 打包与部署
+
+### Windows 桌面端打包与自更新
+
+使用一体化发布脚本（`dotnet publish` 自包含 `win-x64` + 产物排除自检 + Inno Setup 编译，自动拦截任何用户数据、测试产物与 `.py` 文件进入安装包）：
+
+```powershell
+# 版本号统一维护在 desktop_dotnet/version.txt
+pwsh -NoProfile -File desktop_dotnet/tools/build-installer.ps1
+# 仅复用现有发布目录重新编译安装包：
+pwsh -NoProfile -File desktop_dotnet/tools/build-installer.ps1 -SkipPublish
+```
+
+- **用户数据与程序目录解耦**：运行时数据统一存 `%APPDATA%\HN打印工具\`（覆盖安装/卸载重装不丢配置；首次运行自动兼容/迁移旧版数据）
+- **安全自更新（`Hn.Update`）**：支持检查清单、**Ed25519 签名 + SHA-256 哈希校验**、保留上一版本回滚包、静默安装并自动拉起新版本
+
+### Linux 云端后端发布与部署
+
+所有生产部署模板位于 `desktop_dotnet/deploy/`（不含真实凭据与域名，部署时替换 `REDACTED-*` 占位符）：
+
+```powershell
+# 本地构建 linux-x64 发布目录（默认框架依赖，加 -SelfContained 打自包含包）
+pwsh -NoProfile -File desktop_dotnet/deploy/publish-backend-linux.ps1
+```
+
+目标 Linux 服务器部署要点：
+1. 参考 `desktop_dotnet/deploy/hn-backend.env.example` 创建 `/etc/hn-backend/hn-backend.env`（权限 `0640`）
+2. 若从旧版 Python Flask 后端迁移，先执行演练与数据迁移：
+   `dotnet /opt/hn-backend/Hn.Backend.dll --migrate-python-db <旧数据目录> /var/lib/hn-backend/hn-backend.db`
+3. 安装 `desktop_dotnet/deploy/hn-backend.service`（仅监听 `127.0.0.1:19388`，配合 `nginx-hn-backend-canary.conf` 做 HTTPS 反向代理与灰度切流）
+4. 配置定时备份：`desktop_dotnet/deploy/backup-sqlite.sh`（在线热备 + `PRAGMA integrity_check`）
 
 ---
 
@@ -300,33 +234,42 @@ ssh root@YOUR_SERVER "journalctl -u printer-backend --since '5 minutes ago' --no
 
 | 文件 | 说明 |
 |------|------|
-| `%APPDATA%\HN打印工具\print_config.json` | 本地工具配置（打印机、价格、任务列表），运行时自动生成（v4.5 起存用户数据目录，不随程序目录） |
-| `%APPDATA%\HN打印工具\theme_settings.json` | 主题设置，运行时自动生成 |
-| `mobile_apps/printer-backend/config.py` | 后端配置（需手动创建），含 `WECHAT_APPID`/`SECRET_KEY`/`ADMIN_OPENIDS` 等，不提交 git |
-| `mobile_apps/printer-backend/pricing.json` | 定价配置，供小程序 `/api/pricing` 接口读取 |
-| `mobile_apps/h_n_print/utils/config.js` | 小程序 API 地址 `BASE_URL` |
-| `mobile_apps/h_n_print/utils/config.local.js` | 本地地址覆盖，不提交 git |
-| `mobile_apps/android_app/android/app/release.keystore` | APP 发布签名 keystore，不提交 git（务必单独备份） |
-| `mobile_apps/android_app/android/app/keystore.properties` | 发布签名密码/别名配置，不提交 git |
+| `desktop_dotnet/version.txt` | C# 桌面端、安装包与程序集唯一版本号来源 |
+| `%APPDATA%\HN打印工具\print_config.json` | 桌面端配置（打印机、单价、默认参数、云端连接与工作区状态），运行时自动生成 |
+| `%APPDATA%\HN打印工具\printer_profiles.json` | 按打印队列名记录的双面能力（人工确认/探测）、彩色能力与速度校准档案 |
+| `%APPDATA%\HN打印工具\theme_settings.json` | 主题设置（浅色 / 深色 / 跟随系统） |
+| `/etc/hn-backend/hn-backend.env` | Linux 后端环境变量配置（微信 AppId/Secret、令牌与路径，不入 git） |
+| `mobile_apps/h_n_print/utils/config.local.js` | 小程序本地调试地址覆盖（不入 git） |
+| `mobile_apps/android_app/android/app/keystore.properties` | Android 发布签名配置（不入 git，请单独备份 keystore） |
 
 ---
 
-## 调试辅助
+## 调试、诊断与截图重放
 
-- `%APPDATA%\HN打印工具\logs\crash_traceback.txt` — 记录未捕获异常的完整 traceback，打包后崩溃时优先查看
-- 日志输出到 `%APPDATA%\HN打印工具\logs\local_tool.log`；「日志管理」可拉取后端日志、收集所有在线设备日志
-- `HN打印工具_debug.spec` — Debug 打包（带控制台，用于现场排查崩溃）
+- **运行日志与崩溃日志**：`%APPDATA%\HN打印工具\logs\`（桌面端「帮助 → 日志」支持查看本机日志与一键聚合在线设备日志）
+- **独立无头自检宿主**：`dotnet run --project desktop_dotnet/tests/Hn.SelfTestHost/Hn.SelfTestHost.csproj`
+- **内置离线渲染命令**（不连云端、不打印、不改真实配置）：
+  - 桌面主界面 README 演示图：`Hn.Desktop.exe --render-readme docs/screenshots/local-print-tool.png --dark`
+  - 拆单/大作业分块 6 阶段常驻窗：`Hn.Desktop.exe --render-split-dialogs <输出目录>`
+  - 结算页与移动端 3 张演示图：`node other/tools/readme_screenshots/gen_web_shots.mjs`
 
 ---
 
-## 更多细节
+## 公开仓库安全与脱敏
 
-- 云打印系统子系统架构详见 `mobile_apps/CLAUDE.md`
-- 后端部署与配置指南详见 `mobile_apps/printer-backend/DEPLOY.md`
-- README 里的界面图可用模拟数据重放（不连云端、不碰真实配置）：
-  `python other/tools/readme_screenshots/gen_gui_shot.py`（本地工具）与
-  `node other/tools/readme_screenshots/gen_web_shots.mjs`（收支清算 + 小程序/APP）
-- 仓库内 `AGENTS.md` / `CLAUDE.md` 为 AI 助手（Codex / Claude Code）指导文档，包含真实服务器 IP 与 SSH 密钥路径等运维信息，**仅本地参考，不进入 git**（已加入 `.gitignore`）
+本仓库为公开仓库，严禁提交真实 IP、域名、私钥、token、姓名、手机号、openid 或顾客文件。首次克隆请安装仓库钩子：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File other/tools/install_git_hooks.ps1
+```
+
+提交前按明确路径 `git add`（禁止 `git add -A`），并运行脱敏检查：
+
+```powershell
+python other/tests/verify_repo_redaction.py --staged
+```
+
+细则见 [SECURITY.md](SECURITY.md)。
 
 ## License
 

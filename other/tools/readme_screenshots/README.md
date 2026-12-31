@@ -4,12 +4,12 @@ README 里的四张界面图**不是手工截的**，而是用真实界面 + 一
 换界面/换文案后重跑脚本即可更新，不必再靠人肉截图（历史上那几张空列表、旧版式的图就是这么过时的）。
 两个脚本都**不连云端、不读写真实配置**（用户数据目录被指到临时沙箱）。
 
-| 产物 | 脚本 | 说明 |
+| 产物 | 生成命令 | 说明 |
 |---|---|---|
-| `docs/screenshots/local-print-tool.png` | `python tools/readme_screenshots/gen_gui_shot.py` | 真实 PySide6 主窗口。用默认 `windows` 平台 + `WA_DontShowOnScreen`（**不上屏**、不弹窗），这样中文与彩色 emoji 都能正常出字；任务/成员/价格全是模拟值 |
-| `docs/screenshots/cloud-settlement.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only settlement` | 真实 `finance/settlement.html`：本地起静态服务 + `/api/**` 打桩，切「云端数据」截图 |
-| `docs/screenshots/mini-program-print.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only print` | 真实 `mobile_apps/android_app/www/`（与小程序同源），灌 4 个"已选文件"后截图 |
-| `docs/screenshots/mini-program-me.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only me` | 同上，「我」页 |
+| `docs/screenshots/local-print-tool.png` | `Hn.Desktop.exe --render-readme docs/screenshots/local-print-tool.png --dark` | 真实 C# WPF 主窗口（`desktop_dotnet/src/Hn.Desktop`），离屏渲染；任务/成员/价格全是模拟值，不碰真实 `%APPDATA%` 配置 |
+| `docs/screenshots/cloud-settlement.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only settlement` | 真实 C# 结算页 `desktop_dotnet/src/Hn.Desktop/Static/finance/settlement.html`（v7.54）：本地起静态服务 + `/api/**` 打桩，视口 `1440×1660`，切「云端数据」截图 |
+| `docs/screenshots/mini-program-print.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only print` | 真实 `mobile_apps/android_app/www/`（与小程序同源），灌 4 个"已选文件"后截图 |
+| `docs/screenshots/mini-program-me.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only me` | 同上，「我」页 |
 
 不带 `--only` 就把三张 web 图一次生成完（`gen_web_shots.mjs`）。
 

@@ -13,7 +13,8 @@ import { createRequire } from 'node:module';
 import http from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const PW = [
@@ -23,10 +24,12 @@ const PW = [
 if (!PW) { console.error('找不到 playwright'); process.exit(2); }
 const { chromium } = require(PW);
 
-const REPO = 'D:/打印机项目';
-const FINANCE_DIR = `${REPO}/local_print_tool/finance`;
-const APP_DIR = `${REPO}/mobile_apps/android_app/www`;
-const OUT_DIR = `${REPO}/docs/screenshots`;
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '..', '..', '..');
+const CS_FINANCE_DIR = join(REPO, 'desktop_dotnet', 'src', 'Hn.Desktop', 'Static', 'finance');
+const LEGACY_FINANCE_DIR = join(REPO, 'local_print_tool', 'finance');
+const APP_DIR = join(REPO, 'mobile_apps', 'android_app', 'www');
+const OUT_DIR = join(REPO, 'docs', 'screenshots');
 const CHROME = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
@@ -244,15 +247,20 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(u.pathname);
   if (p.startsWith('/api/')) return json(res, api(p, u.searchParams, req.method));
   const rel = normalize(p === '/' ? '/index.html' : p).replace(/^[\\/]+/, '');
-  const root = useApp || rel.startsWith('app/') ? APP_DIR : FINANCE_DIR;
+  const isApp = useApp || rel.startsWith('app/');
   const file = rel.startsWith('app/') ? rel.slice(4) : rel;
-  try {
-    const body = await readFile(join(root, file));
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
-    res.end(body);
-  } catch (e) {
-    res.writeHead(404); res.end('not found');
+  const candidates = isApp
+    ? [join(APP_DIR, file)]
+    : [join(CS_FINANCE_DIR, file), join(LEGACY_FINANCE_DIR, file)];
+  for (const full of candidates) {
+    try {
+      const body = await readFile(full);
+      res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
+      res.end(body);
+      return;
+    } catch (e) { /* try fallback */ }
   }
+  res.writeHead(404); res.end('not found');
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
@@ -264,7 +272,7 @@ const want = (n) => !ONLY || ONLY === n;
 
 /* ══════════════ ① 收支清算 · 云端数据看板 ══════════════ */
 if (want('settlement')) {
-  const page = await browser.newPage({ viewport: { width: 1200, height: 1720 }, deviceScaleFactor: 2 });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1660 }, deviceScaleFactor: 2 });
   page.on('pageerror', (e) => console.log('  [pageerror] ' + e.message));
   await page.route('**/api/**', (route) => route.request().url().startsWith(BASE)
     ? route.continue() : route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
@@ -395,7 +403,7 @@ if (want('print') || want('me')) {
     }, null, { timeout: 15000 });
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
     await page.waitForTimeout(900);
-    await longShot(`${OUT_DIR}/mini-program-me.jpg`, 2700, 'scrollContentMe');
+    await longShot(`${OUT_DIR}/mini-program-me.jpg`, 2880, 'scrollContentMe');
     console.log('  ✔ mini-program-me.jpg');
   }
   await page.close();
