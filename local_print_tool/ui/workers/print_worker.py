@@ -111,6 +111,12 @@ class PrintWorker(QThread):
     # payload = dict：{hint, sheets, files, manual_duplex} —— 单面那一叠已打完，请操作员取走；
     # 主线程回执 worker.confirm_split_pickup(taken=True/False)；taken=False 照打不误。
     split_pickup = Signal(object)
+    # 拆单常驻窗的阶段更新（2026-12-31 用户要求：整段拆单打印共用一个窗口）：
+    #   blank 模式：{mode:"blank", stage:"printing_simplex"|"printing_rest", files, sheets}
+    #   big_job 模式：{mode:"big_job", stage:"printing"|"waiting_next", index, total, ...}
+    #   stage:"aborted" / "done" 仅用于让主线程收起窗口。
+    # 询问与取纸确认仍走上面的 blank_split_ask / split_pickup（不改旧回执协议）。
+    split_stage = Signal(object)
 
     def __init__(
         self,
@@ -134,8 +140,10 @@ class PrintWorker(QThread):
         blank_split_interactive: bool = False,
         blank_split_ask: bool = True,
         blank_split_threshold: float = _GUI.blank_split.THRESHOLD_MANUAL,
+        blank_split_min_blanks: int = _GUI.blank_split.THRESHOLD_BLANKS,
         coverage_enabled: bool = True,
         big_job_guard: tuple[int, int, int, bool] | None = None,
+        big_job_interactive: bool = False,
         parent=None,
     ):
         super().__init__(parent)
@@ -191,6 +199,11 @@ class PrintWorker(QThread):
         self._blank_split_interactive = bool(blank_split_interactive)
         self._blank_split_ask = bool(blank_split_ask)     # 「超过阈值时先问一句」
         self._blank_threshold = float(blank_split_threshold or _GUI.blank_split.THRESHOLD_MANUAL)
+        # 2026-12-31：按张数触发的绝对阈值（比例不够但空白张数够多也拆）；0 = 关掉
+        try:
+            self._blank_min_blanks = max(0, int(blank_split_min_blanks))
+        except (TypeError, ValueError):
+            self._blank_min_blanks = int(_GUI.blank_split.THRESHOLD_BLANKS)
         # 墨量覆盖率（2026-12-02 覆盖率计划 P1）：GDI 逐面渲染时顺手测灰度均值。
         # False ⇒ 一律不给 pdf_printer 传 sink（零测量开销）。采集异常绝不外抛。
         self._coverage_enabled = bool(coverage_enabled)
@@ -200,6 +213,14 @@ class PrintWorker(QThread):
         self._big_job_guard = tuple(big_job_guard or (
             _GUI.pdf_printer.BIG_JOB_CHUNK_SIDES, _GUI.pdf_printer.BIG_JOB_CHUNK_THRESHOLD,
             _GUI.pdf_printer.BIG_JOB_CHUNK_PAUSE_MS, _GUI.pdf_printer.BIG_JOB_HEALTH_GATE))
+        # 2026-12-31：大作业分块窗口只在人工交互的打印里启用（自动/无人值守路径必须
+        # 保持「块间自动继续」，不能等一个没人点的按钮）。GUI 的 _start_print_worker
+        # 按 interactive 传进来；直接构造 PrintWorker 的旧调用方默认 False = 旧行为。
+        self._big_job_interactive = bool(big_job_interactive)
+        self._big_job_active = False          # 本单是否已经有分块窗口在显示
+        self._split_active = False            # 空白页拆单流程进行中（其子批次不再另开分块窗）
+        self._chunk_event = threading.Event()
+        self._chunk_reply = False
         # 回执：worker 发信号 → 主线程弹框 → confirm_blank_split()/confirm_split_pickup()
         self._split_ask_event = threading.Event()
         self._split_ask_reply = ""
@@ -264,6 +285,9 @@ class PrintWorker(QThread):
         self.log_message.emit("[取消] 用户取消了打印任务")
         # 正在等翻纸回执时也要立刻放行，否则取消后还卡在等事件上
         self._flip_event.set()
+        # 正在等「开始打印下一块」回执时同样立刻放行（取消 = 停止后续分块）
+        self._chunk_reply = False
+        self._chunk_event.set()
 
     def confirm_flip(self, cont: bool) -> None:
         """主线程回执：是否继续打第 2 趟（线程安全；可被主线程任意时刻调用）。"""
@@ -284,6 +308,11 @@ class PrintWorker(QThread):
         """主线程回执：单面那一叠操作员有没有取走（taken=False 也照打，只是不抹台账）。"""
         self._pickup_taken = bool(taken)
         self._pickup_event.set()
+
+    def confirm_big_job_chunk(self, go: bool = True) -> None:
+        """主线程回执：大作业分块窗口里操作员是否点了「开始打印下一块」（2026-12-31）。"""
+        self._chunk_reply = bool(go)
+        self._chunk_event.set()
 
     def _cloud_com_allowed(self, job) -> bool:
         """该云端任务是否允许走 Word/WPS COM（唯一判定点）。
@@ -936,6 +965,7 @@ class PrintWorker(QThread):
                 coverage_sink=_cov,
                 **self._big_job_kwargs(),
             )
+            self._emit_big_job_done()
             if ok:
                 self.log_message.emit(f"  ✓ {msg}")
             else:
@@ -1098,10 +1128,79 @@ class PrintWorker(QThread):
         这里照传不误（由那一层判定），免得两个地方各写一套条件。
         """
         _cs, _th, _pm, _gate = self._big_job_guard
-        return {"chunk_sides": int(_cs), "chunk_threshold": int(_th),
-                "chunk_pause_ms": int(_pm), "health_gate": bool(_gate),
-                "should_stop": lambda: bool(self._cancelled),
-                "on_log": self.log_message.emit}
+        kw = {"chunk_sides": int(_cs), "chunk_threshold": int(_th),
+              "chunk_pause_ms": int(_pm), "health_gate": bool(_gate),
+              "should_stop": lambda: bool(self._cancelled),
+              "on_log": self.log_message.emit}
+        # 2026-12-31：只有人工交互的打印才挂分块窗口回调（自动/无人值守路径按旧行为
+        # 「块间自动继续」，绝不能卡在一个没人点的按钮上）。空白页拆单流程进行中也不挂：
+        # 它自己的常驻窗已经在显示进度，其内部子批次不再另开一个分块窗（同一个窗口）。
+        if self._big_job_interactive and not self._split_active:
+            kw["on_chunk_start"] = self._on_big_chunk_start
+            kw["chunk_gate"] = self._big_chunk_gate
+        return kw
+
+    def _on_big_chunk_start(self, info) -> None:
+        """大作业分块开始一块（在打印线程里被 pdf_printer 回调）→ 更新常驻窗。"""
+        if not self._big_job_interactive or self._cancelled:
+            return
+        p = dict(info or {})
+        self._big_job_active = True
+        try:
+            self.split_stage.emit({
+                "mode": "big_job", "stage": "printing",
+                "index": int(p.get("index") or 1),
+                "total": int(p.get("total") or 1),
+                "sides": int(p.get("sides") or 0),
+                "all_sides": int(p.get("all_sides") or 0),
+            })
+        except Exception:
+            _GUI.logger.debug("大作业分块窗口更新失败（忽略）", exc_info=True)
+
+    def _big_chunk_gate(self, info) -> bool:
+        """块边界：第 k 块出完 → 通知常驻窗切「等确认」并**等操作员点开始下一块**。
+
+        与 `_ask_blank_split` 同一套回执范式：worker 发信号 → 主线程更新窗口 → 操作员点击
+        → `confirm_big_job_chunk(go)` 置事件 → 本方法返回 → pdf_printer 继续/停止。
+        取消（`_cancelled`）视同「不继续」；没有交互窗口的调用方根本不会挂这个回调。
+        """
+        if not self._big_job_interactive:
+            return True
+        if self._cancelled:
+            return False
+        p = dict(info or {})
+        self._chunk_reply = False
+        self._chunk_event.clear()
+        try:
+            self.split_stage.emit({
+                "mode": "big_job", "stage": "waiting_next",
+                "index_done": int(p.get("index_done") or 1),
+                "total": int(p.get("total") or 1),
+                "next_index": int(p.get("next_index") or 2),
+                "sides_done": int(p.get("sides_done") or 0),
+                "next_sides": int(p.get("next_sides") or 0),
+                "all_sides": int(p.get("all_sides") or 0),
+                "drained": bool(p.get("drained")),
+            })
+        except Exception:
+            _GUI.logger.debug("大作业分块等待窗口更新失败（忽略）", exc_info=True)
+            return True
+        while True:
+            if self._chunk_event.wait(0.2):
+                break
+            if self._cancelled:
+                return False
+        return bool(self._chunk_reply and not self._cancelled)
+
+    def _emit_big_job_done(self) -> None:
+        """一次 print_pdf 返回后：若它开过分块窗口，发 done 让窗口收起（2026-12-31）。"""
+        if not self._big_job_active:
+            return
+        self._big_job_active = False
+        try:
+            self.split_stage.emit({"mode": "big_job", "stage": "done"})
+        except Exception:
+            pass
 
     def _print_one_job(self, print_path: str, job: _GUI.PrintJob, copies: int, orientation: str,
                        dpi: int, job_progress, duplex: str | None = None,
@@ -1165,6 +1264,7 @@ class PrintWorker(QThread):
             coverage_sink=_cov,
             **self._big_job_kwargs(),
         )
+        self._emit_big_job_done()
         self._attach_coverage(job, _cov)
         return _ok, _msg
 
@@ -2307,6 +2407,7 @@ class PrintWorker(QThread):
         self.blank_split_ask.emit({
             "hint": hint,
             "threshold": float(self._blank_threshold),
+            "min_blanks": int(self._blank_min_blanks),
             "sheets": int(stat.sheets),
             "blanks": int(stat.blanks),
             "percent": float(stat.percent),
@@ -2356,7 +2457,8 @@ class PrintWorker(QThread):
             owners.append(("d", idx))
             all_ids.add(idx)
         stat = _GUI.blank_split.summarize(entries)
-        if not _GUI.blank_split.should_split(stat, self._blank_threshold):
+        if not _GUI.blank_split.should_split(
+                stat, self._blank_threshold, self._blank_min_blanks):
             return None
         if not self._manual_flip_machine():
             # 自动双面机型**不拆单**（2026-12-01 Phase 3 口径）：它没有"翻纸"这回事，
@@ -2366,10 +2468,11 @@ class PrintWorker(QThread):
                 "  ℹ 自动双面机型：本单不拆（要「单面先出」请用列表底部的"
                 "「单面文件优先打印」按钮）")
             return None
-        hint = _GUI.blank_split.describe(stat, self._blank_threshold)
+        hint = _GUI.blank_split.describe(
+            stat, self._blank_threshold, self._blank_min_blanks)
         manual = self._manual_flip_machine()
         self.log_message.emit(
-            f"  ℹ 空白页率检查：{hint} 达到阈值 ⇒ 建议拆成两次打印"
+            f"  ℹ 空白页率检查：{hint} 达到拆单条件 ⇒ 建议拆成两次打印"
             f"（{_GUI.blank_split.mode_label(manual)}机型）")
         if not self._blank_split_interactive:
             # 没有界面 = 机器前没有人等着取纸。拆单的全部目的就是「先打单面 → 操作员
@@ -2380,12 +2483,14 @@ class PrintWorker(QThread):
         if self._blank_split_ask:
             reply, remember = self._ask_blank_split(stat, hint)
             if self._cancelled:
+                self.split_stage.emit({"mode": "blank", "stage": "aborted"})
                 return None
             if reply != "split":
                 self.log_message.emit("  → 按操作员选择：这一单仍一次打完（不拆）")
+                self.split_stage.emit({"mode": "blank", "stage": "aborted"})
                 return None
             if remember:
-                self.log_message.emit("  → 已记住：以后空白页率达到阈值直接拆，不再询问")
+                self.log_message.emit("  → 已记住：以后达到拆单条件直接拆，不再询问")
         # ── 按**块**切分（2026-12-01 Phase 3）──
         # 只把「整块都不需要背面」的块放进单面组：集合里混着一个双面文件时，整块都留在
         # 后面那一段 —— 劈开集合等于让纸叠里那几份散开，用户捆它就是为了不让它散。
@@ -2402,6 +2507,7 @@ class PrintWorker(QThread):
             self.log_message.emit(
                 "  → 单面文件都捆在带双面的集合里（或本来就只有一类）⇒ 这一单不拆"
                 "（集合不劈开，见「文件集合」口径）")
+            self.split_stage.emit({"mode": "blank", "stage": "aborted"})
             return None
         singles = [rec for rec in pending if rec["idx"] in single_ids]
         rest_ids = all_ids - single_ids
@@ -2460,7 +2566,8 @@ class PrintWorker(QThread):
         self._pickup_taken = True
         self._pickup_event.clear()
         self.split_pickup.emit({
-            "hint": _GUI.blank_split.describe(stat, self._blank_threshold),
+            "hint": _GUI.blank_split.describe(
+                stat, self._blank_threshold, self._blank_min_blanks),
             "sheets": int(sheets),
             "files": int(files),
             "manual_duplex": manual,
@@ -2847,6 +2954,14 @@ class PrintWorker(QThread):
             _dec = self._blank_split_decision(pending, deferred)
             if _dec:
                 _singles, _rest_ids, _full_split_stat, _split_stat = _dec
+                # 2026-12-31：拆单常驻窗从这一刻开始显示「正在打印第 1 批（单面组）」，
+                # 不再像以前那样打印期间没有任何窗口、出完纸才弹一个取纸框。
+                self._split_active = True
+                self.split_stage.emit({
+                    "mode": "blank", "stage": "printing_simplex",
+                    "files": len(_singles), "sheets": int(_split_stat.simplex_sheets),
+                    "batch": 1, "batches": 2,
+                })
                 offset_sides, total_sides, _ok_s, _fail_s = self._print_grouped(
                     _singles, offset_sides, total_sides)
                 success_count += _ok_s
@@ -2856,6 +2971,14 @@ class PrintWorker(QThread):
                 if not self._cancelled:
                     self._wait_split_pickup(_split_stat, _split_stat.simplex_sheets,
                                             len(_singles))
+                    if not self._cancelled:
+                        self.split_stage.emit({
+                            "mode": "blank", "stage": "printing_rest",
+                            "files": len(_rest_ids),
+                            "sheets": max(0, int(_full_split_stat.sheets)
+                                          - int(_split_stat.sheets)),
+                            "batch": 2, "batches": 2,
+                        })
 
         # ── 整单并批（2026-10-26 用户现场）──
         # 本单既然要翻一次纸，就别让"单面 / 1 页"文件另起一个作业：现场 HN20261026-0014

@@ -73,6 +73,13 @@ class ConvertCallbackMixin:
         self._progress_bar.setMaximum(total)
         self._progress_bar.setValue(current)
         self._status_label.setText(status)
+        # 2026-12-31：拆单常驻窗（/ 大作业分块窗）打印阶段同步刷新进度
+        try:
+            _sdlg = getattr(self, "_split_dialog", None)
+            if _sdlg is not None and _sdlg.isVisible():
+                _sdlg.set_progress(current, total)
+        except Exception:
+            pass
 
     def _on_pdf_cached(self, md5: str, cached_path: str, name: str, ext: str, page_count: int, orientation: str):
         """打印转换后的图片 PDF 补写缓存索引（文件已由 worker 写入，这里只补 meta，供后续缓存命中）。"""

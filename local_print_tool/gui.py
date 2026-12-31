@@ -397,6 +397,10 @@ _RANGE_SPAN_CAP = 10000
 from ui.dialogs import manual_duplex_dialog as _ui_manual_duplex_dialog
 globals().update({_n: getattr(_ui_manual_duplex_dialog, _n) for _n in _ui_manual_duplex_dialog._EXPORT_NAMES})
 
+# ==================== 拆单打印常驻窗：SplitPrintDialog（空白页拆单 / 大作业分块共用，迁至 ui.dialogs.split_print_dialog） ====================
+from ui.dialogs import split_print_dialog as _ui_split_print_dialog
+globals().update({_n: getattr(_ui_split_print_dialog, _n) for _n in _ui_split_print_dialog._EXPORT_NAMES})
+
 
 # ── 攒批队列：账本可视化 + 「我已取走」对账入口（2026-10）──────────────────────
 #

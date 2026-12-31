@@ -622,8 +622,10 @@ class PrintQueueMixin:
             scale_mode=self._config.scale_mode,
             scale_percent=self._config.scale_percent,
             pass2_watch=getattr(self, "_pass2_watch", None),
-            # 空白页率拆单（2026-11-23 用户需求）：阈值按机型取（自动双面 60% / 人工翻纸 40%）
-            blank_split_interactive=True,
+            # 空白页率拆单（2026-11-23 用户需求）：阈值按机型取（自动双面 60% / 人工翻纸 40%）。
+            # 2026-12-31：改成跟随 interactive —— 自动打印/预约/助手这类无人值守调用传的是
+            # False，绝不能弹出要人点的拆单窗把队列卡死（文档口径本来就是无人值守只记日志）。
+            blank_split_interactive=bool(interactive),
             # 2026-12-01 Phase 3：自动双面机型**不弹**拆单确认框 —— 它没有翻纸这回事，
             # "拆开"只买到「两叠分开」，收益由列表里的「单面文件优先打印」按钮更早拿到
             # （那个是操作员主动排好的，还能撤销）。人工翻纸机型维持"先问一句"。
@@ -631,10 +633,15 @@ class PrintQueueMixin:
                              and not bool(getattr(self._printer_profile(), "auto_duplex", False))),
             blank_split_threshold=self._config.blank_split_threshold(
                 bool(getattr(self._printer_profile(), "auto_duplex", False))),
+            # 2026-12-31：比例不够但空白张数够多也拆（0 = 关掉按张数触发）
+            blank_split_min_blanks=self._config.blank_split_min_blanks_value(),
             # 墨量覆盖率（老配置没有这个键 ⇒ 开）
             coverage_enabled=bool(getattr(self._config, "coverage_enabled", True)),
             # 大作业保护（2026-12-08）：超过阈值的大单分块提交 + 提交前查打印机状态
             big_job_guard=self._config.big_job_guard(),
+            # 2026-12-31：大作业分块窗口（逐块确认）同样只给人工交互的打印；自动路径
+            # 由 pdf_printer 的旧行为「块间自动继续」跑完。
+            big_job_interactive=bool(interactive),
         )
         # 现场兜底转换（PrintWorker.run 未命中缓存时）也要按任务 md_engine 转换
         worker.set_md_engine_default(self._effective_md_engine())
@@ -654,6 +661,8 @@ class PrintQueueMixin:
         # 空白页率拆单：问一句要不要拆 / 单面那叠打完等操作员取走（2026-11-23 用户需求）
         worker.blank_split_ask.connect(self._on_blank_split_ask)
         worker.split_pickup.connect(self._on_split_pickup)
+        # 2026-12-31：拆单常驻窗（打印单面组 / 取走确认 / 打印双面组 / 大作业分块）阶段更新
+        worker.split_stage.connect(self._on_split_stage)
         worker.duplex_announce.connect(
             self._on_stack_announce if stack_entry else self._on_duplex_announce)
         worker.duplex_finished.connect(self._on_duplex_finished)
@@ -1149,6 +1158,14 @@ class PrintQueueMixin:
         """全部任务完成。标签页已固定，不允许再次打印或编辑。"""
         _finished_worker = self._worker
         self._worker = None
+        # 2026-12-31：拆单/大作业分块常驻窗跟着整批收尾（放在任何 QMessageBox 之前，
+        # 免得两个置顶窗叠在一起；宿主测试桩没有这个属性时 getattr 兜底为 None）。
+        try:
+            _sdlg = getattr(self, "_split_dialog", None)
+            if _sdlg is not None:
+                _sdlg.finish()
+        except Exception:
+            pass
         # 判据不能只看 `_stack_pending_ctx`：旧写法在"攒批单第 1 趟还在打时点了第二单"
         # 的情况下 ctx 会被覆盖/清空（那次启动被忙检查拒绝），于是本方法把第 1 趟的结束
         # 当成普通批次，报出「全部 0 个任务已完成打印并回报成功」。worker 自己知道它是不是

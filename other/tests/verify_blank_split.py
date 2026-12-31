@@ -6,12 +6,15 @@
 空白 = 71%）。空白页率达到阈值 ⇒ **拆成两次打**：先打只需单面的文件 → 操作员把这一叠
 取走 → 再打需要双面的文件。人工翻纸机型默认 40%、自动双面机型默认 60%（都可改），
 拆之前默认弹框问一句（默认按钮「拆成两次」，带「以后不再问」）。
+2026-12-31 用户补充：不能只看比例 —— 268 张里 60 张背面空（22%）比例没到 40%，但
+空白张数已经很多，也可能要拆。触发条件改为「比例达标 **或** 空白张数达标（默认 ≥30 张）」，
+两个阈值都可改，张数阈值填 0 = 关掉按张数触发。
 
 本脚本验的是「数纸口径 + 判定 + 顺序」，不是翻纸窗本身（那是 verify_manual_duplex_gui.py）：
 
   1) 纯逻辑：`blank_split.summarize` 数与 `manual_duplex` 摊纸必须**同一份东西**
      （同一批 FileEntry，两种算法得出的空白面数相同）；
-  2) 配置往返：三个字段落盘/读回 + 百分数容错（老配置存 40 也认）；
+  2) 配置往返：四个字段落盘/读回 + 百分数容错（老配置存 40 也认）+ 张数阈值坏值回落；
   3) worker 判定 `_blank_split_decision`：达标才拆、攒批不拆、读不出页数不拆、
      询问回执三种选择（拆 / 仍一次打完 / 记住不再问）；
   4) 端到端 `run()`：**先单面 → 等取走 → 再双面**的真实顺序；未达阈值/选「仍一次
@@ -130,13 +133,36 @@ check("★ 口径与 manual_duplex 逐张一致（张数 / 空白面）",
       f"plan={_plan.sheet_count} 张 / {_plan.blank_slots_first + _plan.blank_slots_second} 空面"
       f" vs stat={stat.sheets} / {stat.blanks}")
 
-# 阈值：40% / 60% 都该拆；比 71% 高就不拆；0 = 关掉
+# 阈值：40% / 60% 都该拆；比 71% 高就不拆；比例与张数两个阈值都填 0 = 关掉
 check("71% ≥ 40% ⇒ 拆", blank_split.should_split(stat, 0.40) is True)
-check("71% ≥ 60% ⇒ 拆（自动双面机型也拆）", blank_split.should_split(stat, 0.60) is True)
-check("71% < 72% ⇒ 不拆", blank_split.should_split(stat, 0.72) is False)
-check("阈值 0 ⇒ 永不拆（等于关掉）", blank_split.should_split(stat, 0.0) is False)
+check("71% ≥ 60% ⇒ 拆", blank_split.should_split(stat, 0.60) is True)
+check("71% < 72%（27 张 < 默认 30 张）⇒ 不拆",
+      blank_split.should_split(stat, 0.72) is False)
+check("比例阈值 0 且张数阈值 0 ⇒ 永不拆（等于关掉）",
+      blank_split.should_split(stat, 0.0, 0) is False)
 check("阈值 40 = 40% ⇒ 边界也拆（达到即触发）",
       blank_split.should_split(stat, stat.ratio) is True)
+check("默认张数阈值 = 30 张", blank_split.THRESHOLD_BLANKS == 30)
+
+# 2026-12-31 用户补充：比例不够但总量多也要拆（截图那单：268 张里 60 张背面空 = 22%）
+_shot = blank_split.summarize([
+    blank_split.FileEntry("duplex_416p.pdf", tuple(range(1, 417))),              # 208 张，无空白背面
+    blank_split.FileEntry("simplex_60p.pdf", tuple(range(1, 61)), duplex=False)])  # 60 张，背面全空
+check("★ 现场大单：268 张里 60 张背面空 = 22%",
+      (_shot.sheets, _shot.blanks) == (268, 60) and int(round(_shot.percent)) == 22,
+      str(_shot))
+check("★ 比例 22% < 40%，但 60 张 ≥ 30 张 ⇒ 也拆",
+      blank_split.should_split(_shot, 0.40) is True)
+check("★ 张数阈值关掉（0）⇒ 只剩比例，22% < 40% 就不拆",
+      blank_split.should_split(_shot, 0.40, 0) is False)
+check("张数阈值边界：60 张 ≥ 60 ⇒ 拆；61 张 ⇒ 不拆",
+      blank_split.should_split(_shot, 0.40, 60) is True
+      and blank_split.should_split(_shot, 0.40, 61) is False)
+check("比例阈值关掉（0）但张数阈值还在 ⇒ 仍按张数拆",
+      blank_split.should_split(_shot, 0.0, 30) is True
+      and blank_split.should_split(_shot, 0.0, 61) is False)
+check("另一向：71% 达标时不受张数阈值影响（把张数调得再高也照拆）",
+      blank_split.should_split(stat, 0.40, 999) is True)
 
 # 只有一组时不拆（拆了也不会少打一张纸）
 _simplex_only = blank_split.summarize([
@@ -176,9 +202,9 @@ check("空输入不炸", blank_split.summarize([]).sheets == 0)
 
 # ── 1b) 文案分机型（2026-11-23 用户要求：自动双面机型不该看到「翻纸 / 白走一趟」）──
 print("\n=== 1b) 文案：人工翻纸 vs 自动双面 ===")
-check("★ describe 写明「空白页率」（不再只是裸百分比）",
-      "空白页率 71%" in blank_split.describe(stat, 0.40),
-      blank_split.describe(stat, 0.40))
+_desc = blank_split.describe(stat, 0.40)
+check("★ describe 写明「空白页率」且带两个阈值（比例 或 张数）",
+      "空白页率 71%" in _desc and "≥40%" in _desc and "张数 ≥30 张" in _desc, _desc)
 check("机型短句：人工翻纸 / 自动双面",
       (blank_split.mode_label(True), blank_split.mode_label(False)) == ("人工翻纸", "自动双面"))
 _how_man, _good_man, _cost_man = blank_split.split_copy(True)
@@ -220,18 +246,21 @@ check("已经带「这一单」的 hint 不再重复加头",
 # ============================================================
 # 2) 配置往返
 # ============================================================
-print("\n=== 2) printer_config：三个字段落盘/读回 ===")
+print("\n=== 2) printer_config：四个字段落盘/读回 ===")
 cfg = PrinterConfig()
-check("默认：先问 / 40% / 60%",
+check("默认：先问 / 40% / 60% / 30 张",
       (cfg.blank_split_ask, cfg.blank_split_threshold_manual,
-       cfg.blank_split_threshold_auto) == (True, 0.40, 0.60), str(cfg.blank_split_ask))
+       cfg.blank_split_threshold_auto, cfg.blank_split_min_blanks_value())
+      == (True, 0.40, 0.60, 30), str(cfg.blank_split_ask))
 cfg.blank_split_ask = False
 cfg.blank_split_threshold_manual = 0.55
 cfg.blank_split_threshold_auto = 0.75
+cfg.blank_split_min_blanks = 45
 _back = PrinterConfig.from_dict(cfg.to_dict())
-check("往返：三个字段一致",
+check("往返：四个字段一致",
       (_back.blank_split_ask, _back.blank_split_threshold_manual,
-       _back.blank_split_threshold_auto) == (False, 0.55, 0.75), str(_back.to_dict().get("blank_split_ask")))
+       _back.blank_split_threshold_auto, _back.blank_split_min_blanks_value())
+      == (False, 0.55, 0.75, 45), str(_back.to_dict().get("blank_split_ask")))
 check("按机型取阈值", (_back.blank_split_threshold(False), _back.blank_split_threshold(True))
       == (0.55, 0.75))
 _cfg_old = PrinterConfig.from_dict({"blank_split_threshold_manual": 40,
@@ -239,12 +268,21 @@ _cfg_old = PrinterConfig.from_dict({"blank_split_threshold_manual": 40,
 check("老配置存百分数（40/60）⇒ 收敛成 0.40/0.60",
       (_cfg_old.blank_split_threshold(False), _cfg_old.blank_split_threshold(True))
       == (0.40, 0.60), str(_cfg_old.to_dict().get("blank_split_threshold_manual")))
+check("老配置没有张数阈值 ⇒ 默认 30 张",
+      _cfg_old.blank_split_min_blanks_value() == 30, str(_cfg_old.to_dict().get("blank_split_min_blanks")))
 _cfg_bad = PrinterConfig.from_dict({"blank_split_threshold_manual": "abc",
                                     "blank_split_threshold_auto": -3,
+                                    "blank_split_min_blanks": "abc",
                                     "blank_split_ask": "yes"})
 check("坏值：阈值回落默认、开关按类型兜底",
       _cfg_bad.blank_split_threshold(False) == 0.40
-      and _cfg_bad.blank_split_threshold(True) == 0.60, str(_cfg_bad.to_dict()))
+      and _cfg_bad.blank_split_threshold(True) == 0.60
+      and _cfg_bad.blank_split_min_blanks_value() == 30, str(_cfg_bad.to_dict()))
+_cfg_zero = PrinterConfig.from_dict({"blank_split_min_blanks": 0})
+check("张数阈值 0 ⇒ 保留为 0（关掉按张数触发）",
+      _cfg_zero.blank_split_min_blanks_value() == 0, str(_cfg_zero.to_dict()))
+_cfg_neg = PrinterConfig.from_dict({"blank_split_min_blanks": -5})
+check("张数阈值负值 ⇒ 回落默认 30", _cfg_neg.blank_split_min_blanks_value() == 30)
 
 
 # ============================================================
@@ -264,12 +302,14 @@ def rec(idx, job, path, copies=1):
             "dpi": 200, "ori": "portrait", "duplex": "on", "sides": 1, "key": ()}
 
 
-def make_worker(interactive=False, ask=True, threshold=0.40, profile=MANUAL, stack=False):
+def make_worker(interactive=False, ask=True, threshold=0.40, profile=MANUAL, stack=False,
+                min_blanks=30):
     return gui.PrintWorker(jobs=[], printer_name="Fake Print", duplex_mode="long-edge",
                            keep_temp_pdf=False, render_dpi=200,
                            manual_duplex_profile=profile, stack_mode=stack,
                            blank_split_interactive=interactive, blank_split_ask=ask,
-                           blank_split_threshold=threshold)
+                           blank_split_threshold=threshold,
+                           blank_split_min_blanks=min_blanks)
 
 
 _SINGLE = rec(0, make_job(PDF25, duplex="off", page_count=25), PDF25)
@@ -302,6 +342,42 @@ check("未达阈值 ⇒ None，且根本不弹框（这里阈值 95%）",
       _w_high._blank_split_decision(
           [_SINGLE], [(r["idx"], r["job"], r["path"], None) for r in _DUP]) is None
       and _asked_high == [], str(_asked_high))
+
+# 2026-12-31：比例不够但空白张数够多 ⇒ 同样触发（126 张里 50 张背面空 = 39.7% < 40%）
+_CNT_SINGLE = rec(0, make_job(PDF25, duplex="off", copies=2, page_count=25), PDF25, copies=2)
+_CNT_DUP = rec(1, make_job(PDF4, page_count=4, copies=38), PDF4, copies=38)
+_w_cnt = make_worker(interactive=True, threshold=0.40, min_blanks=30)
+_asked_cnt = []
+_w_cnt.blank_split_ask.connect(
+    lambda p: (_asked_cnt.append(p), _w_cnt.confirm_blank_split("split")))
+_cnt_dec = _w_cnt._blank_split_decision([_CNT_SINGLE, _CNT_DUP], [])
+_cnt_stat = _cnt_dec[2] if _cnt_dec else None
+check("★ 50/126 = 39.7% < 40%：比例不够但 50 张 ≥ 30 张 ⇒ 照样问拆",
+      _cnt_dec is not None and len(_asked_cnt) == 1
+      and _cnt_stat is not None and (_cnt_stat.sheets, _cnt_stat.blanks) == (126, 50)
+      and abs(_cnt_stat.ratio - 50.0 / 126.0) < 1e-9, str(_cnt_stat))
+check("张数触发时确认框 payload 带当前张数阈值 30 与 50 张空白",
+      bool(_asked_cnt) and _asked_cnt[0].get("min_blanks") == 30
+      and _asked_cnt[0].get("blanks") == 50, str(_asked_cnt[:1]))
+check("张数触发的 hint 说明两个阈值（比例 ≥40% 或张数 ≥30 张）",
+      bool(_asked_cnt) and "张数 ≥30 张" in str(_asked_cnt[0].get("hint") or ""),
+      str(_asked_cnt[0].get("hint") if _asked_cnt else ""))
+
+_w_cnt_off = make_worker(interactive=True, threshold=0.40, min_blanks=0)
+_asked_cnt_off = []
+_w_cnt_off.blank_split_ask.connect(
+    lambda p: (_asked_cnt_off.append(p), _w_cnt_off.confirm_blank_split("split")))
+check("★ 张数阈值 0（关掉）⇒ 回到纯比例：39.7% < 40% 不触发、不弹框",
+      _w_cnt_off._blank_split_decision([_CNT_SINGLE, _CNT_DUP], []) is None
+      and _asked_cnt_off == [], str(_asked_cnt_off))
+
+_w_cnt61 = make_worker(interactive=True, threshold=0.40, min_blanks=61)
+_asked_cnt61 = []
+_w_cnt61.blank_split_ask.connect(
+    lambda p: (_asked_cnt61.append(p), _w_cnt61.confirm_blank_split("split")))
+check("张数阈值 61（50 < 61）⇒ 比例 39.7% 不够、不触发",
+      _w_cnt61._blank_split_decision([_CNT_SINGLE, _CNT_DUP], []) is None
+      and _asked_cnt61 == [], str(_asked_cnt61))
 
 # 询问回执：拆 / 仍一次打完 / 取消。Worker 的信号在主线程 emit ⇒ 直连槽当场执行，
 # 所以这里同线程调用即可（真实运行是 QThread → 主线程，见第 4 段 processEvents 那组）。
@@ -478,6 +554,8 @@ def run_order(threshold=0.40, reply="split", pickup=True, jobs=None, profile=MAN
     w.job_stalled.connect(lambda i, msg, r: rec_log["stalled"].append((i, msg)))
     w.all_finished.connect(lambda a, b: rec_log["all_finished"].append((a, b)))
     w.log_message.connect(rec_log["logs"].append)
+    w.split_stage.connect(
+        lambda p: rec_log.setdefault("stages", []).append(dict(p or {})))
     w.blank_split_ask.connect(
         lambda p: (events.append(("ask", p["singles"], p["duplex"])),
                    w.confirm_blank_split(reply)))
@@ -496,6 +574,13 @@ def run_order(threshold=0.40, reply="split", pickup=True, jobs=None, profile=MAN
 _ev, _rl, _w = run_order()
 check("★ 顺序：先询问 → 打单面（25 张一份作业）→ 等取走 → 再打 3 个双面文件",
       _ev == [("ask", 1, 3), ("print_pdf", 25), ("pickup", 25), ("manual", 3)], str(_ev))
+_stages = [s.get("stage") for s in _rl.get("stages", [])]
+check("★ 拆单常驻窗阶段：先 printing_simplex（单面组打印中）→ 取走后 printing_rest",
+      _stages == ["printing_simplex", "printing_rest"], str(_rl.get("stages")))
+check("printing_simplex 带单面组实际张数（1 个文件 / 25 张）",
+      bool(_rl.get("stages")) and _rl["stages"][0].get("mode") == "blank"
+      and _rl["stages"][0].get("files") == 1 and _rl["stages"][0].get("sheets") == 25,
+      str(_rl.get("stages", [None])[0]))
 check("4 个任务全部回报成功（单面 1 + 双面 3）",
       len(_rl["finished"]) == 4 and all(ok for _i, ok, _m in _rl["finished"]),
       str(_rl["finished"]))
@@ -508,6 +593,9 @@ check("日志讲清楚为什么拆（含 ⇄ 与取走确认）",
 _ev_whole, _rl_whole, _ = run_order(reply="whole")
 check("★ 选「仍一次打完」⇒ 不分段：4 个文件一个批次（旧行为）",
       _ev_whole == [("ask", 1, 3), ("manual", 4)], str(_ev_whole))
+check("选「仍一次打完」⇒ 常驻窗收到 aborted（收起窗口）",
+      [s.get("stage") for s in _rl_whole.get("stages", [])] == ["aborted"],
+      str(_rl_whole.get("stages")))
 check("仍一次打完：4 个任务照样都成功",
       len(_rl_whole["finished"]) == 4 and all(ok for _i, ok, _m in _rl_whole["finished"]))
 
@@ -607,33 +695,41 @@ check("自动双面机型：阈值怎么调行为都一样（都不拆）",
 print("\n=== 4b) 对话框：构造参数 ↔ 现值 ===")
 
 
-def _dlg(ask, th_manual, th_auto, auto=False):
+def _dlg(ask, th_manual, th_auto, auto=False, min_blanks=30):
     return gui.BlankSplitDialog(None, ask=ask, threshold_manual=th_manual,
-                                threshold_auto=th_auto, auto_duplex=auto)
+                                threshold_auto=th_auto, auto_duplex=auto,
+                                min_blanks=min_blanks)
 
 
 _d1 = _dlg(True, 0.40, 0.60)
 check("★ 构造时传 ask=True ⇒ 复选框就是勾上的（否则一按保存就把「先问我」悄悄关掉）",
       _d1.values()[0] is True, str(_d1.values()))
-check("构造参数原样回到现值（0.40 / 0.60 存成 40% / 60% 输入框）",
-      _d1.values() == (True, 0.40, 0.60), str(_d1.values()))
+check("构造参数原样回到现值（0.40 / 0.60 / 30 张）",
+      _d1.values() == (True, 0.40, 0.60, 30), str(_d1.values()))
 
-_d2 = _dlg(False, 0.55, 0.70, auto=True)
+_d2 = _dlg(False, 0.55, 0.70, auto=True, min_blanks=45)
 check("ask=False 与自定义阈值同样原样往返",
-      _d2.values() == (False, 0.55, 0.70), str(_d2.values()))
+      _d2.values() == (False, 0.55, 0.70, 45), str(_d2.values()))
 
 _d2._on_reset()
-check("「恢复默认」回到 40% / 60% 且重新勾上「先问我」",
-      _d2.values() == (True, 0.40, 0.60), str(_d2.values()))
+check("「恢复默认」回到 40% / 60% / 30 张 且重新勾上「先问我」",
+      _d2.values() == (True, 0.40, 0.60, 30), str(_d2.values()))
 
 _d3 = _dlg(True, 0.40, 0.60)
 _d3._th_manual.setValue(100)
 check("阈值输入框上限 100% 归一成 1.0", _d3.values()[1] == 1.0, str(_d3.values()))
+_d3._min_blanks.setValue(0)
+check("★ 张数输入框可设 0（= 关掉按张数触发）", _d3.values()[3] == 0, str(_d3.values()))
+_d3._min_blanks.setValue(5000)
+check("张数输入框上限 999 张", _d3.values()[3] == 999, str(_d3.values()))
 _d4_auto = _dlg(True, 0.4, 0.6, auto=True)
 _d4_man = _dlg(True, 0.4, 0.6, auto=False)
 check("对话框说明随机型变（自动双面机型说「生效的是自动双面这一个阈值」）",
       "自动双面机型" in _d4_auto._note.text()
       and "手动翻纸" in _d4_man._note.text())
+check("★ 说明里写明张数阈值（≥30 张也算达到）",
+      "30 张" in _d4_man._note.text() and "30 张" in _d4_auto._note.text(),
+      _d4_man._note.text())
 
 for _d in (_d1, _d2, _d3, _d4_auto, _d4_man):
     _d.deleteLater()
@@ -726,7 +822,34 @@ _s5 = _w5._blank_rate_stat(_w5._get_current_jobs())
 check("份数 ×2 计入张数（14 张 / 14 张背面空）", _s5.sheets == 14 and _s5.blanks == 14,
       str(_s5))
 
-for _w in (_w1, _w2, _w3, _w4, _w5):
+# ★ 2026-12-31 截图那一单：268 张里 60 张背面空 = 22%，比例不够但张数够多 ⇒ 仍建议拆
+_w6 = _RateWin([_job(416, "on"), _job(60, "off")])
+_w6._update_blank_rate()
+_t6 = _w6._blank_rate_label.text()
+_s6 = _w6._blank_rate_stat(_w6._get_current_jobs())
+_t6_suggests = "建议拆单" in _t6
+check("★ 268 张里 60 张背面空（22%）：比例没到 40%，但 60 ≥ 30 张 ⇒ 仍「建议拆单」",
+      _s6.sheets == 268 and _s6.blanks == 60 and "22%" in _t6
+      and "268" in _t6 and "60" in _t6
+      and _t6.startswith("⚠ ") and _t6_suggests, _t6)
+check("tooltip 写明两个阈值（人工翻纸 ≥40% 或 空白页 ≥30 张）",
+      "≥40%" in _w6._blank_rate_label.toolTip()
+      and "≥30 张" in _w6._blank_rate_label.toolTip(),
+      _w6._blank_rate_label.toolTip())
+_w6._config.blank_split_min_blanks = 0
+_w6._update_blank_rate()
+_t6_off = _w6._blank_rate_label.text()
+_t6_off_suggests = "建议拆单" in _t6_off
+check("★ 张数阈值设 0 ⇒ 只按比例，22% < 40% 不再建议拆单",
+      not _t6_off_suggests, _t6_off)
+_w6._config.blank_split_min_blanks = 61
+_w6._update_blank_rate()
+_t6_61 = _w6._blank_rate_label.text()
+_t6_61_suggests = "建议拆单" in _t6_61
+check("张数阈值 61 张（60 < 61）且比例 22% < 40% ⇒ 不建议拆单",
+      not _t6_61_suggests, _t6_61)
+
+for _w in (_w1, _w2, _w3, _w4, _w5, _w6):
     _w._blank_rate_label.deleteLater()
 
 # ============================================================
@@ -759,9 +882,13 @@ for _name, _needle in [
     ("对话框 BlankSplitDialog", "class BlankSplitDialog(QDialog)"),
     ("设置页 BlankSplitPage", "class BlankSplitPage("),
     ("设置窗口 SettingsWindow", "class SettingsWindow(QDialog)"),
-    ("启动时传 interactive=True", "blank_split_interactive=True"),
+    ("启动时按 interactive 传拆单交互", "blank_split_interactive=bool(interactive)"),
+    ("启动时按 interactive 传大作业分块交互", "big_job_interactive=bool(interactive)"),
     ("信号已接线", "worker.blank_split_ask.connect("),
     ("取纸信号已接线", "worker.split_pickup.connect("),
+    ("阶段信号已接线", "worker.split_stage.connect(self._on_split_stage)"),
+    ("主线程拆单阶段处理 _on_split_stage", "def _on_split_stage("),
+    ("拆单常驻窗 SplitPrintDialog", "class SplitPrintDialog(QDialog)"),
 ]:
     check(f"gui.py 有：{_name}", _needle in gui_src
           or _needle in gui_src.replace("_GUI.", ""))
@@ -771,14 +898,18 @@ for _name, _needle in [
 check("拆单块排在整单并批之前（否则单面文件已被搬进 deferred）",
       gui_src.index("_blank_split_decision(pending, deferred)")
       < gui_src.index("moved = [rec for rec in pending if self._can_join_manual_batch(rec)]"))
-check("配置三个字段落盘", "blank_split_ask" in cfg_src
+check("配置四个字段落盘", "blank_split_ask" in cfg_src
       and "blank_split_threshold_manual" in cfg_src
-      and "blank_split_threshold_auto" in cfg_src)
+      and "blank_split_threshold_auto" in cfg_src
+      and "blank_split_min_blanks" in cfg_src)
+check("★ 接线：worker 构造时传 blank_split_min_blanks",
+      "blank_split_min_blanks=" in gui_src)
 check("blank_split.py 不 import 打印栈（纯逻辑，可单测）",
       "pdf_printer" not in bs_src.split('"""')[2])
 check("空白页率只在 blank_split.py 算（GUI 里没有第二套除法）",
       "blank_slots_first + plan.blank_slots_second" not in gui_src)
 check("对话框阈值用百分数输入（1~100）", "setRange(1, 100)" in gui_src)
+check("对话框张数阈值输入（0~999 张，0 = 关掉）", "setRange(0, 999)" in gui_src)
 # 2026-11-23 用户当场指出：拆单不省纸（空白背面拆不拆都在）。GUI 与 blank_split 都不许
 # 再把"省纸/省一整趟纸"写进用户能看到的文案。
 def _claims_saving(text: str) -> bool:

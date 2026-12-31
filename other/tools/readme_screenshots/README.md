@@ -6,10 +6,10 @@ README 里的四张界面图**不是手工截的**，而是用真实界面 + 一
 
 | 产物 | 脚本 | 说明 |
 |---|---|---|
-| `docs/screenshots/local-print-tool.png` | `python tools/readme_screenshots/gen_gui_shot.py` | 真实 PySide6 主窗口。用默认 `windows` 平台 + `WA_DontShowOnScreen`（**不上屏**、不弹窗），这样中文与彩色 emoji 都能正常出字；任务/成员/价格全是模拟值 |
-| `docs/screenshots/cloud-settlement.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only settlement` | 真实 `finance/settlement.html`：本地起静态服务 + `/api/**` 打桩，切「云端数据」截图 |
-| `docs/screenshots/mini-program-print.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only print` | 真实 `mobile_apps/android_app/www/`（与小程序同源），灌 4 个"已选文件"后截图 |
-| `docs/screenshots/mini-program-me.jpg` | `node tools/readme_screenshots/gen_web_shots.mjs --only me` | 同上，「我」页 |
+| `docs/screenshots/local-print-tool.png` | `python other/tools/readme_screenshots/gen_gui_shot.py` | 真实 PySide6 主窗口。用默认 `windows` 平台 + `WA_DontShowOnScreen`（**不上屏**、不弹窗），这样中文与彩色 emoji 都能正常出字；任务/成员/价格全是模拟值 |
+| `docs/screenshots/cloud-settlement.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only settlement` | 真实 `finance/settlement.html`：本地起静态服务 + `/api/**` 打桩，切「云端数据」截图 |
+| `docs/screenshots/mini-program-print.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only print` | 真实 `mobile_apps/android_app/www/`（与小程序同源），灌 4 个"已选文件"后截图 |
+| `docs/screenshots/mini-program-me.jpg` | `node other/tools/readme_screenshots/gen_web_shots.mjs --only me` | 同上，「我」页 |
 
 不带 `--only` 就把三张 web 图一次生成完（`gen_web_shots.mjs`）。
 
@@ -30,9 +30,10 @@ README 里的四张界面图**不是手工截的**，而是用真实界面 + 一
 - **打印页文件列表高度受 `innerHeight*0.85` 封顶**（`print.js` 的 `recalcFileListHeight`）：
   长截先拉长视口，再调一次 `recalcFileListHeight()` 并**重量一次内容高度**，
   否则第 4 个文件仍被裁掉、截图底部还会漏出固定 tabBar。
-- **GUI 图的取景**：窗口按 1500×1180 出图（4.6.x 右侧多了「封面单独打印 / 排除末尾空白页」，
-  1010 高会把参数区切成半行）；出图前还把日志分隔条抬到能放下 3 行、备注区抬到 140px。
-  这些只是截图取景，**不改真实默认值**（`gui.py` 里仍是 50px / 60px）。
+- **GUI 图的取景**：窗口按 1500×1360 出图（4.9.x 顶部多了维护公告栏、右侧多了「对照 / 颜色模式 / 每版页数 / 缩放」，
+  1180 高会把「缩放」下方控件裁成半截）；出图前还把日志分隔条抬到能放下 3 行、备注区抬到 140px。
+  这些只是截图取景，**不改真实默认值**。
+- **结算页的取景**：视口按 1440×1660 出图（左侧边栏 228px + 3 列环形图最小宽 932px，1200 会折行并把成员账目挤出画幅）。
 - `/api/printer_status` 的 `active` 在**顶层**（不是 `data.active`）——app.js 的 `api()` 返回
   `{status, data: 整个 body}`，写错就永远显示「打印机离线」。
 - 手机页两个 `scroll-content`（`scrollContentPrint` / `scrollContentMe`）**不能**用

@@ -12,7 +12,7 @@
   ② 价格/成员名单/任务参数全部来自沙箱里的模拟配置（成员 张伟/李娜/王芳，单面 0.30、双面 0.40），
      与 README 别处的截图用同一套虚构数据。
 
-用法：PYTHONPATH= PYTHONUTF8=1 <Python311> tools/readme_screenshots/gen_gui_shot.py [输出路径]
+用法：PYTHONPATH= PYTHONUTF8=1 <Python311> other/tools/readme_screenshots/gen_gui_shot.py [输出路径]
 默认输出：docs/screenshots/local-print-tool.png
 """
 import io
@@ -106,9 +106,9 @@ tm.set_mode(_theme.MODE_DARK)
 
 win = MainWindow(config_path=paths.config_path(), theme_manager=tm)
 win.setAttribute(Qt.WA_DontShowOnScreen, True)     # 布局照常算，但不真的弹窗
-# 1010 → 1180：4.6.x 右侧任务参数多了「封面单独打印」「排除末尾空白页」两行，
-# 1010 高时参数区被切成半行、备注框只剩一行半。高一点，整块面板看得全。
-win.resize(1500, 1180)
+# 1180 → 1360：4.9.x 顶部多了维护公告栏、右侧任务参数多了「对照 / 颜色模式 / 每版页数 / 缩放」，
+# 1180 高时「缩放:」下方控件会被裁成半截。略增高度让右侧参数与备注区完整呈现。
+win.resize(1500, 1360)
 win.show()
 app.processEvents()
 

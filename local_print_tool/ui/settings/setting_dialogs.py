@@ -1099,11 +1099,13 @@ class BlankSplitDialog(QDialog):
         只买「两叠分开、单面那叠先出来」，收益小一些，所以阈值高一些（默认 60%）。
     ⚠ 两种机型都**不省纸**：空白背面在拆与不拆时都存在（纸一张不多、一张不少）。
       别把文案写成"能省纸"（2026-11-23 用户当场指出口径）。
+    2026-12-31：增加「空白页张数 ≥ N 张」绝对阈值 —— 比例与张数是「或」的关系，
+    比例不够但总量够多（例：268 张里 60 张背面空 = 22%）照样触发。
     """
 
     def __init__(self, parent=None, ask: bool = True, threshold_manual: float = 0.40,
                  threshold_auto: float = 0.60, auto_duplex: bool = False,
-                 theme_manager=None):
+                 min_blanks: int = 30, theme_manager=None):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("空白页率拆单")
@@ -1111,7 +1113,8 @@ class BlankSplitDialog(QDialog):
         lay = QVBoxLayout(self)
 
         head = QLabel("一单里混着「只需单面」和「需要双面」的文件时，单面文件各占一张纸、"
-                      "背面全空。空白页率达到下面的阈值，就把这一单拆成两次打："
+                      "背面全空。空白页率达到下面的比例阈值，或背面空白的张数达到下面的"
+                      "张数阈值（满足一个就算），就把这一单拆成两次打："
                       "先打只需单面的文件 → 你把这叠取走 → 再打需要双面的文件。")
         head.setWordWrap(True)
         head.setStyleSheet("font-size: 11px; color: #7f8c8d;")
@@ -1148,6 +1151,20 @@ class BlankSplitDialog(QDialog):
                                  "所以阈值高一些")
         f.addRow("自动双面机型 ≥", self._th_auto)
 
+        self._min_blanks = QSpinBox()
+        _GUI._disable_spin_wheel(self._min_blanks)
+        self._min_blanks.setRange(0, 999)
+        self._min_blanks.setSingleStep(5)
+        self._min_blanks.setSuffix(" 张")
+        try:
+            _mb = max(0, min(999, int(min_blanks)))
+        except (TypeError, ValueError):
+            _mb = int(_GUI.blank_split.THRESHOLD_BLANKS)
+        self._min_blanks.setValue(_mb)
+        self._min_blanks.setToolTip("背面空白的纸张数达到这个数，就算比例没到也拆"
+                                    "（0 = 不按张数触发）。比例与张数是「或」的关系。")
+        f.addRow("或 空白页张数 ≥", self._min_blanks)
+
         self._note = QLabel("")
         self._note.setWordWrap(True)
         self._note.setStyleSheet("font-size: 11px; color: #7f8c8d;")
@@ -1158,6 +1175,7 @@ class BlankSplitDialog(QDialog):
                       "（71%）。人工翻纸机型会拆成「先打那 25 张单面 → 取走 → 再打双面文件"
                       "（打完翻一次纸）」；自动双面机型同样拆，只是让单面那一叠先出来、"
                       "不用翻纸。两种机型纸都是一张不多、一张不少。"
+                      "例：268 张里 60 张背面空（22%）—— 比例没到 40%，但张数够多也拆。"
                       "攒批整叠不适用这一项（整叠本来就要落机对账）。")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px; color: #7f8c8d;")
@@ -1165,7 +1183,7 @@ class BlankSplitDialog(QDialog):
 
         row = QHBoxLayout()
         self._btn_reset = QPushButton("恢复默认")
-        self._btn_reset.setToolTip("40% / 60%，且达到阈值先询问（保存后才生效）")
+        self._btn_reset.setToolTip("40% / 60% / 30 张，且达到阈值先询问（保存后才生效）")
         self._btn_reset.clicked.connect(self._on_reset)
         row.addWidget(self._btn_reset)
         row.addStretch(1)
@@ -1182,12 +1200,14 @@ class BlankSplitDialog(QDialog):
         self._auto_duplex = bool(auto_duplex)
         self._th_manual.valueChanged.connect(self._sync_note)
         self._th_auto.valueChanged.connect(self._sync_note)
+        self._min_blanks.valueChanged.connect(self._sync_note)
         self._ask.toggled.connect(self._sync_note)
         self._sync_note()
 
     # ---- 现值 ----
-    def values(self) -> tuple[bool, float, float]:
-        """(ask, 人工翻纸阈值, 自动双面阈值) —— 已归一成 0~1 的小数，可直接落配置。"""
+    def values(self) -> tuple[bool, float, float, int]:
+        """(ask, 人工翻纸阈值, 自动双面阈值, 空白页张数阈值) —— 前三个已归一成 0~1
+        的小数，第四个是整数张数（0 = 不按张数触发），可直接落配置。"""
         def norm(v: int) -> float:
             try:
                 x = float(v) / 100.0
@@ -1195,17 +1215,19 @@ class BlankSplitDialog(QDialog):
                 return 0.40
             return min(1.0, max(0.01, x))
         return (bool(self._ask.isChecked()), norm(self._th_manual.value()),
-                norm(self._th_auto.value()))
+                norm(self._th_auto.value()), max(0, min(999, int(self._min_blanks.value()))))
 
     def _sync_note(self, *_args) -> None:
         try:
-            ask, th_manual, th_auto = self.values()
+            ask, th_manual, th_auto, mb = self.values()
             if self._auto_duplex:
                 cur = "当前打印机是自动双面机型 —— 生效的是「自动双面机型」这一个阈值。"
             else:
                 cur = "当前打印机需要手动翻纸 —— 生效的是「人工翻纸机型」这一个阈值。"
-            how = "达到阈值会先弹框问一次（默认拆成两次）。" if ask else "达到阈值直接拆，不再询问。"
-            self._note.setText("%s\n%s" % (cur, how))
+            cnt = ("空白页张数 ≥%d 张也算达到。" % mb) if mb > 0 else "按张数触发已关闭。"
+            how = ("达到任一阈值会先弹框问一次（默认拆成两次）。"
+                   if ask else "达到任一阈值直接拆，不再询问。")
+            self._note.setText("%s\n%s\n%s" % (cur, cnt, how))
         except Exception:
             _GUI.logger.debug("同步空白页率拆单说明失败", exc_info=True)
 
@@ -1214,6 +1236,7 @@ class BlankSplitDialog(QDialog):
             self._ask.setChecked(True)
             self._th_manual.setValue(int(round(_GUI.blank_split.THRESHOLD_MANUAL * 100)))
             self._th_auto.setValue(int(round(_GUI.blank_split.THRESHOLD_AUTO * 100)))
+            self._min_blanks.setValue(int(_GUI.blank_split.THRESHOLD_BLANKS))
             self._sync_note()
         except Exception:
             _GUI.logger.debug("恢复默认空白页率拆单失败", exc_info=True)

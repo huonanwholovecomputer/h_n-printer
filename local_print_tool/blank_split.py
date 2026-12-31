@@ -16,11 +16,15 @@
     sheets = 纸叠总张数（`PrintPlan.sheet_count`，已含份数）
     ratio  = blanks / sheets
 
-阈值（用户 2026-11-23 选定）
+阈值（比例阈值 2026-11-23 选定；张数阈值 2026-12-31 用户补充）
 ---------------------------
-    · 无自动双面器（人工翻纸）        → 默认 40%
-    · 自动双面机型                    → 默认 60%（它本来就按文件配对，空白率天然低一些，
-                                         但一叠里混进大量单面文件时同样白打纸）
+    · 比例阈值：无自动双面器（人工翻纸）默认 40%；自动双面机型默认 60%（它本来就
+      按文件配对，空白率天然低一些，但一叠里混进大量单面文件时同样白走第 2 趟）
+    · 张数阈值：空白页张数默认 ≥30 张（`THRESHOLD_BLANKS`，两种机型共用）
+    · 触发条件：单面组和双面组都有，且 **比例达标 或 张数达标**（任一满足就触发询问）
+      —— 2026-12-31 用户现场：268 张里 60 张背面空（22%），比例没到 40%，但 60 张
+      空背面几乎白走第 2 趟的量已经很大，只按比例看会把这种大单漏掉，所以补了绝对
+      张数阈值。比例阈值 0 = 关掉比例这一条；张数阈值 0 = 关掉张数这一条。
 两者都是"达到或超过就触发询问"，不是"超过才触发"。
 
 文案也要分机型（`split_copy` / `pickup_copy`）
@@ -47,9 +51,11 @@ from dataclasses import dataclass, field
 
 import manual_duplex
 
-# 触发阈值（用户 2026-11-23 选定；GUI 里可改，落在 print_config.json）
+# 触发阈值（比例：用户 2026-11-23 选定；张数：2026-12-31 新增；GUI 里可改，落在
+# print_config.json。比例阈值 0 / 张数阈值 0 = 关掉对应那一条）
 THRESHOLD_MANUAL = 0.40     # 无自动双面器（人工翻纸）
 THRESHOLD_AUTO = 0.60       # 自动双面机型
+THRESHOLD_BLANKS = 30       # 空白页张数阈值（两种机型共用；不管比例，够多就拆）
 
 
 @dataclass(frozen=True)
@@ -141,21 +147,40 @@ def summarize(entries) -> Stat:
                 tuple(simplex_labels), tuple(duplex_labels))
 
 
-def should_split(stat: Stat, threshold: float) -> bool:
+def _as_threshold(threshold) -> float:
+    try:
+        return float(threshold)
+    except (TypeError, ValueError):
+        return THRESHOLD_MANUAL
+
+
+def _as_min_blanks(min_blanks) -> int:
+    if min_blanks is None:
+        return THRESHOLD_BLANKS
+    try:
+        return int(min_blanks)
+    except (TypeError, ValueError):
+        return THRESHOLD_BLANKS
+
+
+def should_split(stat: Stat, threshold: float, min_blanks=None) -> bool:
     """是否该把这一单拆成「先单面 / 取走 / 再双面」两次。
 
-    两条同时成立才拆：① 有空白页码达到阈值；② 单面组和双面组都存在
-    （只打单面的一单空白率也很高，但拆开毫无意义 —— 本来就一次打完）。
+    两条同时成立才拆：① 单面组和双面组都存在（只打单面的一单空白率也很高，但拆开
+    毫无意义 —— 本来就一次打完）；② 空白够多，下面任一触发条件满足即可：
+      · 比例触发：空白页率 ≥ `threshold`（threshold ≤ 0 = 关掉这一条）；
+      · 张数触发：空白页张数 ≥ `min_blanks`（min_blanks ≤ 0 = 关掉这一条；
+        None = 用默认 `THRESHOLD_BLANKS`）。
+    2026-12-31 用户补充张数阈值：268 张里 60 张背面空只有 22%，比例不够，但绝对量
+    已经很大，照样该拆（先打完单面那叠，省得那些空背面陪着走第 2 趟）。
     """
     if stat is None or not stat.splittable:
         return False
-    try:
-        th = float(threshold)
-    except (TypeError, ValueError):
-        th = THRESHOLD_MANUAL
-    if th <= 0:
-        return False
-    return stat.ratio >= th
+    th = _as_threshold(threshold)
+    mb = _as_min_blanks(min_blanks)
+    ratio_hit = th > 0 and stat.ratio >= th
+    count_hit = mb > 0 and stat.blanks >= mb
+    return bool(ratio_hit or count_hit)
 
 
 def threshold_for(auto_duplex: bool) -> float:
@@ -163,12 +188,20 @@ def threshold_for(auto_duplex: bool) -> float:
     return THRESHOLD_AUTO if auto_duplex else THRESHOLD_MANUAL
 
 
-def describe(stat: Stat, threshold: float) -> str:
+def describe(stat: Stat, threshold: float, min_blanks=None) -> str:
     """给人看的一句话（对话框 / 日志共用）。"""
     if stat is None or not stat.sheets:
         return "没有可统计的纸张。"
+    th = _as_threshold(threshold)
+    mb = _as_min_blanks(min_blanks)
+    parts = []
+    if th > 0:
+        parts.append(f"比例 ≥{th * 100:.0f}%")
+    if mb > 0:
+        parts.append(f"张数 ≥{mb} 张")
+    cond = " 或 ".join(parts) if parts else "已关闭"
     return (f"共 {stat.sheets} 张纸，其中 {stat.blanks} 张有一面是空白"
-            f"（空白页率 {stat.percent:.0f}%，阈值 {float(threshold) * 100:.0f}%）。")
+            f"（空白页率 {stat.percent:.0f}%，触发阈值：{cond}）。")
 
 
 def mode_label(manual_duplex: bool) -> str:

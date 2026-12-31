@@ -344,6 +344,52 @@ check("操作员取消 → 停止后续分块，并按部分出纸记账",
       (not ok) and pp.is_partial(msg) and rec.startdoc == 2,
       f"startdoc={rec.startdoc} msg={msg}")
 
+# 2026-12-31：大作业分块窗口回调（on_chunk_start 报每块开始；chunk_gate 块边界等确认）
+_starts, _gates = [], []
+
+
+def _gate_ok(info):
+    _gates.append(dict(info))
+    return True
+
+
+ok, msg, rec = run(pdf20, duplex="off", chunk_sides=5, chunk_threshold=4,
+                   chunk_pause_ms=0, on_chunk_start=_starts.append,
+                   chunk_gate=_gate_ok)
+check("分块回调：4 块 → on_chunk_start 4 次、chunk_gate 3 次（只在块间）",
+      ok and [i["index"] for i in _starts] == [1, 2, 3, 4]
+      and [g["index_done"] for g in _gates] == [1, 2, 3]
+      and all(g["next_index"] == g["index_done"] + 1 for g in _gates),
+      f"starts={len(_starts)} gates={len(_gates)} msg={msg}")
+check("chunk_gate 带齐窗口所需字段（总块数 / 面数 / 总面数）",
+      bool(_gates) and _gates[0].get("total") == 4 and _gates[0].get("sides_done") == 5
+      and _gates[0].get("next_sides") == 5 and _gates[0].get("all_sides") == 20,
+      str(_gates[:1]))
+
+_gate_n = {"n": 0}
+
+
+def _gate_stop_at_second(info):
+    _gate_n["n"] += 1
+    return _gate_n["n"] == 1          # 第 1 个块边界放行；第 2 个块边界停止
+
+
+ok, msg, rec = run(pdf20, duplex="off", chunk_sides=5, chunk_threshold=4,
+                   chunk_pause_ms=0, chunk_gate=_gate_stop_at_second)
+check("chunk_gate 返回 False ⇒ 停止后续分块，已出纸按部分出纸记账",
+      (not ok) and pp.is_partial(msg) and rec.startdoc == 2,
+      f"startdoc={rec.startdoc} msg={msg}")
+
+
+def _gate_boom(info):
+    raise RuntimeError("窗口回调异常")
+
+
+ok, msg, rec = run(pdf20, duplex="off", chunk_sides=5, chunk_threshold=4,
+                   chunk_pause_ms=0, chunk_gate=_gate_boom)
+check("chunk_gate 抛异常 ⇒ fail-open 继续打印（窗口挂了也不能卡死打印）",
+      ok and rec.startdoc == 4, f"startdoc={rec.startdoc} msg={msg}")
+
 # ============================================================
 # ④ 状态闸门
 # ============================================================

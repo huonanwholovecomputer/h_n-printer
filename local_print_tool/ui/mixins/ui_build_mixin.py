@@ -1629,8 +1629,8 @@ class UiBuildMixin:
         self._blank_rate_label.setVisible(False)
         self._blank_rate_label.setToolTip(
             "按当前列表估算：一共要出多少张纸，其中多少张只有一面有内容（背面空白）。\n"
-            "超过阈值（人工翻纸 40%、自动双面机型 60%，可在「选项 → 空白页率拆单…」改）时，\n"
-            "点「开始打印」会先问要不要拆成两次打。")
+            "空白页率达到比例阈值，或空白页张数达到张数阈值（默认 30 张），就建议拆单\n"
+            "（阈值可在「选项 → 设置 → 空白页率拆单」改）。")
         layout.addWidget(self._blank_rate_label)
 
         # 「单面文件优先打印」（2026-12-01 Phase 3）：把整份单面的文件排到最前、捆成一块。

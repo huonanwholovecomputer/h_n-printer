@@ -1863,6 +1863,8 @@ def print_pdf(
     chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
     health_gate: bool = BIG_JOB_HEALTH_GATE,
     should_stop: Callable[[], bool] | None = None,
+    on_chunk_start: Callable[[dict], None] | None = None,
+    chunk_gate: Callable[[dict], bool] | None = None,
     collate: bool = True,
     color_mode: str = "",
     color_slots: Optional[list[str]] = None,
@@ -1911,6 +1913,12 @@ def print_pdf(
                      永远不分块。
         should_stop: 无参可调用对象；返回 True 表示操作员取消。只在「块与块之间等队列排空」
                      时检查（已经在打的那一块不中断），为真则停掉后续分块并按部分出纸记账。
+        on_chunk_start: 大作业分块关键回调（2026-12-31）：每块 StartDoc 成功后回调一次，
+                     dict = {index, total, sides, all_sides}。只报告事件，绝不因它中断打印。
+        chunk_gate: 大作业分块「下一块」确认回调（2026-12-31）：每块出纸/排空之后、停顿与
+                    下一块开始之前回调一次，dict = {index_done, total, sides_done,
+                    next_index, next_sides, all_sides, drained}；返回 False = 操作员停止
+                    后续分块（已出纸部分按部分出纸处理）。None = 旧行为，自动继续。
 
     Returns:
         (success, message)
@@ -1994,6 +2002,8 @@ def print_pdf(
                                     chunk_pause_ms=chunk_pause_ms,
                                     health_gate=health_gate,
                                     should_stop=should_stop,
+                                    on_chunk_start=on_chunk_start,
+                                    chunk_gate=chunk_gate,
                                     collate=collate,
                                     color_mode=color_mode,
                                     color_slots=color_slots)
@@ -2163,6 +2173,8 @@ def _print_pdf_native(
     chunk_pause_ms: int = BIG_JOB_CHUNK_PAUSE_MS,
     health_gate: bool = BIG_JOB_HEALTH_GATE,
     should_stop: Callable[[], bool] | None = None,
+    on_chunk_start: Callable[[dict], None] | None = None,
+    chunk_gate: Callable[[dict], bool] | None = None,
     collate: bool = True,
     color_mode: str = "",
     color_slots: Optional[list[str]] = None,
@@ -2445,6 +2457,26 @@ def _print_pdf_native(
                                     on_log(f"⚠ {_warn}")
                                 except Exception:
                                     pass
+                        # 2026-12-31：块边界交给调用方确认是否开始下一块（大作业分块窗口）。
+                        # None = 旧行为（停顿后自动继续）；回调异常也不拦打印（fail-open），
+                        # 只有明确返回 False 才按"操作员停止后续分块"处理（部分出纸）。
+                        if chunk_gate is not None:
+                            _gi = {
+                                "index_done": _chunk_idx + 1,
+                                "total": len(_chunks),
+                                "sides_done": _chunk_ends[_chunk_idx] - _chunks[_chunk_idx][0],
+                                "next_index": _chunk_idx + 2,
+                                "next_sides": (_chunk_ends[_chunk_idx + 1]
+                                               - _chunks[_chunk_idx + 1][0]),
+                                "all_sides": len(render_seq),
+                                "drained": bool(_wd.get("drained")),
+                            }
+                            try:
+                                _go = bool(chunk_gate(_gi))
+                            except Exception:
+                                _go = True
+                            if not _go:
+                                raise RuntimeError("操作员停止了后续分块，已停止下发下一块")
                         if _pause_s > 0:
                             print(f"[GDI] ⏸ 块间再停顿 {int(_pause_s * 1000)}ms")
                             time.sleep(_pause_s)
@@ -2488,6 +2520,16 @@ def _print_pdf_native(
                 print(f"[GDI] StartDoc 完成（第 {_chunk_idx + 1}/{len(_chunks)} 块，"
                       f"{_chunk_sides} 面），开始逐页渲染...")
                 logger.info(f"GDI: StartDoc 已提交（作业名 {_job_title}），本块 {_chunk_sides} 面")
+                if len(_chunks) > 1 and on_chunk_start is not None:
+                    try:
+                        on_chunk_start({
+                            "index": _chunk_idx + 1,
+                            "total": len(_chunks),
+                            "sides": _chunk_sides,
+                            "all_sides": len(render_seq),
+                        })
+                    except Exception:
+                        pass
 
             # ── 空白占位页（手动双面补位 / 副本分隔页）：只送一张白纸，不渲染内容 ──
             if page_idx is None:

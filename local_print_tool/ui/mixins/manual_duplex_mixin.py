@@ -993,27 +993,37 @@ class ManualDuplexMixin:
             _GUI.logger.exception("打开空白页率拆单设置失败")
             _GUI.QMessageBox.warning(self, "空白页率拆单", "打开设置窗口失败，详见日志。")
 
-    def _apply_blank_split(self, ask: bool, th_manual: float, th_auto: float) -> bool:
-        """把「空白页率拆单」页的三个值写回配置（原 _on_blank_split_options 的保存体）。
+    def _apply_blank_split(self, ask: bool, th_manual: float, th_auto: float,
+                           min_blanks=None) -> bool:
+        """把「空白页率拆单」页的值写回配置（原 _on_blank_split_options 的保存体）。
 
         只管**判定与问法**：一单里「整份单面」和「双面」文件混排时，单面文件各占一张纸、
         背面全空；空白页率达到这里的阈值就拆成「先打单面组 → 操作员取走 → 再打双面组」。
-        真数纸的是 blank_split.py（与打印同一套页序），这里只存两个阈值 + 一个询问开关。
-        值随 print_config.json 落盘，**下一批打印生效**。
+        2026-12-31 起还可按空白页张数触发（与比例是「或」关系；`min_blanks=None` =
+        保持原值，兼容只传三个参数的旧调用方）。真数纸的是 blank_split.py（与打印同一套
+        页序），这里只存两个比例阈值 + 一个张数阈值 + 一个询问开关。值随
+        print_config.json 落盘，**下一批打印生效**。
         """
         auto_pairs = bool(getattr(self._printer_profile(), "auto_duplex", False))
         try:
             self._config.blank_split_ask = bool(ask)
             self._config.blank_split_threshold_manual = float(th_manual)
             self._config.blank_split_threshold_auto = float(th_auto)
+            if min_blanks is not None:
+                self._config.blank_split_min_blanks = max(0, min(999, int(min_blanks)))
             self._save_config()
             now = self._config.blank_split_threshold(auto_pairs)
+            mb = self._config.blank_split_min_blanks_value()
             self._log(
-                "🔲 空白页率拆单已设为：人工翻纸 ≥%.0f%% / 自动双面 ≥%.0f%%，%s（下一批打印生效）"
+                "🔲 空白页率拆单已设为：人工翻纸 ≥%.0f%% / 自动双面 ≥%.0f%% / "
+                "或空白页 ≥%d 张，%s（下一批打印生效）"
                 % (self._config.blank_split_threshold_manual * 100,
                    self._config.blank_split_threshold_auto * 100,
-                   "达到阈值先询问" if self._config.blank_split_ask else "达到阈值直接拆"))
-            _GUI.logger.debug("空白页率拆单：当前机型阈值 %.2f", now)
+                   mb,
+                   "达到拆单条件先询问" if self._config.blank_split_ask
+                   else "达到拆单条件直接拆"))
+            _GUI.logger.debug("空白页率拆单：当前机型阈值 %.2f / 张数阈值 %d",
+                              now, mb)
             return True
         except Exception as e:
             # 槽内异常在 PySide6 6.11 会直接崩进程，必须自己兜住
@@ -1293,7 +1303,7 @@ class ManualDuplexMixin:
         攒批列表，而它们又是工具窗（没有任务栏按钮），操作员再也点不回来。翻纸窗本身置顶、
         不受影响；攒批列表靠这里维持「主界面看得见，它也看得见」。
         """
-        for attr in ("_duplex_dialog", "_stack_queue_dialog"):
+        for attr in ("_duplex_dialog", "_split_dialog", "_stack_queue_dialog"):
             dlg = getattr(self, attr, None)
             if dlg is None:
                 continue
@@ -1320,7 +1330,7 @@ class ManualDuplexMixin:
         （12-01 22:14~22:18 写了 137 条），翻纸窗也再也立不起来（现场 HN20261201-0049
         第 1 趟打完 1 张纸，操作员拿不到「继续打第 2 趟」）。清空后 `_ensure_*` 才能重建。
         """
-        for attr in ("_duplex_dialog", "_stack_queue_dialog"):
+        for attr in ("_duplex_dialog", "_split_dialog", "_stack_queue_dialog"):
             dlg = getattr(self, attr, None)
             setattr(self, attr, None)      # 死引用一律就地清掉，见上
             if dlg is None:
@@ -1356,6 +1366,113 @@ class ManualDuplexMixin:
             _GUI.logger.warning(f"取消退出后恢复智能助手接口失败: {e}")
         self._log("↩ 已取消退出：外部打印监视 / 智能助手接口已恢复，常驻提示窗按需重新出现")
 
+    # ── 拆单打印常驻窗（2026-12-31 用户要求：拆单触发的所有确认/进度共用一个窗口）──
+
+    def _ensure_split_dialog(self):
+        """按需建拆单常驻窗（独立顶层窗，置顶；与手动翻纸窗同一套常驻窗管理）。"""
+        dlg = getattr(self, "_split_dialog", None)
+        if dlg is None:
+            dlg = _GUI.SplitPrintDialog(
+                theme_manager=getattr(self, "_theme_manager", None))
+            dlg.split_choice.connect(self._on_split_dialog_choice)
+            dlg.pickup_choice.connect(self._on_split_dialog_pickup)
+            dlg.chunk_continue.connect(self._on_split_dialog_chunk)
+            self._split_dialog = dlg
+        return dlg
+
+    def _show_split_dialog(self, dlg):
+        """把拆单常驻窗立到最前（置顶 + 抢焦点 + 任务栏闪烁），与翻纸窗同一套。"""
+        try:
+            if dlg.isMinimized():
+                dlg.showNormal()
+            else:
+                dlg.show()
+            self._place_resident_window(dlg)
+            _GUI._fit_resident_window_on_screen(dlg)
+            dlg.raise_()
+            dlg.activateWindow()
+            _GUI.QApplication.alert(self, 0)
+        except Exception:
+            pass
+
+    def _hide_split_dialog(self):
+        """收起拆单常驻窗（整单结束 / 交给手动双面窗 / 拆单被取消时）。"""
+        dlg = getattr(self, "_split_dialog", None)
+        if dlg is None:
+            return
+        try:
+            dlg.finish()
+        except (RuntimeError, AttributeError):
+            self._split_dialog = None
+
+    def _on_split_dialog_choice(self, choice: str, remember: bool = False) -> None:
+        """拆单窗的「拆成两次 / 仍一次打完」→ 回执 worker（记住不再问时顺手落盘）。"""
+        try:
+            if choice == "split" and remember:
+                try:
+                    self._config.blank_split_ask = False
+                    self._save_config()
+                    self._log("✓ 已记住：以后达到拆单条件直接拆成两次，不再询问")
+                except Exception:
+                    _GUI.logger.debug("保存「空白页拆单不再询问」失败", exc_info=True)
+            if self._worker is not None:
+                self._worker.confirm_blank_split(choice, remember=bool(remember))
+            else:
+                self._log("⚠ 打印线程已结束，这次拆单选择没有生效")
+        except Exception:
+            _GUI.logger.exception("处理拆单窗口选择失败")
+
+    def _on_split_dialog_pickup(self, taken: bool = True) -> None:
+        """拆单窗的「已取走，开始打印双面文件 / 还没取走，照打」→ 回执 worker。"""
+        try:
+            self._log("✓ 已确认取走单面组，开始打印双面文件" if taken
+                      else "⚠ 单面组还没取走：仍继续打印双面文件（取纸时注意别混叠）")
+            if self._worker is not None:
+                self._worker.confirm_split_pickup(bool(taken))
+        except Exception:
+            _GUI.logger.exception("处理单面组取纸回执失败")
+
+    def _on_split_dialog_chunk(self, go: bool = True) -> None:
+        """大作业分块窗的「开始打印下一块 / 停止后续分块」→ 回执 worker。"""
+        try:
+            if self._worker is not None:
+                self._worker.confirm_big_job_chunk(bool(go))
+            else:
+                self._log("⚠ 打印线程已结束，这次分块确认没有生效")
+        except Exception:
+            _GUI.logger.exception("处理大作业分块回执失败")
+
+    def _on_split_stage(self, payload=None) -> None:
+        """worker 的拆单常驻窗阶段更新（拆单子批 / 大作业分块共用同一个窗口）。"""
+        p = payload if isinstance(payload, dict) else {}
+        mode = str(p.get("mode") or "blank")
+        stage = str(p.get("stage") or "")
+        if stage in ("aborted", "done"):
+            self._hide_split_dialog()
+            return
+        dlg = self._ensure_split_dialog()
+        try:
+            if mode == "blank":
+                if stage in ("printing_simplex", "printing_rest"):
+                    dlg.show_blank_printing(
+                        "simplex" if stage == "printing_simplex" else "rest", p)
+                    self._show_split_dialog(dlg)
+            elif mode == "big_job":
+                if stage == "printing":
+                    dlg.show_big_job_printing(p)
+                    self._show_split_dialog(dlg)
+                elif stage == "waiting_next":
+                    dlg.show_big_job_wait(p)
+                    self._show_split_dialog(dlg)
+        except Exception:
+            _GUI.logger.exception("更新拆单打印窗口失败")
+            # 窗口画不出来也不能把 worker 卡死：放行（大作业继续下一块）
+            if mode == "big_job" and stage == "waiting_next" and self._worker is not None:
+                try:
+                    self._worker.confirm_big_job_chunk(True)
+                except Exception:
+                    pass
+
     def _on_duplex_plan(self, sheets: int, estimate_sec: float):
         """批次开始播报「第 1 趟几张纸 / 预计多久」——常驻窗据此计时并按超时变色。"""
         self._duplex_plan_info = (int(sheets or 0), float(estimate_sec or 0.0))
@@ -1383,6 +1500,7 @@ class ManualDuplexMixin:
         为什么要单独一态：计时起点若早于真正开始送纸的时刻，操作员看到的就是
         「已用 02:07 / 预计 00:42（超出 85 秒）」而实际只有 6 张纸 —— 数据是假的，
         预警颜色也跟着假。攒批第 1 趟不走这个窗（`_print_stack_pass1` 不发本信号）。"""
+        self._hide_split_dialog()
         dlg = self._ensure_duplex_dialog()
         sheets, est = getattr(self, "_duplex_plan_info", (0, 0.0))
         try:
@@ -1401,6 +1519,9 @@ class ManualDuplexMixin:
 
     def _on_duplex_announce(self, text: str):
         """批次真的开打（上一批次已结束/队列已排空）→ 常驻窗切「正在打印第 1 趟」，计时从 0 起。"""
+        # 2026-12-31：空白页拆单的第 2 批（双面组）从这里交给手动双面常驻窗继续显示，
+        # 两个置顶常驻窗不能同时盖在屏幕上。
+        self._hide_split_dialog()
         dlg = self._ensure_duplex_dialog()
         sheets, est = getattr(self, "_duplex_plan_info", (0, 0.0))
         try:
@@ -1747,80 +1868,36 @@ class ManualDuplexMixin:
         self._log("⏭ 已选择跳过：第 1 趟的纸是半成品，请人工处理（会自动记入「半成品补救」）")
 
 
-    # ──────── 空白页率拆单（2026-11-23 用户需求）────────
-    # 口径与阈值只有一份：blank_split.py。这里只负责「问一句」和「等操作员取纸」，
-    # 回执走 worker.confirm_blank_split / worker.confirm_split_pickup（与翻纸窗同一范式：
-    # worker 发信号 → 主线程模态框 → 点按钮回执 → worker 解除阻塞）。
+    # ──────── 空白页率拆单（2026-11-23 用户需求；2026-12-31 统一常驻窗）────────
+    # 口径与阈值只有一份：blank_split.py。所有拆单触发的弹窗（询问 / 单面组取纸确认）
+    # 与单面组打印期间的进度指示，共用同一个常驻窗 SplitPrintDialog；大作业分块也走
+    # 这个窗（见模块 docstring）。这里只做「把 worker 信号转成窗口状态」与「把窗口
+    # 按钮回执转回 worker.confirm_*」。旧 QMessageBox 弹窗已全部删除（2026-12-31）。
     def _on_blank_split_ask(self, payload=None):
-        """Worker 问：这一单空白页率偏高，要不要拆成两次打？（文案按机型分开）"""
-        p = payload if isinstance(payload, dict) else {}
-        hint = str(p.get("hint") or "")
-        manual = bool(p.get("manual_duplex", True))
+        """Worker 问：这一单空白页率偏高，要不要拆成两次打？（同一个拆单常驻窗）"""
+        dlg = self._ensure_split_dialog()
         try:
-            percent = float(p.get("percent") or 0.0)
-        except (TypeError, ValueError):
-            percent = 0.0
-        singles = int(p.get("singles") or 0)
-        duplex = int(p.get("duplex") or 0)
-        box = _GUI.QMessageBox(self)
-        box.setWindowTitle("空白页率偏高")
-        box.setIcon(_GUI.QMessageBox.Question)
-        # `hint` 里已经写着「空白页率 X%（阈值 Y%）」，这里只补「这一单」这个头 ——
-        # 别再把百分比拼一遍（2026-11-23 现场截图里 87% 出现了两次，就是这么来的）。
-        box.setText("%s\n只需单面的文件 %d 个，需要双面的文件 %d 个。"
-                    % (_GUI.blank_split.ask_head(hint, percent,
-                                            int(p.get("sheets") or 0),
-                                            int(p.get("blanks") or 0)),
-                       singles, duplex))
-        how, good, cost = _GUI.blank_split.split_copy(manual)
-        box.setInformativeText("%s\n%s\n%s" % (how, good, cost))
-        btn_split = box.addButton("拆成两次（推荐）", _GUI.QMessageBox.AcceptRole)
-        btn_whole = box.addButton("仍一次打完", _GUI.QMessageBox.RejectRole)
-        cb = _GUI.ThemedCheckBox("以后不再问：空白页率达到阈值直接拆",
-                            theme_manager=getattr(self, "_theme_manager", None))
-        box.setCheckBox(cb)
-        # 两个选项都不是不可逆动作（只是打印顺序不同，不丢数据、不多打纸），所以这里允许
-        # 默认按钮落在推荐项「拆成两次」上 —— 2026-11-23 用户明确要求的默认值。
-        # ⚠ 若以后这里出现「作废 / 删除」这类动作，必须改回"默认取消"（见 safe_confirm.py）。
-        _GUI.safe_confirm.defuse_dialog_buttons(btn_split, btn_whole)
-        box.setDefaultButton(btn_split)
-        box.exec()
-        choice = "split" if box.clickedButton() is btn_split else "whole"
-        remember = bool(cb.isChecked())
-        if remember and choice == "split":
-            try:
-                self._config.blank_split_ask = False
-                self._save_config()
-                self._log("✓ 已记住：以后空白页率达到阈值直接拆成两次，不再询问")
-            except Exception:
-                _GUI.logger.debug("保存「空白页拆单不再询问」失败", exc_info=True)
-        if self._worker is not None:
-            self._worker.confirm_blank_split(choice, remember=remember)
-        else:
-            self._log("⚠ 打印线程已结束，这次拆单选择没有生效")
+            dlg.show_blank_ask(payload if isinstance(payload, dict) else {})
+            self._show_split_dialog(dlg)
+        except Exception:
+            _GUI.logger.exception("显示空白页拆单窗口失败")
+            # 窗口画不出来也绝不能让 worker 永远等：按「仍一次打完」回执
+            if self._worker is not None:
+                try:
+                    self._worker.confirm_blank_split("whole", remember=False)
+                except Exception:
+                    pass
 
     def _on_split_pickup(self, payload=None):
-        """单面组打完：请操作员把那一叠取走，再打双面组（不取也照打，只是台账不抹）。"""
-        p = payload if isinstance(payload, dict) else {}
-        manual = bool(p.get("manual_duplex", True))
+        """单面组打完：在同一个拆单常驻窗里请操作员确认取走、开始打印双面文件。"""
+        dlg = self._ensure_split_dialog()
         try:
-            sheets = int(p.get("sheets") or 0)
-            files = int(p.get("files") or 0)
-        except (TypeError, ValueError):
-            sheets, files = 0, 0
-        box = _GUI.QMessageBox(self)
-        box.setWindowTitle("单面文件已打完")
-        box.setIcon(_GUI.QMessageBox.Information)
-        box.setText("只需单面的 %d 个文件已经打完（约 %d 张），正落在出纸槽里。"
-                    % (files, sheets))
-        box.setInformativeText(
-            _GUI.blank_split.pickup_copy(manual) + "\n"
-            "不取也能继续打，只是双面那几份会压在上面，取纸时容易混。")
-        btn_taken = box.addButton("已取走，继续打双面文件", _GUI.QMessageBox.AcceptRole)
-        btn_later = box.addButton("还没取走，照打", _GUI.QMessageBox.RejectRole)
-        _GUI.safe_confirm.defuse_dialog_buttons(btn_taken, btn_later)
-        box.setDefaultButton(btn_taken)
-        box.exec()
-        taken = box.clickedButton() is btn_taken
-        if self._worker is not None:
-            self._worker.confirm_split_pickup(taken)
+            dlg.show_blank_pickup(payload if isinstance(payload, dict) else {})
+            self._show_split_dialog(dlg)
+        except Exception:
+            _GUI.logger.exception("显示单面组取纸确认失败")
+            if self._worker is not None:
+                try:
+                    self._worker.confirm_split_pickup(True)
+                except Exception:
+                    pass

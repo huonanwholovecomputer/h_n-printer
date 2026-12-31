@@ -221,6 +221,15 @@ def run_one(path: Path, node: str | None, timeout: int) -> tuple[str, str, float
         return "SKIP", f"未知扩展名 {ext}", 0.0
 
     env = os.environ.copy()
+    # 2026-12-31 现场：JS/MJS 验收脚本里有 execFileSync('python', ...) 这类子进程调用
+    # （verify_dark_rail_contrast.mjs 用 PIL 取渲染像素即为一例）。若 PATH 上第一个 python
+    # 不是本 runner 的解释器，整套跑时会静默落到别的版本（缺 Pillow 等依赖）⇒ 偶发 FAIL，
+    # 单独复跑又因终端 PATH 不同而转绿。把当前解释器目录前置到子进程 PATH，保证
+    # 「runner → 验收脚本 → 脚本内子进程」全程同一个 python。
+    py_dir = str(Path(sys.executable).resolve().parent)
+    old_path = env.get("PATH", "")
+    parts = [p for p in old_path.split(os.pathsep) if p and p != py_dir]
+    env["PATH"] = os.pathsep.join([py_dir] + parts)
     # 统一 UTF-8：脚本里的 emoji/中文断言在 GBK 控制台会直接崩（见审查报告根因 4）
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"

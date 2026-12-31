@@ -1261,15 +1261,18 @@ class _MsgBoxAboveFlipWindow(QObject):
     def eventFilter(self, obj, ev):       # noqa: N802（Qt 命名）
         try:
             if ev.type() == QEvent.Show and isinstance(obj, _GUI.QMessageBox):
-                dlg = getattr(self._owner, "_duplex_dialog", None)
-                if (dlg is not None and dlg is not obj and dlg.isVisible()
+                _top = [getattr(self._owner, _a, None)
+                        for _a in ("_duplex_dialog", "_split_dialog")]
+                _top_visible = any(_d is not None and _d is not obj and _d.isVisible()
+                                   for _d in _top)
+                if (_top_visible
                         and not (obj.windowFlags() & Qt.WindowStaysOnTopHint)):
                     wh = obj.windowHandle()
                     if wh is not None:
                         # 在 Show 事件里改的是**平台窗口**的标志（不重排 Qt 控件、不重新 show，
                         # 不会把键盘焦点从消息框上抢走）
                         wh.setFlag(Qt.WindowStaysOnTopHint, True)
-                        _GUI.logger.debug("翻纸窗可见：提示框补置顶标志（避免被完全遮挡后画不出来）")
+                        _GUI.logger.debug("常驻提示窗可见：提示框补置顶标志（避免被完全遮挡后画不出来）")
         except Exception as e:      # 纯显示兜底：绝不能因为这里异常让消息框弹不出来
             _GUI.logger.debug(f"提示框置顶守卫失败（忽略）: {e}")
         return False

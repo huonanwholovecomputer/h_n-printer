@@ -183,11 +183,12 @@ class BlankSplitPage(_DialogSettingsPage):
             threshold_manual=win._config.blank_split_threshold(False),
             threshold_auto=win._config.blank_split_threshold(True),
             auto_duplex=auto_pairs,
+            min_blanks=win._config.blank_split_min_blanks_value(),
             theme_manager=getattr(win, "_theme_manager", None)), parent)
 
     def save(self) -> bool:
-        ask, th_manual, th_auto = self._dlg.values()
-        return self._win._apply_blank_split(ask, th_manual, th_auto)
+        ask, th_manual, th_auto, min_blanks = self._dlg.values()
+        return self._win._apply_blank_split(ask, th_manual, th_auto, min_blanks)
 
 
 class BigJobGuardPage(_DialogSettingsPage):

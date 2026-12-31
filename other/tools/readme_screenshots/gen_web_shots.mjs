@@ -7,7 +7,7 @@
  * Playwright 打开真实页面、灌**虚构数据**（成员 张伟/李娜/王芳、设备 DESKTOP-PRINT01、
  * 订单 HN2026…），截图落 docs/screenshots/。**绝不发外网请求、绝不连生产库。**
  *
- * 用法：node tools/readme_screenshots/gen_web_shots.mjs [--only settlement|print|me]
+ * 用法：node other/tools/readme_screenshots/gen_web_shots.mjs [--only settlement|print|me]
  */
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -264,7 +264,8 @@ const want = (n) => !ONLY || ONLY === n;
 
 /* ══════════════ ① 收支清算 · 云端数据看板 ══════════════ */
 if (want('settlement')) {
-  const page = await browser.newPage({ viewport: { width: 1200, height: 1720 }, deviceScaleFactor: 2 });
+  // 侧边栏 228px + 3 列环形图最小宽 3*300+32，1200 会折成 2+1 并把成员账目挤出画幅 → 1440×1660
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1660 }, deviceScaleFactor: 2 });
   page.on('pageerror', (e) => console.log('  [pageerror] ' + e.message));
   await page.route('**/api/**', (route) => route.request().url().startsWith(BASE)
     ? route.continue() : route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
@@ -338,7 +339,7 @@ if (want('print') || want('me')) {
       const content = Math.max(rect, scroll);            // 自定义滚动引擎会把容器裁高，取两者较大
       const navH = nav ? nav.getBoundingClientRect().height : 0;
       return { content: Math.round(content), navH: Math.round(navH),
-               h: Math.min(Math.round(content + navH + 100), cap) };   // +100：内容结尾躲开固定 tabBar
+               h: Math.min(Math.round(content + navH + 120), cap) };   // +120：内容结尾躲开底部悬浮玻璃 tabBar
     }, [maxH, contentId]);
     let m = await measure();
     await page.setViewportSize({ width: 390, height: m.h });
@@ -383,7 +384,7 @@ if (want('print') || want('me')) {
     });
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
     await page.waitForTimeout(900);
-    await longShot(`${OUT_DIR}/mini-program-print.jpg`, 2400, 'scrollContentPrint');
+    await longShot(`${OUT_DIR}/mini-program-print.jpg`, 3200, 'scrollContentPrint');
     console.log('  ✔ mini-program-print.jpg');
   }
 
@@ -395,7 +396,7 @@ if (want('print') || want('me')) {
     }, null, { timeout: 15000 });
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
     await page.waitForTimeout(900);
-    await longShot(`${OUT_DIR}/mini-program-me.jpg`, 2700, 'scrollContentMe');
+    await longShot(`${OUT_DIR}/mini-program-me.jpg`, 3000, 'scrollContentMe');
     console.log('  ✔ mini-program-me.jpg');
   }
   await page.close();

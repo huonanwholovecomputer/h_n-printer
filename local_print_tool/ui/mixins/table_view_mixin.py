@@ -721,25 +721,32 @@ class TableViewMixin:
         try:
             auto = bool(getattr(self._printer_profile(), "auto_duplex", False))
             th = float(self._config.blank_split_threshold(auto))
+            mb = int(self._config.blank_split_min_blanks_value())
         except Exception:
             auto, th = False, _GUI.blank_split.THRESHOLD_MANUAL
+            mb = int(_GUI.blank_split.THRESHOLD_BLANKS)
         pct = float(stat.percent)
-        suggest = bool(stat.splittable) and pct >= th * 100.0
+        # 与 worker 判定同一个入口（比例达标 **或** 空白张数达标）
+        # （2026-12-31 用户补充绝对张数阈值：268 张里 60 张背面空 = 22% 也要建议拆）
+        suggest = bool(_GUI.blank_split.should_split(stat, th, mb))
         text = "空白页率 %.0f%%（%d 张里 %d 张背面空）" % (pct, stat.sheets, stat.blanks)
         if suggest:
             text = "⚠ " + text + " · 建议拆单"
         label.setText(text)
+        cond = "%s ≥%.0f%%" % ("自动双面机型" if auto else "人工翻纸机型", th * 100.0)
+        if mb > 0:
+            cond += " 或 空白页 ≥%d 张" % mb
         label.setToolTip(
             "按当前列表估算：一共要出 %d 张纸，其中 %d 张只有一面有内容（背面空白）。\n"
-            "拆单阈值：%s ≥%.0f%%（「选项 → 空白页率拆单…」可改）。\n"
+            "拆单条件：%s（「选项 → 设置 → 空白页率拆单」可改）。\n"
             "%s"
-            % (stat.sheets, stat.blanks, "自动双面机型" if auto else "人工翻纸机型", th * 100.0,
+            % (stat.sheets, stat.blanks, cond,
                # 自动双面机型没有"翻纸"这回事（2026-12-01 Phase 3）：它的收益是"单面那叠先
                # 出来、先取走"，所以提示改成推荐按钮，而不是"点开始打印会先问"。
-               ("达到阈值：建议点下面的「单面文件优先打印」—— 把单面文件排到最前、"
+               ("已达拆单条件：建议点下面的「单面文件优先打印」—— 把单面文件排到最前、"
                 "捆成一块，打完先取走。" if auto else
-                "达到阈值：点「开始打印」会先问要不要拆成两次打。")
-               if suggest else "没到阈值：默认一次打完；不想拆可以在那个选项里把阈值调高。"))
+                "已达拆单条件：点「开始打印」会先问要不要拆成两次打。")
+               if suggest else "没到拆单条件：默认一次打完；不想拆可以在那个选项里把阈值调高。"))
         label.setVisible(True)
 
     def _on_simplex_first(self) -> bool:

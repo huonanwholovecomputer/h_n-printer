@@ -2222,12 +2222,16 @@ class PrinterConfig:
     # 空白页率达到阈值就把这一单拆成「先打单面组 → 操作员取走 → 再打双面组」两次。
     # blank_split_ask = True ⇒ 拆之前先问一句（默认按钮是「拆成两次」）；
     #                   False ⇒ 达到阈值直接拆（用户勾了「以后不再问」）。
-    # 两个阈值：无自动双面器（人工翻纸）40%、自动双面机型 60%（用户 2026-11-23 选定）。
-    # 老配置没有这三个键 ⇒ 40% / 60% / 先询问 = 与改动前逐字一致的行为（不拆也得问一次，
-    # 但只有真的达到阈值才会弹，见 PrintWorker._blank_split_decision）。
+    # 两个比例阈值：无自动双面器（人工翻纸）40%、自动双面机型 60%（用户 2026-11-23
+    # 选定）；另一个张数阈值见下面 blank_split_min_blanks。
+    # 老配置没有这几个键 ⇒ 40% / 60% / 30 张 / 先询问 = 与改动前逐字一致的行为（不拆
+    # 也得问一次，但只有真的达到阈值才会弹，见 PrintWorker._blank_split_decision）。
     blank_split_ask: bool = True
     blank_split_threshold_manual: float = 0.40
     blank_split_threshold_auto: float = 0.60
+    # 按张数触发的绝对阈值（2026-12-31 用户补充：比例不够但总量多也要拆）。
+    # 空白页张数 ≥ 这个数就触发（与比例阈值是「或」关系）；0 = 关掉按张数触发。
+    blank_split_min_blanks: int = 30
     # ---- 大作业保护（2026-12-08 现场：M232 打 220 页图文混排后进错误态）----
     # 一张大单不再作为一个「整作业」提交：超过 threshold 面就按 chunk_sides 面一块、
     # 每块一个 StartDoc/EndDoc（块间停顿 pause_ms 毫秒）。提交前还会查 GetPrinter 状态位
@@ -2266,6 +2270,16 @@ class PrinterConfig:
         if not (0.0 < v <= 1.0):
             v = 0.60 if auto_duplex else 0.40
         return v
+
+    def blank_split_min_blanks_value(self) -> int:
+        """按张数触发的空白页阈值（0 = 关掉；负值/坏值回落 30，上限 999）。"""
+        try:
+            v = int(self.blank_split_min_blanks)
+        except (TypeError, ValueError):
+            return 30
+        if v < 0:
+            return 30
+        return min(999, v)
 
     def big_job_guard(self) -> tuple[int, int, int, bool]:
         """大作业保护四元组 (每块面数, 起分阈值, 块间停顿 ms, 查不查打印机状态)。
@@ -2394,10 +2408,11 @@ class PrinterConfig:
             # 打印缩放（老配置没有 ⇒ fit/100 = 旧行为「只缩不放」，零回归）
             "scale_mode": self.print_scale()[0],
             "scale_percent": self.print_scale()[1],
-            # 空白页率拆单（老配置没有这三个键 ⇒ 40% / 60% / 先询问）
+            # 空白页率拆单（老配置没有这几个键 ⇒ 40% / 60% / 30 张 / 先询问）
             "blank_split_ask": bool(self.blank_split_ask),
             "blank_split_threshold_manual": self.blank_split_threshold(False),
             "blank_split_threshold_auto": self.blank_split_threshold(True),
+            "blank_split_min_blanks": self.blank_split_min_blanks_value(),
             # 大作业保护（老配置没有这四个键 ⇒ 40/60/400/查状态；块大小 0 = 关闭分块）
             "big_job_chunk_sides": self.big_job_guard()[0],
             "big_job_chunk_threshold": self.big_job_guard()[1],
@@ -2498,13 +2513,16 @@ class PrinterConfig:
             # 打印缩放（老配置没有这两个键 ⇒ fit/100 = 旧行为；坏值由 normalize_scale 收敛）
             scale_mode=_scale_pair(data)[0],
             scale_percent=_scale_pair(data)[1],
-            # 空白页率拆单（老配置没有这三个键 ⇒ 40% / 60% / 先询问；坏值由
-            # blank_split_threshold() 夹回去，这里只保证类型对）
+            # 空白页率拆单（老配置没有这几个键 ⇒ 40% / 60% / 30 张 / 先询问；坏值由
+            # blank_split_threshold() / blank_split_min_blanks_value() 夹回去）
             blank_split_ask=_bool_or_default(data.get("blank_split_ask"), True),
             blank_split_threshold_manual=_num_or_default(
                 data.get("blank_split_threshold_manual"), 0.40, float),
             blank_split_threshold_auto=_num_or_default(
                 data.get("blank_split_threshold_auto"), 0.60, float),
+            # 2026-12-31：按张数触发的空白页阈值（老配置没有 ⇒ 30 张）
+            blank_split_min_blanks=_num_or_default(
+                data.get("blank_split_min_blanks"), 30, int),
             # 大作业保护（老配置没有这四个键 ⇒ 40 面/块、60 面起分、停顿 400ms、查状态；
             # 坏值由 big_job_guard() 夹回去，这里只保证类型对）
             big_job_chunk_sides=_num_or_default(data.get("big_job_chunk_sides"), 40, int),
