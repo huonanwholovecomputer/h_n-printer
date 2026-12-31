@@ -1,5 +1,5 @@
 <!--me.wxml-->
-<page-meta root-background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-top="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" background-color-bottom="{{isDarkMode ? '#1C1C1E' : '#F2F2F7'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#98989D' : '#8E8E93'}};--tab-text-active:{{isDarkMode ? '#409CFF' : '#007AFF'}}"></page-meta>
+<page-meta root-background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" page-style="--tab-highlight:{{isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.7)'}};--tab-bg:{{isDarkMode ? 'rgba(26,26,28,0.50)' : 'var(--glass-regular)'}};--tab-text:{{isDarkMode ? '#8B909D' : '#717684'}};--tab-text-active:{{isDarkMode ? '#0A84FF' : '#007AFF'}}"></page-meta>
 <navigation-bar title="我" back="{{false}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
 
 <wxs module="scroll" src="../../utils/scroll.wxs"></wxs>
@@ -178,8 +178,7 @@
         <view class="empty-illustration">
           <text class="empty-icon">📋</text>
         </view>
-        <text class="empty-title">暂无任务</text>
-        <text class="empty-desc">快去打印你的第一份文件吧</text>
+        <text class="empty-title">暂无打印任务</text>
       </view>
 
       <!-- 分页控制栏（顶部） -->
@@ -305,10 +304,13 @@
               </view>
               <view class="detail-file-right">
                 <text class="detail-file-copies">{{f.pagesLine}} | {{f.totalSheets}} 张</text>
-                <text class="detail-file-range">{{f.duplex === 'on' ? '双面' : '单面'}}</text>
+                <text class="detail-file-range">{{f.duplex === 'on' ? '双面' : '单面'}}{{f.color_mode === 'color' ? ' · 🎨 彩色' : (f.color_mode === 'bw' ? ' · 纯黑白' : '')}}</text>
+                <text wx:if="{{f.pages_per_sheet > 1}}" class="detail-file-range">每版 {{f.pages_per_sheet}} 页</text>
+                <text wx:if="{{f.collate === false && f.copies > 1}}" class="detail-file-range">非对照</text>
                 <text wx:if="{{f.page_range}}" class="detail-file-range">范围: {{f.page_range}}</text>
                 <text wx:if="{{f.simplex_pages}}" class="detail-file-range">单面页: {{f.simplex_pages}}</text>
                 <text wx:if="{{f.blank_tail_exclude && f.page_count > 1}}" class="detail-file-range">已排除末尾空白页</text>
+                <text wx:if="{{f.mdEngineText}}" class="detail-file-engine">{{f.mdEngineText}}</text>
                 <text wx:if="{{(f.status === 'rejected' || f.status === 'failed') && f.reject_reason}}" class="file-reject-reason">{{f.reject_reason}}</text>
               </view>
             </view>
@@ -382,7 +384,7 @@
       </view>
 
       <view wx:if="{{ordersCurrentPage >= ordersTotalPages && ordersTotalPages > 0 && orders.length > 0}}" class="end-hint">
-        <text class="end-hint-text">-- 没有更多内容啦 --</text>
+        <text class="end-hint-text">-- 已显示全部 --</text>
       </view>
 
     </view>
@@ -584,8 +586,13 @@
       </view>
     </view>
 
-    <!-- 管理员/超级管理员：历史授权用户 -->
+    <!-- 管理员/超级管理员：小型主机控制台 + 历史授权用户 -->
     <view class="role-actions admin-collapsible {{userRole === 'admin' ? 'admin-expanded' : ''}}">
+      <view class="role-btn user-btn" bindtap="onOpenStationConsole" hover-class="role-btn-pressing" hover-start-time="0" hover-stay-time="100">
+        <text class="role-btn-icon">🖥</text>
+        <text class="role-btn-text">小型打印主机控制台</text>
+        <text class="role-btn-arrow">›</text>
+      </view>
       <view class="role-btn user-btn" bindtap="onGoAuthorizedUsers" hover-class="role-btn-pressing" hover-start-time="0" hover-stay-time="100">
         <text class="role-btn-icon">👥</text>
         <text class="role-btn-text">历史授权用户</text>
@@ -625,8 +632,8 @@
             hover-start-time="0" hover-stay-time="100">
         <text class="recent-orders-entry-icon">🧾</text>
         <view class="recent-orders-entry-main">
-          <text class="recent-orders-entry-title">查看最近订单</text>
-          <text class="recent-orders-entry-desc">全部管理员的最近 {{recentOrdersLimit}} 条，支持分页翻看</text>
+          <text class="recent-orders-entry-title">查看全站订单</text>
+          <text class="recent-orders-entry-desc">全部历史订单，支持搜索筛选、文件明细与终态订正</text>
         </view>
         <text class="recent-orders-entry-arrow">›</text>
       </view>
@@ -924,6 +931,7 @@
         <view wx:if="{{f.localShots.length > 1}}" class="myfile-preview-pager">{{f.localPreviewIndex + 1}} / {{f.localShots.length}}</view>
       </view>
       <view class="myfile-local-tip">{{f.localNote}}</view>
+      <view wx:if="{{f.engineText}}" class="myfile-engine-tag">{{f.engineText}}</view>
       <view wx:for="{{f.localRows}}" wx:for-item="row" wx:key="k" class="myfile-kv">
         <text class="myfile-k">{{row.k}}</text>
         <text class="myfile-v">{{row.v}}</text>
@@ -961,6 +969,7 @@
         <text class="myfile-preview-tip">{{f.previewTip}}</text>
       </view>
     </view>
+    <view wx:if="{{f.engineText}}" class="myfile-engine-tag">{{f.engineText}}</view>
     <view class="myfile-kv">
       <text class="myfile-k">上传时间</text>
       <text class="myfile-v">{{f.createdAtText}}</text>

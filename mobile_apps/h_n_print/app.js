@@ -73,22 +73,31 @@ App({
     wx.setStorageSync('isDarkMode', isDark)
   },
 
-  // 同步主题到所有活跃页面
+  // 同步主题到所有活跃页面（含各 Tab 页的 custom-tab-bar 实例）
   _syncThemeToAllPages() {
     const isDark = this.globalData.isDarkMode
+    const syncTabBar = (page) => {
+      try {
+        const tb = page && page.getTabBar && page.getTabBar()
+        if (tb && tb.setData) tb.setData({ dark: isDark })
+      } catch (e) {}
+    }
     // 1. 更新当前页面栈中的页面（不加 themeSwitching，让 CSS transition 自然播放）
-    getCurrentPages().forEach(page => {
+    const activePages = getCurrentPages()
+    activePages.forEach(page => {
       if (page.setData) {
         page.data.isDarkMode = isDark
         page.setData({ isDarkMode: isDark, themeMode: this.globalData.themeMode })
       }
+      syncTabBar(page)
     })
 
     // 2. 更新注册表中的全部页面实例（包括缓存 tab 页，不触发视觉变化）
     ;(this.globalData._pageRegistry || []).forEach(page => {
-      if (page !== getCurrentPages().find(p => p === page)) {
+      if (page !== activePages.find(p => p === page)) {
         page.data.isDarkMode = isDark
         page.setData({ isDarkMode: isDark, themeMode: this.globalData.themeMode })
+        syncTabBar(page)
       }
     })
 
@@ -131,7 +140,7 @@ App({
   // 同步原生窗口背景色 + 导航栏颜色，避免深色模式下页面切换时露出白色窗口背景
   _syncNativeBackground() {
     const isDark = this.globalData.isDarkMode
-    const bg = isDark ? '#1C1C1E' : '#F2F2F7'
+    const bg = isDark ? '#1F1F22' : '#F2F2F7'
     wx.setBackgroundColor({
       backgroundColor: bg,
       backgroundColorTop: bg,

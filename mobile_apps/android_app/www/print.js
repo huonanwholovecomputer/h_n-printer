@@ -2,13 +2,22 @@
 
 // 2026-11-15：Excel（.xls/.xlsx）转为支持 —— 页数由本地打印工具转换后回报，
 // 版式（纸张/缩放/页边距/打印区域）按工作簿自身的页面设置，与本地打印工具口径一致。
-const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.txt', '.csv', '.md',
+// 2026-12：演示文稿（.ppt/.pptx）转为支持 —— 本地打印工具用 PowerPoint / WPS 演示导出
+// （云端顾客文件走 LibreOffice，每页一张幻灯片），页数与打印同源。
+const SUPPORTED_EXTS = ['.pdf', '.doc', '.docx', '.wps', '.rtf', '.xls', '.xlsx', '.et',
+  '.ppt', '.pptx', '.txt', '.csv', '.md',
   '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif'];
-const UNSUPPORTED_EXTS = ['.ppt', '.pptx', '.dwg', '.dxf'];
+const UNSUPPORTED_EXTS = ['.dwg', '.dxf'];
 const MAX_FILES = 20;
 const MAX_FILE_MB = 50;
 const MAX_POLL_ATTEMPTS = 60;
+// 2026-12：Markdown 转换引擎（与本地 converter.MD_ENGINES / 后端 order_files.md_engine 同一份清单）
+const MD_ENGINE_CHOICES = ['auto', 'wkhtmltopdf', 'browser', 'pandoc'];
+const MD_ENGINE_LABELS = { auto: '自动', wkhtmltopdf: 'wkhtml', browser: '浏览器', pandoc: 'Pandoc' };
+const MD_PREVIEW_ENGINES = ['wkhtmltopdf', 'browser', 'pandoc'];
+// 本地打印工具回传缩略图的上限（与后端 PREVIEW_MAX_PAGES=12 对齐）；更后面的页不下单前展示
+const MD_PREVIEW_RENDER_CAP = 12;
 // 上传超时上限（D5 最后一条）：给大文件 + 慢网留足时间，但"连上却收不到数据"时必须能退出来。
 // 常量放在**本文件**（唯一使用者）：它是词法作用域，跨文件依赖 app.js 会让"单独加载本文件"的
 // 守卫拿不到（历史守卫就是单独跑 print.js 的）——每个文件自带自己的超时常量，不需要垫片。
@@ -21,7 +30,31 @@ const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
    改为真读：未与云端同步过时，复制结果会明确提示按内置兜底单价计算。 */
 const FALLBACK_SIMPLEX_PRICE = 0.3;
 const FALLBACK_DUPLEX_PRICE = 0.4;
+const FALLBACK_COLOR_SIMPLEX_PRICE = 0.4;
+const FALLBACK_COLOR_DUPLEX_PRICE = 0.6;
 const FALLBACK_COVER_PAGE_PRICE = 0.1;
+const COLOR_MODE_CHOICES = ['grayscale', 'bw', 'color'];
+const NUP_CHOICES = [1, 2, 4, 6, 8, 16];
+const NUP_ALLOWED_EXTS = ['.pdf', '.doc', '.docx', '.docm', '.wps', '.rtf', '.odt', '.txt', '.csv', '.md', '.markdown'];
+
+function nupAppliesFor(name) {
+  const n = String(name || '').toLowerCase();
+  const dot = n.lastIndexOf('.');
+  return dot >= 0 && NUP_ALLOWED_EXTS.indexOf(n.slice(dot)) >= 0;
+}
+function normalizeColorMode(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return COLOR_MODE_CHOICES.indexOf(s) >= 0 ? s : 'grayscale';
+}
+function normalizePagesPerSheet(v) {
+  const n = parseInt(v, 10) || 1;
+  return NUP_CHOICES.indexOf(n) >= 0 ? n : 1;
+}
+function nupPageCount(pages, nup) {
+  const p = Math.max(0, parseInt(pages, 10) || 0);
+  const n = normalizePagesPerSheet(nup);
+  return (p > 0 && n > 1) ? Math.ceil(p / n) : p;
+}
 
 // 大图压缩阈值与压缩后最长边（对齐小程序"相册选择压缩图"体验）
 const COMPRESS_IMAGE_THRESHOLD = 2 * 1024 * 1024; // 超过 2MB 的图片尝试压缩
@@ -48,8 +81,10 @@ const printState = {
   serverRetentionLabel: '7天后自动删除',
   retentionMaxHours: 168,
   privacyAgreed: false,
-  simplexPrice: FALLBACK_SIMPLEX_PRICE,   // 单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
-  duplexPrice: FALLBACK_DUPLEX_PRICE,     // 双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  simplexPrice: FALLBACK_SIMPLEX_PRICE,   // 黑白单面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  duplexPrice: FALLBACK_DUPLEX_PRICE,     // 黑白双面价（loadPricing 从 /api/pricing 同步，此值仅兜底）
+  colorSimplexPrice: FALLBACK_COLOR_SIMPLEX_PRICE,
+  colorDuplexPrice: FALLBACK_COLOR_DUPLEX_PRICE,
   coverPagePrice: FALLBACK_COVER_PAGE_PRICE,
   autoPrintEnabled: false,
   autoPrintGlow: false,
@@ -464,7 +499,13 @@ function setupFileInput() {
         simplexFocusLine: -1,                           // 待恢复焦点的行下标（-1 = 无），重绘后消费一次
         simplexEditing: false,                          // 正在编辑（false 且已有值 → 收起成一行摘要）
         duplex: isImage ? 'off' : 'on',
+        colorMode: 'grayscale',
+        collate: true,
+        pagesPerSheet: 1,
         imageOrientation: 'auto',
+        mdEngine: 'auto',                // 仅 .md 生效：auto|wkhtmltopdf|browser|pandoc
+        previewReady: false,             // 仅 .md：本地工具渲染图是否就绪（/api/file_page 回报）
+        previewPages: 0,                 // 仅 .md：该引擎可预览的页数
         isImage, excelWarning: isUnsupported, unsupportedFormat: false,
         pageCount: 0, pageCountStatus: '', singlePage: false,
         entering: true, removing: false,
@@ -549,6 +590,10 @@ function fileCardStatusHTML(f) {
 
 function fileControlsHTML(f) {
   if (f.excelWarning || f.unsupportedFormat) return '';
+  const _cm = normalizeColorMode(f.colorMode);
+  const _nup = nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1;
+  const _collate = f.collate !== false;
+  const _showCollate = !f.isImage && (Number(f.copies) || 1) > 1 && !f.singlePage && f.pageCount !== 1;
   let html = `
     <view class="control-row">
       <text class="control-label">份数</text>
@@ -558,6 +603,55 @@ function fileControlsHTML(f) {
         <view class="stepper-btn" data-action="copies-plus" data-hover="stepper-hover">+</view>
       </view>
     </view>`;
+  if (_showCollate) {
+    html += `
+      <view class="control-row">
+        <text class="control-label">对照</text>
+        <view class="duplex-toggle">
+          <view class="duplex-slider ${!_collate ? 'slider-right' : ''}"></view>
+          <view class="duplex-opt ${_collate ? 'opt-active' : ''}" data-action="collate" data-value="1">对照 1,2,3</view>
+          <view class="duplex-opt ${!_collate ? 'opt-active' : ''}" data-action="collate" data-value="0">非对照 1,1,1</view>
+        </view>
+      </view>`;
+  }
+  html += `
+    <view class="control-row">
+      <text class="control-label">颜色</text>
+      <view class="img-ori-toggle">
+        <view class="img-ori-slider ${_cm === 'bw' ? 'slider-landscape' : ''} ${_cm === 'color' ? 'slider-portrait' : ''}"></view>
+        <view class="img-ori-opt ${_cm === 'grayscale' ? 'opt-active' : ''}" data-action="color-mode" data-value="grayscale">灰度</view>
+        <view class="img-ori-opt ${_cm === 'bw' ? 'opt-active' : ''}" data-action="color-mode" data-value="bw">纯黑白</view>
+        <view class="img-ori-opt ${_cm === 'color' ? 'opt-active' : ''}" data-action="color-mode" data-value="color">彩色</view>
+      </view>
+    </view>`;
+  if (nupAppliesFor(f.name) && f.pageCount !== 1) {
+    const nupOpts = NUP_CHOICES.map(n =>
+      `<view class="nup-chip ${_nup === n ? 'nup-chip-active' : ''}" data-action="nup" data-value="${n}">${n === 1 ? '1页' : (n + '合1')}</view>`
+    ).join('');
+    html += `
+      <view class="control-row">
+        <text class="control-label">版面</text>
+        <view class="nup-chips">${nupOpts}</view>
+      </view>`;
+  }
+  // 2026-12：仅 .md 显示「引擎」一行（四档：自动 / wkhtml / 浏览器 / Pandoc）
+  if (isMdFileName(f.name)) {
+    const curEngine = mdEngineOf(f);
+    const curPos = Math.max(0, MD_ENGINE_CHOICES.indexOf(curEngine));
+    const availEngines = mdEnginesForCurrentDevice();
+    const engineOpts = MD_ENGINE_CHOICES.map(e => {
+      const disabled = availEngines.indexOf(e) < 0;
+      return `<view class="md-engine-opt ${e === curEngine ? 'opt-active' : ''} ${disabled ? 'md-engine-opt-disabled' : ''}" data-action="md-engine" data-value="${e}">${MD_ENGINE_LABELS[e]}</view>`;
+    }).join('');
+    html += `
+      <view class="control-row">
+        <text class="control-label">引擎</text>
+        <view class="md-engine-toggle">
+          <view class="md-engine-slider slider-pos-${curPos}"></view>
+          ${engineOpts}
+        </view>
+      </view>`;
+  }
   if (f.isImage) {
     html += `
       <view class="control-row">
@@ -1268,7 +1362,13 @@ function setCopies(idx, val) {
   if (!f || f.excelWarning || f.unsupportedFormat) return;
   const v = parseInt(val, 10);
   if (isNaN(v)) return;
+  const prevWasMulti = (Number(f.copies) || 1) > 1;
   f.copies = Math.max(1, Math.min(99, v));
+  const nowMulti = f.copies > 1;
+  if (prevWasMulti !== nowMulti && !f.isImage && !f.singlePage && f.pageCount !== 1) {
+    renderFileList();
+    return;
+  }
   // 原地更新份数（不整表重绘）：整表重绘会销毁被按下的按钮，导致短按缩放动画播放不完整
   const card = document.querySelectorAll('#fileList .file-card')[idx];
   if (card) {
@@ -1277,6 +1377,36 @@ function setCopies(idx, val) {
     const minus = card.querySelector('[data-action="copies-minus"]');
     if (minus) minus.classList.toggle('stepper-disabled', f.copies <= 1);
   }
+}
+
+function setColorMode(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || f.excelWarning || f.unsupportedFormat) return;
+  const cm = normalizeColorMode(val);
+  if (f.colorMode === cm) return;
+  f.colorMode = cm;
+  renderFileList();
+}
+
+function setCollate(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || f.excelWarning || f.unsupportedFormat) return;
+  const col = (val === true || val === 1 || val === '1' || val === 'true');
+  if ((f.collate !== false) === col) return;
+  f.collate = col;
+  renderFileList();
+}
+
+function setPagesPerSheet(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || !nupAppliesFor(f.name)) return;
+  const nup = normalizePagesPerSheet(val);
+  if ((f.pagesPerSheet || 1) === nup) return;
+  f.pagesPerSheet = nup;
+  if (nup > 1) f.simplexEnabled = false;
+  f.singlePage = computeSinglePage(f);
+  if (f.singlePage) f.duplex = 'off';
+  renderFileList();
 }
 
 function setDuplex(idx, val) {
@@ -1312,6 +1442,100 @@ function setOrientation(idx, val) {
     card.querySelectorAll('.img-ori-opt[data-action="ori"]').forEach(opt => {
       opt.classList.toggle('opt-active', opt.dataset.value === val);
     });
+  }
+}
+
+/* ================= Markdown 转换引擎（2026-12） =================
+   四档：auto / wkhtmltopdf / browser / pandoc（标签：自动 / wkhtml / 浏览器 / Pandoc）。
+   · 设备可用引擎来自 /api/claiming_devices 每台设备的 md_engines；未上报/无设备只开放 auto；
+   · 切换引擎后按新引擎重新轮询页数/渲染预览（请求带 md_engine + target_client_id）；
+   · 切换接单设备时若当前引擎在新设备不可用 → 自动回退 auto 并重新分析。 */
+function isMdFileName(name) {
+  const ext = extLowerOf(name);
+  return ext === 'md' || ext === 'markdown' || ext === 'mdown' || ext === 'mkd';
+}
+
+function mdEngineOf(f) {
+  const e = String((f && f.mdEngine) || '').trim().toLowerCase();
+  return MD_ENGINE_CHOICES.indexOf(e) >= 0 ? e : 'auto';
+}
+
+/** 当前选中接单设备上报的可用 Markdown 引擎（auto 永远可用；无设备/未上报 ⇒ 只有 auto）。 */
+function mdEnginesForCurrentDevice() {
+  const devices = (typeof claimingDevices !== 'undefined' && Array.isArray(claimingDevices)) ? claimingDevices : [];
+  const id = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
+  if (!id) return ['auto'];
+  const dev = devices.filter(d => d && d.client_id === id)[0];
+  if (!dev) return ['auto'];
+  let raw = dev.md_engines;
+  if (typeof raw === 'string') raw = raw.split(',');
+  if (!Array.isArray(raw)) return ['auto'];
+  const norm = raw.map(x => String(x || '').trim().toLowerCase());
+  const out = ['auto'];
+  MD_ENGINE_CHOICES.forEach(e => {
+    if (e !== 'auto' && norm.indexOf(e) >= 0 && out.indexOf(e) < 0) out.push(e);
+  });
+  return out;
+}
+
+/** 当前选中接单设备是否在线（排版效果预览是否可用：设备在线 + 文件已上传）。 */
+function selectedDeviceOnline() {
+  const devices = (typeof claimingDevices !== 'undefined' && Array.isArray(claimingDevices)) ? claimingDevices : [];
+  const id = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
+  if (!id) return false;
+  const dev = devices.filter(d => d && d.client_id === id)[0];
+  return !!(dev && dev.online === true);
+}
+
+/** 切换引擎后的统一重置 + 重新分析（不负责重绘卡片，调用方决定）。 */
+function applyMdEngineChange(f, engine) {
+  if (!f) return;
+  f.mdEngine = engine;
+  f.previewReady = false;
+  f.previewPages = 0;
+  f.pageCount = 0;
+  f.pageCountStatus = 'analyzing';
+  f.singlePage = computeSinglePage(f);
+  stopPageCountPoll(f);
+  if (f.fileId && !f.uploading) startPageCountPoll(f, f.fileId);
+  if (typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
+}
+
+function setMdEngine(idx, val) {
+  const f = printState.selectedFiles[idx];
+  if (!f || !isMdFileName(f.name)) return;
+  if (MD_ENGINE_CHOICES.indexOf(val) < 0) return;
+  if (mdEnginesForCurrentDevice().indexOf(val) < 0) {
+    showToast('当前设备未安装该引擎');
+    return;
+  }
+  if (mdEngineOf(f) === val) return;
+  applyMdEngineChange(f, val);
+  renderFileList();
+}
+
+// 设备切换 / 设备能力刷新后调用（app.js）：当前 md 引擎在新设备不可用 → 回退 auto + 重新分析；
+// 可用引擎清单变化也要重绘卡片（置灰档位跟着变）。
+let _mdEngineAvailSig = '';
+function reconcileMdEnginesForDevice() {
+  const files = printState.selectedFiles || [];
+  const avail = mdEnginesForCurrentDevice();
+  const sig = avail.join(',');
+  let changed = false;
+  let hasMd = false;
+  files.forEach(f => {
+    if (!f || !isMdFileName(f.name)) return;
+    hasMd = true;
+    const cur = mdEngineOf(f);
+    if (cur === 'auto' || avail.indexOf(cur) >= 0) return;
+    applyMdEngineChange(f, 'auto');
+    changed = true;
+  });
+  if (changed || (hasMd && _mdEngineAvailSig !== sig)) {
+    _mdEngineAvailSig = sig;
+    renderFileList();
+  } else {
+    _mdEngineAvailSig = sig;
   }
 }
 
@@ -1368,6 +1592,8 @@ function uploadFile(idx) {
   // 带上当前选中的接单设备：Word/md 上传后要由某台设备下载+转 PDF 才能数页，
   // 优先让用户选的那台做（它才是订单的接管设备）；为空/离线时后端退回订单目标/任一在线接单设备
   fd.append('target_client_id', (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '');
+  // 2026-12：Markdown 上传时带上所选引擎（后端首轮分析即按该引擎进行；后续切换仍可重分析）
+  if (isMdFileName(f.name)) fd.append('md_engine', mdEngineOf(f));
   // S2-08：带上当前保留期选择（提交时还会以最终选择再定稿一次）
   fd.append('retention_hours', String(printState.retentionHours || 0));
   xhr.upload.onprogress = (e) => {
@@ -1417,7 +1643,8 @@ function uploadFile(idx) {
     f.pageCount = pageCount;
     f.pageCountStatus = (!f.isImage) ? (pageCount > 0 ? 'confirmed' : 'analyzing') : '';
     if (!f.isImage) refreshSinglePage(fileIndexOf(f));
-    if (!f.isImage && pageCount <= 0) startPageCountPoll(f, fileId);
+    // .md 即使上传响应带回历史页数也要轮询一次：拿该引擎的 preview_ready / preview_pages
+    if (!f.isImage && (pageCount <= 0 || isMdFileName(f.name))) startPageCountPoll(f, fileId);
     renderFileList();
   };
   xhr.onerror = () => {
@@ -1456,43 +1683,75 @@ function stopUploadTimer(f) {
 function startPageCountPoll(f, fileId) {
   stopPageCountPoll(f);
   if (!f || !fileId) return;
+  // 引擎切换 / 重新上传时旧请求可能还在飞：用代次（generation）丢弃旧响应，避免旧引擎结果盖新状态
+  f._pollGen = (f._pollGen || 0) + 1;
+  const gen = f._pollGen;
+  const isMd = isMdFileName(f.name);
+  const pollEngine = isMd ? mdEngineOf(f) : '';
   let attempts = 0;
   /** 单轮：返回 true=本轮成功 / false=本轮失败（网络错误、非 2xx）→ 调度器退避 */
   const pollOnce = async () => {
-    if (!fileAlive(f) || f.fileId !== fileId) { stopPageCountPoll(f); return true; }
+    if (!fileAlive(f) || f.fileId !== fileId || f._pollGen !== gen) { stopPageCountPoll(f); return true; }
     try {
       // 每次轮询都带上当前选中的接单设备：由它做页数分析（用户中途换设备也能跟上）
       const prefer = (typeof selectedDeviceId !== 'undefined' && selectedDeviceId) ? selectedDeviceId : '';
-      const r = await api('/api/file_page/' + fileId + (prefer ? '?target_client_id=' + encodeURIComponent(prefer) : ''));
-      // await 期间文件可能被删除 / 被重新上传（fileId 变了）→ 丢弃本次结果
-      if (!fileAlive(f) || f.fileId !== fileId) { stopPageCountPoll(f); return true; }
+      const qs = [];
+      if (prefer) qs.push('target_client_id=' + encodeURIComponent(prefer));
+      // 2026-12：Markdown 按所选引擎分析/取预览就绪状态（auto 也显式带，后端按 auto 单槽）
+      if (isMd) qs.push('md_engine=' + encodeURIComponent(pollEngine));
+      const r = await api('/api/file_page/' + fileId + (qs.length ? '?' + qs.join('&') : ''));
+      // await 期间文件可能被删除 / 被重新上传（fileId 变了）/ 切换了引擎（代次变了）→ 丢弃本次结果
+      if (!fileAlive(f) || f.fileId !== fileId || f._pollGen !== gen) { stopPageCountPoll(f); return true; }
       if (r.status === 200 && r.data && r.data.success) {
         const pc = r.data.page_count || 0;
         const verified = !!r.data.verified;
+        if (isMd) {
+          // 2026-12：Markdown 渲染预览就绪 / 页数（按引擎）写回文件状态，并刷新已打开的预览弹层
+          const wasReady = f.previewReady === true;
+          const wasPages = Number(f.previewPages) || 0;
+          f.previewReady = r.data.preview_ready === true;
+          f.previewPages = Number(r.data.preview_pages) || 0;
+          if (wasReady !== f.previewReady || wasPages !== f.previewPages) {
+            if (typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
+          }
+        }
         if (pc > 0 && verified) {
+          const sameConfirmed = (f.pageCountStatus === 'confirmed' && f.pageCount === pc);
           f.pageCount = pc;
           f.pageCountStatus = 'confirmed';
-          if (pc === 1) {
-            f.duplex = 'off';
-            f.rangeLines = [{ value: '', error: '' }];
-            f.pageRange = '';
+          if (!sameConfirmed) {
+            if (pc === 1) {
+              f.duplex = 'off';
+              f.rangeLines = [{ value: '', error: '' }];
+              f.pageRange = '';
+            }
+            // smooth：输入行/警告原地收起（过渡动画），摘要淡入，延时重绘
+            normalizeAndValidateRangeLines(fileIndexOf(f), true);
+            // 提交后才返回的页数 → 同步进提交结果快照：成功弹窗里的「复制价格」
+            // 取的就是它（否则页数永远停在提交时刻的估算值，价格无效）
+            applyPageCountToOrder(fileId, pc);
           }
-          // smooth：输入行/警告原地收起（过渡动画），摘要淡入，延时重绘
-          normalizeAndValidateRangeLines(fileIndexOf(f), true);
-          // 提交后才返回的页数 → 同步进提交结果快照：成功弹窗里的「复制价格」
-          // 取的就是它（否则页数永远停在提交时刻的估算值，价格无效）
-          applyPageCountToOrder(fileId, pc);
-          stopPageCountPoll(f);
+          // .md 必须等到 preview_ready（渲染图回传）再停轮询：页数确认后继续轮询拿到预览状态
+          const previewDone = (!isMd) || f.previewReady === true;
+          if (previewDone) {
+            stopPageCountPoll(f);
+            return true;
+          }
+          attempts++;
+          if (attempts >= MAX_POLL_ATTEMPTS) stopPageCountPoll(f);
           return true;
         }
-        // v4.4：doc/docx 需要本地打印工具分析页数 → 离线时才提示黄色警告（2026-11-15 起表格 xls/xlsx 同列）；
+        // v4.4：doc/docx 需要本地打印工具分析页数 → 离线时才提示黄色警告（2026-11-15 起表格 xls/xlsx、2026-12 md 同列）；
         // PDF 等后端可直接数页的类型保持「等待中」，后端未返回时正常等待即可
         const fext = (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '';
-        const needLocal = fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx';
+        const needLocal = isMd || fext === 'doc' || fext === 'docx' || fext === 'xls' || fext === 'xlsx'
+          || fext === 'ppt' || fext === 'pptx'
+          || fext === 'wps' || fext === 'et' || fext === 'rtf';
         f.pageCountStatus = (r.data.printer_online || !needLocal) ? 'analyzing' : 'offline';
         attempts++;
         if (attempts >= MAX_POLL_ATTEMPTS) stopPageCountPoll(f);
         renderFileList();
+        if (isMd && typeof refreshMdPreviewIfOpen === 'function') refreshMdPreviewIfOpen(f);
         return true;
       }
       return false;
@@ -1563,6 +1822,7 @@ function computeSinglePage(f) {
   if (!f) return false;
   if (f.isImage) return false;
   if (f.pageCount === 1) return true;
+  const nup = nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1;
   const pages = new Set();
   for (const line of (f.rangeLines || [])) {
     const v = (line.value || '').trim();
@@ -1570,7 +1830,9 @@ function computeSinglePage(f) {
     const parsed = parseSingleRange(v, f.pageCount || 0);
     if (parsed) parsed.forEach(p => pages.add(p));
   }
-  return pages.size === 1;
+  const eff = pages.size > 0 ? pages.size : (f.pageCount || 0);
+  if (eff <= 0) return false;
+  return nupPageCount(eff, nup) === 1;
 }
 
 function refreshSinglePage(idx) {
@@ -1580,13 +1842,13 @@ function refreshSinglePage(idx) {
   renderFileList();
 }
 
-/* 「封面单独打印」是否不生效（契约 §1：duplex == 'off' 时 X 无意义，整份按单面算，且不落 simplex_pages）：
-   图片（单页渲染）不走范围逻辑；1 页文件固定单面；有效只选 1 页时模式被强制单面；用户自己选了「单面」。 */
+/* 「封面单独打印」是否不生效（契约 §1：duplex == 'off' 或开启每版多页时不生效） */
 function simplexDisabledFor(f) {
   if (!f) return true;
   if (f.isImage || f.excelWarning || f.unsupportedFormat) return true;
   if (f.pageCount === 1) return true;
   if (f.singlePage) return true;
+  if (nupAppliesFor(f.name) && normalizePagesPerSheet(f.pagesPerSheet) > 1) return true;
   return (f.duplex || 'on') === 'off';
 }
 
@@ -1819,6 +2081,8 @@ async function loadPricing() {
       const p = r.data.pricing;
       if (p.simplex_price != null) printState.simplexPrice = p.simplex_price;
       if (p.duplex_price != null) printState.duplexPrice = p.duplex_price;
+      if (p.color_simplex_price != null) printState.colorSimplexPrice = p.color_simplex_price;
+      if (p.color_duplex_price != null) printState.colorDuplexPrice = p.color_duplex_price;
       if (p.delivery_locations) printState.deliveryLocations = p.delivery_locations;
       if (p.delivery_percentages) printState.deliveryPercentages = p.delivery_percentages;
       if (p.urgency_levels) printState.urgencyOptions = p.urgency_levels;
@@ -2601,6 +2865,18 @@ function onSubmit() {
   }
   const scheduleErr = validateSchedule();
   if (scheduleErr) { showToast(scheduleErr, 2500); return; }
+  // 2026-12：目标设备暂停接单（仅作转换）—— 决策：允许提交排队；
+  // 无障碍「立即」单显式提示：无法立即出纸，可改为排队（恢复后自动处理）。
+  const _pausedDev = (typeof getSelectedDevice === 'function') ? getSelectedDevice() : null;
+  if (_pausedDev && _pausedDev.order_paused === true &&
+      printState.autoPrintEnabled && printState.scheduleMode === 'now') {
+    const _devLabel = _pausedDev.label || _pausedDev.device_name || _pausedDev.client_id;
+    const _pt = (typeof pauseTextOf === 'function') ? pauseTextOf(_pausedDev) : '暂停接单';
+    showConfirm('当前暂停接单',
+      '目标设备「' + _devLabel + '」当前暂停接单（' + _pt + '）。无法立即自动出纸；可以改为排队，设备恢复接单后会按顺序处理。',
+      '继续排队', '#FF9500', () => { doSubmit(false); });
+    return;
+  }
   doSubmit(false);
 }
 
@@ -2614,6 +2890,12 @@ function doSubmit(skipPageValidation) {
     return;
   }
   const printable = printState.selectedFiles.filter(f => !f.excelWarning && !f.unsupportedFormat);
+  const _pausedDev2 = (typeof getSelectedDevice === 'function') ? getSelectedDevice() : null;
+  const _pauseQueueHint = (_pausedDev2 && _pausedDev2.order_paused === true)
+    ? ('目标设备「' + (_pausedDev2.label || _pausedDev2.device_name || _pausedDev2.client_id) +
+       '」当前暂停接单（' + ((typeof pauseTextOf === 'function') ? pauseTextOf(_pausedDev2) : '暂停接单') +
+       '）。订单已提交排队，设备恢复接单后按顺序处理。')
+    : '';
   printState.submitting = true;
   const btn = document.getElementById('submitBtn');
   btn.disabled = true;
@@ -2629,12 +2911,18 @@ function doSubmit(skipPageValidation) {
       page_range: (f.pageCount === 1) ? '' : (range || f.pageRange || ''),
       duplex: (f.isImage || f.pageCount === 1 || f.singlePage) ? 'off' : (f.duplex || 'on'),
       image_orientation: f.isImage ? (f.imageOrientation || 'auto') : 'auto',
+      // 2026-12：Markdown 转换引擎（仅 .md 有意义；非 .md 传空串，后端白名单归一）
+      md_engine: isMdFileName(f.name) ? mdEngineOf(f) : '',
       // 「封面单独打印」：勾选且校验通过才传（空串 = 关闭）；单面/单页时按契约不落该值。
       // 「排除末尾空白页」：始终 0/1 显式传，旧后端忽略未知键，不影响老客户端。
       simplex_pages: (f.simplexEnabled && !simplexDisabledFor(f) && f.simplexPages) ? f.simplexPages : '',
       // 图片与只有 1 页的文档没有「末尾空白页」可排：一律报 0，
       // 否则详情卡会把「已排除末尾空白页」挂在 1 页文件上（2026-11-16）。
       blank_tail_exclude: (!f.isImage && f.pageCount !== 1 && f.excludeBlankTail) ? 1 : 0,
+      // 2026-12 收官功能包：颜色模式 / 对照 / 通用每版多页
+      color_mode: normalizeColorMode(f.colorMode),
+      collate: f.collate === false ? 0 : 1,
+      pages_per_sheet: nupAppliesFor(f.name) ? normalizePagesPerSheet(f.pagesPerSheet) : 1,
       // 按钮排序 / 捆绑集合（2026-12）：sort_index 按 payload 顺序从 0 起；
       // 同一 bundle_id 的成员在本次提交里连续，后端按它分组（空串 = 不属于任何集合）。
       sort_index: fileIndex,
@@ -2689,7 +2977,12 @@ function doSubmit(skipPageValidation) {
       const apEl = document.getElementById('successAdminPrintText');
       if (stEl) { stEl.textContent = st; stEl.style.display = st ? '' : 'none'; }
       if (apEl) { apEl.textContent = apText; apEl.style.display = apText ? '' : 'none'; }
-      if (defEl) defEl.style.display = (st || apText) ? 'none' : '';
+      const phEl = document.getElementById('successPauseHint');
+      if (phEl) {
+        phEl.textContent = _pauseQueueHint ? ('⏸ ' + _pauseQueueHint) : '';
+        phEl.style.display = _pauseQueueHint ? '' : 'none';
+      }
+      if (defEl) defEl.style.display = (st || apText || _pauseQueueHint) ? 'none' : '';
       // 页数未完成计算（Word/md 等需本地转换的类型，接管设备离线时等不到）
       // → 弹窗内先亮出提示：此时价格无效，点「复制价格」会被拦下
       refreshPriceInvalidHint();
@@ -2751,8 +3044,9 @@ function clearFilesAfterSuccess() {
    page_count_verified=1，即本地打印工具转换回报过）。 */
 // 表格（xls/xlsx）同属「必须本地打印工具分析」一类（2026-11-15 Excel 接入）：服务端不数页，
 // 未 verified 的页数一律不可信。
-const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx'];
-const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格' };
+const PAGE_COUNT_LOCAL_EXTS = ['doc', 'docx', 'md', 'txt', 'csv', 'xls', 'xlsx', 'wps', 'et', 'rtf',
+  'ppt', 'pptx'];
+const PAGE_COUNT_LOCAL_TYPE_LABELS = { doc: 'Word', docx: 'Word', wps: 'Word', rtf: 'Word', md: 'Markdown', txt: 'TXT', csv: 'CSV', xls: '表格', xlsx: '表格', et: '表格', ppt: 'PPT', pptx: 'PPT' };
 
 /** 取小写扩展名（不含点）；无扩展名返回 ''。 */
 function extLowerOf(name) {
@@ -3021,16 +3315,37 @@ function countPagesInRange(pageRange, total) {
   return pages.size || total;
 }
 
-function calcCost(pageCount, copies, duplex, pageRange, simplexPages) {
-  // 单价取云端 pricing.json 同步值（loadPricing 刷新）；未同步时用与 pricing.json 一致的兜底值
-  const simplex = printState.simplexPrice || FALLBACK_SIMPLEX_PRICE;
-  const duplexP = printState.duplexPrice || FALLBACK_DUPLEX_PRICE;
+function calcCost(pageCount, copies, duplex, pageRange, simplexPages, colorMode, pagesPerSheet) {
+  const isColor = normalizeColorMode(colorMode) === 'color';
+  const simplex = isColor
+    ? (printState.colorSimplexPrice || FALLBACK_COLOR_SIMPLEX_PRICE)
+    : (printState.simplexPrice || FALLBACK_SIMPLEX_PRICE);
+  const duplexP = isColor
+    ? (printState.colorDuplexPrice || FALLBACK_COLOR_DUPLEX_PRICE)
+    : (printState.duplexPrice || FALLBACK_DUPLEX_PRICE);
   if (!pageCount || pageCount <= 0) return { cost: 0, formula: '?', known: false };
-  const effective = countPagesInRange(pageRange, pageCount);   // 有效打印页数（范围过滤后）
+  const rawEff = countPagesInRange(pageRange, pageCount);
+  const nup = normalizePagesPerSheet(pagesPerSheet);
+  const colorPrefix = isColor ? '[彩]' : '';
+  const nupSuffix = nup > 1 ? ('[' + nup + '合1]') : '';
+  if (nup > 1) {
+    const phys = nupPageCount(rawEff, nup);
+    let cost, innerFormula;
+    if (duplex === 'on' && phys > 1) {
+      const pairs = Math.floor(phys / 2);
+      const remainder = phys % 2;
+      if (remainder === 0) { cost = pairs * duplexP; innerFormula = pairs + '张×' + duplexP.toFixed(2); }
+      else { cost = pairs * duplexP + remainder * simplex; innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2); }
+    } else {
+      cost = phys * simplex;
+      innerFormula = phys + '张×' + simplex.toFixed(2);
+    }
+    const baseFormula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+    return { cost: Math.round(cost * copies * 100) / 100, formula: colorPrefix + baseFormula + nupSuffix, known: true };
+  }
+  const effective = rawEff;
   if (duplex === 'on') {
-    // 契约 §2：S 按"该页是否属于 X"切段 → 双面段 floor(len/2) 张 + len%2 张单面，
-    // X 的页每页 1 张单面。simplexPages 为空 ⇒ X = ∅ ⇒ 退化为老口径 pairs/remainder。
-    const pageSet = pageRangeSet(pageRange, pageCount);        // S（空范围 = 全部页）
+    const pageSet = pageRangeSet(pageRange, pageCount);
     const simplexSet = simplexPages ? pageSetFrom(simplexPages, pageCount, false, false) : new Set();
     const units = chargeUnits(pageSet, simplexSet);
     const pairs = units.dupSheets;
@@ -3039,11 +3354,11 @@ function calcCost(pageCount, copies, duplex, pageRange, simplexPages) {
     if (remainder === 0) { cost = pairs * duplexP; innerFormula = pairs + '张×' + duplexP.toFixed(2); }
     else if (pairs === 0) { cost = remainder * simplex; innerFormula = remainder + '张×' + simplex.toFixed(2); }
     else { cost = pairs * duplexP + remainder * simplex; innerFormula = pairs + '张×' + duplexP.toFixed(2) + '+' + remainder + '张×' + simplex.toFixed(2); }
-    const formula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+    const formula = colorPrefix + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula);
     return { cost: Math.round(cost * copies * 100) / 100, formula, known: true };
   }
   const innerFormula = effective + '张×' + simplex.toFixed(2);
-  const formula = copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula;
+  const formula = colorPrefix + (copies > 1 ? '(' + innerFormula + ')×' + copies + '份' : innerFormula);
   return { cost: Math.round(effective * simplex * copies * 100) / 100, formula, known: true };
 }
 
@@ -3086,7 +3401,7 @@ function onCopyPrice() {
   let baseTotal = 0;
   let allKnown = true;
   d.files.forEach(f => {
-    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages);
+    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages, f.color_mode, f.pages_per_sheet);
     baseTotal += r.cost;
     if (!r.known) allKnown = false;
   });
@@ -3121,13 +3436,16 @@ function onCopyDetailPrice() {
   let allKnown = true;
   d.files.forEach(f => {
     itemNum++;
-    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages);
+    const r = calcCost(f.page_count || 0, f.copies || 1, f.duplex || 'on', f.page_range, f.simplex_pages, f.color_mode, f.pages_per_sheet);
     if (!r.known) allKnown = false;
     const name = f.file_name || '未知文件';
     const duplexLabel = f.duplex === 'on' ? '双面' : '单面';
+    const cmLabel = normalizeColorMode(f.color_mode) === 'color' ? ' 彩色' : '';
+    const nupV = normalizePagesPerSheet(f.pages_per_sheet);
+    const nupLabel = nupV > 1 ? (' 每版' + nupV + '页') : '';
     const rangeLabel = String(f.page_range || '').trim() || '全部';
     lines.push(itemNum + '. ' + name);
-    lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + ' 范围:' + rangeLabel);
+    lines.push('   ' + (f.copies || 1) + 'x ' + duplexLabel + cmLabel + nupLabel + ' 范围:' + rangeLabel);
     if (r.cost > 0) { lines.push('   ' + r.formula + ' = ¥' + r.cost.toFixed(2)); baseTotal += r.cost; }
     else if (!r.known) lines.push('   (页数待确定)');
   });
@@ -3145,7 +3463,10 @@ function onCopyDetailPrice() {
 /* ================= 文件预览（与小程序同口径，零后端依赖）=================
    一律用内存里的 File 对象（f.file，选择文件时保留），不向服务器取：
      · 图片            → 遮罩层内 <img>（objectURL，关闭时 revoke）
-     · txt / csv / md  → FileReader / File.text() 读文本 → 遮罩层内等宽 <pre>
+     · txt / csv       → FileReader / File.text() 读文本 → 遮罩层内等宽 <pre>
+     · md（2026-12）   → 「排版效果 / 源码」两态：排版效果走 /api/file_preview 多页渲染图
+                         （设备在线且已上传即可用，不需要本机 File 副本）；源码走本地读文本；
+                         设备离线/未上传自动提示并展示源码
      · PDF / Word/Excel→ WebView 无原生渲染能力（需原生桥或打包 pdf.js），提示改用系统应用打开
    大文件保护与小程序一致：文本类超过 PREVIEW_MAX_BYTES 不读；预览最多 PREVIEW_MAX_CHARS 字符。 */
 const PREVIEW_TEXT_EXTS = ['txt', 'csv', 'md'];
@@ -3154,6 +3475,10 @@ const PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const PREVIEW_MAX_CHARS = 20000;
 
 let _previewObjectUrl = '';
+// Markdown 预览弹层状态（2026-12）
+let _previewFileRef = null;     // 当前预览的文件对象（printState.selectedFiles 里的那一份）
+let _previewMdMode = '';        // 'render' | 'source'（仅 md）
+let _previewMdReadSeq = 0;      // 源码异步读取序号：切 tab/关弹层后丢弃迟到的回调
 
 function readFileText(file, onDone, onFail) {
   if (typeof file.text === 'function') {
@@ -3166,9 +3491,206 @@ function readFileText(file, onDone, onFail) {
   reader.readAsText(file);
 }
 
+/** 当前 md 文件的预览图 URL（engine 只在 wkhtmltopdf/browser/pandoc 时加；auto/空不加）。 */
+function mdPreviewEngineParam(f) {
+  const e = mdEngineOf(f);
+  return MD_PREVIEW_ENGINES.indexOf(e) >= 0 ? e : '';
+}
+
+function mdPreviewPageUrl(f, page, size) {
+  const fid = encodeURIComponent(String((f && f.fileId) || ''));
+  let url = BASE_URL + '/api/file_preview/' + fid +
+    '?token=' + encodeURIComponent(String((typeof state !== 'undefined' && state.token) || '')) +
+    '&page=' + (Number(page) > 0 ? Math.floor(Number(page)) : 1) +
+    '&size=' + (size || 'p') +
+    '&fmt=' + ((typeof previewFmt === 'string' && previewFmt) ? previewFmt : 'webp');
+  const eng = mdPreviewEngineParam(f);
+  if (eng) url += '&engine=' + encodeURIComponent(eng);
+  return url;
+}
+
+/** md 排版效果可预览的页数（上限 MD_PREVIEW_RENDER_CAP：本地工具只回传前 12 页缩略图）。 */
+function mdPreviewTotalPages(f) {
+  let n = Number(f && f.previewPages) || 0;
+  if (!(n > 0)) n = Number(f && f.pageCount) || 0;
+  if (!(n > 0)) n = 1;
+  return Math.min(n, MD_PREVIEW_RENDER_CAP);
+}
+
+function hidePreviewMdBar() {
+  const bar = document.getElementById('previewMdBar');
+  if (bar) bar.style.display = 'none';
+}
+
+function renderPreviewMdBar(f, canRender, mode) {
+  const bar = document.getElementById('previewMdBar');
+  if (bar) bar.style.display = '';
+  const tabR = document.getElementById('previewMdTabRender');
+  const tabS = document.getElementById('previewMdTabSource');
+  if (tabR) {
+    tabR.classList.toggle('is-active', mode === 'render');
+    tabR.classList.toggle('is-disabled', !canRender);
+  }
+  if (tabS) tabS.classList.toggle('is-active', mode === 'source');
+  const tip = document.getElementById('previewMdOfflineTip');
+  if (tip) {
+    tip.textContent = '本地打印工具离线，暂以源码预览';
+    tip.style.display = canRender ? 'none' : '';
+  }
+}
+
+/** 本地读取源码（保留 2MB 上限 / 20000 字符截断保护）。 */
+function loadMdSourcePreview(f, seq) {
+  const body = document.getElementById('previewBody');
+  const tip = document.getElementById('previewTruncated');
+  if (!f || !f.file) {
+    if (body) body.innerHTML = '<pre class="preview-text">（本机没有该文件副本，无法查看源码）</pre>';
+    if (tip) tip.style.display = 'none';
+    return;
+  }
+  if ((Number(f.size) || 0) > PREVIEW_MAX_BYTES) {
+    if (body) body.innerHTML = '<pre class="preview-text">（文件较大，暂不支持预览）</pre>';
+    if (tip) tip.style.display = 'none';
+    showToast('文件较大，暂不支持预览', 2500);
+    return;
+  }
+  readFileText(f.file, (text) => {
+    if (seq !== _previewMdReadSeq) return;
+    let truncated = false;
+    let bodyText = String(text || '');
+    if (bodyText.length > PREVIEW_MAX_CHARS) { bodyText = bodyText.slice(0, PREVIEW_MAX_CHARS); truncated = true; }
+    if (body) body.innerHTML = `<pre class="preview-text">${escHtml(bodyText || '（空文件）')}</pre>`;
+    if (tip) tip.style.display = truncated ? '' : 'none';
+  }, () => {
+    if (seq === _previewMdReadSeq) showToast('读取失败，无法预览');
+  });
+}
+
+/** 排版效果：previewReady 时渲染多页图（p 档）；未就绪显示 shimmer 骨架 + 文案。 */
+function renderMdPreviewBody(f) {
+  const body = document.getElementById('previewBody');
+  if (!body) return;
+  const tip = document.getElementById('previewTruncated');
+  if (tip) tip.style.display = 'none';
+  if (!f || f.previewReady !== true) {
+    body.innerHTML = `<view class="md-preview-pending">
+        <view class="md-preview-skeleton"><view class="myfile-preview-shimmer"></view></view>
+        <view class="md-preview-skeleton md-preview-skeleton-short"><view class="myfile-preview-shimmer"></view></view>
+        <text class="md-preview-pending-text">正在生成排版预览…</text>
+      </view>`;
+    return;
+  }
+  const total = mdPreviewTotalPages(f);
+  const pagesHtml = [];
+  for (let p = 1; p <= total; p += 1) {
+    pagesHtml.push(`<view class="md-preview-page" data-md-page="${p}" onclick="mdPreviewOpenFullscreen(${p})">
+        <view class="md-preview-skeleton"><view class="myfile-preview-shimmer"></view><text class="md-preview-skeleton-text">正在生成预览图…</text></view>
+        <img class="md-preview-img" src="${escHtml(mdPreviewPageUrl(f, p, 'p'))}" alt="第 ${p} 页" data-md-page="${p}"
+          onload="mdPreviewImgLoaded(this)" onerror="mdPreviewImgError(this)">
+      </view>`);
+  }
+  let html = '<view class="md-preview-list">' + pagesHtml.join('') + '</view>';
+  if ((Number(f.previewPages) || 0) > MD_PREVIEW_RENDER_CAP) {
+    html += `<text class="md-preview-more-tip">仅展示前 ${MD_PREVIEW_RENDER_CAP} 页，其余页数按总页数计费</text>`;
+  }
+  body.innerHTML = html;
+}
+
+function mdPreviewImgLoaded(img) {
+  const page = img && img.closest ? img.closest('.md-preview-page') : null;
+  if (page) page.classList.add('is-loaded');
+}
+
+function mdPreviewImgError(img) {
+  const page = img && img.closest ? img.closest('.md-preview-page') : null;
+  if (page) { page.classList.add('is-error'); page.classList.remove('is-loaded'); }
+}
+
+/** 点排版效果某页 → 复用全屏预览查看器（#pfvMask，z 档 1024px，多页可滑可缩放）。 */
+function mdPreviewOpenFullscreen(page) {
+  const f = _previewFileRef;
+  if (!f || !f.fileId) return;
+  const total = mdPreviewTotalPages(f);
+  const urls = [];
+  for (let p = 1; p <= total; p += 1) urls.push(mdPreviewPageUrl(f, p, 'z'));
+  const idx = Math.max(0, Math.min(total - 1, (Number(page) || 1) - 1));
+  if (typeof openLocalPreviewViewer === 'function') {
+    openLocalPreviewViewer(urls, idx, f.name || '排版效果');
+  }
+}
+
+/** 源文件读取后/切 tab：md 预览层与源码层切换。 */
+function setMdPreviewTab(mode) {
+  const f = _previewFileRef;
+  if (!f) return;
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (mode === 'render') {
+    if (!canRender) { showToast('本地打印工具离线，暂以源码预览', 2500); return; }
+    _previewMdMode = 'render';
+    _previewMdReadSeq += 1;
+    renderPreviewMdBar(f, canRender, 'render');
+    renderMdPreviewBody(f);
+    if (!f.previewReady && f.fileId && !f._poll) startPageCountPoll(f, f.fileId);
+    return;
+  }
+  _previewMdMode = 'source';
+  _previewMdReadSeq += 1;
+  renderPreviewMdBar(f, canRender, 'source');
+  loadMdSourcePreview(f, _previewMdReadSeq);
+}
+
+/** 轮询拿到新的 preview_ready/preview_pages、或设备离线时，刷新已打开的 md 预览层。 */
+function refreshMdPreviewIfOpen(f) {
+  if (!f || _previewFileRef !== f) return;
+  const mask = document.getElementById('previewMask');
+  if (!mask || mask.style.display === 'none') return;
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (_previewMdMode === 'render') {
+    if (!canRender) {
+      _previewMdMode = 'source';
+      _previewMdReadSeq += 1;
+      renderPreviewMdBar(f, false, 'source');
+      loadMdSourcePreview(f, _previewMdReadSeq);
+      return;
+    }
+    renderMdPreviewBody(f);
+  } else if (_previewMdMode === 'source') {
+    renderPreviewMdBar(f, canRender, 'source');
+  }
+}
+
+/** 打开 md 预览弹层：设备在线且已上传 → 默认「排版效果」；否则提示离线并自动展示「源码」。 */
+function openMdPreview(f) {
+  const canRender = !!(f.fileId && selectedDeviceOnline());
+  if (!canRender && !f.file) {
+    // 云端订单文件只有 fileId、本机无副本，且排版预览不可用
+    showToast(f.fileId ? '该文件来自云端订单，暂不支持预览' : '文件已失效，请重新选择', 2500);
+    return;
+  }
+  closePreviewBody();
+  _previewFileRef = f;
+  _previewMdMode = canRender ? 'render' : 'source';
+  _previewMdReadSeq += 1;
+  const title = document.getElementById('previewTitle');
+  if (title) title.textContent = f.name || '文件预览';
+  renderPreviewMdBar(f, canRender, _previewMdMode);
+  openModal('previewMask');
+  if (_previewMdMode === 'render') {
+    renderMdPreviewBody(f);
+    if (!f.previewReady && f.fileId && !f._poll) startPageCountPoll(f, f.fileId);
+  } else {
+    loadMdSourcePreview(f, _previewMdReadSeq);
+  }
+}
+
 function previewFile(idx) {
   const f = printState.selectedFiles[idx];
   if (!f) return;
+  // 2026-12：.md 走两态预览（排版效果需要 fileId；源码仍读本机 File；不要求非 md 的 file 前置）
+  if (isMdFileName(f.name)) {
+    openMdPreview(f);
+    return;
+  }
   if (!f.file) {
     // 重印恢复的云端订单文件只有 fileId、本机无副本（零后端依赖方案不取远程文件）
     showToast(f.fileId ? '该文件来自云端订单，暂不支持预览' : '文件已失效，请重新选择', 2500);
@@ -3198,6 +3720,7 @@ function previewFile(idx) {
 }
 
 function openPreview(name, bodyHtml) {
+  hidePreviewMdBar();
   const title = document.getElementById('previewTitle');
   const body = document.getElementById('previewBody');
   const tip = document.getElementById('previewTruncated');
@@ -3208,6 +3731,10 @@ function openPreview(name, bodyHtml) {
 }
 
 function closePreviewBody() {
+  _previewFileRef = null;
+  _previewMdMode = '';
+  _previewMdReadSeq += 1;
+  hidePreviewMdBar();
   if (_previewObjectUrl) {
     try { URL.revokeObjectURL(_previewObjectUrl); } catch (e) { /* 忽略 */ }
     _previewObjectUrl = '';
@@ -3292,7 +3819,11 @@ function setupPrintButtons() {
     else if (action === 'copies-minus') setCopies(idx, f.copies - 1);
     else if (action === 'copies-plus') setCopies(idx, f.copies + 1);
     else if (action === 'duplex') setDuplex(idx, el.dataset.value);
+    else if (action === 'color-mode') setColorMode(idx, el.dataset.value);
+    else if (action === 'collate') setCollate(idx, el.dataset.value);
+    else if (action === 'nup') setPagesPerSheet(idx, el.dataset.value);
     else if (action === 'ori') setOrientation(idx, el.dataset.value);
+    else if (action === 'md-engine') setMdEngine(idx, el.dataset.value);
     else if (action === 'open-range') openRangePicker(idx);
     else if (action === 'move-up') moveFileBlock(idx, 'up');
     else if (action === 'move-down') moveFileBlock(idx, 'down');

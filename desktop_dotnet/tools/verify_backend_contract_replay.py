@@ -127,8 +127,8 @@ def main():
         st, body, _ = jhttp("GET", base + "/healthz")
         check("GET /healthz", st == 200 and body.get("status") == "ok" and body.get("role") == "hn-backend", (st, body))
         st, body, raw = jhttp("GET", base + "/api/health")
-        check("GET /api/health WAL/schema6/2GB/无密钥", st == 200 and body.get("db", {}).get("journal_mode", "").lower() == "wal"
-              and body.get("db", {}).get("schema_version") == 6 and body.get("scheduler", {}).get("enabled") is False
+        check("GET /api/health WAL/schema8/2GB/无密钥", st == 200 and body.get("db", {}).get("journal_mode", "").lower() == "wal"
+              and body.get("db", {}).get("schema_version") == 8 and body.get("scheduler", {}).get("enabled") is False
               and body.get("memory", {}).get("budget_bytes") == 2 * 1024 ** 3
               and tmp.encode() not in raw and b"TEST-REPLAY-SECRET" not in raw and LEGACY.encode() not in raw, body)
         st, body, _ = jhttp("GET", base + "/api/ping")

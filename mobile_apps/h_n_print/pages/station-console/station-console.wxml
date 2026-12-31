@@ -1,0 +1,134 @@
+<page-meta root-background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-top="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}" background-color-bottom="{{isDarkMode ? '#1F1F22' : '#F5F6F8'}}"></page-meta>
+<navigation-bar title="🖥 小型主机控制台" back="{{true}}" color="{{isDarkMode ? 'white' : 'black'}}" background="transparent" extClass="{{isDarkMode ? 'theme-dark' : ''}}"></navigation-bar>
+<view class="theme-bg-layer {{isDarkMode ? 'bg-dark' : ''}}"></view>
+<wxs module="scroll" src="../../utils/scroll.wxs"></wxs>
+
+<view class="page-root {{pageSlide}} {{pageExit}} {{isDarkMode ? 'theme-dark' : ''}}">
+  <view class="scroller" prop="{{scrollConfig}}" change:prop="{{scroll.onConfig}}" cmd="{{scrollCmd}}" change:cmd="{{scroll.onCmd}}" bindtouchstart="{{scroll.touchstart}}" bindtouchmove="{{scroll.touchmove}}" bindtouchend="{{scroll.touchend}}" bindtouchcancel="{{scroll.touchend}}">
+    <view class="scroll-content">
+      <view class="container">
+
+        <view class="sc-topbar">
+          <text class="sc-stats-text">{{statsText}}</text>
+          <view class="sc-refresh-btn" bindtap="onRefresh" hover-class="tap-active">↻ 刷新</view>
+        </view>
+
+        <view wx:if="{{loading && stations.length === 0}}" class="sc-state">正在读取小型主机状态…</view>
+        <view wx:elif="{{loadError && stations.length === 0}}" class="sc-state sc-state-err">
+          <text>{{loadError}}</text>
+          <view class="sc-retry" bindtap="onRefresh" hover-class="tap-active">重试</view>
+        </view>
+        <view wx:elif="{{stations.length === 0}}" class="sc-state">暂未发现已接入的小型打印主机</view>
+
+        <view wx:else>
+          <view wx:for="{{stations}}" wx:key="station_id" class="sc-card">
+            <view class="sc-card-head">
+              <view class="sc-head-left">
+                <text class="sc-name">{{item.name}}</text>
+                <text class="sc-sub">{{item.station_id}} · {{item.ownerText}}</text>
+              </view>
+              <text class="sc-badge {{item.badgeCls}}">{{item.badgeText}}</text>
+            </view>
+
+            <!-- 待翻纸强提醒（硬规矩 12 & 13：与主机控制台同级同步） -->
+            <view wx:if="{{item.awaitingFlip}}" class="sc-flip-banner">
+              <text class="sc-flip-title">🖐 待人工翻纸 · 等待第 2 趟确认</text>
+              <text class="sc-flip-meta">文件：{{item.awaitingFlip.file_name}} · 预计 {{item.awaitingFlip.sheets_expected}} 张纸</text>
+              <view class="sc-flip-actions">
+                <button class="sc-btn sc-btn-ok sc-btn-flex" hover-class="tap-active"
+                        disabled="{{busy || item.awaitingFlip.confirmSent}}"
+                        bindtap="onFlipConfirm" data-sid="{{item.station_id}}"
+                        data-tid="{{item.awaitingFlip.task_id}}" data-oid="{{item.awaitingFlip.order_id}}"
+                        data-bid="{{item.awaitingFlip.batch_id}}">
+                  {{item.awaitingFlip.confirmSent ? '已下发，等待主机执行…' : '▶ 翻纸完成 · 继续打第 2 趟'}}
+                </button>
+                <button class="sc-btn sc-btn-warn" hover-class="tap-active" disabled="{{busy}}"
+                        bindtap="onFlipSkip" data-sid="{{item.station_id}}"
+                        data-tid="{{item.awaitingFlip.task_id}}" data-oid="{{item.awaitingFlip.order_id}}"
+                        data-bid="{{item.awaitingFlip.batch_id}}">跳过</button>
+              </view>
+            </view>
+
+            <!-- 启停接单 / 暂停恢复 -->
+            <view class="sc-action-row">
+              <button class="sc-btn {{item.claiming ? 'sc-btn-danger' : 'sc-btn-ok'}} sc-btn-flex"
+                      hover-class="tap-active" disabled="{{busy}}" bindtap="onToggleClaim"
+                      data-sid="{{item.station_id}}" data-cur="{{item.claiming ? '1' : '0'}}">
+                {{item.claiming ? '⏹ 停止接单' : '🟢 启用接单'}}
+              </button>
+              <button class="sc-btn {{item.paused ? 'sc-btn-ok' : 'sc-btn-warn'}} sc-btn-flex"
+                      hover-class="tap-active" disabled="{{busy}}" bindtap="onTogglePause"
+                      data-sid="{{item.station_id}}" data-cur="{{item.paused ? '1' : '0'}}">
+                {{item.paused ? '▶ 恢复接单' : '⏸ 暂停接单'}}
+              </button>
+            </view>
+
+            <!-- 双面能力玻璃滑块（对齐全站 .key-type-toggle 滑动胶囊 + 触摸跟手） -->
+            <view class="sc-setting-row">
+              <text class="sc-setting-label">双面能力</text>
+              <view id="seg-duplex-{{item.station_id}}" class="sc-toggle"
+                    data-kind="duplex" data-sid="{{item.station_id}}" data-count="3"
+                    bindtouchstart="onSegTouchStart" bindtouchmove="onSegTouchMove"
+                    bindtouchend="onSegTouchEnd" bindtouchcancel="onSegTouchEnd">
+                <view class="sc-slider sc-slider-3 {{segDrag['duplex:' + item.station_id] >= 0 ? 'dragging' : ''}}"
+                      style="transform: translateX({{segDrag['duplex:' + item.station_id] >= 0 ? segDrag['duplex:' + item.station_id] : (item.duplexIdx * 100)}}%);"></view>
+                <view wx:for="{{duplexOptions}}" wx:for-item="opt" wx:key="key"
+                      class="sc-opt sc-opt-3 {{item.duplex === opt.key ? 'opt-active' : ''}}"
+                      bindtap="onSetDuplex" data-sid="{{item.station_id}}" data-val="{{opt.key}}"
+                      hover-class="tap-active">
+                  {{opt.label}}
+                </view>
+              </view>
+            </view>
+
+            <!-- 起打模式玻璃滑块 -->
+            <view class="sc-setting-row">
+              <text class="sc-setting-label">起打模式</text>
+              <view id="seg-start-{{item.station_id}}" class="sc-toggle"
+                    data-kind="start" data-sid="{{item.station_id}}" data-count="2"
+                    bindtouchstart="onSegTouchStart" bindtouchmove="onSegTouchMove"
+                    bindtouchend="onSegTouchEnd" bindtouchcancel="onSegTouchEnd">
+                <view class="sc-slider sc-slider-2 {{segDrag['start:' + item.station_id] >= 0 ? 'dragging' : ''}}"
+                      style="transform: translateX({{segDrag['start:' + item.station_id] >= 0 ? segDrag['start:' + item.station_id] : (item.autoStartIdx * 100)}}%);"></view>
+                <view class="sc-opt sc-opt-2 {{item.autoStart ? 'opt-active' : ''}}"
+                      bindtap="onSetAutoStart" data-sid="{{item.station_id}}" data-val="1"
+                      hover-class="tap-active">无人值守自动</view>
+                <view class="sc-opt sc-opt-2 {{!item.autoStart ? 'opt-active' : ''}}"
+                      bindtap="onSetAutoStart" data-sid="{{item.station_id}}" data-val="0"
+                      hover-class="tap-active">人工点开始</view>
+              </view>
+            </view>
+
+            <!-- 待打 / 待开始队列 -->
+            <view class="sc-queue-box">
+              <text class="sc-queue-head">待打队列（{{item.queueDepth}} 单）</text>
+              <view wx:if="{{item.queue.length === 0}}" class="sc-queue-empty">当前无待打任务</view>
+              <view wx:else>
+                <view wx:for="{{item.queue}}" wx:for-item="q" wx:key="task_id" class="sc-queue-row">
+                  <view class="sc-queue-info">
+                    <text class="sc-queue-file">{{q.file_name}}</text>
+                    <view class="sc-queue-sub">
+                      <text>{{q.order_number}} · {{q.copies}}份 · {{q.duplexText}}</text>
+                      <text class="sc-qtag {{q.modeCls}}">{{q.modeTag}}</text>
+                    </view>
+                  </view>
+                  <button class="sc-btn sc-btn-ok sc-btn-sm" hover-class="tap-active"
+                          disabled="{{busy || q.startSent}}"
+                          bindtap="onStartPrint" data-sid="{{item.station_id}}"
+                          data-tid="{{q.task_id}}" data-oid="{{q.order_id}}">
+                    {{q.startSent ? '已下发…' : '▶ 开始出纸'}}
+                  </button>
+                </view>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <view class="sc-footer-hint">
+          <text>与小型 Windows 主机控制台同级实时同步 · 任一端点击开始出纸或翻纸确认均自动去重</text>
+        </view>
+
+      </view>
+    </view>
+  </view>
+</view>

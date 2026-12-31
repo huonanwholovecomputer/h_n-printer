@@ -133,6 +133,31 @@
   text-align: right;
   word-break: break-all;
 }
+/* 2026-12：Markdown 转换引擎标签（md_engine 非空且非 auto 时展示，如「引擎：浏览器」；
+   me / user-orders / index 三页都 @import 本文件，样式只此一份） */
+.myfile-engine-tag {
+  display: inline-block;
+  margin-top: 10rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 8rpx;
+  font-size: 20rpx;
+  line-height: 1.5;
+  color: var(--blue);
+  background: rgba(0, 122, 255, 0.10);
+  border: 1rpx solid rgba(0, 122, 255, 0.35);
+}
+.detail-file-engine {
+  font-size: 18rpx;
+  color: var(--blue);
+}
+.theme-dark .myfile-engine-tag {
+  color: var(--blue-light);
+  background: rgba(64, 156, 255, 0.14);
+  border-color: rgba(64, 156, 255, 0.45);
+}
+.theme-dark .detail-file-engine {
+  color: var(--blue-light);
+}
 
 /* ==================== 订单卡片里的文件详情弹窗（2026-11-13） ==================== */
 .filedetail-sheet {

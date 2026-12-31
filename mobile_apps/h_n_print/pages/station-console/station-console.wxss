@@ -1,0 +1,354 @@
+/* pages/station-console/station-console.wxss — 小型打印主机控制台
+   全部配色走 app.wxss 全站 CSS 变量，滑块动效与质感 100% 对齐 me.wxss .key-type-toggle / .key-type-slider。 */
+
+.container {
+  padding: 20rpx 28rpx calc(60rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+
+.sc-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 20rpx;
+}
+
+.sc-stats-text {
+  font-size: 23rpx;
+  color: var(--text-tertiary);
+}
+
+.sc-refresh-btn {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--blue);
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background: rgba(0, 122, 255, 0.10);
+  transition: transform 0.12s ease, background-color 0.25s ease;
+}
+
+.sc-card {
+  background: var(--bg-card);
+  border-radius: var(--radius-lg);
+  padding: 28rpx;
+  margin-bottom: 20rpx;
+  border: 1rpx solid var(--separator);
+  box-shadow: var(--glass-shadow-sm), var(--glass-rim);
+  transition: background 0.45s ease, border-color 0.45s ease, box-shadow 0.45s ease;
+}
+
+.sc-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-bottom: 22rpx;
+}
+
+.sc-head-left {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.sc-name {
+  font-size: 31rpx;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sc-sub {
+  font-size: 23rpx;
+  color: var(--text-tertiary);
+  margin-top: 4rpx;
+}
+
+.sc-badge {
+  font-size: 22rpx;
+  font-weight: 600;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  white-space: nowrap;
+}
+
+.sc-badge-ok { background: rgba(52, 199, 89, 0.14); color: #15803d; }
+.sc-badge-warn { background: rgba(255, 149, 0, 0.16); color: #b45309; }
+.sc-badge-err { background: rgba(255, 59, 48, 0.15); color: #c81e1e; }
+.sc-badge-muted { background: var(--gray6); color: var(--text-tertiary); }
+
+.sc-flip-banner {
+  background: rgba(255, 149, 0, 0.12);
+  border: 1rpx solid rgba(255, 149, 0, 0.36);
+  border-radius: var(--radius-md);
+  padding: 20rpx;
+  margin-bottom: 22rpx;
+  display: flex;
+  flex-direction: column;
+}
+
+.sc-flip-title {
+  font-size: 27rpx;
+  font-weight: 700;
+  color: #b45309;
+}
+
+.sc-flip-meta {
+  font-size: 23rpx;
+  color: var(--text-secondary);
+  margin: 8rpx 0 16rpx;
+}
+
+.sc-flip-actions,
+.sc-action-row {
+  display: flex;
+  gap: 16rpx;
+  margin-bottom: 22rpx;
+}
+
+.sc-flip-actions {
+  margin-bottom: 0;
+}
+
+.sc-btn {
+  border: none;
+  border-radius: var(--radius-md);
+  padding: 17rpx 22rpx;
+  font-size: 25rpx;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.3;
+  margin: 0;
+  transition: transform 0.12s ease, opacity 0.2s ease;
+}
+
+.sc-btn::after {
+  border: none;
+}
+
+.sc-btn[disabled] {
+  opacity: 0.52;
+}
+
+.sc-btn-flex {
+  flex: 1;
+}
+
+.sc-btn-sm {
+  padding: 12rpx 18rpx;
+  font-size: 23rpx;
+  white-space: nowrap;
+}
+
+.sc-btn-ok {
+  background: linear-gradient(180deg, rgba(40, 185, 86, 0.94) 0%, rgba(22, 163, 74, 0.98) 100%);
+  box-shadow: 0 2rpx 8rpx rgba(22, 163, 74, 0.22), inset 0 1rpx 0 rgba(255, 255, 255, 0.24);
+}
+
+.sc-btn-warn {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.94) 0%, rgba(217, 119, 6, 0.98) 100%);
+  box-shadow: 0 2rpx 8rpx rgba(217, 119, 6, 0.22), inset 0 1rpx 0 rgba(255, 255, 255, 0.24);
+}
+
+.sc-btn-danger {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.94) 0%, rgba(220, 38, 38, 0.98) 100%);
+  box-shadow: 0 2rpx 8rpx rgba(220, 38, 38, 0.22), inset 0 1rpx 0 rgba(255, 255, 255, 0.24);
+}
+
+/* ── 玻璃滑块轨道（与 me.wxss .key-type-toggle / .key-type-slider 同源） ── */
+.sc-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  margin-bottom: 18rpx;
+}
+
+.sc-setting-label {
+  font-size: 24rpx;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.sc-toggle {
+  position: relative;
+  display: flex;
+  flex: 1;
+  background-color: var(--gray6);
+  border-radius: 18rpx;
+  padding: 4rpx;
+  overflow: hidden;
+  transition: background-color 0.45s ease;
+}
+
+.sc-slider {
+  position: absolute;
+  top: 4rpx;
+  left: 4rpx;
+  height: calc(100% - 8rpx);
+  border-radius: 14rpx;
+  background: linear-gradient(180deg,
+    rgba(0, 122, 255, 0.88) 0%,
+    rgba(0, 105, 220, 0.94) 100%);
+  box-shadow:
+    0 2rpx 8rpx rgba(0, 122, 255, 0.25),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.35);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  z-index: 0;
+}
+
+.sc-slider.dragging {
+  transition: none;
+}
+
+.sc-slider-2 {
+  width: calc((100% - 8rpx) / 2);
+}
+
+.sc-slider-3 {
+  width: calc((100% - 8rpx) / 3);
+}
+
+.sc-opt {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12rpx 0;
+  font-size: 22rpx;
+  color: var(--text-secondary);
+  border-radius: 14rpx;
+  text-align: center;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: color 0.25s ease;
+}
+
+.sc-opt-2 { width: 50%; }
+.sc-opt-3 { width: 33.3333%; }
+
+.sc-opt.opt-active {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* ── 待打队列 ── */
+.sc-queue-box {
+  margin-top: 20rpx;
+  padding-top: 20rpx;
+  border-top: 1rpx solid var(--separator);
+}
+
+.sc-queue-head {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: block;
+  margin-bottom: 10rpx;
+}
+
+.sc-queue-empty {
+  font-size: 23rpx;
+  color: var(--text-tertiary);
+  padding: 10rpx 0;
+}
+
+.sc-queue-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 14rpx 0;
+  border-top: 1rpx solid var(--separator);
+}
+
+.sc-queue-row:first-child {
+  border-top: none;
+}
+
+.sc-queue-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sc-queue-file {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-queue-sub {
+  font-size: 22rpx;
+  color: var(--text-tertiary);
+  margin-top: 4rpx;
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+}
+
+.sc-qtag {
+  padding: 2rpx 10rpx;
+  border-radius: 8rpx;
+  font-size: 20rpx;
+  font-weight: 600;
+}
+
+.sc-qtag-warn { background: rgba(255, 149, 0, 0.16); color: #b45309; }
+.sc-qtag-info { background: rgba(0, 122, 255, 0.14); color: var(--blue); }
+
+.sc-state {
+  text-align: center;
+  padding: 80rpx 24rpx;
+  font-size: 26rpx;
+  color: var(--text-tertiary);
+}
+
+.sc-state-err {
+  color: var(--red);
+}
+
+.sc-retry {
+  display: inline-block;
+  margin-top: 20rpx;
+  padding: 10rpx 30rpx;
+  border-radius: 999rpx;
+  background: var(--blue);
+  color: #ffffff;
+  font-size: 25rpx;
+}
+
+.sc-footer-hint {
+  text-align: center;
+  font-size: 21rpx;
+  color: var(--text-quaternary);
+  padding: 16rpx 12rpx 40rpx;
+}
+
+/* ── 深色模式细调（背景/卡片/文字已由全站 CSS 变量自动切换） ── */
+.theme-dark .sc-toggle {
+  background-color: var(--gray5);
+}
+
+.theme-dark .sc-slider {
+  background: linear-gradient(180deg,
+    rgba(64, 156, 255, 0.92) 0%,
+    rgba(30, 130, 240, 0.96) 100%);
+  box-shadow:
+    0 2rpx 10rpx rgba(64, 156, 255, 0.35),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.25);
+}
+
+.theme-dark .sc-badge-ok { color: #86efac; }
+.theme-dark .sc-badge-warn,
+.theme-dark .sc-flip-title,
+.theme-dark .sc-qtag-warn { color: #fcd34d; }
+.theme-dark .sc-badge-err { color: #fca5a5; }
+.theme-dark .sc-qtag-info { color: #64b5ff; }

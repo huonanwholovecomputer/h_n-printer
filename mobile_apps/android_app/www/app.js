@@ -1045,6 +1045,8 @@ function initScrollEngines() {
     ['recentOrders', 'scroller-recent-orders', 'scrollContentRecentOrders'],
     // 云端字体库（P2 只读清单页）：没有分页下拉，所以不需要 onScroll
     ['fonts', 'scroller-fonts', 'scrollContentFonts'],
+    // 小型打印主机控制台（管理员同级遥控）
+    ['stationConsole', 'scroller-station-console', 'scrollContentStationConsole'],
   ];
   overlayScrollers.forEach(([key, scId, ctId]) => {
     const sc = document.getElementById(scId);
@@ -1575,6 +1577,10 @@ function hideView() {
   const currentView = [...document.querySelectorAll('.view')].find(v => v.style.display !== 'none');
   const mePage = document.getElementById('page-me');
   const finish = () => {
+    if (typeof stopStationConsolePoll === 'function') {
+      if (typeof scState !== 'undefined') scState.active = false;
+      stopStationConsolePoll();
+    }
     if (currentView) currentView.style.display = 'none';
     if (currentView) { currentView.classList.remove('page-push', 'page-exit-right'); currentView.style.top = ''; }
     mePage.classList.remove('page-push', 'page-enter-left');
@@ -1627,7 +1633,11 @@ window.hnHandleBack = function () {
     return true;
   }
   if (typeof closePageSizePicker === 'function') closePageSizePicker();
-  // 价格气泡 / 异常原因气泡是自绘的 fixed 层（不是 .modal-mask），返回键要先收掉它们
+  // 价格气泡 / 异常原因气泡 / 全站订单底部弹层是自绘的 fixed 层，返回键要先收掉它们
+  if (document.querySelector('.ro-sheet-mask')) {
+    if (typeof closeRoSheetsIfOpen === 'function') closeRoSheetsIfOpen();
+    return true;
+  }
   if (document.querySelector('.status-pop-mask')) {
     if (typeof closeStatusReasonPop === 'function') closeStatusReasonPop();
     return true;
@@ -1941,6 +1951,8 @@ async function loadClaimingDevices() {
       deviceChosenByUser = false;   // 重置出来的仍是自动选择
     }
     renderDeviceList();
+    // 2026-12：选中的接单设备变了 / 设备可用 Markdown 引擎刷新了 → 回退不可用引擎并重绘卡片
+    if (typeof reconcileMdEnginesForDevice === 'function') reconcileMdEnginesForDevice();
     return true;   // S1-09：给轮询调度器一个成功信号
   } catch (e) {
     /* 静默失败，保留上次列表 */
@@ -1962,7 +1974,36 @@ function normalizeDeviceStack(d) {
   return Object.assign({}, d, {
     stack_view: view,
     stack_pending: d.stack_pending === true,
+    // 2026-12：暂停接单 / 仅转换模式
+    order_paused: d.order_paused === true,
+    pause_reason: d.pause_reason || '',
+    pause_until: d.pause_until || '',
   });
+}
+
+// 暂停接单提示文案（设备条内是短徽标，完整文案显示在列表下方与成功弹窗里）
+function pauseTextOf(d) {
+  if (!d || d.order_paused !== true) return '';
+  const why = d.pause_reason || '暂停接单';
+  let until = '';
+  const raw = String(d.pause_until || '').trim();
+  const m = raw.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
+  if (m) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+    const tm = new Date(now.getTime() + 86400000);
+    const tomorrow = tm.getFullYear() + '-' + pad(tm.getMonth() + 1) + '-' + pad(tm.getDate());
+    const dstr = m[1] + '-' + m[2] + '-' + m[3];
+    until = dstr === today ? m[4]
+      : (dstr === tomorrow ? ('明日 ' + m[4]) : (m[2] + '-' + m[3] + ' ' + m[4]));
+  }
+  return why + (until ? (' · 预计 ' + until + ' 恢复') : ' · 手动恢复后继续') + '；订单将排队等待';
+}
+
+function getSelectedDevice() {
+  const id = (typeof selectedDeviceId !== 'undefined') ? selectedDeviceId : '';
+  return (claimingDevices || []).filter(d => d && d.client_id === id)[0] || null;
 }
 
 // 攒批开关的目标态：已开 → 点它就是关；未开/从未上报 → 点它是开。
@@ -1996,9 +2037,17 @@ function renderDeviceList() {
       ${d.pin ? '<text class="device-pin-badge">📌 置顶</text>' : ''}
       ${stackBadgeHtml(d)}
       ${stackToggleBtnHtml(d)}
+      ${d.order_paused ? '<text class="device-paused-badge">⏸ 暂停接单</text>' : ''}
       <text class="device-state ${d.online ? 'device-state-on' : 'device-state-off'}">${d.online ? '在线' : '离线'}</text>
     </view>`
   ).join('');
+  const hint = document.getElementById('devicePauseHint');
+  if (hint) {
+    const sel = getSelectedDevice();
+    const paused = !!(sel && sel.order_paused === true);
+    hint.textContent = paused ? ('⏸ ' + pauseTextOf(sel)) : '';
+    hint.style.display = paused ? '' : 'none';
+  }
 }
 
 // 攒批模式状态徽标（三态，2026-11 需求 2 改读**期望值** stack_view）：
@@ -2057,7 +2106,7 @@ async function toggleStackMode(clientId) {
   const d = claimingDevices[idx];
   // 兜底：该机型不需要攒批（支持自动双面 / 能力未确认）—— 就算状态异常也不放行
   if (d.auto_duplex !== false) {
-    showToast('该设备支持自动双面（或双面能力未确认），不需要攒批模式', 2500);
+    showToast(d.auto_duplex === true ? '该设备支持自动双面，不需要攒批模式' : '该设备双面能力未确认，请先在桌面端盖章后再切换攒批模式', 2500);
     return;
   }
   const enable = stackDesiredOf(d) !== true;
@@ -2118,6 +2167,8 @@ document.addEventListener('click', function (e) {
     deviceChosenByUser = true;
     selectedDeviceId = item.dataset.id;
     renderDeviceList();
+    // 2026-12：切换接单设备后，当前 md 引擎在新设备不可用 → 自动回退 auto 并重新分析
+    if (typeof reconcileMdEnginesForDevice === 'function') reconcileMdEnginesForDevice();
   }
 });
 
@@ -2356,6 +2407,7 @@ function initApp() {
     if (typeof initMePage === 'function') initMePage();
     if (typeof initRecentOrdersView === 'function') initRecentOrdersView();
     if (typeof initFontsPage === 'function') initFontsPage();
+    if (typeof initStationConsolePage === 'function') initStationConsolePage();
   });
 }
 

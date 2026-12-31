@@ -21,45 +21,41 @@ page {
   --gray5: #E5E5EA;
   --gray6: #F2F2F7;
 
-  /* Semantic colors — soft gradient background (liquid glass "sampling" surface) */
-  --bg-primary: #F2F2F7;
-  --bg-primary-gradient: linear-gradient(175deg, #F8F8FC 0%, #EDEDF3 40%, #E8E8F0 100%);
+  /* Semantic colors — 克制中性冷灰基底（去发紫渐变与塑料感双层高光） */
+  --bg-primary: #F5F6F8;
+  --bg-primary-gradient: linear-gradient(180deg, #F7F8FA 0%, #F2F3F6 100%);
   --bg-card: #FFFFFF;
-  --bg-elevated: #F2F2F7;
-  --text-primary: #000000;
-  --text-secondary: #3C3C43;
-  --text-tertiary: #8E8E93;
-  --text-quaternary: #C7C7CC;
-  --separator: rgba(60, 60, 67, 0.10);
-  --separator-strong: rgba(60, 60, 67, 0.15);
+  --bg-elevated: #F3F4F6;
+  --text-primary: #111318;
+  --text-secondary: #3F4452;
+  --text-tertiary: #717684;
+  --text-quaternary: #A1A6B4;
+  --separator: rgba(15, 23, 42, 0.07);
+  --separator-strong: rgba(15, 23, 42, 0.12);
 
-  /* ═══ Liquid Glass Material Tokens ═══ */
-  /* 平衡点：既能让背景过渡透过，卡片在浅色背景上也有足够辨识度 */
-  --glass-light:   rgba(255, 255, 255, 0.35);
-  --glass-regular: rgba(255, 255, 255, 0.58);
-  --glass-heavy:   rgba(255, 255, 255, 0.76);
-  /* Rim highlight — 顶部内高光模拟玻璃折射（浅/深色分别取值） */
-  --glass-rim:        inset 0 1rpx 0 rgba(255, 255, 255, 0.85);
-  --glass-rim-strong: inset 0 1.5rpx 0 rgba(255, 255, 255, 0.95);
-  /* Glass shadow — 外阴影模拟悬浮深度（增强后卡片层次更分明） */
-  --glass-shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.08), 0 0 0 0.5rpx rgba(0, 0, 0, 0.04);
-  --glass-shadow-md: 0 4rpx 16rpx rgba(0, 0, 0, 0.10), 0 0 0 0.5rpx rgba(0, 0, 0, 0.05);
-  --glass-shadow-lg: 0 8rpx 30rpx rgba(0, 0, 0, 0.12), 0 0 0 1rpx rgba(0, 0, 0, 0.04);
-  /* Glass border — 极细描边勾勒玻璃轮廓 */
-  --glass-border: 0.5rpx solid rgba(255, 255, 255, 0.4);
-  --glass-border-dark: 0.5rpx solid rgba(60, 60, 67, 0.07);
+  /* ═══ Matte Surface Tokens（去多余描边与刺眼顶光） ═══ */
+  --glass-light:   rgba(255, 255, 255, 0.55);
+  --glass-regular: rgba(255, 255, 255, 0.85);
+  --glass-heavy:   rgba(255, 255, 255, 0.94);
+  --glass-rim:        none;
+  --glass-rim-strong: inset 0 1rpx 0 rgba(255, 255, 255, 0.65);
+  --glass-shadow-sm: 0 2rpx 6rpx rgba(15, 23, 42, 0.04);
+  --glass-shadow-md: 0 4rpx 14rpx rgba(15, 23, 42, 0.06);
+  --glass-shadow-lg: 0 8rpx 28rpx rgba(15, 23, 42, 0.09);
+  --glass-border: 1rpx solid rgba(15, 23, 42, 0.06);
+  --glass-border-dark: 1rpx solid rgba(15, 23, 42, 0.08);
 
-  /* Legacy shadow tokens (still used in some components) */
-  --shadow-sm: 0 1rpx 4rpx rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 4rpx 16rpx rgba(0, 0, 0, 0.08);
-  --shadow-lg: 0 8rpx 32rpx rgba(0, 0, 0, 0.12);
+  /* Legacy shadow tokens */
+  --shadow-sm: 0 1rpx 3rpx rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 4rpx 12rpx rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 8rpx 24rpx rgba(15, 23, 42, 0.09);
 
   /* Typography scale */
   --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "SF Mono", "Menlo", "Monaco", "Courier New", monospace;
+    "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "Menlo", "Monaco", "Cascadia Mono", monospace;
 
-  /* Spacing scale */
+  /* Spacing scale（8rpx 基准栅格） */
   --space-xs: 8rpx;
   --space-sm: 12rpx;
   --space-md: 16rpx;
@@ -67,11 +63,11 @@ page {
   --space-xl: 24rpx;
   --space-2xl: 32rpx;
 
-  /* Radii — slightly larger for Liquid Glass aesthetic */
-  --radius-sm: 12rpx;
-  --radius-md: 16rpx;
-  --radius-lg: 22rpx;
-  --radius-xl: 28rpx;
+  /* Radii — 收紧肥大胶囊圆角，更利落干练 */
+  --radius-sm: 10rpx;
+  --radius-md: 14rpx;
+  --radius-lg: 18rpx;
+  --radius-xl: 22rpx;
 
   height: 100vh;
   display: flex;
@@ -297,11 +293,9 @@ page {
   gap: var(--space-sm);
 }
 
+/* 去 AI 味 #1：隐藏左侧彩色装饰条（保留 DOM 节点以兼容验收脚本） */
 .section-header-bar {
-  width: 6rpx;
-  height: 28rpx;
-  background-color: var(--blue);
-  border-radius: 3rpx;
+  display: none;
 }
 
 .section-header-title {
@@ -749,11 +743,11 @@ page {
   width: 100vw;
   height: 100vh;
   z-index: 0;
-  background-color: #F2F2F7;
+  background-color: #F5F6F8;
   pointer-events: none;
   transition: background-color 0.45s ease;
 }
-/* 浅色渐变叠层 — 浅色模式可见，深色模式淡出 */
+/* 浅色渐变叠层 — 中性冷灰，无紫调 */
 .theme-bg-layer::before {
   content: '';
   position: absolute;
@@ -761,11 +755,11 @@ page {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(175deg, #F8F8FC 0%, #EDEDF3 40%, #E8E8F0 100%);
+  background: linear-gradient(180deg, #F7F8FA 0%, #F2F3F6 100%);
   opacity: 1;
   transition: opacity 0.45s ease;
 }
-/* 深色渐变叠层 — 浅色模式隐藏，深色模式淡入 */
+/* 深色渐变叠层 — VS Code Dark Modern 柔和深灰基底（提亮去压抑） */
 .theme-bg-layer::after {
   content: '';
   position: absolute;
@@ -773,7 +767,7 @@ page {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(175deg, #222226 0%, #1C1C1E 40%, #18181C 100%);
+  background: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
   opacity: 0;
   transition: opacity 0.45s ease;
 }
@@ -782,7 +776,7 @@ page {
 .theme-bg-layer.bg-dark::after  { opacity: 1; }
 
 .theme-bg-layer.bg-dark {
-  background-color: #1C1C1E;
+  background-color: #1F1F22;
 }
 
 /* 确保导航栏在遮罩层之上 */
@@ -806,42 +800,41 @@ page {
    13. Dark Mode — Liquid Glass dark materials
    ============================================================ */
 
-/* 深色模式：覆盖浅色变量 */
+/* 深色模式：VS Code Dark Modern 柔和层级（窗口底 #1F1F22 → 卡片 #28282C → 浮层 #323238） */
 .theme-dark {
-  /* Semantic colors — dark */
-  --bg-primary: #1C1C1E;
-  --bg-primary-gradient: linear-gradient(175deg, #222226 0%, #1C1C1E 40%, #18181C 100%);
-  --bg-card: #2C2C2E;
-  --bg-elevated: #1C1C1E;
-  --text-primary: #FFFFFF;
-  --text-secondary: #EBEBF5;
-  --text-tertiary: #98989D;
-  --text-quaternary: #636366;
-  --separator: rgba(84, 84, 88, 0.40);
-  --separator-strong: rgba(84, 84, 88, 0.55);
-  --shadow-sm: 0 1rpx 4rpx rgba(0, 0, 0, 0.2);
-  --shadow-md: 0 4rpx 16rpx rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 8rpx 32rpx rgba(0, 0, 0, 0.4);
+  --bg-primary: #1F1F22;
+  --bg-primary-gradient: linear-gradient(180deg, #212123 0%, #1C1C1F 100%);
+  --bg-card: #28282C;
+  --bg-elevated: #323238;
+  --text-primary: #F3F4F6;
+  --text-secondary: #D4D4D8;
+  --text-tertiary: #9CA3AF;
+  --text-quaternary: #6E727E;
+  --separator: rgba(255, 255, 255, 0.10);
+  --separator-strong: rgba(255, 255, 255, 0.16);
+  --shadow-sm: 0 1rpx 4rpx rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 8rpx 28rpx rgba(0, 0, 0, 0.40);
 
-  /* ── Dark Liquid Glass Materials ── */
-  --glass-regular: rgba(255, 255, 255, 0.08);
-  --glass-heavy:  rgba(255, 255, 255, 0.12);
-  --glass-light:  rgba(255, 255, 255, 0.04);
-  --glass-rim:     inset 0 1rpx 0 rgba(255, 255, 255, 0.07);
+  /* ── Dark Surface Materials ── */
+  --glass-regular: rgba(255, 255, 255, 0.085);
+  --glass-heavy:  rgba(255, 255, 255, 0.13);
+  --glass-light:  rgba(255, 255, 255, 0.045);
+  --glass-rim:     inset 0 1rpx 0 rgba(255, 255, 255, 0.06);
   --glass-rim-strong: inset 0 1rpx 0 rgba(255, 255, 255, 0.10);
-  --glass-shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.30), 0 0 0 0.5rpx rgba(255, 255, 255, 0.04);
-  --glass-shadow-md: 0 4rpx 16rpx rgba(0, 0, 0, 0.35), 0 0 0 0.5rpx rgba(255, 255, 255, 0.05);
-  --glass-shadow-lg: 0 8rpx 30rpx rgba(0, 0, 0, 0.42), 0 0 0 1rpx rgba(255, 255, 255, 0.05);
-  --glass-border: 0.5rpx solid rgba(255, 255, 255, 0.07);
-  --glass-border-dark: 0.5rpx solid rgba(84, 84, 88, 0.22);
+  --glass-shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.22);
+  --glass-shadow-md: 0 4rpx 14rpx rgba(0, 0, 0, 0.28);
+  --glass-shadow-lg: 0 8rpx 26rpx rgba(0, 0, 0, 0.38);
+  --glass-border: 1rpx solid rgba(255, 255, 255, 0.10);
+  --glass-border-dark: 1rpx solid rgba(255, 255, 255, 0.12);
 
-  /* Raw grays — iOS dark mode equivalents, prevents white flash on :active/hover */
-  --gray: #98989D;
-  --gray2: #636366;
-  --gray3: #545458;
-  --gray4: #48484A;
-  --gray5: #3A3A3C;
-  --gray6: #2C2C2E;
+  /* Raw grays — VS Code Dark Modern 阶梯 */
+  --gray: #9CA3AF;
+  --gray2: #6E727E;
+  --gray3: #525560;
+  --gray4: #40434C;
+  --gray5: #363840;
+  --gray6: #2A2C32;
 }
 
 /* 深色模式：导航栏 — 深色玻璃 + 浅色文字 */
@@ -889,6 +882,11 @@ page {
    深色下改成比卡片更深的内凹轨道（与份数轨道同调，视觉成组）+ 细内描边让边界清晰。 */
 .theme-dark .duplex-toggle,
 .theme-dark .img-ori-toggle {
+  background-color: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 0 0 1rpx rgba(255, 255, 255, 0.07);
+}
+/* 2026-12：Markdown 转换引擎分段控件（.md-eng-toggle 同属 img-ori-toggle 体系，独立选择器便于核对） */
+.theme-dark .md-eng-toggle {
   background-color: rgba(0, 0, 0, 0.24);
   box-shadow: inset 0 0 0 1rpx rgba(255, 255, 255, 0.07);
 }
@@ -962,13 +960,13 @@ page {
 .theme-dark .status-printing { background-color: rgba(100, 181, 246, 0.15); color: #64B5F6; }
 .theme-dark .status-accepted { background-color: rgba(100, 181, 246, 0.15); color: #64B5F6; }
 .theme-dark .status-offline_unknown { background-color: rgba(255, 213, 79, 0.15); color: #FFD54F; }
-.theme-dark .status-sent { background-color: rgba(129, 199, 132, 0.15); color: #81C784; }
+.theme-dark .status-sent { background-color: transparent; padding-left: 0; padding-right: 0; color: #81C784; }
 .theme-dark .status-failed { background-color: rgba(229, 115, 115, 0.15); color: #E57373; }
 .theme-dark .status-abandoned { background-color: rgba(186, 104, 200, 0.15); color: #BA68C8; }
 .theme-dark .status-reserved { background-color: rgba(255, 213, 79, 0.15); color: #FFD54F; }
 .theme-dark .status-rejected { background-color: rgba(255, 179, 77, 0.15); color: #FFB74D; }
-.theme-dark .status-canceled { background-color: rgba(174, 174, 178, 0.15); color: #AEAEB2; }
-.theme-dark .status-delivered { background-color: rgba(129, 199, 132, 0.15); color: #81C784; }
+.theme-dark .status-canceled { background-color: transparent; padding-left: 0; padding-right: 0; color: #AEAEB2; }
+.theme-dark .status-delivered { background-color: transparent; padding-left: 0; padding-right: 0; color: #81C784; }
 
 /* 深色模式：detail file row — glass */
 .theme-dark .detail-file-row {
