@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
+using Hn.Backend.Data;
+using Hn.Backend.Files;
 using Hn.Backend.Http;
 using Hn.Backend.Settlement;
 
@@ -12,6 +15,10 @@ public static class SettlementEndpoints
     {
         var auth = app.Services.GetRequiredService<AuthService>();
         var svc = app.Services.GetRequiredService<SettlementService>();
+        var limiter = app.Services.GetRequiredService<InMemoryRateLimiter>();
+        var thumbs = app.Services.GetRequiredService<ThumbnailService>();
+        var audit = app.Services.GetRequiredService<FileAuditService>();
+        var factory = app.Services.GetRequiredService<SqliteConnectionFactory>();
 
         app.MapGet("/api/finance/config", async (HttpContext context) =>
         {
@@ -50,9 +57,73 @@ public static class SettlementEndpoints
         {
             var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
             if (admin is null) return WebJson.AuthFailure(failure!);
+            if (!limiter.TryAcquire("recent_orders:" + admin.OpenId, 60, TimeSpan.FromMinutes(1)))
+                return WebJson.Fail(429, "请求过于频繁，请稍后再试");
             var q = context.Request.Query;
             var paging = q.ContainsKey("page") || q.ContainsKey("per_page");
-            return WebJson.Result(await svc.GetRecentOrdersAsync(q["limit"], q["page"], q["per_page"], paging, context.RequestAborted).ConfigureAwait(false));
+            return WebJson.Result(await svc.GetRecentOrdersAsync(q["limit"], q["page"], q["per_page"], paging,
+                q["q"], q["status"], q["source"], q["date"], context.RequestAborted).ConfigureAwait(false));
+        });
+
+        // 管理端读取本地单云缩略图（设备 admin token；按客户端 IP 限流；严格参数/穿越校验）。
+        app.MapGet("/api/admin/local_order_thumb", async (HttpContext context) =>
+        {
+            var (device, failure) = await auth.RequireDeviceScopeAsync(context, "admin").ConfigureAwait(false);
+            if (device is null) return WebJson.AuthFailure(failure!);
+            var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            if (ip.Length > 64) ip = ip[..64];
+            if (!limiter.TryAcquire("admin_local_thumb:" + ip, 180, TimeSpan.FromMinutes(1)))
+                return WebJson.Fail(429, "请求过于频繁，请稍后再试", "rate_limited");
+            var q = context.Request.Query;
+            var rawOrder = q["order_number"].ToString();
+            var rawName = q["name"].ToString();
+            var orderNumber = rawOrder.Trim();
+            var name = rawName.Trim();
+            if (orderNumber.Length == 0 || name.Length == 0)
+                return WebJson.Fail(400, "缺少 order_number 或 name", "bad_args");
+            if (orderNumber.Length > 64 || name.Length > 200)
+                return WebJson.Fail(400, "order_number 或 name 过长", "bad_args");
+            if (!IsSafeOrderNumber(orderNumber))
+                return WebJson.Fail(400, "order_number 不合法", "bad_args");
+            if (!IsSafeThumbName(rawName, name))
+                return WebJson.Fail(400, "name 不合法", "bad_args");
+            var page = 1;
+            var pageRaw = q["page"].ToString().Trim();
+            if (pageRaw.Length > 0 && !int.TryParse(pageRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out page)) page = 1;
+            page = Math.Clamp(page, 1, 999);
+            var (data, mime, pages) = await thumbs.GetOrderThumbAsync(orderNumber, name, page, context.RequestAborted).ConfigureAwait(false);
+            if (data is null)
+            {
+                if (page > 1 && pages > 0)
+                {
+                    return Results.Json(new JsonObject
+                    {
+                        ["success"] = false, ["code"] = "page_out_of_range", ["pages"] = pages,
+                        ["message"] = $"第 {page} 页没有云端缩略图（云端仅保存了前 {pages} 页）",
+                    }, statusCode: 404);
+                }
+                if (!await OrderExistsAsync(factory, orderNumber, context.RequestAborted).ConfigureAwait(false))
+                {
+                    return Results.Json(new JsonObject
+                    {
+                        ["success"] = false, ["code"] = "order_not_found",
+                        ["message"] = "云端未找到该本地订单记录，无法获取缩略图",
+                    }, statusCode: 404);
+                }
+                return Results.Json(new JsonObject
+                {
+                    ["success"] = false, ["code"] = "thumb_missing",
+                    ["message"] = "云端暂无该本地单缩略图（可能打印时该电脑离线、工具版本过旧未回传，或已按保留期自动/手动清理）",
+                }, statusCode: 404);
+            }
+            var isWebp = string.Equals(mime, "image/webp", StringComparison.OrdinalIgnoreCase);
+            await audit.RecordAsync("local_order_thumb", "ok", orderNumber, "", "printer", isWebp ? ".webp" : ".jpeg",
+                ct: context.RequestAborted).ConfigureAwait(false);
+            context.Response.Headers["X-Preview-Page"] = page.ToString(CultureInfo.InvariantCulture);
+            context.Response.Headers["X-Preview-Pages"] = (pages > 0 ? pages : page).ToString(CultureInfo.InvariantCulture);
+            context.Response.Headers["X-Thumb-Source"] = "cloud";
+            context.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.Bytes(data, isWebp ? "image/webp" : "image/jpeg");
         });
 
         app.MapGet("/api/admin/recent_orders_limit", async (HttpContext context) =>
@@ -98,5 +169,32 @@ public static class SettlementEndpoints
             if (device is null) return WebJson.AuthFailure(failure!);
             return WebJson.Result(await svc.StatisticsMonthsAsync(context.RequestAborted).ConfigureAwait(false));
         });
+    }
+
+    private static bool IsSafeOrderNumber(string value)
+    {
+        if (value.Length is < 1 or > 64) return false;
+        if (value.StartsWith('.') || value.EndsWith('.') || value.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (var c in value)
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-')) return false;
+        return true;
+    }
+
+    private static bool IsSafeThumbName(string raw, string trimmed)
+    {
+        if (trimmed.Length is < 1 or > 200) return false;
+        foreach (var c in raw)
+            if (c is '/' or '\\' or '\0' || char.IsControl(c)) return false;
+        if (raw.Contains("..", StringComparison.Ordinal) || trimmed.Contains("..", StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    private static async Task<bool> OrderExistsAsync(SqliteConnectionFactory factory, string orderNumber, CancellationToken ct)
+    {
+        await using var conn = await factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM orders WHERE order_number=$n LIMIT 1";
+        cmd.Parameters.AddWithValue("$n", orderNumber);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
     }
 }

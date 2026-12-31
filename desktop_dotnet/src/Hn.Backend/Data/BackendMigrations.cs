@@ -442,5 +442,69 @@ public static class BackendMigrations
                 PRIMARY KEY(station_id, task_id)
             );
             """),
+        new BackendMigration(7, "m4_order_color_nup_ppt_station_v7", """
+            ALTER TABLE order_files ADD COLUMN color_mode TEXT NOT NULL DEFAULT 'grayscale';
+            ALTER TABLE order_files ADD COLUMN pages_per_sheet INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE order_files ADD COLUMN "collate" INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE order_files ADD COLUMN ppt_options TEXT NOT NULL DEFAULT '{}';
+            ALTER TABLE orders ADD COLUMN station_id TEXT NOT NULL DEFAULT '';
+            ALTER TABLE stations ADD COLUMN owner_name TEXT NOT NULL DEFAULT '';
+            ALTER TABLE stations ADD COLUMN status TEXT NOT NULL DEFAULT 'offline';
+            ALTER TABLE stations ADD COLUMN schedule_json TEXT NOT NULL DEFAULT '{}';
+            ALTER TABLE stations ADD COLUMN max_queue INTEGER NOT NULL DEFAULT 20;
+            ALTER TABLE stations ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '{"auto_start":true,"duplex":"none","panel":false}';
+            ALTER TABLE stations ADD COLUMN last_seen TEXT NOT NULL DEFAULT '';
+            ALTER TABLE stations ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+            CREATE TABLE IF NOT EXISTS station_commands (
+                cmd_id        TEXT PRIMARY KEY,
+                station_id    TEXT NOT NULL,
+                command       TEXT NOT NULL,
+                task_id       INTEGER NOT NULL DEFAULT 0,
+                order_id      INTEGER NOT NULL DEFAULT 0,
+                batch_id      TEXT NOT NULL DEFAULT '',
+                payload_json  TEXT NOT NULL DEFAULT '{}',
+                source        TEXT NOT NULL DEFAULT '',
+                issued_by     TEXT NOT NULL DEFAULT '',
+                status        TEXT NOT NULL DEFAULT 'pending',
+                ack_message   TEXT NOT NULL DEFAULT '',
+                ttl_seconds   INTEGER NOT NULL DEFAULT 60,
+                created_at    TEXT NOT NULL,
+                expires_at    TEXT NOT NULL,
+                acked_at      TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_station_commands_station_status
+                ON station_commands(station_id, status, created_at);
+            """),
+        new BackendMigration(8, "m8_station_batches_and_audit_lossless_v8", """
+            CREATE TABLE IF NOT EXISTS station_batches (
+                batch_id        TEXT PRIMARY KEY,
+                station_id      TEXT NOT NULL DEFAULT '',
+                task_id         INTEGER NOT NULL DEFAULT 0,
+                order_id        INTEGER NOT NULL DEFAULT 0,
+                stage           TEXT NOT NULL DEFAULT 'planned',
+                sheets_expected INTEGER NOT NULL DEFAULT 0,
+                sheets_counted  INTEGER NOT NULL DEFAULT 0,
+                printed_at      TEXT NOT NULL DEFAULT '',
+                created_at      TEXT NOT NULL DEFAULT '',
+                updated_at      TEXT NOT NULL DEFAULT ''
+            );
+            -- 旧 Python station_events 的完整历史列；新代码仍用 (station_id,event_id) 主键，
+            -- 旧自增 id 作为历史身份保留（新插入为 NULL）。
+            ALTER TABLE station_events ADD COLUMN id INTEGER;
+            ALTER TABLE station_events ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT '';
+            ALTER TABLE station_events ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+            ALTER TABLE station_events ADD COLUMN order_id INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE station_events ADD COLUMN task_id INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE station_events ADD COLUMN fingerprint TEXT NOT NULL DEFAULT '';
+            ALTER TABLE station_events ADD COLUMN outcome TEXT NOT NULL DEFAULT 'applied';
+            ALTER TABLE station_events ADD COLUMN stage_before TEXT NOT NULL DEFAULT '';
+            ALTER TABLE station_events ADD COLUMN stage_after TEXT NOT NULL DEFAULT '';
+            ALTER TABLE station_events ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+            ALTER TABLE download_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT '';
+            ALTER TABLE download_codes ADD COLUMN rotate_every_days INTEGER DEFAULT 0;
+            ALTER TABLE download_codes ADD COLUMN superseded_by INTEGER DEFAULT NULL;
+            ALTER TABLE download_codes ADD COLUMN revoked_by TEXT DEFAULT NULL;
+            ALTER TABLE app_flags ADD COLUMN updated_by TEXT NOT NULL DEFAULT '';
+            """),
     };
 }

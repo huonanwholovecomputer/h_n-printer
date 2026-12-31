@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Hn.Backend.Auth;
 using Hn.Backend.Data;
 using Hn.Backend.Runtime;
@@ -27,6 +29,9 @@ public sealed class NullPreviewConverter : IPreviewConverter
 /// </summary>
 public sealed class FilePreviewService
 {
+    private const int MaxDiskPreviewBytes = 16 * 1024 * 1024;
+    private static readonly Regex UnsafePreviewIdChars = new("[^0-9A-Za-z_-]", RegexOptions.CultureInvariant);
+    private static readonly Regex DiskPreviewName = new(@"^(\d{1,20})(?:_p(\d{1,3}))?(?:_([tpz]))?\.(jpe?g|webp)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly SqliteConnectionFactory _factory;
     private readonly BackendOptions _options;
     private readonly FileStorageService _storage;
@@ -46,6 +51,135 @@ public sealed class FilePreviewService
     }
 
     public string MimeFor(string format) => format.Equals("webp", StringComparison.OrdinalIgnoreCase) ? "image/webp" : "image/jpeg";
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return true; }
+    }
+
+    private static bool IsStrictChild(string root, string candidate)
+    {
+        var cleanRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var prefix = cleanRoot + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return candidate.Length > prefix.Length && candidate.StartsWith(prefix, comparison);
+    }
+
+    private static string? SafePreviewId(string? fileId)
+    {
+        var safe = UnsafePreviewIdChars.Replace(fileId ?? "", "");
+        if (safe.Length > 64) safe = safe[..64];
+        return safe.Length == 0 ? null : safe;
+    }
+
+    private static bool TryReadPreviewFile(string root, string fileName, out byte[]? bytes, out string format)
+    {
+        bytes = null; format = "jpeg";
+        if (string.IsNullOrWhiteSpace(fileName) || string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal) is false
+            || fileName.Contains("..", StringComparison.Ordinal)
+            || fileName.IndexOfAny(new[] { '/', '\\', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }) >= 0
+            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return false;
+        try
+        {
+            var full = Path.GetFullPath(Path.Combine(root, fileName));
+            if (!IsStrictChild(root, full) || !File.Exists(full) || IsReparsePoint(full)) return false;
+            var info = new FileInfo(full);
+            if (info.Length <= 0 || info.Length > MaxDiskPreviewBytes) return false;
+            bytes = File.ReadAllBytes(full);
+            format = full.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ? "webp" : "jpeg";
+            return bytes.Length > 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            bytes = null;
+            return false;
+        }
+    }
+
+    private static int ReadDiskPreviewPages(string root, string stem)
+    {
+        var metaName = stem + ".json";
+        try
+        {
+            var full = Path.GetFullPath(Path.Combine(root, metaName));
+            if (!IsStrictChild(root, full) || !File.Exists(full) || IsReparsePoint(full)) return 1;
+            if (new FileInfo(full).Length is <= 0 or > 64 * 1024) return 1;
+            if (JsonNode.Parse(File.ReadAllText(full)) is JsonObject obj
+                && obj["pages"] is JsonValue v && v.TryGetValue<int>(out var pages) && pages > 0)
+                return Math.Clamp(pages, 1, 999);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or JsonException)
+        {
+        }
+        return 1;
+    }
+
+    /// <summary>旧 Flask uploads/previews 只读回退：SQLite 未命中时按 file_id + mtime 命名读盘，不写库。</summary>
+    private (byte[] Bytes, string Format, int Pages)? ReadDiskCache(FileStorageService.FileRow row, int page)
+    {
+        if (string.IsNullOrWhiteSpace(_options.UploadDirectory)) return null;
+        string root;
+        try { root = Path.GetFullPath(Path.Combine(_options.UploadDirectory, "previews")); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+        if (!Directory.Exists(root) || IsReparsePoint(root)) return null;
+        var safeId = SafePreviewId(row.Id);
+        if (safeId is null) return null;
+        page = Math.Clamp(page, 1, 999);
+        var mtime = "0";
+        try
+        {
+            if (File.Exists(row.Path))
+                mtime = new DateTimeOffset(File.GetLastWriteTimeUtc(row.Path)).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        var stem = $"{safeId}_{mtime}";
+        var exact = new List<string>();
+        if (page <= 1)
+        {
+            exact.Add($"{stem}.jpg"); exact.Add($"{stem}_z.webp"); exact.Add($"{stem}_p.webp");
+            exact.Add($"{stem}_p.jpg"); exact.Add($"{stem}_t.webp"); exact.Add($"{stem}_t.jpg");
+        }
+        else
+        {
+            exact.Add($"{stem}_p{page}.jpg"); exact.Add($"{stem}_p{page}_z.webp"); exact.Add($"{stem}_p{page}_p.webp");
+            exact.Add($"{stem}_p{page}_p.jpg"); exact.Add($"{stem}_p{page}_t.webp"); exact.Add($"{stem}_p{page}_t.jpg");
+        }
+        foreach (var name in exact)
+            if (TryReadPreviewFile(root, name, out var bytes, out var format))
+                return (bytes!, format, Math.Max(page, ReadDiskPreviewPages(root, stem)));
+
+        // 目录同步可能不保留源文件 mtime；精确 stem 未命中时，在 root 内按安全文件名枚举同一 file_id/页。
+        var prefix = safeId + "_";
+        var scanned = new List<(long Mtime, int Rank, string Stem, string Name)>();
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (IsReparsePoint(file)) continue;
+                var name = Path.GetFileName(file);
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                var match = DiskPreviewName.Match(name[prefix.Length..]);
+                if (!match.Success) continue;
+                var candidatePage = match.Groups[2].Success
+                    ? int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture) : 1;
+                if (candidatePage != page) continue;
+                var tierRank = match.Groups[3].Success
+                    ? (match.Groups[3].Value.Equals("z", StringComparison.OrdinalIgnoreCase) ? 3
+                        : match.Groups[3].Value.Equals("p", StringComparison.OrdinalIgnoreCase) ? 2 : 1)
+                    : 4;
+                if (!long.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var mtimeValue)) continue;
+                scanned.Add((mtimeValue, tierRank, $"{safeId}_{match.Groups[1].Value}", name));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        foreach (var item in scanned.OrderByDescending(x => x.Mtime).ThenByDescending(x => x.Rank))
+            if (TryReadPreviewFile(root, item.Name, out var bytes, out var format))
+                return (bytes!, format, Math.Max(page, ReadDiskPreviewPages(root, item.Stem)));
+        return null;
+    }
 
     private async Task<(byte[] Bytes, string Format, int Pages)?> ReadCacheAsync(string fileId, int page, CancellationToken ct)
     {
@@ -91,6 +225,8 @@ public sealed class FilePreviewService
         page = Math.Clamp(page, 1, 999);
         var cached = await ReadCacheAsync(row.Id, page, ct).ConfigureAwait(false);
         if (cached is not null) return new PreviewOutcome(cached.Value.Bytes, cached.Value.Format, cached.Value.Pages, false);
+        var diskCached = ReadDiskCache(row, page);
+        if (diskCached is not null) return new PreviewOutcome(diskCached.Value.Bytes, diskCached.Value.Format, diskCached.Value.Pages, false);
         var ext = Path.GetExtension(row.SavedName).ToLowerInvariant();
         if (!File.Exists(row.Path)) return null;
         var thumb = await _thumbs.GetCloudThumbAsync(row.Id, page, ct).ConfigureAwait(false);

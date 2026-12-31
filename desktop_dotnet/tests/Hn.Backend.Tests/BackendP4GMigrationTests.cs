@@ -290,7 +290,7 @@ public class BackendP4GMigrationTests : IDisposable
         var summary = JsonNode.Parse(stdout.ToString())!.AsObject();
         Assert.True(summary["success"]!.GetValue<bool>());
         Assert.Equal("ok", summary["integrity_check"]!.GetValue<string>());
-        Assert.Equal(6, summary["schema_version"]!.GetValue<int>());
+        Assert.Equal(8, summary["schema_version"]!.GetValue<int>());
 
         await using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dst, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
         {
@@ -513,5 +513,78 @@ public class BackendP4GMigrationTests : IDisposable
             old.CommandText = "SELECT COUNT(*) FROM app_flags WHERE key='old_marker'";
             Assert.Equal(0L, Convert.ToInt64(await old.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
         }
+    }
+
+    [Fact]
+    public async Task V8_migration_preserves_station_batches_station_events_all_audit_columns_and_counts_fk_warnings()
+    {
+        var src = Path.Combine(_root, "v8-src");
+        Directory.CreateDirectory(src);
+        await ExecAsync(Path.Combine(src, "orders.db"), """
+            CREATE TABLE files (id TEXT PRIMARY KEY, original_name TEXT NOT NULL, saved_name TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT, file TEXT NOT NULL, copies INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'printing', created_at TEXT NOT NULL, openid TEXT DEFAULT '');
+            CREATE TABLE order_files (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, file_id TEXT, file_name TEXT NOT NULL,
+                copies INTEGER DEFAULT 1, page_count INTEGER DEFAULT 1, price_per_page REAL DEFAULT 0.25, total_price REAL DEFAULT 0,
+                is_free INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'printing', created_at TEXT NOT NULL);
+            CREATE TABLE station_batches (
+                batch_id TEXT PRIMARY KEY, station_id TEXT NOT NULL DEFAULT '', task_id INTEGER NOT NULL DEFAULT 0, order_id INTEGER NOT NULL DEFAULT 0,
+                stage TEXT NOT NULL DEFAULT 'planned', sheets_expected INTEGER NOT NULL DEFAULT 0, sheets_counted INTEGER NOT NULL DEFAULT 0,
+                printed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+            CREATE TABLE station_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key TEXT NOT NULL UNIQUE, event_id TEXT NOT NULL DEFAULT '',
+                station_id TEXT NOT NULL DEFAULT '', batch_id TEXT NOT NULL DEFAULT '', order_id INTEGER NOT NULL DEFAULT 0,
+                task_id INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '',
+                outcome TEXT NOT NULL DEFAULT 'applied', stage_before TEXT NOT NULL DEFAULT '', stage_after TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL);
+            INSERT INTO orders(id,file_id,file,copies,status,created_at,openid) VALUES
+                (1,'missing-a','TEST-v8-a.pdf',1,'sent','2026-12-21 10:00:00','TEST-V8-USER'),
+                (2,'missing-b','TEST-v8-b.pdf',1,'sent','2026-12-21 10:00:00','TEST-V8-USER');
+            INSERT INTO station_batches VALUES('batch-v8','station-v8',71,1,'done',4,4,'2026-12-21 10:05:00','2026-12-21 10:00:00','2026-12-21 10:05:00');
+            INSERT INTO station_events(id,dedupe_key,event_id,station_id,batch_id,order_id,task_id,kind,fingerprint,outcome,stage_before,stage_after,created_at) VALUES
+                (88,'dk-1','ev-1','station-v8','batch-v8',1,71,'print_success','fp-1','applied','printed','done','2026-12-21 10:05:00'),
+                (89,'dk-2','ev-2','station-v8','batch-v8',1,71,'print_fail','fp-2','rejected','queued','','2026-12-21 10:06:00');
+            """);
+        await ExecAsync(Path.Combine(src, "users.db"), """
+            CREATE TABLE users (openid TEXT PRIMARY KEY, updated_at TEXT NOT NULL);
+            CREATE TABLE download_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, family TEXT NOT NULL DEFAULT 'temp', mode TEXT NOT NULL DEFAULT 'periodic',
+                created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, expires_at TEXT DEFAULT NULL, rotate_every_days INTEGER DEFAULT 0,
+                grace_hours INTEGER DEFAULT 0, max_uses INTEGER DEFAULT NULL, max_devices INTEGER DEFAULT NULL, used_count INTEGER NOT NULL DEFAULT 0,
+                device_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', superseded_by INTEGER DEFAULT NULL, note TEXT DEFAULT '',
+                revoked_at TEXT DEFAULT NULL, revoked_by TEXT DEFAULT NULL, last_used_at TEXT DEFAULT NULL);
+            CREATE TABLE app_flags (name TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '');
+            INSERT INTO download_codes(id,code,family,mode,created_by,created_at,expires_at,rotate_every_days,grace_hours,max_uses,max_devices,
+                used_count,device_count,status,superseded_by,note,revoked_at,revoked_by,last_used_at)
+                VALUES(9,'TESTCODEV8','temp','periodic','TEST-CREATOR-V8','2026-12-01 00:00:00','2099-01-01 00:00:00',30,12,0,0,
+                    0,0,'revoked',10,'TEST audit note','2026-12-20 10:00:00','TEST-REVOKER-V8',NULL);
+            INSERT INTO app_flags VALUES('TEST_V8_FLAG','1','2026-12-21 09:00:00','TEST-AUDIT-UPDATER');
+            """);
+        var dst = Path.Combine(_root, "v8-out", "backend.db");
+        var stdout = new StringWriter(); var stderr = new StringWriter();
+        var exit = await PythonDbMigrator.RunAsync(new[] { "--migrate-python-db", src, dst }, stdout, stderr);
+        Assert.True(exit == 0, $"exit={exit} stderr={stderr} stdout={stdout}");
+        var summary = JsonNode.Parse(stdout.ToString())!.AsObject();
+        Assert.Equal(8, summary["schema_version"]!.GetValue<int>());
+        var warnings = summary["warnings"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
+        Assert.Contains(warnings, w => w.Contains("共 2 行", StringComparison.Ordinal) && w.Contains("首条 orders;", StringComparison.Ordinal));
+        Assert.Equal(1, summary["tables"]!["station_batches"]!.GetValue<int>());
+        Assert.Equal(2, summary["tables"]!["station_events"]!.GetValue<int>());
+
+        await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dst, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        await conn.OpenAsync();
+        async Task<string> Text(string sql)
+        {
+            await using var q = conn.CreateCommand(); q.CommandText = sql;
+            return Convert.ToString(await q.ExecuteScalarAsync(), CultureInfo.InvariantCulture) ?? "";
+        }
+        Assert.Equal("batch-v8|station-v8|71|1|done|4|4|2026-12-21 10:05:00|2026-12-21 10:00:00|2026-12-21 10:05:00",
+            await Text("SELECT batch_id||'|'||station_id||'|'||task_id||'|'||order_id||'|'||stage||'|'||sheets_expected||'|'||sheets_counted||'|'||printed_at||'|'||created_at||'|'||updated_at FROM station_batches"));
+        Assert.Equal("88|dk-1|ev-1|station-v8|batch-v8|1|71|print_success|fp-1|applied|printed|done|2026-12-21 10:05:00|2026-12-21 10:05:00|1|done|{}",
+            await Text("SELECT id||'|'||dedupe_key||'|'||event_id||'|'||station_id||'|'||batch_id||'|'||order_id||'|'||task_id||'|'||kind||'|'||fingerprint||'|'||outcome||'|'||stage_before||'|'||stage_after||'|'||created_at||'|'||received_at||'|'||applied||'|'||status||'|'||response FROM station_events WHERE id=88"));
+        Assert.Equal("89|0|rejected", await Text("SELECT id||'|'||applied||'|'||status FROM station_events WHERE id=89"));
+        Assert.Equal("TEST-CREATOR-V8|30|10|TEST-REVOKER-V8|2026-12-20 22:00:00",
+            await Text("SELECT created_by||'|'||rotate_every_days||'|'||superseded_by||'|'||revoked_by||'|'||grace_expires_at FROM download_codes WHERE id=9"));
+        Assert.Equal("TEST-AUDIT-UPDATER", await Text("SELECT updated_by FROM app_flags WHERE key='TEST_V8_FLAG'"));
     }
 }

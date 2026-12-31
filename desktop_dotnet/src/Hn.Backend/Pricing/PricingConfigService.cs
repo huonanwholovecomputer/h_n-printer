@@ -32,6 +32,8 @@ public sealed class PricingConfigService
     {
         ["simplex_price"] = 0.2,
         ["duplex_price"] = 0.3,
+        ["color_simplex_price"] = 0.4,
+        ["color_duplex_price"] = 0.6,
         ["cover_page_price"] = 0.1,
         ["delivery_locations"] = new JsonArray(),
         ["delivery_percentages"] = new JsonObject(),
@@ -59,7 +61,13 @@ public sealed class PricingConfigService
                 return ServiceResult.Fail(500, "定价配置不可用");
             var node = JsonNode.Parse(await File.ReadAllTextAsync(_path, Encoding.UTF8, cancellationToken).ConfigureAwait(false));
             if (node is not JsonObject obj) return ServiceResult.Fail(500, "定价配置不可用");
-            return ServiceResult.Ok(new JsonObject { ["success"] = true, ["pricing"] = obj.DeepClone() });
+            var pricing = (JsonObject)obj.DeepClone();
+            // 旧 pricing.json 缺彩价/黑白价时 GET 响应补默认，不因缺键失败；四价始终可见。
+            FillMissing(pricing, "simplex_price", 0.2);
+            FillMissing(pricing, "duplex_price", 0.3);
+            FillMissing(pricing, "color_simplex_price", 0.4);
+            FillMissing(pricing, "color_duplex_price", 0.6);
+            return ServiceResult.Ok(new JsonObject { ["success"] = true, ["pricing"] = pricing });
         }
         catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -93,14 +101,24 @@ public sealed class PricingConfigService
             bool hasSimplex = TryGetPresent(payload, "simplex_price", out var simplexNode) || TryGetPresent(merged, "simplex_price", out simplexNode);
             bool hasDuplex = TryGetPresent(payload, "duplex_price", out var duplexNode) || TryGetPresent(merged, "duplex_price", out duplexNode);
             bool hasCover = TryGetPresent(payload, "cover_page_price", out var coverNode) || TryGetPresent(merged, "cover_page_price", out coverNode);
+            bool hasColorSimplex = TryGetPresent(payload, "color_simplex_price", out var colorSimplexNode) || TryGetPresent(merged, "color_simplex_price", out colorSimplexNode);
+            bool hasColorDuplex = TryGetPresent(payload, "color_duplex_price", out var colorDuplexNode) || TryGetPresent(merged, "color_duplex_price", out colorDuplexNode);
             if (TryGetPresent(payload, "simplex_price", out var pSimplex)) simplexNode = pSimplex;
             if (TryGetPresent(payload, "duplex_price", out var pDuplex)) duplexNode = pDuplex;
             if (TryGetPresent(payload, "cover_page_price", out var pCover)) coverNode = pCover;
+            if (TryGetPresent(payload, "color_simplex_price", out var pColorSimplex)) colorSimplexNode = pColorSimplex;
+            if (TryGetPresent(payload, "color_duplex_price", out var pColorDuplex)) colorDuplexNode = pColorDuplex;
+            if (!hasColorSimplex) { colorSimplexNode = JsonValue.Create(0.4); hasColorSimplex = true; }
+            if (!hasColorDuplex) { colorDuplexNode = JsonValue.Create(0.6); hasColorDuplex = true; }
             if (!TryRange(simplexNode, 0.01, 99.99, out var simplex) || !hasSimplex) return ServiceResult.Fail(400, "simplex_price 必须是 0.01-99.99 的数字");
             if (!TryRange(duplexNode, 0.01, 99.99, out var duplex) || !hasDuplex) return ServiceResult.Fail(400, "duplex_price 必须是 0.01-99.99 的数字");
             if (!TryRange(coverNode, 0.0, 99.99, out var cover) || !hasCover) return ServiceResult.Fail(400, "cover_page_price 必须是 0-99.99 的数字");
+            if (!TryRange(colorSimplexNode, 0.01, 99.99, out var colorSimplex) || !hasColorSimplex) return ServiceResult.Fail(400, "color_simplex_price 必须是 0.01-99.99 的数字");
+            if (!TryRange(colorDuplexNode, 0.01, 99.99, out var colorDuplex) || !hasColorDuplex) return ServiceResult.Fail(400, "color_duplex_price 必须是 0.01-99.99 的数字");
             merged["simplex_price"] = simplex;
             merged["duplex_price"] = duplex;
+            merged["color_simplex_price"] = colorSimplex;
+            merged["color_duplex_price"] = colorDuplex;
             merged["cover_page_price"] = cover;
 
             if (payload.TryGetPropertyValue("pickup_address", out var pickupNode))
@@ -166,7 +184,7 @@ public sealed class PricingConfigService
             merged["urgency_levels"] = urgencyLevels;
 
             await WriteAtomicAsync(_path, merged, cancellationToken).ConfigureAwait(false);
-            _logger.LogInformation("pricing updated simplex={Simplex} duplex={Duplex} delivery_locations={Locations}", simplex, duplex, deliveryLocations.Count);
+            _logger.LogInformation("pricing updated simplex={Simplex} duplex={Duplex} color_simplex={ColorSimplex} color_duplex={ColorDuplex} delivery_locations={Locations}", simplex, duplex, colorSimplex, colorDuplex, deliveryLocations.Count);
             return ServiceResult.Ok(new JsonObject { ["success"] = true, ["message"] = "定价配置已更新", ["pricing"] = merged.DeepClone() });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException)
@@ -182,6 +200,11 @@ public sealed class PricingConfigService
         if (obj.TryGetPropertyValue(key, out node)) return true;
         node = null;
         return false;
+    }
+
+    private static void FillMissing(JsonObject obj, string key, double fallback)
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null) obj[key] = fallback;
     }
 
     private static bool TryRange(JsonNode? node, double min, double max, out double value)

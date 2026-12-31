@@ -1,9 +1,12 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
+using Hn.Backend.Data;
 using Hn.Backend.Http;
 using Hn.Backend.Orders;
+using Hn.Backend.Realtime;
 using Hn.Backend.Users;
+using Microsoft.Data.Sqlite;
 
 namespace Hn.Backend.Endpoints;
 
@@ -33,7 +36,8 @@ public static class OrderEndpoints
         var auth = app.Services.GetRequiredService<AuthService>();
         var orders = app.Services.GetRequiredService<OrderLifecycleService>();
         var limiter = app.Services.GetRequiredService<InMemoryRateLimiter>();
-        var realtime = app.Services.GetRequiredService<Hn.Backend.Realtime.RealtimeHub>();
+        var realtime = app.Services.GetRequiredService<RealtimeHub>();
+        var factory = app.Services.GetRequiredService<SqliteConnectionFactory>();
 
         app.MapGet("/api/next_order_number", async (HttpContext context) =>
         {
@@ -199,5 +203,87 @@ public static class OrderEndpoints
             if (data is null) return WebJson.Fail(400, "请提供 JSON 数据");
             return WebJson.Result(await orders.AdminFixOrderUserAsync(data, context.RequestAborted).ConfigureAwait(false));
         });
+
+        // 移动端管理员人工订正：Bearer + 管理员；唯一核心仍是 orders.AdminFixStatusAsync。
+        app.MapPost("/api/admin/mobile_order_status", async (HttpContext context) =>
+        {
+            var (admin, failure) = await auth.RequireAdminAsync(context).ConfigureAwait(false);
+            if (admin is null) return WebJson.AuthFailure(failure!);
+            if (!limiter.TryAcquire("mobile_order_status:" + admin.OpenId, 30, TimeSpan.FromMinutes(1)))
+                return WebJson.Fail(429, "请求过于频繁，请稍后再试");
+            var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false) ?? new JsonObject();
+            var payload = new JsonObject();
+            foreach (var kv in data) payload[kv.Key] = kv.Value?.DeepClone();
+            var by = ReadLooseText(data["by"]).Trim();
+            if (by.Length > 32) by = by[..32];
+            if (by.Length == 0)
+            {
+                try
+                {
+                    await using var conn = await factory.OpenAsync(readOnly: true, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT COALESCE(nickname,'') FROM users WHERE openid=$o LIMIT 1";
+                    cmd.Parameters.AddWithValue("$o", admin.OpenId);
+                    var nickname = (await cmd.ExecuteScalarAsync(context.RequestAborted).ConfigureAwait(false) as string ?? "").Trim();
+                    if (nickname.Length > 32) nickname = nickname[..32];
+                    by = nickname;
+                }
+                catch (SqliteException) { }
+            }
+            if (by.Length == 0) by = "管理员";
+            payload["by"] = by;
+            var result = await orders.AdminFixStatusAsync(payload, context.RequestAborted).ConfigureAwait(false);
+            if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true && result.Body["notify_devices"]?.GetValue<bool>() == true)
+            {
+                try { await NotifyOrderNoLongerPrintableAsync(factory, realtime, result.Body, context.RequestAborted).ConfigureAwait(false); }
+                catch (Exception exception) when (exception is SqliteException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException) { }
+            }
+            return WebJson.Result(result);
+        });
+    }
+
+    private static string ReadLooseText(JsonNode? node)
+    {
+        if (node is null) return "";
+        if (node is JsonValue value && value.TryGetValue<string>(out var text)) return text;
+        return (node.ToJsonString() ?? "").Trim('"');
+    }
+
+    private static async Task NotifyOrderNoLongerPrintableAsync(SqliteConnectionFactory factory, RealtimeHub realtime, JsonObject body, CancellationToken ct)
+    {
+        var rawId = body["order_id"]?.ToString() ?? "";
+        if (!long.TryParse(rawId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var orderId) || orderId <= 0) return;
+        var status = body["status"]?.ToString() ?? "";
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        var taskIds = new JsonArray();
+        await using var conn = await factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
+        await using (var q = conn.CreateCommand())
+        {
+            q.CommandText = "SELECT COALESCE(target_client,'') FROM orders WHERE id=$id";
+            q.Parameters.AddWithValue("$id", orderId);
+            var target = (await q.ExecuteScalarAsync(ct).ConfigureAwait(false) as string ?? "").Trim();
+            if (target.Length > 0) candidates.Add(target);
+        }
+        await using (var q = conn.CreateCommand())
+        {
+            q.CommandText = "SELECT id, COALESCE(operator_client,''), COALESCE(last_operator_client,'') FROM order_files WHERE order_id=$id";
+            q.Parameters.AddWithValue("$id", orderId);
+            await using var r = await q.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+            {
+                taskIds.Add(r.GetInt64(0));
+                var op = r.GetString(1).Trim();
+                var last = r.GetString(2).Trim();
+                if (op.Length > 0) candidates.Add(op);
+                if (last.Length > 0) candidates.Add(last);
+            }
+        }
+        if (candidates.Count == 0) return;
+        var payload = new JsonObject
+        {
+            ["order_id"] = orderId, ["task_ids"] = taskIds, ["reason"] = "manual_fix", ["status"] = status,
+        };
+        foreach (var clientId in candidates)
+            await realtime.SendEventAsync(clientId, "order_canceled", payload, ct).ConfigureAwait(false);
     }
 }

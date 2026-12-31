@@ -27,7 +27,8 @@ public sealed record PdfPageRenderResult(byte[] Bytes, int TotalPages);
 /// </summary>
 public sealed class ProcessPreviewConverter : IPreviewConverter
 {
-    private static readonly HashSet<string> OfficeExts = new(StringComparer.Ordinal) { ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx" };
+    private static readonly HashSet<string> OfficeExts = new(StringComparer.Ordinal)
+    { ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx", ".dps", ".odp" };
     private static readonly HashSet<string> MarkdownExts = new(StringComparer.Ordinal) { ".md", ".markdown" };
     private static readonly HashSet<string> DirectImageExts = new(StringComparer.Ordinal) { ".jpg", ".jpeg", ".webp" };
     private static readonly (string Label, Regex Pattern)[] UnsafeMarkdown =
@@ -61,6 +62,23 @@ public sealed class ProcessPreviewConverter : IPreviewConverter
 
     /// <summary>服务层（FilePreviewService）持有的全局预览转换锁 key；直接调用 RenderAsync 时内部使用同一把锁。</summary>
     public const string PreviewLockKey = "preview";
+
+    /// <summary>是否走 Office/LibreOffice 预览分支（wps/et/rtf/dps/odp 与既有 Office 格式同一路径）。</summary>
+    public static bool IsOfficeExtension(string? extension)
+    {
+        var ext = (extension ?? "").Trim().ToLowerInvariant();
+        if (ext.Length == 0) return false;
+        if (ext[0] != '.') ext = "." + ext;
+        return OfficeExts.Contains(ext);
+    }
+
+    /// <summary>表格（xls/xlsx/et）预览首个过滤器用 SinglePageSheets 压成单页，其余 Office 用 pdf。</summary>
+    public static bool UsesSinglePageSheetFilter(string? extension)
+    {
+        var ext = (extension ?? "").Trim().ToLowerInvariant();
+        if (ext.Length > 0 && ext[0] != '.') ext = "." + ext;
+        return ext is ".xls" or ".xlsx" or ".et";
+    }
 
     private static string NormalizeExt(string sourcePath, string? extension)
     {
@@ -205,7 +223,7 @@ public sealed class ProcessPreviewConverter : IPreviewConverter
                 var profile = Path.Combine(root, "profile");
                 Directory.CreateDirectory(profile);
                 var timeout = TimeSpan.FromSeconds(Math.Max(1, _options.PreviewOfficeTimeoutSeconds));
-                var filters = ext is ".xls" or ".xlsx"
+                var filters = UsesSinglePageSheetFilter(ext)
                     ? new[] { "pdf:calc_pdf_Export:{\"SinglePageSheets\":{\"type\":\"boolean\",\"value\":\"true\"}}", "pdf" }
                     : new[] { "pdf" };
                 string? pdfPath = null;

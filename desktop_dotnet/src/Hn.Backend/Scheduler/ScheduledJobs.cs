@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Hn.Backend.Data;
+using Hn.Backend.Files;
 using Hn.Backend.Orders;
 
 namespace Hn.Backend.Scheduler;
@@ -92,7 +93,59 @@ public sealed class ExpiredFilesCleanupJob : ScheduledJobBase
             }
             affected++;
         }
-        return affected;
+        // 即使用旧 job 也统一清理本地单缩略图（目录 + local_order_thumbs），与保留期同一口径。
+        var thumbsAffected = 0;
+        try
+        {
+            var (days, hours) = await LocalThumbsGovernance.ResolveRetentionAsync(Factory, Options, ct).ConfigureAwait(false);
+            var pruneNow = Now;
+            thumbsAffected += LocalThumbsGovernance.PruneDirectories(LocalThumbsGovernance.Root(Options), days, hours, pruneNow, LocalThumbsGovernance.DefaultMaxOrders);
+            thumbsAffected += await LocalThumbsGovernance.PruneDatabaseAsync(Factory, days, hours, pruneNow, LocalThumbsGovernance.DefaultMaxOrders, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException
+                                              or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+        }
+        return affected + thumbsAffected;
+    }
+}
+
+/// <summary>
+/// 本地单云端缩略图清理：&lt;UploadDirectory&gt;/local_thumbs 目录 + SQLite local_order_thumbs，
+/// 保留期优先 app_flags、其次 retention_config.json、默认 7 天 0 小时；ttl=0 不按时间删，只做 900 单封顶。
+/// </summary>
+public sealed class LocalThumbsCleanupJob : ScheduledJobBase
+{
+    public const string JobName = "local-thumbs-cleanup";
+    public override string Name => JobName;
+    public LocalThumbsCleanupJob(SqliteConnectionFactory factory, BackendOptions options, TimeProvider? clock = null) : base(factory, options, clock) { }
+
+    protected override async Task<int> RunCoreAsync(CancellationToken ct)
+    {
+        var now = Now;
+        var (days, hours) = await LocalThumbsGovernance.ResolveRetentionAsync(Factory, Options, ct).ConfigureAwait(false);
+        var directoriesRemoved = 0;
+        try
+        {
+            directoriesRemoved = LocalThumbsGovernance.PruneDirectories(LocalThumbsGovernance.Root(Options), days, hours, now, LocalThumbsGovernance.DefaultMaxOrders);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                              or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+        }
+        var groupsRemoved = 0;
+        try
+        {
+            groupsRemoved = await LocalThumbsGovernance.PruneDatabaseAsync(Factory, days, hours, now, LocalThumbsGovernance.DefaultMaxOrders, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException
+                                              or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+        }
+        return directoriesRemoved + groupsRemoved;
     }
 }
 

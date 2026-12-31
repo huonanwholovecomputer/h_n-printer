@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Hn.Backend.Data;
 using Hn.Backend.Users;
 
@@ -14,9 +15,17 @@ namespace Hn.Backend.Files;
 public sealed class ThumbnailService
 {
     public const int MaxBytes = 512 * 1024;
+    private const int MaxDiskThumbBytes = 16 * 1024 * 1024;
+    private static readonly Regex UnsafeOrderChars = new("[^0-9A-Za-z._-]", RegexOptions.CultureInvariant);
+    private static readonly Regex DiskThumbName = new(@"^([0-9a-f]{16})_p(\d{1,3})\.(webp|jpg)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly SqliteConnectionFactory _factory;
+    private readonly BackendOptions _options;
 
-    public ThumbnailService(SqliteConnectionFactory factory) => _factory = factory;
+    public ThumbnailService(SqliteConnectionFactory factory, BackendOptions options)
+    {
+        _factory = factory;
+        _options = options;
+    }
 
     public static string NameKey(string? name)
     {
@@ -29,6 +38,111 @@ public sealed class ThumbnailService
         if (data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return "jpeg";
         if (data.Length >= 12 && data[8] == (byte)'W' && data[9] == (byte)'E' && data[10] == (byte)'B' && data[11] == (byte)'P') return "webp";
         return "";
+    }
+
+    public static string SafeOrderDirectoryName(string? orderNumber)
+    {
+        var safe = UnsafeOrderChars.Replace((orderNumber ?? "").Trim(), "_");
+        return safe.Length <= 64 ? safe : safe[..64];
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return true; }
+    }
+
+    private static bool IsStrictChild(string root, string candidate)
+    {
+        var cleanRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var prefix = cleanRoot + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return candidate.Length > prefix.Length && candidate.StartsWith(prefix, comparison);
+    }
+
+    private static string? LocalThumbDirectory(BackendOptions? options, string orderNumber)
+    {
+        if (options is null || string.IsNullOrWhiteSpace(options.UploadDirectory)) return null;
+        string root;
+        try { root = Path.GetFullPath(Path.Combine(options.UploadDirectory, "local_thumbs")); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+        if (!Directory.Exists(root) || IsReparsePoint(root)) return null;
+        var safe = SafeOrderDirectoryName(orderNumber);
+        if (safe.Length == 0) return null;
+        var dir = LocalThumbsGovernance.SafeChildDirectory(root, safe);
+        if (dir is null || !IsStrictChild(root, dir) || !Directory.Exists(dir) || IsReparsePoint(dir)) return null;
+        return dir;
+    }
+
+    private static bool TryFindLocalThumbOnDisk(BackendOptions? options, string orderNumber, string name, int page, out string path, out string format)
+    {
+        path = ""; format = "jpeg";
+        var dir = LocalThumbDirectory(options, orderNumber);
+        if (dir is null) return false;
+        var key = NameKey(name);
+        var pageNo = Math.Clamp(page, 1, 999);
+        foreach (var ext in new[] { "webp", "jpg" })
+        {
+            var candidate = Path.Combine(dir, $"{key}_p{pageNo}.{ext}");
+            try
+            {
+                var full = Path.GetFullPath(candidate);
+                if (!IsStrictChild(dir, full)) continue;
+                if (!File.Exists(full) || IsReparsePoint(full)) continue;
+                var length = new FileInfo(full).Length;
+                if (length <= 0 || length > MaxDiskThumbBytes) continue;
+                path = full;
+                format = ext == "webp" ? "webp" : "jpeg";
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        return false;
+    }
+
+    /// <summary>磁盘回退存在性（只读；根目录/订单目录/文件均拒绝重解析点与穿越）。</summary>
+    public static bool LocalThumbExistsOnDisk(BackendOptions? options, string orderNumber, string name, int page = 1)
+        => TryFindLocalThumbOnDisk(options, orderNumber, name, page, out _, out _);
+
+    /// <summary>磁盘回退读取（只读；SQLite 表未命中时使用）。</summary>
+    public static bool TryReadLocalThumbFromDisk(BackendOptions? options, string orderNumber, string name, int page,
+        out byte[]? data, out string format)
+    {
+        data = null; format = "jpeg";
+        if (!TryFindLocalThumbOnDisk(options, orderNumber, name, page, out var path, out var fmt)) return false;
+        try
+        {
+            data = File.ReadAllBytes(path);
+            format = fmt;
+            return data.Length > 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            data = null;
+            return false;
+        }
+    }
+
+    public static int CountLocalThumbPagesOnDisk(BackendOptions? options, string orderNumber, string name)
+    {
+        var dir = LocalThumbDirectory(options, orderNumber);
+        if (dir is null) return 0;
+        var key = NameKey(name);
+        var max = 0;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (!IsStrictChild(dir, Path.GetFullPath(file)) || IsReparsePoint(file)) continue;
+                var match = DiskThumbName.Match(Path.GetFileName(file));
+                if (!match.Success || !string.Equals(match.Groups[1].Value, key, StringComparison.OrdinalIgnoreCase)) continue;
+                if (int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var page))
+                    max = Math.Max(max, Math.Clamp(page, 1, 999));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        return max;
     }
 
     private static string Now() => DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -116,7 +230,8 @@ public sealed class ThumbnailService
             cmd.Parameters.AddWithValue("$d", data); cmd.Parameters.AddWithValue("$u", Now());
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
-        var pages = await CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
+        var pages = Math.Max(await CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false),
+            CountLocalThumbPagesOnDisk(_options, orderNumber, name));
         return new ServiceResult(200, new JsonObject { ["success"] = true, ["page"] = page, ["fmt"] = fmt, ["bytes"] = data.Length, ["pages"] = pages });
     }
 
@@ -133,14 +248,21 @@ public sealed class ThumbnailService
         page = Math.Clamp(page, 1, 999);
         var key = NameKey(name);
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
-        var pages = await CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
+        var pages = Math.Max(await CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false),
+            CountLocalThumbPagesOnDisk(_options, orderNumber, name));
         await using var q = conn.CreateCommand();
         q.CommandText = "SELECT fmt, data FROM local_order_thumbs WHERE order_number=$o AND name_key=$k AND page=$p";
         q.Parameters.AddWithValue("$o", orderNumber); q.Parameters.AddWithValue("$k", key); q.Parameters.AddWithValue("$p", page);
         await using var r = await q.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await r.ReadAsync(ct).ConfigureAwait(false)) return (null, "image/jpeg", pages);
-        var fmt = r.IsDBNull(0) ? "jpeg" : r.GetString(0);
-        return ((byte[])r[1], fmt == "webp" ? "image/webp" : "image/jpeg", pages);
+        if (await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var fmt = r.IsDBNull(0) ? "jpeg" : r.GetString(0);
+            return ((byte[])r[1], fmt == "webp" ? "image/webp" : "image/jpeg", pages);
+        }
+        await r.DisposeAsync();
+        if (TryReadLocalThumbFromDisk(_options, orderNumber, name, page, out var diskData, out var diskFormat))
+            return (diskData, diskFormat == "webp" ? "image/webp" : "image/jpeg", pages);
+        return (null, "image/jpeg", pages);
     }
 
     public async Task<(byte[]? Data, string Format)> GetCloudThumbAsync(string fileId, int page, CancellationToken ct = default)

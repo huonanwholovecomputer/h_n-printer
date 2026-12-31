@@ -16,9 +16,17 @@ namespace Hn.Backend.Files;
 public sealed partial class FileStorageService
 {
     public static readonly IReadOnlySet<string> AllowedExtensions = new HashSet<string>(StringComparer.Ordinal)
-    { "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md", "jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif" };
+    { "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md", "jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif",
+      "wps", "et", "rtf", "dps", "odp" };
     public static readonly IReadOnlySet<string> DangerousExtensions = new HashSet<string>(StringComparer.Ordinal)
     { "html", "htm", "shtml", "xhtml", "svg", "js", "mjs" };
+    /// <summary>页数只能由本地打印工具转换后回报的类型（对齐 Python PRICE_PENDING_LOCAL_EXTS 并补充 dps/odp）。</summary>
+    public static readonly IReadOnlySet<string> PricePendingLocalExtensions = new HashSet<string>(StringComparer.Ordinal)
+    { "doc", "docx", "md", "txt", "csv", "xls", "xlsx", "wps", "et", "rtf", "ppt", "pptx", "dps", "odp" };
+    /// <summary>新增办公/演示格式：仅对这些扩展名在落盘前做魔数硬校验（旧格式保持兼容，不强制魔数）。</summary>
+    private static readonly HashSet<string> NewFormatExtensions = new(StringComparer.Ordinal) { "wps", "et", "rtf", "dps", "odp" };
+    private static readonly byte[] OleHeader = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+    private const int SignatureHeadBytes = 8192;
     private static readonly string[] ActiveStatuses = { "queued", "printing", "accepted", "reserved", "scheduled", "waiting", "downloading" };
     private readonly SqliteConnectionFactory _factory;
     private readonly BackendOptions _options;
@@ -67,7 +75,7 @@ public sealed partial class FileStorageService
         if (DangerousExtensions.Contains(extLower))
             return new ServiceResult(400, new JsonObject { ["success"] = false, ["message"] = "本服务不支持 HTML/SVG/JS 文件；请另存为 PDF/DOCX 后重试" });
         if (!AllowedExtensions.Contains(extLower))
-            return new ServiceResult(400, new JsonObject { ["success"] = false, ["message"] = $"本服务不支持 .{extLower} 文件；支持 PDF/Word/Excel/PPT/TXT/CSV/Markdown/图片，请转换后重试" });
+            return new ServiceResult(400, new JsonObject { ["success"] = false, ["message"] = $"本服务不支持 .{extLower} 文件；支持 PDF/Word/Excel/PPT/TXT/CSV/Markdown/图片/WPS/ET/RTF/演示文稿/DPS/ODP，请转换后重试" });
         var contentType = (file.ContentType ?? "").Trim().ToLowerInvariant();
         if (contentType is "text/html" or "application/xhtml+xml" or "image/svg+xml" or "application/javascript" or "text/javascript" or "application/x-javascript")
             return new ServiceResult(400, new JsonObject { ["success"] = false, ["message"] = "本服务不支持 HTML/SVG/JS 文件；请另存为 PDF/DOCX 后重试" });
@@ -86,8 +94,32 @@ public sealed partial class FileStorageService
         {
             // 流式写入 .part + 增量 MD5：2 GB 机器上大文件上传不再整份拷进内存两份。
             await using var source = file.OpenReadStream();
+            byte[]? head = null;
+            var headLength = 0;
+            if (NewFormatExtensions.Contains(extLower))
+            {
+                // 新扩展名：先读前 8KB 做魔数校验（不整份读内存、不落盘 .part），通过后再复用为流式写入的前缀。
+                head = new byte[SignatureHeadBytes];
+                while (headLength < head.Length)
+                {
+                    var n = await source.ReadAsync(head.AsMemory(headLength), ct).ConfigureAwait(false);
+                    if (n == 0) break;
+                    headLength += n;
+                }
+                if (headLength > _options.MaxUploadBytes)
+                    return new ServiceResult(413, new JsonObject { ["success"] = false, ["message"] = "文件过大" });
+                var invalid = ValidateNewFormatMagic(extLower, head.AsSpan(0, headLength));
+                if (invalid is not null)
+                    return new ServiceResult(400, new JsonObject { ["success"] = false, ["message"] = invalid });
+            }
             await using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+            if (head is not null && headLength > 0)
+            {
+                size = headLength;
+                hash.AppendData(head, 0, headLength);
+                await fs.WriteAsync(head.AsMemory(0, headLength), ct).ConfigureAwait(false);
+            }
             var buffer = new byte[81920];
             while (true)
             {
@@ -158,8 +190,69 @@ public sealed partial class FileStorageService
         return new ServiceResult(200, new JsonObject
         {
             ["success"] = true, ["message"] = "文件上传成功", ["file_id"] = fileId, ["original_name"] = displayName,
-            ["size"] = size, ["page_count"] = 0, ["server_ts"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["size"] = size, ["page_count"] = 0, ["verified"] = false, ["pending_analysis"] = true,
+            ["price_pending"] = PricePendingLocalExtensions.Contains(extLower), ["server_ts"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
         });
+    }
+
+    private static bool StartsWith(ReadOnlySpan<byte> head, ReadOnlySpan<byte> magic)
+        => head.Length >= magic.Length && head[..magic.Length].SequenceEqual(magic);
+
+    private static bool IsZip(ReadOnlySpan<byte> head)
+        => StartsWith(head, new byte[] { 0x50, 0x4B, 0x03, 0x04 })
+           || StartsWith(head, new byte[] { 0x50, 0x4B, 0x05, 0x06 })
+           || StartsWith(head, new byte[] { 0x50, 0x4B, 0x07, 0x08 });
+
+    private static bool IsRtf(ReadOnlySpan<byte> head)
+    {
+        var i = 0;
+        while (i < head.Length && (head[i] == (byte)' ' || head[i] == (byte)'\t' || head[i] == (byte)'\n'
+                                   || head[i] == (byte)'\r' || head[i] == (byte)'\v' || head[i] == (byte)'\f')) i++;
+        if (head.Length - i < 5) return false;
+        return head[i] == (byte)'{' && head[i + 1] == (byte)'\\'
+            && (head[i + 2] | 0x20) == (byte)'r' && (head[i + 3] | 0x20) == (byte)'t' && (head[i + 4] | 0x20) == (byte)'f';
+    }
+
+    /// <summary>按内容头识别本系统关心的文件家族；认不出返回 null（用于区分"伪装"与"无法识别"提示）。</summary>
+    private static string? SniffUploadFamily(ReadOnlySpan<byte> head)
+    {
+        var pdfLimit = Math.Min(head.Length, 1024);
+        for (var i = 0; i + 5 <= pdfLimit; i++)
+            if (head[i] == (byte)'%' && head[i + 1] == (byte)'P' && head[i + 2] == (byte)'D' && head[i + 3] == (byte)'F' && head[i + 4] == (byte)'-')
+                return "pdf";
+        if (StartsWith(head, new byte[] { 0xFF, 0xD8, 0xFF })) return "jpeg";
+        if (StartsWith(head, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A })) return "png";
+        if (StartsWith(head, "GIF87a"u8) || StartsWith(head, "GIF89a"u8)) return "gif";
+        if (StartsWith(head, "BM"u8)) return "bmp";
+        if (head.Length >= 12 && head[..4].SequenceEqual("RIFF"u8) && head[8..12].SequenceEqual("WEBP"u8)) return "webp";
+        if (StartsWith(head, new byte[] { 0x49, 0x49, 0x2A, 0x00 }) || StartsWith(head, new byte[] { 0x4D, 0x4D, 0x00, 0x2A })) return "tiff";
+        if (IsZip(head)) return "zip";
+        if (StartsWith(head, OleHeader)) return "ole";
+        if (IsRtf(head)) return "rtf";
+        return null;
+    }
+
+    /// <summary>
+    /// 仅新扩展名的魔数硬校验：wps/et 必须 OLE2；rtf 去前导空白后 {\rtf；dps 接受 ZIP 或 OLE2；odp 接受 ZIP。
+    /// 返回 null=通过，否则返回 400 中文提示。
+    /// </summary>
+    private static string? ValidateNewFormatMagic(string extLower, ReadOnlySpan<byte> head)
+    {
+        var ole = StartsWith(head, OleHeader);
+        var zip = IsZip(head);
+        var rtf = IsRtf(head);
+        var ok = extLower switch
+        {
+            "wps" or "et" => ole,
+            "rtf" => rtf,
+            "dps" => ole || zip,
+            "odp" => zip,
+            _ => true,
+        };
+        if (ok) return null;
+        return SniffUploadFamily(head) is null
+            ? "无法识别的文件内容（或扩展名与实际格式不一致），已拒绝——请用原始文件或另存为 PDF 后重试"
+            : "文件内容与扩展名不一致（可能是改名后的其他格式），已拒绝——请用原始文件或另存为 PDF 后重试";
     }
 
     public sealed record FileRow(string Id, string OriginalName, string SavedName, string Path, long Size, string CreatedAt, int PageCount, int PageCountVerified, string OpenId, int RetentionHours, string PublisherClient);
@@ -270,7 +363,7 @@ public sealed partial class FileStorageService
             ["page_count"] = row.PageCount, ["page_count_verified"] = row.PageCountVerified != 0,
             ["retention_hours"] = row.RetentionHours, ["retention_mode"] = mode, ["retention_label"] = label,
             ["in_active_order"] = busy, ["order_id"] = order?.OrderId ?? 0, ["order_number"] = order?.OrderNumber ?? "",
-            ["has_preview"] = Path.GetExtension(row.SavedName).ToLowerInvariant() is ".pdf" or ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx",
+            ["has_preview"] = Path.GetExtension(row.SavedName).ToLowerInvariant() is ".pdf" or ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".wps" or ".et" or ".rtf" or ".dps" or ".odp",
         };
     }
 

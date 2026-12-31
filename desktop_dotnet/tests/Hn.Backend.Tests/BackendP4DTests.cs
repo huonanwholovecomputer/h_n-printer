@@ -359,6 +359,43 @@ public class BackendP4DTests : IDisposable
     }
 
     [Fact]
+    public async Task Preview_disk_cache_fallback_reads_legacy_previews_without_sqlite_write()
+    {
+        var host = await StartAsync("h2-disk-preview");
+        await using var guard = host;
+        var admin = await LoginAsync(host, "TEST-ADMIN-A");
+        var pdfId = await UploadAsync(host, admin, "TEST-disk-preview.pdf", Encoding.UTF8.GetBytes("%PDF-1.4 TEST-DISK-PREVIEW"));
+        string filePath;
+        await using (var conn = await host.Factory.OpenAsync(readOnly: true))
+        await using (var q = conn.CreateCommand())
+        {
+            q.CommandText = "SELECT path FROM files WHERE id=$id";
+            q.Parameters.AddWithValue("$id", pdfId);
+            filePath = Convert.ToString(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        }
+        if (!Path.IsPathRooted(filePath)) filePath = Path.Combine(host.Options.UploadDirectory, filePath);
+        var safeId = System.Text.RegularExpressions.Regex.Replace(pdfId, "[^0-9A-Za-z_-]", "");
+        if (safeId.Length > 64) safeId = safeId[..64];
+        var mtime = new DateTimeOffset(File.GetLastWriteTimeUtc(filePath)).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var previewDir = Path.Combine(host.Options.UploadDirectory, "previews");
+        Directory.CreateDirectory(previewDir);
+        var diskBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33 };
+        await File.WriteAllBytesAsync(Path.Combine(previewDir, $"{safeId}_{mtime}.jpg"), diskBytes);
+
+        var callsBefore = host.Converter!.Calls;
+        var preview = await SendRawAsync(host, HttpMethod.Get, "/api/file_preview/" + pdfId + "?page=1", bearer: admin);
+        Assert.Equal(HttpStatusCode.OK, preview.Status);
+        Assert.Equal(diskBytes, preview.Bytes);
+        Assert.Equal(callsBefore, host.Converter!.Calls); // 磁盘旧缓存命中，不再跑转换器
+        await using var conn2 = await host.Factory.OpenAsync(readOnly: true);
+        await using var count = conn2.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM file_previews WHERE file_id=$id";
+        count.Parameters.AddWithValue("$id", pdfId);
+        Assert.Equal(0L, Convert.ToInt64(await count.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public async Task Local_order_thumbnail_key_is_order_number_and_normalized_file_name()
     {
         var host = await StartAsync("h3");

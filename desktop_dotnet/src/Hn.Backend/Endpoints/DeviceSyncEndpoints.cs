@@ -5,6 +5,8 @@ using Hn.Backend.Devices;
 using Hn.Backend.Files;
 using Hn.Backend.Http;
 using Hn.Backend.Publisher;
+using Hn.Backend.Realtime;
+using Hn.Backend.Station;
 using Hn.Backend.Users;
 
 namespace Hn.Backend.Endpoints;
@@ -34,6 +36,9 @@ public static class DeviceSyncEndpoints
         var files = app.Services.GetRequiredService<FileStorageService>();
         var tokens = app.Services.GetRequiredService<DeviceTokenService>();
         var limiter = app.Services.GetRequiredService<InMemoryRateLimiter>();
+        var modes = app.Services.GetRequiredService<DeviceModeService>();
+        var stationControl = app.Services.GetRequiredService<StationControlService>();
+        var realtime = app.Services.GetRequiredService<RealtimeHub>();
 
         app.MapGet("/api/printer_status", async (HttpContext context) =>
         {
@@ -45,7 +50,81 @@ public static class DeviceSyncEndpoints
         {
             var (device, failure) = await auth.RequireDeviceScopeAsync(context, "print").ConfigureAwait(false);
             if (device is null) return WebJson.AuthFailure(failure!);
+            var principalClientId = (device.ClientId ?? "").Trim();
+            var queryClientId = context.Request.Query["client_id"].ToString().Trim();
+            var modeClientId = principalClientId.Length > 0 ? principalClientId : queryClientId;
+            if (modeClientId.Length == 0) modeClientId = Environment.MachineName;
+            var mode = await modes.GetModeAsync(modeClientId, context.RequestAborted).ConfigureAwait(false);
+            if (mode["accept_orders"] is JsonValue acceptValue && acceptValue.TryGetValue<bool>(out var accept) && !accept)
+            {
+                var publicFields = await modes.PublicModeFieldsAsync(modeClientId, context.RequestAborted).ConfigureAwait(false);
+                var blocked = new JsonObject
+                {
+                    ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = false, ["order_paused"] = true,
+                };
+                foreach (var kv in publicFields) blocked[kv.Key] = kv.Value?.DeepClone();
+                return WebJson.Result(new ServiceResult(200, blocked));
+            }
+            if (!await stationControl.IsStationAcceptingAsync(modeClientId, context.RequestAborted).ConfigureAwait(false))
+            {
+                return WebJson.Result(new ServiceResult(200, new JsonObject
+                {
+                    ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = false,
+                    ["paused"] = true, ["active_client_id"] = "",
+                }));
+            }
             var result = await devices.PullQueuedOrdersAsync(context.Request.Query["client_id"], context.Request.Query["device_name"], context.Request.Query["sched_proto"], device.ClientId, context.RequestAborted).ConfigureAwait(false);
+            return WebJson.Result(result);
+        });
+
+        app.MapPost("/api/printer/mode", async (HttpContext context) =>
+        {
+            var (device, failure) = await auth.AuthenticateDeviceAsync(context).ConfigureAwait(false);
+            if (device is null) return WebJson.AuthFailure(failure!);
+            var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false);
+            if (data is null) return WebJson.Fail(400, "请求体必须是 JSON 对象");
+            var (clientId, badRequest) = ResolveModeClientId(data, context);
+            if (badRequest is not null) return WebJson.Result(badRequest);
+            var result = await modes.UpdateModeAsync(clientId, data, context.RequestAborted).ConfigureAwait(false);
+            if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true)
+            {
+                var payload = new JsonObject { ["client_id"] = clientId };
+                foreach (var kv in result.Body)
+                    if (kv.Key is not ("success" or "client_id")) payload[kv.Key] = kv.Value?.DeepClone();
+                try { await realtime.BroadcastAsync("device_mode_state", payload, context.RequestAborted).ConfigureAwait(false); }
+                catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException or ObjectDisposedException) { }
+            }
+            return WebJson.Result(result);
+        });
+
+        app.MapPost("/api/printer/pause_deferred", async (HttpContext context) =>
+        {
+            var (device, failure) = await auth.AuthenticateDeviceAsync(context).ConfigureAwait(false);
+            if (device is null) return WebJson.AuthFailure(failure!);
+            var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false);
+            if (data is null)
+            {
+                if (context.Request.ContentLength is null or 0) data = new JsonObject();
+                else return WebJson.Fail(400, "请求体必须是 JSON 对象");
+            }
+            var (clientId, badRequest) = ResolveModeClientId(data, context);
+            if (badRequest is not null) return WebJson.Result(badRequest);
+            var result = await modes.RequeuePausedAsync(clientId, data["task_ids"], data["task_id"], context.RequestAborted).ConfigureAwait(false);
+            if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true)
+            {
+                var requeued = result.Body["requeued"] is JsonValue rv && rv.TryGetValue<int>(out var count) ? count : 0;
+                var reason = ReadLooseText(data["reason"]).Trim();
+                if (reason.Length == 0) reason = "pause_deferred";
+                var payload = new JsonObject
+                {
+                    ["client_id"] = clientId,
+                    ["task_ids"] = DeviceModeService.NormalizeTaskIds(data["task_ids"], data["task_id"]),
+                    ["requeued"] = requeued,
+                    ["reason"] = reason,
+                };
+                try { await realtime.BroadcastAsync("pause_deferred", payload, context.RequestAborted).ConfigureAwait(false); }
+                catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException or ObjectDisposedException) { }
+            }
             return WebJson.Result(result);
         });
 
@@ -198,5 +277,30 @@ public static class DeviceSyncEndpoints
             var data = await WebJson.ReadJsonObjectAsync(context, context.RequestAborted).ConfigureAwait(false) ?? new JsonObject();
             return WebJson.Result(await publisher.CancelAsync(clientId, data, context.RequestAborted).ConfigureAwait(false));
         });
+    }
+
+    private static ServiceResult Fail(int status, string message)
+        => new(status, new JsonObject { ["success"] = false, ["message"] = message });
+
+    private static string ReadLooseText(JsonNode? node)
+    {
+        if (node is null) return "";
+        if (node is JsonValue value && value.TryGetValue<string>(out var text)) return text;
+        return (node.ToJsonString() ?? "").Trim('"');
+    }
+
+    /// <summary>client_id 取 body["client_id"]，空则 X-Client-Id 头；1..64 字符。Python 不校验 token 与 client_id 一致。</summary>
+    private static (string ClientId, ServiceResult? Failure) ResolveModeClientId(JsonObject data, HttpContext context)
+    {
+        var bodyClient = "";
+        if (data.TryGetPropertyValue("client_id", out var node) && node is not null)
+        {
+            if (node is not JsonValue value || !value.TryGetValue<string>(out var text))
+                return ("", Fail(400, "client_id 无效"));
+            bodyClient = text.Trim();
+        }
+        var clientId = bodyClient.Length > 0 ? bodyClient : context.Request.Headers["X-Client-Id"].ToString().Trim();
+        if (clientId.Length == 0 || clientId.Length > 64) return ("", Fail(400, "client_id 无效"));
+        return (clientId, null);
     }
 }

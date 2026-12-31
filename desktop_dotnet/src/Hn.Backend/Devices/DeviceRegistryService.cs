@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
 using Hn.Backend.Data;
 using Hn.Backend.Files;
+using Hn.Backend.Orders;
 using Hn.Backend.Users;
 using Microsoft.Data.Sqlite;
 
@@ -141,8 +142,23 @@ public sealed class DeviceRegistryService
         var online = await OnlineClientsAsync(conn, ct).ConfigureAwait(false);
         var allClaiming = await ClaimingClientsAsync(conn, ct).ConfigureAwait(false);
         var activeCid = allClaiming.FirstOrDefault(online.Contains) ?? "";
+        // 已注册站点的能力声明（供 CloudLink / Hn.Station 云能力镜像优先于本地配置）。
+        JsonObject? stationCaps = null;
+        await using (var capsQ = conn.CreateCommand())
+        {
+            capsQ.CommandText = "SELECT capabilities_json, duplex, auto_start FROM stations WHERE id=$c";
+            capsQ.Parameters.AddWithValue("$c", cid);
+            await using var cr = await capsQ.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (await cr.ReadAsync(ct).ConfigureAwait(false))
+            {
+                try { stationCaps = JsonNode.Parse(Col(cr, 0)) as JsonObject; } catch (JsonException) { stationCaps = null; }
+                stationCaps ??= new JsonObject();
+                if (!stationCaps.ContainsKey("duplex")) stationCaps["duplex"] = Col(cr, 1);
+                if (!stationCaps.ContainsKey("auto_start")) stationCaps["auto_start"] = Convert.ToInt64(cr.GetValue(2).ToString() ?? "0", CultureInfo.InvariantCulture) != 0;
+            }
+        }
         if (claiming != 1)
-            return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = false, ["active_client_id"] = activeCid });
+            return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = false, ["active_client_id"] = activeCid, ["station_capabilities"] = stationCaps?.DeepClone() });
 
         var now = NowText();
         await using var tx = conn.BeginTransaction(deferred: false);
@@ -153,6 +169,8 @@ public sealed class DeviceRegistryService
         string sourceMd5 = "", fileOpenid = "", publisherClient = "", deviceOwner = "";
         bool uploaderIsAdmin = false;
         string boundOwnerName = "";
+        string colorMode = "grayscale", pptOptionsJson = "{}";
+        long pagesPerSheet = 1, collate = 1;
         long scheduledTs = 0;
         await using (var pick = conn.CreateCommand())
         {
@@ -164,7 +182,8 @@ public sealed class DeviceRegistryService
                        COALESCE(o.delivery_enabled,0), COALESCE(o.delivery_location,''), COALESCE(o.urgency,'低'), COALESCE(o.cover_page,0),
                        COALESCE(o.auto_print,0), COALESCE(o.schedule_mode,'now'), COALESCE(o.scheduled_at,''), COALESCE(o.schedule_frozen,0),
                        COALESCE(o.is_admin_print,0), COALESCE(f.retention_hours,0), COALESCE(of.page_count,1), COALESCE(o.cover_page_price,0), COALESCE(f.md5,''),
-                       COALESCE(f.openid,''), COALESCE(f.publisher_client,''), COALESCE(d.owner_name,'')
+                       COALESCE(f.openid,''), COALESCE(f.publisher_client,''), COALESCE(d.owner_name,''),
+                       COALESCE(of.color_mode,'grayscale'), COALESCE(of."collate",1), COALESCE(of.pages_per_sheet,1), COALESCE(of.ppt_options,'{}')
                 FROM order_files of JOIN orders o ON o.id = of.order_id
                 LEFT JOIN files f ON f.id = of.file_id
                 LEFT JOIN devices d ON d.client_id = $cid
@@ -185,12 +204,13 @@ public sealed class DeviceRegistryService
                 urgency = Col(r, 17); coverPage = Long(r, 18); autoPrint = Long(r, 19); scheduleMode = Col(r, 20); scheduledAt = Col(r, 21);
                 scheduleFrozen = Long(r, 22); isAdminPrint = Long(r, 23); retentionHours = Long(r, 24); pageCount = Long(r, 25); coverPagePrice = r.IsDBNull(26) ? 0 : r.GetDecimal(26); sourceMd5 = Col(r, 27);
                 fileOpenid = Col(r, 28); publisherClient = Col(r, 29); deviceOwner = Col(r, 30);
+                colorMode = Col(r, 31); collate = Long(r, 32); pagesPerSheet = Long(r, 33); pptOptionsJson = Col(r, 34);
             }
         }
         if (taskId == 0)
         {
             await tx.CommitAsync(ct).ConfigureAwait(false);
-            return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = true });
+            return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(), ["count"] = 0, ["take_orders"] = true, ["station_capabilities"] = stationCaps?.DeepClone() });
         }
         await using (var claim = conn.CreateCommand())
         {
@@ -214,13 +234,25 @@ public sealed class DeviceRegistryService
         if (coverPagePrice <= 0) coverPagePrice = 0.10m;
         coverPagePrice = Math.Round(coverPagePrice, 2, MidpointRounding.AwayFromZero);
 
+        var normColor = OrderMath.NormalizeColorMode(colorMode);
+        var normCollate = OrderMath.NormalizeCollate(collate);
+        var normNup = OrderMath.NormalizePagesPerSheet(pagesPerSheet);
+        var pptObject = OrderMath.ParsePptOptions(pptOptionsJson);
         var item = new JsonObject
         {
             ["id"] = taskId, ["task_id"] = taskId, ["order_id"] = orderId, ["order_number"] = orderNumber, ["file_id"] = fileId,
             ["file"] = fileName, ["file_name"] = fileName, ["source_md5"] = sourceMd5, ["copies"] = int.TryParse(copies, out var cp) ? cp : 1,
             ["page_range"] = pageRange, ["page_count"] = pageCount, ["status"] = status, ["created_at"] = createdAt, ["duplex"] = duplex,
             ["image_orientation"] = orientation,
-            ["options"] = new JsonObject { ["copies"] = int.TryParse(copies, out var cp2) ? cp2 : 1, ["duplex"] = duplex, ["page_range"] = pageRange, ["image_orientation"] = orientation },
+            ["color_mode"] = normColor, ["collate"] = normCollate, ["is_collated"] = normCollate, ["pages_per_sheet"] = normNup,
+            ["ppt_options"] = pptObject.DeepClone(), ["ppt_options_json"] = pptOptionsJson,
+            ["options"] = new JsonObject
+            {
+                ["copies"] = int.TryParse(copies, out var cp2) ? cp2 : 1, ["duplex"] = duplex, ["page_range"] = pageRange,
+                ["image_orientation"] = orientation, ["color_mode"] = normColor, ["collate"] = normCollate,
+                ["is_collated"] = normCollate, ["pages_per_sheet"] = normNup,
+                ["ppt_options"] = pptObject.DeepClone(), ["ppt_options_json"] = pptOptionsJson,
+            },
             ["delivery_enabled"] = deliveryEnabled != 0, ["delivery_location"] = deliveryLocation, ["urgency"] = urgency,
             ["cover_page"] = coverPage != 0, ["cover_page_price"] = (double)coverPagePrice, ["remark"] = remark,
             ["auto_print"] = autoPrint != 0, ["owner_name"] = ownerName, ["is_admin_print"] = isAdminPrint != 0,
@@ -234,7 +266,8 @@ public sealed class DeviceRegistryService
             var baseUrl = (_options.PublicBaseUrl ?? "").TrimEnd('/');
             item["download_url"] = $"{baseUrl}/api/download/{fileId}?t={Uri.EscapeDataString(token)}";
         }
-        return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(item), ["count"] = 1, ["take_orders"] = true, ["active_client_id"] = cid });
+        if (stationCaps is not null) item["station_capabilities"] = stationCaps.DeepClone();
+        return Ok(new JsonObject { ["success"] = true, ["orders"] = new JsonArray(item), ["count"] = 1, ["take_orders"] = true, ["active_client_id"] = cid, ["station_capabilities"] = stationCaps?.DeepClone() });
     }
 
     private async Task<bool> IsAdminUploaderAsync(SqliteConnection conn, string fileOpenid, string publisherClient, CancellationToken ct)
@@ -301,6 +334,26 @@ public sealed class DeviceRegistryService
         {
         }
         return 0.10m;
+    }
+
+    private (decimal Simplex, decimal Duplex, decimal ColorSimplex, decimal ColorDuplex) ReadPaperPrices()
+    {
+        decimal sp = 0.2m, dp = 0.3m, csp = 0.4m, cdp = 0.6m;
+        try
+        {
+            var path = _options.PricingPath;
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject cfg)
+            {
+                static decimal Read(JsonObject n, string key, decimal fallback)
+                    => decimal.TryParse(n[key]?.ToJsonString().Trim('"') ?? "", NumberStyles.Number, CultureInfo.InvariantCulture, out var v) && v > 0 && v <= 1000 ? v : fallback;
+                sp = Read(cfg, "simplex_price", 0.2m);
+                dp = Read(cfg, "duplex_price", 0.3m);
+                csp = Read(cfg, "color_simplex_price", 0.4m);
+                cdp = Read(cfg, "color_duplex_price", 0.6m);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        return (sp, dp, csp, cdp);
     }
 
     private static long ParseBeijingTimestamp(string? raw)
@@ -837,6 +890,7 @@ public sealed class DeviceRegistryService
         var fileKw = (file ?? "").Trim();
         if (fileKw.Length > 0) { where.Add("id IN (SELECT order_id FROM order_files WHERE file_name LIKE $file)"); args.Add(("$file", "%" + fileKw + "%")); }
         var statusFilter = (status ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
+        var (simplexPrice, duplexPrice, colorSimplexPrice, colorDuplexPrice) = ReadPaperPrices();
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
         var rows = new List<(long Id, string OrderNumber, string OpenId, string OwnerName, string Source, string CreatedAt, long Copies, long PageCount, string Duplex, double TotalPrice, string Status, long IsAdmin, string ManualStatusBy, string ManualStatusAt, string TargetClient, string ScheduleMode, string ScheduledAt, string Remark)>();
         await using (var cmd = conn.CreateCommand())
@@ -866,12 +920,56 @@ public sealed class DeviceRegistryService
             byStatus[row.Status] = (int)(byStatus[row.Status] ?? 0) + 1;
             bySource[row.Source] = (int)(bySource[row.Source] ?? 0) + 1;
             var files = new JsonArray();
+            long totalPageCount = 0, totalSheetCount = 0;
+            bool hasColor = false, pricePending = false;
             await using var fq = conn.CreateCommand();
-            fq.CommandText = "SELECT id, order_id, COALESCE(file_name,''), COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,''), COALESCE(reject_reason,''), COALESCE(status,'') FROM order_files WHERE order_id=$o ORDER BY id";
+            fq.CommandText = """
+                SELECT id, order_id, COALESCE(file_id,''), COALESCE(file_name,''), COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'),
+                       COALESCE(page_range,''), COALESCE(simplex_pages,''), COALESCE(reject_reason,''), COALESCE(status,''),
+                       COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(color_mode,'grayscale'), COALESCE("collate",1),
+                       COALESCE(pages_per_sheet,1), COALESCE(ppt_options,'{}'), COALESCE(page_count_verified,1),
+                       COALESCE(blank_tail_exclude,0), COALESCE(md_engine,''), COALESCE(image_orientation,'auto')
+                FROM order_files WHERE order_id=$o ORDER BY sort_index ASC, id ASC
+                """;
             fq.Parameters.AddWithValue("$o", row.Id);
             await using var fr = await fq.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await fr.ReadAsync(ct).ConfigureAwait(false))
-                files.Add(new JsonObject { ["id"] = fr.GetInt64(0), ["order_id"] = fr.GetInt64(1), ["file_name"] = Col(fr, 2), ["page_count"] = fr.GetInt64(3), ["copies"] = fr.GetInt64(4), ["duplex"] = Col(fr, 5), ["page_range"] = Col(fr, 6), ["simplex_pages"] = Col(fr, 7), ["reject_reason"] = Col(fr, 8), ["status"] = Col(fr, 9) });
+            {
+                var fileName = Col(fr, 3);
+                var pc = (int)fr.GetInt64(4);
+                var copies = (int)fr.GetInt64(5);
+                var dx = Col(fr, 6);
+                var pageRange = Col(fr, 7);
+                var simplex = Col(fr, 8);
+                var colorMode = OrderMath.NormalizeColorMode(Col(fr, 13));
+                var collate = OrderMath.NormalizeCollate(fr.GetInt64(14));
+                var nup = OrderMath.NormalizePagesPerSheet(fr.GetInt64(15));
+                var pptJson = fr.IsDBNull(16) ? "{}" : fr.GetString(16);
+                var verified = fr.GetInt64(17) != 0;
+                var isFree = fr.GetInt64(12) != 0;
+                var snap = OrderMath.Compute(pc, copies, dx, pageRange, simplex, simplexPrice, duplexPrice,
+                    colorMode, colorSimplexPrice, colorDuplexPrice, nup);
+                var pending = OrderMath.IsPricePending(fileName, pc, verified ? 1 : 0, isFree);
+                totalPageCount += snap.TotalPackedPages;
+                totalSheetCount += snap.TotalSheets;
+                if (colorMode == "color") hasColor = true;
+                if (pending) pricePending = true;
+                files.Add(new JsonObject
+                {
+                    ["id"] = fr.GetInt64(0), ["order_id"] = fr.GetInt64(1), ["file_id"] = Col(fr, 2), ["file_name"] = fileName,
+                    ["page_count"] = pc, ["raw_page_count"] = pc, ["copies"] = copies, ["duplex"] = dx, ["duplex_label"] = dx == "on" ? "双面" : "单面",
+                    ["page_range"] = pageRange, ["simplex_pages"] = simplex, ["reject_reason"] = Col(fr, 9), ["status"] = Col(fr, 10),
+                    ["total_price"] = Math.Round(fr.IsDBNull(11) ? 0 : fr.GetDouble(11), 2),
+                    ["is_free"] = isFree, ["color_mode"] = colorMode, ["collate"] = collate, ["is_collated"] = collate,
+                    ["pages_per_sheet"] = nup, ["ppt_options"] = OrderMath.ParsePptOptions(pptJson),
+                    ["ppt_options_json"] = pptJson, ["has_color"] = colorMode == "color", ["price_pending"] = pending,
+                    ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
+                    ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
+                    ["calc_dup_sheets"] = snap.CalcDupSheets, ["calc_single_sheets"] = snap.CalcSingleSheets,
+                    ["page_count_verified"] = verified, ["blank_tail_exclude"] = fr.GetInt64(18) != 0,
+                    ["md_engine"] = Col(fr, 19), ["image_orientation"] = Col(fr, 20),
+                });
+            }
             all.Add(new JsonObject
             {
                 ["id"] = row.Id, ["order_number"] = row.OrderNumber, ["openid"] = row.OpenId, ["owner_name"] = row.OwnerName, ["source"] = row.Source,
@@ -879,6 +977,9 @@ public sealed class DeviceRegistryService
                 ["status"] = row.Status, ["is_admin_print"] = row.IsAdmin != 0, ["manual_status_by"] = row.ManualStatusBy, ["manual_status_at"] = row.ManualStatusAt,
                 ["target_client"] = row.TargetClient, ["schedule_mode"] = row.ScheduleMode, ["scheduled_at"] = row.ScheduledAt, ["remark"] = row.Remark,
                 ["nickname"] = nicknames.GetValueOrDefault(row.OpenId, ""), ["files"] = files,
+                ["file_count"] = files.Count, ["total_page_count"] = totalPageCount, ["total_sheet_count"] = totalSheetCount,
+                ["total_pages"] = totalPageCount, ["total_sheets"] = totalSheetCount,
+                ["has_color"] = hasColor, ["price_pending"] = pricePending,
             });
         }
         var paged = new JsonArray();

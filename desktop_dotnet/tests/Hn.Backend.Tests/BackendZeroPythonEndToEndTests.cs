@@ -499,7 +499,7 @@ public class BackendZeroPythonEndToEndTests : IDisposable
             await using var q = conn.CreateCommand();
             q.CommandText = "SELECT (SELECT MAX(version) FROM _hn_schema_migrations), (SELECT COUNT(*) FROM pragma_table_info('orders') WHERE name IN ('target_client','submitted_by_client','duplex_stage')), (SELECT COALESCE(source,'<null>') FROM orders WHERE id=70001)";
             await using var r = await q.ExecuteReaderAsync(); Assert.True(await r.ReadAsync());
-            Assert.Equal(6L, r.GetInt64(0));
+            Assert.Equal(8L, r.GetInt64(0));
             Assert.Equal(3L, r.GetInt64(1));
             Assert.Equal("", r.GetString(2));
         }

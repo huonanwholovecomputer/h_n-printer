@@ -32,16 +32,23 @@ public sealed class RealtimeHub
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<Guid, Connection>> _connections = new(StringComparer.Ordinal);
     private readonly DeviceTokenService _tokens;
     private readonly DeviceRegistryService _devices;
+    private readonly DeviceModeService _modes;
     private readonly OrderLifecycleService _orders;
     private readonly SqliteConnectionFactory _factory;
     private readonly ILogger<RealtimeHub> _logger;
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public RealtimeHub(DeviceTokenService tokens, DeviceRegistryService devices, OrderLifecycleService orders, SqliteConnectionFactory factory, ILogger<RealtimeHub> logger)
-    { _tokens = tokens; _devices = devices; _orders = orders; _factory = factory; _logger = logger; }
+    public RealtimeHub(DeviceTokenService tokens, DeviceRegistryService devices, DeviceModeService modes, OrderLifecycleService orders, SqliteConnectionFactory factory, ILogger<RealtimeHub> logger)
+    { _tokens = tokens; _devices = devices; _modes = modes; _orders = orders; _factory = factory; _logger = logger; }
 
     public int ConnectionCount(string clientId) => _connections.TryGetValue(clientId, out var set) ? set.Count : 0;
     public int TotalConnections => _connections.Values.Sum(s => s.Count);
+    public string? FirstConnectedClient()
+    {
+        foreach (var kv in _connections)
+            if (!kv.Value.IsEmpty) return kv.Key;
+        return null;
+    }
 
     private static async Task WriteJsonAsync(HttpContext context, int status, JsonObject body)
     {
@@ -210,6 +217,91 @@ public sealed class RealtimeHub
                 case "hello":
                     await _devices.TouchDeviceAsync(connection.ClientId, null, null, ct).ConfigureAwait(false);
                     break;
+                case "device_mode_state":
+                {
+                    var result = await _modes.UpdateModeAsync(connection.ClientId, data, ct).ConfigureAwait(false);
+                    if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true)
+                    {
+                        var payload = new JsonObject { ["client_id"] = connection.ClientId };
+                        foreach (var kv in result.Body)
+                            if (kv.Key is not ("success" or "client_id")) payload[kv.Key] = kv.Value?.DeepClone();
+                        await BroadcastAsync("device_mode_state", payload, ct).ConfigureAwait(false);
+                    }
+                    break;
+                }
+                case "pause_deferred":
+                {
+                    var result = await _modes.RequeuePausedAsync(connection.ClientId, data["task_ids"], data["task_id"], ct).ConfigureAwait(false);
+                    if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true)
+                    {
+                        var requeued = ReadInt(result.Body["requeued"]) ?? 0;
+                        if (requeued > 0)
+                        {
+                            var reason = ReadText(data["reason"]).Trim();
+                            if (reason.Length == 0) reason = "pause_deferred";
+                            var payload = new JsonObject
+                            {
+                                ["client_id"] = connection.ClientId,
+                                ["task_ids"] = DeviceModeService.NormalizeTaskIds(data["task_ids"], data["task_id"]),
+                                ["requeued"] = requeued,
+                                ["reason"] = reason,
+                            };
+                            await BroadcastAsync("pause_deferred", payload, ct).ConfigureAwait(false);
+                        }
+                    }
+                    break;
+                }
+                case "page_count_result":
+                {
+                    var fileId = ReadText(data["file_id"]).Trim();
+                    if (fileId.Length == 0)
+                    {
+                        var taskId = ReadLong(data, "task_id", "order_file_id", "id");
+                        if (taskId is > 0)
+                        {
+                            await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
+                            await using var q = conn.CreateCommand();
+                            q.CommandText = "SELECT COALESCE(file_id,'') FROM order_files WHERE id=$id LIMIT 1";
+                            q.Parameters.AddWithValue("$id", taskId.Value);
+                            fileId = (await q.ExecuteScalarAsync(ct).ConfigureAwait(false) as string ?? "").Trim();
+                        }
+                    }
+                    var pageCount = ReadInt(data["page_count"]);
+                    var success = true;
+                    if (data.TryGetPropertyValue("success", out var successNode) && successNode is not null)
+                    {
+                        if (successNode is JsonValue sv && sv.TryGetValue<bool>(out var boolValue)) success = boolValue;
+                        else
+                        {
+                            var rawSuccess = ReadText(successNode).Trim().ToLowerInvariant();
+                            if (rawSuccess is "false" or "0" or "no" or "off") success = false;
+                        }
+                    }
+                    if (!success || fileId.Length == 0 || pageCount is null or < 1 or > 1_000_000)
+                    {
+                        _logger.LogWarning("realtime page_count_result ignored client_id={ClientId} file_id={FileId} page_count={PageCount}",
+                            connection.ClientId, fileId, pageCount);
+                        break;
+                    }
+                    try
+                    {
+                        var result = await _orders.ApplyPageCountResultAsync(fileId, pageCount.Value, ct).ConfigureAwait(false);
+                        if (result.Status == 200 && result.Body["success"]?.GetValue<bool>() == true)
+                        {
+                            await BroadcastAsync("page_count_result", new JsonObject { ["file_id"] = fileId, ["page_count"] = pageCount.Value }, ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            _logger.LogWarning("realtime page_count_result rejected client_id={ClientId} file_id={FileId} status={Status}",
+                                connection.ClientId, fileId, result.Status);
+                        }
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException exception)
+                    {
+                        _logger.LogWarning("realtime page_count_result failed client_id={ClientId} type={Type}", connection.ClientId, exception.GetType().Name);
+                    }
+                    break;
+                }
                 default:
                     await SendFrameAsync(connection, new JsonObject { ["type"] = "error", ["code"] = "UNKNOWN_EVENT", ["message"] = "未知事件类型", ["event"] = type }, ct).ConfigureAwait(false);
                     break;
@@ -237,6 +329,27 @@ public sealed class RealtimeHub
             if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)) return value;
         }
         return null;
+    }
+
+    private static string ReadText(JsonNode? node)
+    {
+        if (node is null) return "";
+        if (node is JsonValue value && value.TryGetValue<string>(out var text)) return text;
+        return (node.ToJsonString() ?? "").Trim('"');
+    }
+
+    private static int? ReadInt(JsonNode? node)
+    {
+        if (node is null) return null;
+        if (node is JsonValue value)
+        {
+            if (value.TryGetValue<int>(out var intValue)) return intValue;
+            if (value.TryGetValue<long>(out var longValue) && longValue is >= int.MinValue and <= int.MaxValue) return (int)longValue;
+            if (value.TryGetValue<double>(out var doubleValue) && Math.Floor(doubleValue) == doubleValue
+                && doubleValue >= int.MinValue && doubleValue <= int.MaxValue) return (int)doubleValue;
+            if (value.TryGetValue<string>(out var text) && int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return parsed;
+        }
+        return int.TryParse(ReadText(node).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var fallback) ? fallback : null;
     }
 
     private static async Task SendFrameAsync(Connection connection, JsonObject frame, CancellationToken ct)

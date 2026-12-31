@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Hn.Backend.Data;
+using Hn.Backend.Orders;
 using Microsoft.Data.Sqlite;
 
 namespace Hn.Backend.Runtime;
@@ -283,8 +284,9 @@ public static class PythonDbMigrator
             }
             var integrity = await ScalarAsync(dest, "PRAGMA integrity_check").ConfigureAwait(false);
             if (!string.Equals(integrity, "ok", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("PRAGMA integrity_check 未通过: " + integrity);
-            var fk = await ScalarAsync(dest, "PRAGMA foreign_key_check").ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(fk)) warnings.Add("legacy foreign_key_check 非空（保留历史悬空引用）: " + fk);
+            var fk = await ForeignKeySummaryAsync(dest).ConfigureAwait(false);
+            if (fk.Count > 0)
+                warnings.Add($"legacy foreign_key_check 非空（保留历史悬空引用）: 共 {fk.Count} 行，首条 {fk.First}");
             var schemaVersion = Convert.ToInt32(await ScalarAsync(dest, "SELECT COALESCE(MAX(version),0) FROM _hn_schema_migrations").ConfigureAwait(false), CultureInfo.InvariantCulture);
             if (schemaVersion != BackendMigrations.All.Max(m => m.Version))
                 throw new InvalidDataException($"目标 schema 版本异常: {schemaVersion}");
@@ -329,7 +331,7 @@ public static class PythonDbMigrator
         "license_keys", "download_codes", "download_grants", "app_flags", "token_versions", "bind_keys",
         "fonts", "font_wants", "font_want_devices", "font_holds", "font_downloads",
         "devices", "device_tokens", "device_capabilities", "device_credentials",
-        "stations", "station_events", "station_task_progress",
+        "stations", "station_batches", "station_events", "station_task_progress", "station_commands",
     };
 
     private static void TryDelete(string path)
@@ -411,6 +413,27 @@ public static class PythonDbMigrator
             if (lines.Count > 0) break;
         }
         return string.Join("; ", lines);
+    }
+
+    private static async Task<(long Count, string First)> ForeignKeySummaryAsync(SqliteConnection conn)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA foreign_key_check";
+        await using var reader = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+        long count = 0;
+        var first = "";
+        while (await reader.ReadAsync().ConfigureAwait(false))
+        {
+            if (count == 0)
+            {
+                var cols = new List<string>();
+                for (var i = 0; i < reader.FieldCount; i++)
+                    cols.Add(reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "");
+                first = string.Join("; ", cols);
+            }
+            count++;
+        }
+        return (count, first);
     }
 
     private static object? Raw(Row r, string name) => r.TryGetValue(name, out var v) && v is not null && v != DBNull.Value ? v : null;
@@ -503,6 +526,11 @@ public static class PythonDbMigrator
             "xls" => "application/vnd.ms-excel",
             "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             "ppt" => "application/vnd.ms-powerpoint",
+            "wps" => "application/vnd.ms-works",
+            "et" => "application/vnd.ms-excel",
+            "rtf" => "application/rtf",
+            "dps" => "application/vnd.ms-powerpoint",
+            "odp" => "application/vnd.oasis.opendocument.presentation",
             "txt" => "text/plain; charset=utf-8",
             "md" => "text/markdown; charset=utf-8",
             "csv" => "text/csv; charset=utf-8",
@@ -528,7 +556,7 @@ public static class PythonDbMigrator
             "pickup_address", "auto_print", "schedule_mode", "scheduled_at", "schedule_frozen", "schedule_frozen_at",
             "manual_user_by", "manual_user_at", "source", "owner_name", "is_admin_print", "client_request_id",
             "print_started_at", "received_client", "target_client", "submitted_by_client", "duplex_stage", "duplex_note",
-            "coverage_avg", "coverage_equiv", "coverage_pages", "coverage_source",
+            "coverage_avg", "coverage_equiv", "coverage_pages", "coverage_source", "station_id",
         };
         await src.CopyTableAsync("files", "files", new[]
         {
@@ -570,7 +598,7 @@ public static class PythonDbMigrator
                 BoolInt(row, "is_admin_print"), Str(row, "client_request_id"), Str(row, "print_started_at"),
                 Str(row, "received_client"), Str(row, "target_client"), Str(row, "submitted_by_client"),
                 Str(row, "duplex_stage"), Str(row, "duplex_note"), Dbl(row, "coverage_avg"), Dbl(row, "coverage_equiv"),
-                Int(row, "coverage_pages"), Str(row, "coverage_source"),
+                Int(row, "coverage_pages"), Str(row, "coverage_source"), Str(row, "station_id"),
             }, false);
         }, required: true).ConfigureAwait(false);
 
@@ -581,11 +609,17 @@ public static class PythonDbMigrator
             "md_engine", "stage", "batch_id", "pass1_done_at", "sheets_expected", "sheets_counted", "page_range_original",
             "page_range_truncated", "image_orientation", "simplex_pages", "blank_tail_exclude", "reject_reason", "locked_at",
             "last_operator_client", "needs_repricing", "page_count_verified",
+            "color_mode", "pages_per_sheet", "collate", "ppt_options",
         };
         await src.CopyTableAsync("order_files", "order_files", ofCols, row =>
         {
             if (Raw(row, "id") is null) return (Array.Empty<string>(), Array.Empty<object?>(), false);
             var pageRange = Str(row, "page_range");
+            var colorMode = OrderMath.NormalizeColorMode(Str(row, "color_mode"));
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(Raw(row, "pages_per_sheet"));
+            var collateRaw = Raw(row, "collate") ?? Raw(row, "is_collated");
+            var collate = collateRaw is null ? 1 : (ToInt(collateRaw, 1) != 0 ? 1 : 0);
+            var pptOptions = OrderMath.NormalizePptOptionsString(Str(row, "ppt_options", "{}"));
             return (ofCols, new object?[]
             {
                 Long(row, "id"), Long(row, "order_id"), NText(row, "file_id"), Str(row, "file_name"), Int(row, "copies", 1),
@@ -597,6 +631,7 @@ public static class PythonDbMigrator
                 BoolInt(row, "page_range_truncated"), Str(row, "image_orientation", "auto"), Str(row, "simplex_pages"),
                 BoolInt(row, "blank_tail_exclude"), Str(row, "reject_reason"), Str(row, "locked_at"),
                 Str(row, "last_operator_client"), BoolInt(row, "needs_repricing"), BoolInt(row, "page_count_verified", 1),
+                colorMode, pagesPerSheet, collate, pptOptions,
             }, false);
         }, required: true).ConfigureAwait(false);
 
@@ -623,22 +658,59 @@ public static class PythonDbMigrator
             return (fcCols, new object?[] { id, Str(row, "data"), Str(row, "updated_at"), Int(row, "rev") }, false);
         }).ConfigureAwait(false);
 
+        const string DefaultStationCaps = "{\"auto_start\":true,\"duplex\":\"none\",\"panel\":false}";
         await CopyStationsIfPresentAsync(src, "stations", new[]
         {
-            "id", "name", "location", "duplex", "capabilities", "auto_start", "panel", "paused", "pause_mode", "pause_reason", "registered_at", "updated_at",
+            "id", "name", "location", "duplex", "capabilities", "auto_start", "panel", "paused", "pause_mode", "pause_reason",
+            "registered_at", "updated_at", "owner_name", "status", "schedule_json", "max_queue", "capabilities_json",
+            "last_seen", "created_at",
         }, row => new object?[]
         {
-            Str(row, "id"), Str(row, "name"), Str(row, "location"), Str(row, "duplex", "none"), Str(row, "capabilities", "{}"),
-            BoolInt(row, "auto_start"), BoolInt(row, "panel"), BoolInt(row, "paused"), Str(row, "pause_mode"), Str(row, "pause_reason"),
-            Str(row, "registered_at"), Str(row, "updated_at"),
+            Str(row, "id"), Str(row, "name"), Str(row, "location"),
+            StationDuplex(row), Str(row, "capabilities") is { Length: > 0 } oldCaps ? oldCaps : (Str(row, "capabilities_json") is { Length: > 0 } cj ? cj : "{}"),
+            StationAutoStart(row, DefaultStationCaps), StationPanel(row, DefaultStationCaps), StationPaused(row),
+            Str(row, "pause_mode"), Str(row, "pause_reason"),
+            StationRegisteredAt(row), Str(row, "updated_at"),
+            Str(row, "owner_name"), StationStatus(row), Str(row, "schedule_json") is { Length: > 0 } sj ? sj : "{}",
+            Int(row, "max_queue", 20), StationCapsJson(row, DefaultStationCaps), Str(row, "last_seen"),
+            StationCreatedAt(row),
+        }).ConfigureAwait(false);
+        await CopyStationsIfPresentAsync(src, "station_commands", new[]
+        {
+            "cmd_id", "station_id", "command", "task_id", "order_id", "batch_id", "payload_json", "source",
+            "issued_by", "status", "ack_message", "ttl_seconds", "created_at", "expires_at", "acked_at",
+        }, row => new object?[]
+        {
+            Str(row, "cmd_id"), Str(row, "station_id"), Str(row, "command"), Int(row, "task_id"), Int(row, "order_id"),
+            Str(row, "batch_id"), Str(row, "payload_json", "{}") is { Length: > 0 } pj ? pj : "{}", Str(row, "source"),
+            Str(row, "issued_by"), Str(row, "status", "pending"), Str(row, "ack_message"), Int(row, "ttl_seconds", 60),
+            Str(row, "created_at"), Str(row, "expires_at"), Str(row, "acked_at"),
+        }).ConfigureAwait(false);
+        await CopyStationsIfPresentAsync(src, "station_batches", new[]
+        {
+            "batch_id", "station_id", "task_id", "order_id", "stage", "sheets_expected", "sheets_counted",
+            "printed_at", "created_at", "updated_at",
+        }, row => new object?[]
+        {
+            Str(row, "batch_id"), Str(row, "station_id"), Int(row, "task_id"), Int(row, "order_id"),
+            Str(row, "stage", "planned"), Int(row, "sheets_expected"), Int(row, "sheets_counted"),
+            Str(row, "printed_at"), Str(row, "created_at"), Str(row, "updated_at"),
         }).ConfigureAwait(false);
         await CopyStationsIfPresentAsync(src, "station_events", new[]
         {
-            "station_id", "event_id", "kind", "received_at", "applied", "status", "response",
+            "id", "dedupe_key", "event_id", "station_id", "batch_id", "order_id", "task_id", "kind",
+            "fingerprint", "outcome", "stage_before", "stage_after", "created_at",
+            "received_at", "applied", "status", "response",
         }, row => new object?[]
         {
-            Str(row, "station_id"), Str(row, "event_id"), Str(row, "kind"), Str(row, "received_at"), BoolInt(row, "applied"),
-            Str(row, "status"), Str(row, "response"),
+            NLong(row, "id"), Str(row, "dedupe_key"), Str(row, "event_id"), Str(row, "station_id"),
+            Str(row, "batch_id"), Int(row, "order_id"), Int(row, "task_id"), Str(row, "kind"),
+            Str(row, "fingerprint"), Str(row, "outcome", "applied"), Str(row, "stage_before"),
+            Str(row, "stage_after"), Str(row, "created_at"),
+            Str(row, "created_at"),
+            string.Equals(Str(row, "outcome", "applied"), "applied", StringComparison.Ordinal) ? 1 : 0,
+            Str(row, "stage_after") is { Length: > 0 } stageAfter ? stageAfter : Str(row, "outcome", "applied"),
+            Str(row, "response", "{}") is { Length: > 0 } response ? response : "{}",
         }).ConfigureAwait(false);
         await CopyStationsIfPresentAsync(src, "station_task_progress", new[]
         {
@@ -653,6 +725,69 @@ public static class PythonDbMigrator
     {
         if (!await src.TableExistsAsync(table).ConfigureAwait(false)) return;
         await src.CopyTableAsync(table, table, cols, row => (cols, map(row), false)).ConfigureAwait(false);
+    }
+
+    private static JsonObject? StationCaps(Row row, string fallback)
+    {
+        var raw = Raw(row, "capabilities_json") ?? Raw(row, "capabilities");
+        if (raw is null) return JsonNode.Parse(fallback) as JsonObject;
+        try { return JsonNode.Parse(TextVal(raw)) as JsonObject; } catch (JsonException) { return null; }
+    }
+
+    private static string StationCapsJson(Row row, string fallback)
+    {
+        var text = Str(row, "capabilities_json");
+        if (text.Length > 0) return text;
+        var old = Str(row, "capabilities");
+        return old.Length > 0 ? old : fallback;
+    }
+
+    private static string StationDuplex(Row row)
+    {
+        var caps = StationCaps(row, "{}");
+        var fromCaps = caps is not null && caps["duplex"] is JsonValue dv && dv.TryGetValue<string>(out var ds) ? ds : "";
+        if (fromCaps.Length > 0) return fromCaps;
+        return Str(row, "duplex", "none");
+    }
+
+    private static int StationAutoStart(Row row, string fallback)
+    {
+        if (Raw(row, "auto_start") is not null) return BoolInt(row, "auto_start");
+        var caps = StationCaps(row, fallback);
+        return caps?["auto_start"] is JsonValue v && v.TryGetValue<bool>(out var b) && b ? 1 : 0;
+    }
+
+    private static int StationPanel(Row row, string fallback)
+    {
+        if (Raw(row, "panel") is not null) return BoolInt(row, "panel");
+        var caps = StationCaps(row, fallback);
+        return caps?["panel"] is JsonValue v && v.TryGetValue<bool>(out var b) && b ? 1 : 0;
+    }
+
+    private static int StationPaused(Row row)
+    {
+        if (Raw(row, "status") is not null)
+            return string.Equals(Str(row, "status").Trim(), "paused", StringComparison.Ordinal) ? 1 : 0;
+        return BoolInt(row, "paused");
+    }
+
+    private static string StationStatus(Row row)
+    {
+        var status = Str(row, "status").Trim();
+        if (status.Length > 0) return status;
+        return BoolInt(row, "paused") != 0 ? "paused" : "offline";
+    }
+
+    private static string StationCreatedAt(Row row)
+    {
+        var createdAt = Str(row, "created_at");
+        return createdAt.Length > 0 ? createdAt : Str(row, "registered_at");
+    }
+
+    private static string StationRegisteredAt(Row row)
+    {
+        var registered = Str(row, "registered_at");
+        return registered.Length > 0 ? registered : Str(row, "created_at");
     }
 
     private static async Task ImportUsersDbAsync(string path, DestWriter w, List<string> warnings)
@@ -713,6 +848,7 @@ public static class PythonDbMigrator
         {
             "id", "code", "family", "note", "permanent", "created_at", "expires_at", "max_uses", "used_count",
             "max_devices", "device_count", "status", "revoked_at", "last_used_at", "mode", "grace_expires_at",
+            "created_by", "rotate_every_days", "superseded_by", "revoked_by",
         };
         await src.CopyTableAsync("download_codes", "download_codes", dcCols, row =>
         {
@@ -733,6 +869,7 @@ public static class PythonDbMigrator
                 Long(row, "id"), Str(row, "code"), family, Str(row, "note"), permanent, Str(row, "created_at"), expires,
                 Math.Max(0, Int(row, "max_uses")), Int(row, "used_count"), Math.Max(0, Int(row, "max_devices")), Int(row, "device_count"),
                 Str(row, "status", "active"), revokedAt, Str(row, "last_used_at"), Str(row, "mode", "periodic"), grace,
+                Str(row, "created_by"), Int(row, "rotate_every_days"), NLong(row, "superseded_by"), StrOrNull(row, "revoked_by"),
             }, false);
         }).ConfigureAwait(false);
 
@@ -750,11 +887,11 @@ public static class PythonDbMigrator
             }, false);
         }).ConfigureAwait(false);
 
-        await src.CopyTableAsync("app_flags", "app_flags", new[] { "key", "value", "updated_at" }, row =>
+        await src.CopyTableAsync("app_flags", "app_flags", new[] { "key", "value", "updated_at", "updated_by" }, row =>
         {
             var key = Raw(row, "name") is not null ? Str(row, "name") : Str(row, "key");
             if (key.Length == 0) return (Array.Empty<string>(), Array.Empty<object?>(), false);
-            return (new[] { "key", "value", "updated_at" }, new object?[] { key, Str(row, "value"), Str(row, "updated_at") }, true);
+            return (new[] { "key", "value", "updated_at", "updated_by" }, new object?[] { key, Str(row, "value"), Str(row, "updated_at"), Str(row, "updated_by") }, true);
         }).ConfigureAwait(false);
 
         await src.CopyTableAsync("token_versions", "token_versions", new[] { "openid", "version", "updated_at" }, row =>

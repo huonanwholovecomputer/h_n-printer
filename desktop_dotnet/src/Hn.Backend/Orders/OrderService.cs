@@ -35,11 +35,11 @@ public sealed class OrderLifecycleService
     private DateTime NowLocal => _time.GetUtcNow().ToOffset(ChinaOffset).DateTime;
     private string NowText => NowLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
-    private sealed record PriceConfig(decimal Simplex, decimal Duplex, Dictionary<string, decimal> Delivery, Dictionary<string, decimal> Urgency, decimal CoverDefault);
+    private sealed record PriceConfig(decimal Simplex, decimal Duplex, decimal ColorSimplex, decimal ColorDuplex, Dictionary<string, decimal> Delivery, Dictionary<string, decimal> Urgency, decimal CoverDefault);
 
     private PriceConfig ReadPrices()
     {
-        decimal sp = 0.2m, dp = 0.3m, cover = 0.10m;
+        decimal sp = 0.2m, dp = 0.3m, csp = 0.4m, cdp = 0.6m, cover = 0.10m;
         var delivery = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var urgency = new Dictionary<string, decimal>(StringComparer.Ordinal);
         try
@@ -51,6 +51,8 @@ public sealed class OrderLifecycleService
                 {
                     if (decimal.TryParse(JsonRead.Str(node, "simplex_price", "0.2"), NumberStyles.Number, CultureInfo.InvariantCulture, out var s) && s > 0 && s <= 1000) sp = s;
                     if (decimal.TryParse(JsonRead.Str(node, "duplex_price", "0.3"), NumberStyles.Number, CultureInfo.InvariantCulture, out var d) && d > 0 && d <= 1000) dp = d;
+                    if (decimal.TryParse(JsonRead.Str(node, "color_simplex_price", "0.4"), NumberStyles.Number, CultureInfo.InvariantCulture, out var cs) && cs > 0 && cs <= 1000) csp = cs;
+                    if (decimal.TryParse(JsonRead.Str(node, "color_duplex_price", "0.6"), NumberStyles.Number, CultureInfo.InvariantCulture, out var cd) && cd > 0 && cd <= 1000) cdp = cd;
                     if (node["cover_page_price"] is JsonValue cv && decimal.TryParse(cv.ToJsonString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var c) && c >= 0) cover = c;
                     if (node["delivery_percentages"] is JsonObject djo)
                         foreach (var kv in djo) if (decimal.TryParse(kv.Value?.ToJsonString() ?? "", NumberStyles.Number, CultureInfo.InvariantCulture, out var p) && p >= 0) delivery[kv.Key] = p;
@@ -63,7 +65,7 @@ public sealed class OrderLifecycleService
         {
             _logger.LogWarning("order pricing config unreadable type={Type}; using defaults", ex.GetType().Name);
         }
-        return new PriceConfig(sp, dp, delivery, urgency, cover);
+        return new PriceConfig(sp, dp, csp, cdp, delivery, urgency, cover);
     }
 
     private static ServiceResult Ok(JsonObject body) => new(200, body);
@@ -227,7 +229,7 @@ public sealed class OrderLifecycleService
 
     private sealed record PlannedFile(string FileId, string FileName, int Copies, int PageCount, bool Verified, string PageRange, string Duplex,
         string SimplexPages, int BlankTailExclude, string ImageOrientation, int SortIndex, string BundleId, string BundleLabel,
-        OrderPriceSnapshot Snapshot, string Status);
+        OrderPriceSnapshot Snapshot, string Status, string ColorMode, int PagesPerSheet, bool Collate, string PptOptions);
 
     public async Task<ServiceResult> CreateOrderAsync(AuthenticatedUser user, JsonObject data, CancellationToken ct = default)
     {
@@ -407,9 +409,15 @@ public sealed class OrderLifecycleService
             var bundleId = Text(item, "bundle_id").Trim(); if (bundleId.Length > 64) bundleId = bundleId[..64];
             var bundleLabel = Text(item, "bundle_label").Trim(); if (bundleLabel.Length > 64) bundleLabel = bundleLabel[..64];
 
-            var snap = OrderMath.Compute(pageCount, copies, mode, pageRange, simplex, prices.Simplex, prices.Duplex);
+            var colorMode = OrderMath.NormalizeColorMode(item["color_mode"]);
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(item["pages_per_sheet"]);
+            var collate = OrderMath.NormalizeCollate(item["collate"]);
+            var pptOptions = OrderMath.NormalizePptOptions(item["ppt_options"]);
+
+            var snap = OrderMath.Compute(pageCount, copies, mode, pageRange, simplex, prices.Simplex, prices.Duplex,
+                colorMode, prices.ColorSimplex, prices.ColorDuplex, pagesPerSheet);
             planned.Add(new PlannedFile(fileId, fileName, copies, pageCount, verified, pageRange, mode, simplex, blankTail,
-                orientation, sortIndex, bundleId, bundleLabel, snap, initialStatus));
+                orientation, sortIndex, bundleId, bundleLabel, snap, initialStatus, colorMode, pagesPerSheet, collate, pptOptions));
             pos++;
         }
 
@@ -458,7 +466,9 @@ public sealed class OrderLifecycleService
 
             var orderNumber = await NextNumberInTransactionAsync(conn, tx, ct);
             var createdAt = NowText;
-            decimal orderPerPage = duplexDefault == "on" ? prices.Duplex : prices.Simplex;
+            decimal orderPerPage = planned[0].ColorMode == "color"
+                ? (planned[0].Duplex == "on" ? prices.ColorDuplex : prices.ColorSimplex)
+                : (planned[0].Duplex == "on" ? prices.Duplex : prices.Simplex);
             await using (var ins = conn.CreateCommand())
             {
                 ins.Transaction = tx;
@@ -510,8 +520,10 @@ public sealed class OrderLifecycleService
                 of.CommandText = """
                     INSERT INTO order_files (order_id, file_id, file_name, copies, page_count, price_per_page, total_price, status, created_at,
                         page_range, page_range_original, duplex, sort_index, bundle_id, bundle_label, image_orientation, simplex_pages,
-                        blank_tail_exclude, page_count_verified, reject_reason, locked_at, last_operator_client)
-                    VALUES ($oid, $fid, $fn, $copies, $pc, $pp, $tp, $st, $created, $pr, $pr, $dx, $si, $bi, $bl, $io, $sp, $bt, $ver, '', '', '')
+                        blank_tail_exclude, page_count_verified, reject_reason, locked_at, last_operator_client,
+                        color_mode, pages_per_sheet, "collate", ppt_options)
+                    VALUES ($oid, $fid, $fn, $copies, $pc, $pp, $tp, $st, $created, $pr, $pr, $dx, $si, $bi, $bl, $io, $sp, $bt, $ver, '', '', '',
+                        $cm, $nup, $col, $ppt)
                     """;
                 of.Parameters.AddWithValue("$oid", orderId);
                 of.Parameters.AddWithValue("$fid", p.FileId.Length == 0 ? DBNull.Value : p.FileId);
@@ -519,7 +531,10 @@ public sealed class OrderLifecycleService
                 of.Parameters.AddWithValue("$copies", p.Copies);
                 of.Parameters.AddWithValue("$pc", p.PageCount);
                 of.Parameters.AddWithValue("$tp", p.Snapshot.TotalPrice);
-                of.Parameters.AddWithValue("$pp", (double)(p.Duplex == "on" ? prices.Duplex : prices.Simplex));
+                var perPage = p.ColorMode == "color"
+                    ? (p.Duplex == "on" ? prices.ColorDuplex : prices.ColorSimplex)
+                    : (p.Duplex == "on" ? prices.Duplex : prices.Simplex);
+                of.Parameters.AddWithValue("$pp", (double)perPage);
                 of.Parameters.AddWithValue("$st", p.Status == "scheduled" ? "scheduled" : "queued");
                 of.Parameters.AddWithValue("$created", createdAt);
                 of.Parameters.AddWithValue("$pr", p.PageRange);
@@ -531,6 +546,10 @@ public sealed class OrderLifecycleService
                 of.Parameters.AddWithValue("$sp", p.SimplexPages);
                 of.Parameters.AddWithValue("$bt", p.BlankTailExclude);
                 of.Parameters.AddWithValue("$ver", p.Verified ? 1 : 0);
+                of.Parameters.AddWithValue("$cm", p.ColorMode);
+                of.Parameters.AddWithValue("$nup", p.PagesPerSheet);
+                of.Parameters.AddWithValue("$col", p.Collate ? 1 : 0);
+                of.Parameters.AddWithValue("$ppt", p.PptOptions);
                 await of.ExecuteNonQueryAsync(ct);
             }
             await using (var upd = conn.CreateCommand())
@@ -852,13 +871,14 @@ public sealed class OrderLifecycleService
         await using var tx = conn.BeginTransaction(deferred: false);
         long orderId;
         string fileId, fileName, status, claimed, last;
-        int copies, pageCount; string duplex, pageRange, simplexPages;
+        int copies, pageCount, pagesPerSheet; string duplex, pageRange, simplexPages, colorMode;
         await using (var q = conn.CreateCommand())
         {
             q.Transaction = tx;
             q.CommandText = """
                 SELECT order_id, COALESCE(file_id,''), file_name, COALESCE(status,''), COALESCE(operator_client,''), COALESCE(last_operator_client,''),
-                       COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,'')
+                       COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,''),
+                       COALESCE(color_mode,'grayscale'), COALESCE(pages_per_sheet,1)
                 FROM order_files WHERE id=$id
                 """;
             q.Parameters.AddWithValue("$id", taskId);
@@ -869,6 +889,8 @@ public sealed class OrderLifecycleService
             copies = r.IsDBNull(6) ? 1 : r.GetInt32(6); pageCount = r.IsDBNull(7) ? 0 : r.GetInt32(7);
             duplex = r.IsDBNull(8) ? "on" : r.GetString(8); pageRange = r.IsDBNull(9) ? "" : r.GetString(9);
             simplexPages = r.IsDBNull(10) ? "" : r.GetString(10);
+            colorMode = r.IsDBNull(11) ? "grayscale" : r.GetString(11);
+            pagesPerSheet = r.IsDBNull(12) ? 1 : r.GetInt32(12);
         }
         if (!OrderStatusRules.DeviceSuccessCanOverride(status))
             return (Fail(403, "任务不归属本设备或状态不可裁决"), orderId, status);
@@ -942,9 +964,14 @@ public sealed class OrderLifecycleService
             var prices = ReadPrices();
             // 硬规矩 1：实际 1 页（已确认）强制单面 off，防止设备把单页当真双面计费。
             if (pageCount <= 1) duplex = "off";
-            var priced = OrderMath.Compute(Math.Max(1, pageCount), Math.Max(1, copies), duplex, pageRange, simplexPages, prices.Simplex, prices.Duplex);
+            var normalizedColor = OrderMath.NormalizeColorMode(colorMode);
+            var normalizedNup = OrderMath.NormalizePagesPerSheet(pagesPerSheet);
+            var priced = OrderMath.Compute(Math.Max(1, pageCount), Math.Max(1, copies), duplex, pageRange, simplexPages,
+                prices.Simplex, prices.Duplex, normalizedColor, prices.ColorSimplex, prices.ColorDuplex, normalizedNup);
             var newTotal = Math.Round(priced.TotalPrice, 2, MidpointRounding.AwayFromZero);
-            var filePerPage = duplex == "on" ? prices.Duplex : prices.Simplex;
+            var filePerPage = normalizedColor == "color"
+                ? (duplex == "on" ? prices.ColorDuplex : prices.ColorSimplex)
+                : (duplex == "on" ? prices.Duplex : prices.Simplex);
             await using (var uf = conn.CreateCommand())
             {
                 uf.Transaction = tx;
@@ -994,12 +1021,17 @@ public sealed class OrderLifecycleService
             await using (var pq = conn.CreateCommand())
             {
                 pq.Transaction = tx;
-                pq.CommandText = "SELECT COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,'') FROM order_files WHERE order_id=$id";
+                pq.CommandText = """
+                    SELECT COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,''),
+                           COALESCE(color_mode,'grayscale'), COALESCE(pages_per_sheet,1)
+                    FROM order_files WHERE order_id=$id
+                    """;
                 pq.Parameters.AddWithValue("$id", orderId);
                 await using var pr = await pq.ExecuteReaderAsync(ct);
                 while (await pr.ReadAsync(ct))
                 {
-                    effectivePages += OrderMath.Compute(pr.GetInt32(0), Math.Max(1, pr.GetInt32(1)), pr.GetString(2), pr.GetString(3), pr.GetString(4), prices.Simplex, prices.Duplex).TotalPackedPages;
+                    effectivePages += OrderMath.Compute(pr.GetInt32(0), Math.Max(1, pr.GetInt32(1)), pr.GetString(2), pr.GetString(3), pr.GetString(4),
+                        prices.Simplex, prices.Duplex, pr.GetString(5), prices.ColorSimplex, prices.ColorDuplex, pr.GetInt32(6)).TotalPackedPages;
                 }
             }
             await using var up = conn.CreateCommand();
@@ -1119,13 +1151,14 @@ public sealed class OrderLifecycleService
         {
             return Fail(409, "订单尚在活跃态，只有已结束的终态订单才能人工订正", "ORDER_NOT_TERMINAL");
         }
+        var filesUpdated = 0;
         await using (var uf = conn.CreateCommand())
         {
             uf.Transaction = tx;
             uf.CommandText = "UPDATE order_files SET status=$s, locked_at='', reject_reason=CASE WHEN $s='sent' THEN '' ELSE reject_reason END WHERE order_id=$id";
             uf.Parameters.AddWithValue("$s", newStatus);
             uf.Parameters.AddWithValue("$id", orderId);
-            await uf.ExecuteNonQueryAsync(ct);
+            filesUpdated = await uf.ExecuteNonQueryAsync(ct);
         }
         await using (var uo = conn.CreateCommand())
         {
@@ -1141,7 +1174,7 @@ public sealed class OrderLifecycleService
         return Ok(new JsonObject
         {
             ["success"] = true, ["message"] = "订单状态已订正", ["order_id"] = orderId, ["previous_status"] = current,
-            ["status"] = newStatus, ["manual_status_by"] = by, ["manual_status_at"] = fixedAt,
+            ["status"] = newStatus, ["files_updated"] = filesUpdated, ["manual_status_by"] = by, ["manual_status_at"] = fixedAt,
             ["notify_devices"] = OrderStatusRules.NoLongerPrintable.Contains(newStatus),
         });
     }
@@ -1376,15 +1409,22 @@ public sealed class OrderLifecycleService
             var si = JsonRead.Int(f, "sort_index", index);
             var bid = Text(f, "bundle_id").Trim(); if (bid.Length > 64) bid = bid[..64];
             var bl = Text(f, "bundle_label").Trim(); if (bl.Length > 64) bl = bl[..64];
-            var snap = OrderMath.Compute(pageCount, copies, duplex, range, simplex, prices.Simplex, prices.Duplex);
+            var colorMode = OrderMath.NormalizeColorMode(f["color_mode"]);
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(f["pages_per_sheet"]);
+            var collate = OrderMath.NormalizeCollate(f["collate"]);
+            var pptOptions = OrderMath.NormalizePptOptions(f["ppt_options"]);
+            var snap = OrderMath.Compute(pageCount, copies, duplex, range, simplex, prices.Simplex, prices.Duplex,
+                colorMode, prices.ColorSimplex, prices.ColorDuplex, pagesPerSheet);
             totalPages += snap.TotalPackedPages;
             totalSheets += snap.TotalSheets;
             await using var of = conn.CreateCommand();
             of.Transaction = tx;
             of.CommandText = """
                 INSERT INTO order_files (order_id, file_name, copies, page_count, total_price, status, created_at, page_range, duplex,
-                    sort_index, bundle_id, bundle_label, simplex_pages, blank_tail_exclude, page_count_verified, reject_reason, locked_at, last_operator_client)
-                VALUES ($id, $fn, $copies, $pc, $tp, $st, $created, $pr, $dx, $si, $bi, $bl, $sp, 0, 1, '', '', '')
+                    sort_index, bundle_id, bundle_label, simplex_pages, blank_tail_exclude, page_count_verified, reject_reason, locked_at, last_operator_client,
+                    color_mode, pages_per_sheet, "collate", ppt_options)
+                VALUES ($id, $fn, $copies, $pc, $tp, $st, $created, $pr, $dx, $si, $bi, $bl, $sp, 0, 1, '', '', '',
+                    $cm, $nup, $col, $ppt)
                 """;
             of.Parameters.AddWithValue("$id", orderId);
             of.Parameters.AddWithValue("$fn", fileName);
@@ -1399,6 +1439,10 @@ public sealed class OrderLifecycleService
             of.Parameters.AddWithValue("$bi", bid);
             of.Parameters.AddWithValue("$bl", bl);
             of.Parameters.AddWithValue("$sp", simplex);
+            of.Parameters.AddWithValue("$cm", colorMode);
+            of.Parameters.AddWithValue("$nup", pagesPerSheet);
+            of.Parameters.AddWithValue("$col", collate ? 1 : 0);
+            of.Parameters.AddWithValue("$ppt", pptOptions);
             await of.ExecuteNonQueryAsync(ct);
             index++;
         }
@@ -1414,7 +1458,8 @@ public sealed class OrderLifecycleService
         return Ok(new JsonObject
         {
             ["success"] = true, ["order_id"] = orderId, ["order_number"] = orderNumber, ["status"] = localStatus,
-            ["source"] = "local", ["total_price"] = (double)totalPrice, ["page_count"] = totalPages, ["total_sheets"] = totalSheets,
+            ["source"] = "local", ["total_price"] = (double)totalPrice, ["page_count"] = totalPages, ["total_pages"] = totalPages,
+            ["total_page_count"] = totalPages, ["total_sheets"] = totalSheets, ["total_sheet_count"] = totalSheets,
             ["message"] = "本地订单已同步",
         });
     }
@@ -1712,6 +1757,155 @@ public sealed class OrderLifecycleService
         });
     }
 
+    // ==================== page_count_result 回填重算 ====================
+
+    /// <summary>
+    /// 页数回报（对齐 Python realtime.on_page_count_result + pricing._recalc_prices_for_file）：
+    /// 校验并更新 files 页数/已确认；1 页强制活跃子任务单面；重算非终结子任务价格；
+    /// 按父单口径（子任务合计 + 派送/加急/首页）重算父单总价与页数并刷新聚合状态。
+    /// 所有写与状态刷新在同一事务内提交，失败整体回滚。
+    /// </summary>
+    public async Task<ServiceResult> ApplyPageCountResultAsync(string fileId, int pageCount, CancellationToken ct = default)
+    {
+        fileId = (fileId ?? "").Trim();
+        if (fileId.Length == 0) return Fail(400, "file_id 不合法");
+        if (pageCount < 1 || pageCount > 1_000_000) return Fail(400, "page_count 必须在 1-1000000 之间");
+        var prices = ReadPrices();
+        await using var conn = await _factory.OpenAsync(readOnly: false, cancellationToken: ct).ConfigureAwait(false);
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            await using (var fu = conn.CreateCommand())
+            {
+                fu.Transaction = tx;
+                fu.CommandText = "UPDATE files SET page_count=$p, page_count_verified=1 WHERE id=$id";
+                fu.Parameters.AddWithValue("$p", pageCount);
+                fu.Parameters.AddWithValue("$id", fileId);
+                if (await fu.ExecuteNonQueryAsync(ct) == 0)
+                {
+                    await tx.RollbackAsync(ct);
+                    return Fail(404, "文件不存在");
+                }
+            }
+            if (pageCount == 1)
+            {
+                await using var off = conn.CreateCommand();
+                off.Transaction = tx;
+                off.CommandText = "UPDATE order_files SET duplex='off' WHERE file_id=$id AND status IN ('queued','printing','accepted','waiting','downloading')";
+                off.Parameters.AddWithValue("$id", fileId);
+                await off.ExecuteNonQueryAsync(ct);
+            }
+            var rows = new List<(long Id, long OrderId, int Copies, string Duplex, string PageRange, string SimplexPages, string ColorMode, int PagesPerSheet)>();
+            await using (var q = conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = """
+                    SELECT id, order_id, COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,''),
+                           COALESCE(color_mode,'grayscale'), COALESCE(pages_per_sheet,1)
+                    FROM order_files
+                    WHERE file_id=$id AND status NOT IN ('sent','failed','timeout','canceled','rejected','abandoned')
+                    ORDER BY id
+                    """;
+                q.Parameters.AddWithValue("$id", fileId);
+                await using var r = await q.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    rows.Add((r.GetInt64(0), r.GetInt64(1), r.GetInt32(2), r.GetString(3), r.GetString(4), r.GetString(5),
+                        r.IsDBNull(6) ? "grayscale" : r.GetString(6), r.IsDBNull(7) ? 1 : r.GetInt32(7)));
+                }
+            }
+            var updatedTasks = 0;
+            var orderIds = new HashSet<long>();
+            foreach (var row in rows)
+            {
+                var cm = OrderMath.NormalizeColorMode(row.ColorMode);
+                var nup = OrderMath.NormalizePagesPerSheet(row.PagesPerSheet);
+                var snap = OrderMath.Compute(pageCount, Math.Max(1, row.Copies), row.Duplex, row.PageRange, row.SimplexPages,
+                    prices.Simplex, prices.Duplex, cm, prices.ColorSimplex, prices.ColorDuplex, nup);
+                await using var tu = conn.CreateCommand();
+                tu.Transaction = tx;
+                tu.CommandText = "UPDATE order_files SET page_count=$p, total_price=$tp, page_count_verified=1 WHERE id=$id";
+                tu.Parameters.AddWithValue("$p", pageCount);
+                tu.Parameters.AddWithValue("$tp", snap.TotalPrice);
+                tu.Parameters.AddWithValue("$id", row.Id);
+                updatedTasks += await tu.ExecuteNonQueryAsync(ct);
+                orderIds.Add(row.OrderId);
+            }
+            var updatedOrders = 0;
+            foreach (var oid in orderIds)
+            {
+                double subSum;
+                await using (var sq = conn.CreateCommand())
+                {
+                    sq.Transaction = tx;
+                    sq.CommandText = "SELECT COALESCE(SUM(total_price),0) FROM order_files WHERE order_id=$id";
+                    sq.Parameters.AddWithValue("$id", oid);
+                    subSum = Convert.ToDouble(await sq.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+                }
+                var found = false;
+                long deliveryEnabled = 0, coverPage = 0;
+                double deliveryPct = 0, urgencyPrice = 0, coverPagePrice = 0;
+                await using (var oq = conn.CreateCommand())
+                {
+                    oq.Transaction = tx;
+                    oq.CommandText = "SELECT COALESCE(delivery_enabled,0), COALESCE(delivery_percentage,0), COALESCE(urgency_price,0), COALESCE(cover_page,0), COALESCE(cover_page_price,0) FROM orders WHERE id=$id";
+                    oq.Parameters.AddWithValue("$id", oid);
+                    await using var r = await oq.ExecuteReaderAsync(ct);
+                    if (await r.ReadAsync(ct))
+                    {
+                        found = true;
+                        deliveryEnabled = r.GetInt64(0); deliveryPct = r.GetDouble(1); urgencyPrice = r.GetDouble(2);
+                        coverPage = r.GetInt64(3); coverPagePrice = r.GetDouble(4);
+                    }
+                }
+                if (!found) continue;
+                var deliveryFee = deliveryEnabled != 0 ? Math.Round(subSum * deliveryPct / 100.0, 2, MidpointRounding.AwayFromZero) : 0.0;
+                var coverFee = coverPage > 0 ? Math.Round(coverPagePrice * coverPage, 2, MidpointRounding.AwayFromZero) : 0.0;
+                var parentTotal = Math.Round(subSum + urgencyPrice + coverFee + deliveryFee, 2, MidpointRounding.AwayFromZero);
+                long parentPages = 0;
+                await using (var pq = conn.CreateCommand())
+                {
+                    pq.Transaction = tx;
+                    pq.CommandText = """
+                        SELECT COALESCE(page_count,1), COALESCE(copies,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(simplex_pages,''),
+                               COALESCE(color_mode,'grayscale'), COALESCE(pages_per_sheet,1)
+                        FROM order_files WHERE order_id=$id
+                        """;
+                    pq.Parameters.AddWithValue("$id", oid);
+                    await using var pr = await pq.ExecuteReaderAsync(ct);
+                    while (await pr.ReadAsync(ct))
+                    {
+                        parentPages += OrderMath.Compute(pr.GetInt32(0), Math.Max(1, pr.GetInt32(1)), pr.GetString(2), pr.GetString(3), pr.GetString(4),
+                            prices.Simplex, prices.Duplex, pr.GetString(5), prices.ColorSimplex, prices.ColorDuplex, pr.GetInt32(6)).TotalPackedPages;
+                    }
+                }
+                await using (var ou = conn.CreateCommand())
+                {
+                    ou.Transaction = tx;
+                    ou.CommandText = "UPDATE orders SET total_price=$tp, page_count=$pc WHERE id=$id";
+                    ou.Parameters.AddWithValue("$tp", parentTotal);
+                    ou.Parameters.AddWithValue("$pc", parentPages);
+                    ou.Parameters.AddWithValue("$id", oid);
+                    await ou.ExecuteNonQueryAsync(ct);
+                }
+                await RefreshStatusAsync(conn, tx, oid, ct);
+                updatedOrders++;
+            }
+            await tx.CommitAsync(ct);
+            return Ok(new JsonObject
+            {
+                ["success"] = true, ["file_id"] = fileId, ["page_count"] = pageCount,
+                ["updated_tasks"] = updatedTasks, ["updated_orders"] = updatedOrders,
+            });
+        }
+        catch (SqliteException ex)
+        {
+            await tx.RollbackAsync(ct);
+            _logger.LogWarning("page_count_result failed type={Type} code={Code}", ex.GetType().Name, ex.SqliteErrorCode);
+            return Fail(500, "服务器内部错误");
+        }
+    }
+
     // ==================== read endpoints ====================
 
     private async Task<JsonArray> LoadChildFilesAsync(SqliteConnection conn, SqliteTransaction? tx, long orderId, CancellationToken ct)
@@ -1723,30 +1917,46 @@ public sealed class OrderLifecycleService
         q.CommandText = """
             SELECT id, COALESCE(file_id,''), file_name, COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''),
                    COALESCE(simplex_pages,''), COALESCE(status,''), COALESCE(total_price,0), COALESCE(reject_reason,''), COALESCE(image_orientation,'auto'),
-                   COALESCE(is_free,0), COALESCE(blank_tail_exclude,0), COALESCE(page_count_verified,1)
+                   COALESCE(is_free,0), COALESCE(blank_tail_exclude,0), COALESCE(page_count_verified,1),
+                   COALESCE(color_mode,'grayscale'), COALESCE(pages_per_sheet,1), COALESCE("collate",1), COALESCE(ppt_options,'{}')
             FROM order_files WHERE order_id=$id ORDER BY id
             """;
         q.Parameters.AddWithValue("$id", orderId);
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
+            var fileName = r.GetString(2);
             var pc = r.GetInt32(4);
             var copies = r.GetInt32(3);
             var dx = r.GetString(5);
             var pr = r.GetString(6);
             var sp = r.GetString(7);
-            var snap = OrderMath.Compute(pc, copies, dx, pr, sp, prices.Simplex, prices.Duplex);
+            var isFree = r.GetInt32(12) != 0;
+            var verified = r.GetInt32(14) != 0;
+            var colorMode = OrderMath.NormalizeColorMode(r.IsDBNull(15) ? "" : r.GetString(15));
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(r.IsDBNull(16) ? 1 : r.GetInt32(16));
+            var collate = OrderMath.NormalizeCollate(r.IsDBNull(17) ? 1 : r.GetInt32(17));
+            var pptJson = r.IsDBNull(18) ? "{}" : r.GetString(18);
+            var snap = OrderMath.Compute(pc, copies, dx, pr, sp, prices.Simplex, prices.Duplex,
+                colorMode, prices.ColorSimplex, prices.ColorDuplex, pagesPerSheet);
+            var hasColor = colorMode == "color";
             files.Add(new JsonObject
             {
-                ["id"] = r.GetInt64(0), ["file_id"] = r.GetString(1), ["file_name"] = r.GetString(2),
-                ["copies"] = copies, ["page_count"] = pc, ["duplex"] = dx, ["page_range"] = pr,
+                ["id"] = r.GetInt64(0), ["file_id"] = r.GetString(1), ["file_name"] = fileName,
+                ["copies"] = copies, ["page_count"] = pc, ["raw_page_count"] = pc, ["duplex"] = dx, ["page_range"] = pr,
                 ["simplex_pages"] = sp, ["status"] = r.GetString(8), ["total_price"] = Math.Round(r.GetDouble(9), 2),
                 ["reject_reason"] = r.GetString(10), ["image_orientation"] = r.GetString(11),
-                ["is_free"] = r.GetInt32(12) != 0, ["blank_tail_exclude"] = r.GetInt32(13) != 0,
-                ["page_count_verified"] = r.GetInt32(14) != 0,
+                ["is_free"] = isFree, ["blank_tail_exclude"] = r.GetInt32(13) != 0,
+                ["page_count_verified"] = verified,
+                ["color_mode"] = colorMode, ["collate"] = collate, ["is_collated"] = collate, ["pages_per_sheet"] = pagesPerSheet,
+                ["ppt_options"] = OrderMath.ParsePptOptions(pptJson), ["ppt_options_json"] = pptJson,
+                ["has_color"] = hasColor, ["price_pending"] = OrderMath.IsPricePending(fileName, pc, verified ? 1 : 0, isFree),
                 ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
                 ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
                 ["calc_dup_sheets"] = snap.CalcDupSheets, ["calc_single_sheets"] = snap.CalcSingleSheets,
+                ["calc_price"] = snap.TotalPrice,
+                ["color_pages"] = snap.ColorPages, ["color_sheets"] = snap.ColorSheets,
+                ["bw_pages"] = snap.BwPages, ["bw_sheets"] = snap.BwSheets,
             });
         }
         return files;
@@ -1794,6 +2004,16 @@ public sealed class OrderLifecycleService
             scheduleFrozen = r.GetInt32(35) != 0; scheduleFrozenAt = r.GetString(36);
         }
         var files = await LoadChildFilesAsync(conn, tx, orderId, ct);
+        long totalPageCount = 0, totalSheetCount = 0;
+        bool hasColor = false, pricePending = false;
+        foreach (var fn in files)
+        {
+            if (fn is not JsonObject fo) continue;
+            totalPageCount += fo["total_pages"]?.GetValue<int>() ?? 0;
+            totalSheetCount += fo["total_sheets"]?.GetValue<int>() ?? 0;
+            if (fo["has_color"]?.GetValue<bool>() == true) hasColor = true;
+            if (fo["price_pending"]?.GetValue<bool>() == true) pricePending = true;
+        }
         double? waitSeconds = null;
         if (DateTime.TryParseExact(createdAt, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var createdDt))
         {
@@ -1832,9 +2052,15 @@ public sealed class OrderLifecycleService
                 ["status_reason"] = statusReason, ["manual_status_by"] = manualStatusBy, ["manual_status_at"] = manualStatusAt,
                 ["coverage_avg"] = covAvg, ["coverage_equiv"] = covEquiv, ["coverage_pages"] = covPages,
                 ["coverage_source"] = covPages > 0 ? "gdi" : "",
+                ["total_page_count"] = totalPageCount, ["total_sheet_count"] = totalSheetCount,
+                ["total_pages"] = totalPageCount, ["total_sheets"] = totalSheetCount,
+                ["has_color"] = hasColor, ["price_pending"] = pricePending,
                 ["files"] = files,
             },
             ["order_id"] = id, ["order_number"] = orderNumber, ["status"] = status, ["total_price"] = Math.Round(totalPrice, 2),
+            ["total_page_count"] = totalPageCount, ["total_sheet_count"] = totalSheetCount,
+            ["total_pages"] = totalPageCount, ["total_sheets"] = totalSheetCount,
+            ["has_color"] = hasColor, ["price_pending"] = pricePending,
             ["source"] = source, ["owner_name"] = owner, ["is_admin_print"] = adminPrint,
             ["files"] = files.DeepClone(),
         };
@@ -1863,31 +2089,65 @@ public sealed class OrderLifecycleService
         var prices = ReadPrices();
         var files = new JsonArray();
         var allFree = true;
+        long totalPageCount = 0, totalSheetCount = 0;
+        bool hasColor = false, pricePending = false;
         await using (var q = conn.CreateCommand())
         {
-            q.CommandText = "SELECT id, file_name, COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(status,''), COALESCE(simplex_pages,''), COALESCE(blank_tail_exclude,0) FROM order_files WHERE order_id=$id ORDER BY id";
+            q.CommandText = """
+                SELECT id, file_name, COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''),
+                       COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(status,''), COALESCE(simplex_pages,''),
+                       COALESCE(blank_tail_exclude,0), COALESCE(color_mode,'grayscale'), COALESCE("collate",1), COALESCE(pages_per_sheet,1),
+                       COALESCE(ppt_options,'{}'), COALESCE(page_count_verified,1), COALESCE(file_id,'')
+                FROM order_files WHERE order_id=$id ORDER BY id
+                """;
             q.Parameters.AddWithValue("$id", orderId);
             await using var r = await q.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
+                var fileName = r.GetString(1);
                 var pc = r.GetInt32(3); var copies = r.GetInt32(2); var dx = r.GetString(4); var pr = r.GetString(5); var sim = r.GetString(9);
-                var snap = OrderMath.Compute(pc, copies, dx, pr, sim, prices.Simplex, prices.Duplex);
-                var perCopy = OrderMath.Compute(pc, 1, dx, pr, sim, prices.Simplex, prices.Duplex).TotalPrice;
+                var cm = OrderMath.NormalizeColorMode(r.GetString(11));
+                var collate = OrderMath.NormalizeCollate(r.GetInt32(12));
+                var nup = OrderMath.NormalizePagesPerSheet(r.GetInt32(13));
+                var pptJson = r.GetString(14);
+                var verified = r.GetInt32(15) != 0;
+                var snap = OrderMath.Compute(pc, copies, dx, pr, sim, prices.Simplex, prices.Duplex,
+                    cm, prices.ColorSimplex, prices.ColorDuplex, nup);
+                var perCopy = OrderMath.Compute(pc, 1, dx, pr, sim, prices.Simplex, prices.Duplex,
+                    cm, prices.ColorSimplex, prices.ColorDuplex, nup).TotalPrice;
                 var free = r.GetInt32(7) != 0;
                 if (!free) allFree = false;
+                var pending = OrderMath.IsPricePending(fileName, pc, verified ? 1 : 0, free);
+                totalPageCount += snap.TotalPackedPages;
+                totalSheetCount += snap.TotalSheets;
+                if (cm == "color") hasColor = true;
+                if (pending) pricePending = true;
                 files.Add(new JsonObject
                 {
-                    ["id"] = r.GetInt64(0), ["file_name"] = r.GetString(1), ["copies"] = copies, ["page_count"] = pc,
+                    ["id"] = r.GetInt64(0), ["file_id"] = r.GetString(16), ["file_name"] = fileName, ["copies"] = copies,
+                    ["page_count"] = pc, ["raw_page_count"] = pc,
                     ["duplex"] = dx, ["page_range"] = pr, ["total_price"] = Math.Round(r.GetDouble(6), 2),
                     ["is_free"] = free, ["status"] = r.GetString(8), ["simplex_pages"] = sim, ["blank_tail_exclude"] = r.GetInt32(10) != 0,
+                    ["color_mode"] = cm, ["collate"] = collate, ["is_collated"] = collate, ["pages_per_sheet"] = nup,
+                    ["ppt_options"] = OrderMath.ParsePptOptions(pptJson), ["ppt_options_json"] = pptJson,
+                    ["has_color"] = cm == "color", ["price_pending"] = pending,
+                    ["page_count_verified"] = verified,
                     ["per_copy_price"] = perCopy, ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
                     ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
                     ["calc_dup_sheets"] = snap.CalcDupSheets, ["calc_single_sheets"] = snap.CalcSingleSheets,
                     ["calc_price"] = snap.TotalPrice, ["unit"] = dx == "on" ? "元/张" : "元/页",
+                    ["color_pages"] = snap.ColorPages, ["color_sheets"] = snap.ColorSheets,
+                    ["bw_pages"] = snap.BwPages, ["bw_sheets"] = snap.BwSheets,
                 });
             }
         }
-        return Ok(new JsonObject { ["success"] = true, ["order_id"] = orderId, ["is_free"] = allFree || isFree, ["files"] = files, ["total_price"] = Math.Round(totalPrice, 2) });
+        return Ok(new JsonObject
+        {
+            ["success"] = true, ["order_id"] = orderId, ["is_free"] = allFree || isFree, ["files"] = files,
+            ["total_price"] = Math.Round(totalPrice, 2),
+            ["total_page_count"] = totalPageCount, ["total_sheet_count"] = totalSheetCount,
+            ["has_color"] = hasColor, ["price_pending"] = pricePending,
+        });
     }
 
     public async Task<ServiceResult> ListOrdersAsync(AuthenticatedUser user, int page, int perPage, string? view, string? source, CancellationToken ct = default)
@@ -1935,16 +2195,26 @@ public sealed class OrderLifecycleService
                 // 列表摘要附带有效页/张数合计与文件数。
                 long pages = 0, sheets = 0;
                 int filesCount = 0;
+                bool hasColor = false, pricePending = false;
                 if (obj["files"] is JsonArray fs)
                 {
                     filesCount = fs.Count;
-                    foreach (var fn in fs) if (fn is JsonObject fo) { pages += fo["total_pages"]?.GetValue<int>() ?? 0; sheets += fo["total_sheets"]?.GetValue<int>() ?? 0; }
-                    obj.Remove("files");
+                    foreach (var fn in fs) if (fn is JsonObject fo)
+                    {
+                        pages += fo["total_pages"]?.GetValue<int>() ?? 0;
+                        sheets += fo["total_sheets"]?.GetValue<int>() ?? 0;
+                        if (fo["has_color"]?.GetValue<bool>() == true) hasColor = true;
+                        if (fo["price_pending"]?.GetValue<bool>() == true) pricePending = true;
+                    }
                 }
                 obj["file_count"] = filesCount;
                 obj["total_pages"] = pages;
                 obj["total_sheets"] = sheets;
+                obj["total_page_count"] = pages;
+                obj["total_sheet_count"] = sheets;
                 obj["effective_pages"] = pages;
+                obj["has_color"] = hasColor;
+                obj["price_pending"] = pricePending;
                 obj["received_label"] = obj["received_client"] is JsonValue rv && rv.TryGetValue<string>(out var rc) && rc.Length > 0 ? $"设备（{rc}）" : "—";
                 orders.Add(obj);
             }

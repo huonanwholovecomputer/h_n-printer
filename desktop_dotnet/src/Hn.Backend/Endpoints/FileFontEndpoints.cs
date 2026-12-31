@@ -1,17 +1,27 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
+using Hn.Backend.Data;
 using Hn.Backend.Downloads;
 using Hn.Backend.Files;
 using Hn.Backend.Fonts;
 using Hn.Backend.Http;
+using Hn.Backend.Orders;
+using Hn.Backend.Realtime;
 using Hn.Backend.Users;
+using Microsoft.Data.Sqlite;
 
 namespace Hn.Backend.Endpoints;
 
 /// <summary>P4-D 文件上传/我的文件/预览/缩略图/审计/字体库 11 条/下载令牌通道。</summary>
 public static class FileFontEndpoints
 {
+    private static readonly HashSet<string> PendingAnalysisExts = new(StringComparer.Ordinal)
+    {
+        ".doc", ".docx", ".wps", ".rtf", ".xls", ".xlsx", ".et", ".ppt", ".pptx",
+        ".md", ".markdown", ".mdown", ".mkd",
+    };
+
     private static async Task<AuthenticatedUser?> MediaUserAsync(HttpContext context, LoginTokenService tokens, AuthService auth)
     {
         var header = context.Request.Headers.Authorization.ToString();
@@ -39,13 +49,78 @@ public static class FileFontEndpoints
         var audit = app.Services.GetRequiredService<FileAuditService>();
         var fonts = app.Services.GetRequiredService<FontLibraryService>();
         var downloads = app.Services.GetRequiredService<DownloadTokenService>();
+        var realtime = app.Services.GetRequiredService<RealtimeHub>();
+        var factory = app.Services.GetRequiredService<SqliteConnectionFactory>();
+        var options = app.Services.GetRequiredService<BackendOptions>();
+        var signedDownloads = app.Services.GetRequiredService<SignedDownloadService>();
 
         // ---------- 文件列表/详情/删除/页数 ----------
         app.MapGet("/api/file_page/{fileId}", async (HttpContext context, string fileId) =>
         {
             var (user, failure) = await auth.AuthenticateUserAsync(context).ConfigureAwait(false);
             if (user is null) return WebJson.AuthFailure(failure!);
-            return WebJson.Result(await files.GetFilePageAsync(user, fileId, context.RequestAborted).ConfigureAwait(false));
+            var result = await files.GetFilePageAsync(user, fileId, context.RequestAborted).ConfigureAwait(false);
+            if (result.Status != 200 || result.Body["success"]?.GetValue<bool>() != true) return WebJson.Result(result);
+            var pageCount = result.Body["page_count"] is JsonValue pcv && pcv.TryGetValue<int>(out var pc) ? pc : 0;
+            var verified = result.Body["verified"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
+            var originalName = "";
+            var fileOpenId = "";
+            var publisherClient = "";
+            var fileMd5 = "";
+            await using (var conn = await factory.OpenAsync(readOnly: true, cancellationToken: context.RequestAborted).ConfigureAwait(false))
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT COALESCE(original_name,''), COALESCE(openid,''), COALESCE(publisher_client,''), COALESCE(md5,'') FROM files WHERE id=$id AND deleted_at='' AND path<>'' LIMIT 1";
+                cmd.Parameters.AddWithValue("$id", fileId);
+                await using var reader = await cmd.ExecuteReaderAsync(context.RequestAborted).ConfigureAwait(false);
+                if (await reader.ReadAsync(context.RequestAborted).ConfigureAwait(false))
+                {
+                    originalName = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                    fileOpenId = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    publisherClient = reader.IsDBNull(2) ? "" : reader.GetString(2);
+                    fileMd5 = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                }
+            }
+            var ext = Path.GetExtension(originalName).ToLowerInvariant();
+            var pricePending = OrderMath.IsPricePending(originalName, pageCount, verified ? 1 : 0, false);
+            var pendingAnalysis = !verified && (pageCount <= 0 || PendingAnalysisExts.Contains(ext));
+            result.Body["price_pending"] = pricePending;
+            result.Body["pending_analysis"] = pendingAnalysis;
+            if (pendingAnalysis)
+            {
+                try
+                {
+                    if (realtime.TotalConnections > 0)
+                    {
+                        var target = context.Request.Query["target_client_id"].ToString().Trim();
+                        if (target.Length > 64) target = target[..64];
+                        if (target.Length == 0 || realtime.ConnectionCount(target) == 0)
+                            target = realtime.FirstConnectedClient() ?? "";
+                        if (target.Length > 0)
+                        {
+                            var uploaderIsAdmin = await IsAdminUploaderAsync(factory, options, fileOpenId, publisherClient, context.RequestAborted).ConfigureAwait(false);
+                            var mdEngine = context.Request.Query["md_engine"].ToString().Trim();
+                            if (mdEngine.Length > 32) mdEngine = mdEngine[..32];
+                            var payload = new JsonObject
+                            {
+                                ["file_id"] = fileId, ["file_name"] = originalName,
+                                ["uploader_is_admin"] = uploaderIsAdmin, ["md_engine"] = mdEngine,
+                            };
+                            if (fileMd5.Length > 0) payload["source_md5"] = fileMd5;
+                            try
+                            {
+                                var token = signedDownloads.Sign(fileId, fileOpenId);
+                                var baseUrl = (options.PublicBaseUrl ?? "").TrimEnd('/');
+                                payload["download_url"] = $"{baseUrl}/api/download/{fileId}?t={Uri.EscapeDataString(token)}";
+                            }
+                            catch (Exception exception) when (exception is FormatException or ArgumentException) { }
+                            await realtime.SendEventAsync(target, "analyze_page_count", payload, context.RequestAborted).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (Exception exception) when (exception is SqliteException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException or ObjectDisposedException) { }
+            }
+            return WebJson.Result(result);
         });
 
         app.MapPost("/api/cancel_page_analysis", async (HttpContext context) =>
@@ -279,5 +354,21 @@ public static class FileFontEndpoints
             if (device is null) return WebJson.AuthFailure(failure!);
             return WebJson.Result(await fonts.AdminStatsAsync(WebJson.QueryInt(context, "days", 30), context.RequestAborted).ConfigureAwait(false));
         });
+    }
+
+    private static async Task<bool> IsAdminUploaderAsync(SqliteConnectionFactory factory, BackendOptions options, string fileOpenId,
+        string publisherClient, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(publisherClient)) return true;
+        var openid = (fileOpenId ?? "").Trim();
+        if (openid.Length == 0 || string.Equals(openid, "local", StringComparison.Ordinal)) return false;
+        if (options.SuperAdminOpenId.Length > 0 && string.Equals(openid, options.SuperAdminOpenId, StringComparison.Ordinal)) return true;
+        if (options.AdminOpenIds.Contains(openid, StringComparer.Ordinal)) return true;
+        await using var conn = await factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COALESCE(role,'') FROM users WHERE openid=$o";
+        cmd.Parameters.AddWithValue("$o", openid);
+        var role = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string ?? "";
+        return string.Equals(role.Trim(), "admin", StringComparison.Ordinal);
     }
 }

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
 using Hn.Backend.Data;
+using Hn.Backend.Files;
 using Hn.Backend.Orders;
 using Hn.Backend.Users;
 using Microsoft.Data.Sqlite;
@@ -25,6 +26,11 @@ public sealed class SettlementService
     private sealed class MonthAgg { public int Orders, Files; public double Revenue; }
 
     private static readonly string[] DefaultStatuses = { "sent", "printing", "queued", "failed", "timeout", "offline_unknown" };
+    private static readonly HashSet<string> LegacyPreviewableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".pdf",
+        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    };
     private readonly SqliteConnectionFactory _factory;
     private readonly TimeProvider _time;
     private readonly BackendOptions _options;
@@ -45,9 +51,9 @@ public sealed class SettlementService
         return new(status, b);
     }
 
-    private (decimal Simplex, decimal Duplex) ReadPrices()
+    private (decimal Simplex, decimal Duplex, decimal ColorSimplex, decimal ColorDuplex) ReadPrices()
     {
-        decimal sp = 0.2m, dp = 0.3m;
+        decimal sp = 0.2m, dp = 0.3m, csp = 0.4m, cdp = 0.6m;
         try
         {
             if (File.Exists(_options.PricingPath))
@@ -57,11 +63,13 @@ public sealed class SettlementService
                 {
                     if (decimal.TryParse(JsonRead.Str(node, "simplex_price", "0.2"), NumberStyles.Number, CultureInfo.InvariantCulture, out var s) && s > 0 && s <= 1000) sp = s;
                     if (decimal.TryParse(JsonRead.Str(node, "duplex_price", "0.3"), NumberStyles.Number, CultureInfo.InvariantCulture, out var d) && d > 0 && d <= 1000) dp = d;
+                    if (decimal.TryParse(JsonRead.Str(node, "color_simplex_price", "0.4"), NumberStyles.Number, CultureInfo.InvariantCulture, out var cs) && cs > 0 && cs <= 1000) csp = cs;
+                    if (decimal.TryParse(JsonRead.Str(node, "color_duplex_price", "0.6"), NumberStyles.Number, CultureInfo.InvariantCulture, out var cd) && cd > 0 && cd <= 1000) cdp = cd;
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
-        return (sp, dp);
+        return (sp, dp, csp, cdp);
     }
 
     // ==================== finance config ====================
@@ -178,19 +186,22 @@ public sealed class SettlementService
         var map = new Dictionary<long, List<JsonObject>>();
         var idList = ids.Distinct().ToList();
         if (idList.Count == 0) return map;
-        var (sp, dp) = ReadPrices();
+        var (sp, dp, csp, cdp) = ReadPrices();
         var placeholders = string.Join(",", idList.Select((_, i) => "$p" + i));
         await using var q = conn.CreateCommand();
-        q.CommandText = $"""
+        q.CommandText = ("""
             SELECT order_id, id, file_name, COALESCE(copies,1), COALESCE(page_count,0), COALESCE(duplex,'on'), COALESCE(page_range,''),
                    COALESCE(simplex_pages,''), COALESCE(status,''), COALESCE(total_price,0), COALESCE(is_free,0), COALESCE(reject_reason,''), COALESCE(created_at,''),
                    CASE WHEN COALESCE(file_id,'')<>'' AND (EXISTS(SELECT 1 FROM file_previews p WHERE p.file_id=order_files.file_id)
                                                              OR EXISTS(SELECT 1 FROM cloud_file_thumbs t WHERE t.file_id=order_files.file_id)) THEN 1
                         WHEN COALESCE(file_id,'')='' AND EXISTS(SELECT 1 FROM local_order_thumbs lt JOIN orders o2 ON o2.order_number=lt.order_number
                                                                 WHERE o2.id=order_files.order_id AND lower(trim(lt.file_name))=lower(trim(order_files.file_name))) THEN 1
-                        ELSE 0 END
-            FROM order_files WHERE order_id IN ({placeholders}) ORDER BY order_id, id
-            """;
+                        ELSE 0 END,
+                   COALESCE(color_mode,'grayscale'), COALESCE("collate",1), COALESCE(pages_per_sheet,1), COALESCE(ppt_options,'{}'),
+                   COALESCE(page_count_verified,1), COALESCE(md_engine,''), COALESCE(file_id,''), COALESCE(blank_tail_exclude,0),
+                   COALESCE((SELECT order_number FROM orders WHERE orders.id=order_files.order_id),'')
+            FROM order_files WHERE order_id IN ({placeholders}) ORDER BY order_id, sort_index, id
+            """).Replace("{placeholders}", placeholders);
         for (var i = 0; i < idList.Count; i++) q.Parameters.AddWithValue("$p" + i, idList[i]);
         await using var r = await q.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
@@ -198,23 +209,48 @@ public sealed class SettlementService
             var status = r.GetString(8);
             if (childStatusFilter is not null && status != childStatusFilter) continue;
             var oid = r.GetInt64(0);
+            var fileName = r.GetString(2);
             var pc = r.GetInt32(4); var copies = r.GetInt32(3); var dx = r.GetString(5); var pr = r.GetString(6); var sim = r.GetString(7);
-            var snap = OrderMath.Compute(pc, copies, dx, pr, sim, sp, dp);
+            var isFree = r.GetInt32(10) != 0;
+            var colorMode = OrderMath.NormalizeColorMode(r.IsDBNull(14) ? "" : r.GetString(14));
+            var collate = OrderMath.NormalizeCollate(r.IsDBNull(15) ? 1 : r.GetInt32(15));
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(r.IsDBNull(16) ? 1 : r.GetInt32(16));
+            var pptJson = r.IsDBNull(17) ? "{}" : r.GetString(17);
+            var verified = r.IsDBNull(18) || r.GetInt32(18) != 0;
+            var mdEngine = r.IsDBNull(19) ? "" : r.GetString(19);
+            var fileId = r.IsDBNull(20) ? "" : r.GetString(20);
+            var hasPreview = r.GetInt32(13) != 0;
+            if (!hasPreview && fileId.Length > 0 && IsLegacyPreviewableFileName(fileName)) hasPreview = true;
+            if (!hasPreview && fileId.Length == 0)
+            {
+                var orderNumber = r.IsDBNull(22) ? "" : r.GetString(22);
+                if (orderNumber.Length > 0 && ThumbnailService.LocalThumbExistsOnDisk(_options, orderNumber, fileName, 1))
+                    hasPreview = true;
+            }
+            var snap = OrderMath.Compute(pc, copies, dx, pr, sim, sp, dp, colorMode, csp, cdp, pagesPerSheet);
             if (!map.TryGetValue(oid, out var list)) map[oid] = list = new List<JsonObject>();
             list.Add(new JsonObject
             {
-                ["id"] = r.GetInt64(1), ["file_name"] = r.GetString(2), ["copies"] = copies, ["page_count"] = pc,
-                ["duplex"] = dx, ["page_range"] = pr, ["simplex_pages"] = sim, ["status"] = status,
+                ["id"] = r.GetInt64(1), ["file_id"] = fileId, ["file_name"] = fileName, ["copies"] = copies, ["page_count"] = pc, ["raw_page_count"] = pc,
+                ["duplex"] = dx, ["duplex_label"] = dx == "on" ? "双面" : "单面", ["page_range"] = pr, ["simplex_pages"] = sim, ["status"] = status,
+                ["color_mode"] = colorMode, ["collate"] = collate, ["is_collated"] = collate, ["pages_per_sheet"] = pagesPerSheet,
+                ["ppt_options"] = OrderMath.ParsePptOptions(pptJson), ["ppt_options_json"] = pptJson,
+                ["has_color"] = colorMode == "color",
+                ["price_pending"] = OrderMath.IsPricePending(fileName, pc, verified ? 1 : 0, isFree),
                 ["total_price"] = Math.Round(r.GetDouble(9), 2), ["calc_price"] = snap.TotalPrice,
-                ["is_free"] = r.GetInt32(10) != 0, ["reject_reason"] = r.GetString(11), ["created_at"] = r.GetString(12),
+                ["is_free"] = isFree, ["reject_reason"] = r.GetString(11), ["created_at"] = r.GetString(12),
+                ["md_engine"] = mdEngine, ["blank_tail_exclude"] = r.IsDBNull(21) ? false : r.GetInt32(21) != 0,
                 ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
                 ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
                 ["calc_dup_sheets"] = snap.CalcDupSheets, ["calc_single_sheets"] = snap.CalcSingleSheets,
-                ["has_preview"] = r.GetInt32(13) != 0,
+                ["has_preview"] = hasPreview,
             });
         }
         return map;
     }
+
+    private static bool IsLegacyPreviewableFileName(string? name)
+        => LegacyPreviewableExtensions.Contains(Path.GetExtension((name ?? "").Trim()));
 
     public Task<(ServiceResult Result, List<JsonObject> Orders)> StatisticsRevenueAsync(string? start, string? end, string? status, CancellationToken ct = default)
         => StatisticsInternalAsync(start, end, status, ct);
@@ -266,6 +302,8 @@ public sealed class SettlementService
             ["wechat_orders"] = 0, ["app_orders"] = 0, ["local_orders"] = 0,
             ["wechat_files"] = 0, ["app_files"] = 0, ["local_files"] = 0,
             ["total_pages"] = 0, ["wechat_pages"] = 0, ["app_pages"] = 0, ["local_pages"] = 0,
+            ["color_pages"] = 0, ["color_sheets"] = 0, ["color_revenue"] = 0.0,
+            ["bw_pages"] = 0, ["bw_sheets"] = 0,
         };
         var byUser = new Dictionary<string, (double Revenue, int Orders, int Wechat, int App, int Files, long Pages, string Nick, string Avatar)>(StringComparer.Ordinal);
         var ordersJson = new List<JsonObject>();
@@ -281,10 +319,10 @@ public sealed class SettlementService
                 var saved = f["total_price"]!.GetValue<double>();
                 savedFileSum += saved;
                 if (f["is_free"]!.GetValue<bool>()) freeFiles++;
-                if (row.IsAdminPrint || f["is_free"]!.GetValue<bool>()) continue;
+                if (row.IsAdminPrint) continue;
                 var st = f["status"]!.GetValue<string>();
-                if (st == "sent") revenue += f["calc_price"]!.GetValue<double>();
-                else if (st is not ("canceled" or "abandoned" or "rejected" or "failed" or "timeout")) receivable += f["calc_price"]!.GetValue<double>();
+                if (st == "sent") revenue += saved;
+                else if (st is not ("canceled" or "abandoned" or "rejected" or "failed" or "timeout")) receivable += saved;
             }
             var extra = Math.Max(0, row.TotalPrice - savedFileSum);
             if (extra > 0 && !row.IsAdminPrint && files.Count > 0)
@@ -300,6 +338,28 @@ public sealed class SettlementService
             receivable = Math.Round(receivable, 2, MidpointRounding.AwayFromZero);
             int totalPages = files.Sum(f => f["total_pages"]!.GetValue<int>());
             int totalSheets = files.Sum(f => f["total_sheets"]!.GetValue<int>());
+            int colorPages = 0, colorSheets = 0, bwPages = 0, bwSheets = 0;
+            bool hasColor = false, pricePending = false;
+            double colorRevenue = 0;
+            foreach (var f in files)
+            {
+                var fcm = f["color_mode"]?.GetValue<string>() ?? "grayscale";
+                var fPages = f["total_pages"]?.GetValue<int>() ?? 0;
+                var fSheets = f["total_sheets"]?.GetValue<int>() ?? 0;
+                if (fcm == "color")
+                {
+                    hasColor = true;
+                    colorPages += fPages; colorSheets += fSheets;
+                }
+                else
+                {
+                    bwPages += fPages; bwSheets += fSheets;
+                }
+                if (f["price_pending"]?.GetValue<bool>() == true) pricePending = true;
+                var fst = f["status"]?.GetValue<string>() ?? "";
+                if (!row.IsAdminPrint && fcm == "color" && fst is not ("canceled" or "abandoned" or "rejected" or "failed" or "timeout"))
+                    colorRevenue += f["total_price"]?.GetValue<double>() ?? 0;
+            }
             var prof = profiles.TryGetValue(row.Openid, out var p) ? p : ("", "");
             var src = row.Source is "wechat" or "app" or "local" ? row.Source : "wechat";
             double rev = revenue + receivable;
@@ -310,6 +370,11 @@ public sealed class SettlementService
                 var inc = k.EndsWith("orders", StringComparison.Ordinal) ? 1 : k.EndsWith("files", StringComparison.Ordinal) ? files.Count : totalPages;
                 summary[k] = (int)summary[k] + inc;
             }
+            summary["color_pages"] = (int)summary["color_pages"] + colorPages;
+            summary["color_sheets"] = (int)summary["color_sheets"] + colorSheets;
+            summary["bw_pages"] = (int)summary["bw_pages"] + bwPages;
+            summary["bw_sheets"] = (int)summary["bw_sheets"] + bwSheets;
+            summary["color_revenue"] = Math.Round((double)summary["color_revenue"] + colorRevenue, 2);
             if (row.Openid.Length > 0 && row.Openid != "local")
             {
                 var u = byUser.TryGetValue(row.Openid, out var existing) ? existing : (0, 0, 0, 0, 0, 0L, prof.Item1, prof.Item2);
@@ -320,6 +385,12 @@ public sealed class SettlementService
             }
             var reason = files.Select(f => f["reject_reason"]?.GetValue<string>() ?? "").FirstOrDefault(x => x.Length > 0)
                 ?? (agg == "canceled" ? "用户取消了该订单" : agg == "failed" ? "打印失败" : "");
+            var firstFile = files.Count > 0 ? files[0] : null;
+            var orderColorMode = hasColor ? "color" : (firstFile?["color_mode"]?.GetValue<string>() ?? "grayscale");
+            var orderCollate = firstFile?["collate"]?.GetValue<bool>() ?? true;
+            var orderNup = firstFile?["pages_per_sheet"]?.GetValue<int>() ?? 1;
+            var orderPpt = firstFile?["ppt_options"] is JsonObject po ? (JsonObject)po.DeepClone() : new JsonObject();
+            var orderPptJson = firstFile?["ppt_options_json"]?.GetValue<string>() ?? "{}";
             var orderJson = new JsonObject
             {
                 ["order_id"] = row.Id, ["order_number"] = row.OrderNumber, ["source"] = src, ["openid"] = row.Openid,
@@ -333,6 +404,11 @@ public sealed class SettlementService
                 ["wait_seconds"] = WaitSeconds(row.CreatedAt, row.PrintStartedAt), ["received_client"] = row.ReceivedClient,
                 ["received_label"] = row.ReceivedClient.Length == 0 ? "—" : $"设备（{row.ReceivedClient}）",
                 ["files_count"] = files.Count, ["total_page_count"] = totalPages, ["total_sheet_count"] = totalSheets,
+                ["total_pages"] = totalPages, ["total_sheets"] = totalSheets,
+                ["color_pages"] = colorPages, ["color_sheets"] = colorSheets, ["bw_pages"] = bwPages, ["bw_sheets"] = bwSheets,
+                ["has_color"] = hasColor, ["price_pending"] = pricePending, ["color_mode"] = orderColorMode,
+                ["collate"] = orderCollate, ["is_collated"] = orderCollate, ["pages_per_sheet"] = orderNup,
+                ["ppt_options"] = orderPpt, ["ppt_options_json"] = orderPptJson,
                 ["coverage_avg"] = Math.Round(row.CoverageAvg, 2), ["coverage_equiv"] = Math.Round(row.CoverageEquiv, 2),
                 ["coverage_pages"] = row.CoveragePages, ["coverage_source"] = row.CoverageSource, ["coverage_estimated_pages"] = row.CoverageEstimatedPages,
                 ["revenue"] = revenue, ["receivable"] = receivable, ["free_files"] = freeFiles,
@@ -400,7 +476,7 @@ public sealed class SettlementService
             cur.Orders += 1;
             var pages = files.Where(f => f!["status"]!.GetValue<string>() is not ("canceled" or "abandoned" or "rejected")).Sum(f => f!["total_pages"]!.GetValue<int>());
             // 归属统计单列自打与接单两种口径；自打金额只统计展示，不进收益总额（与 Python 同义）。
-            var rev = files.Where(f => f!["status"]!.GetValue<string>() == "sent" && !f["is_free"]!.GetValue<bool>()).Sum(f => f!["calc_price"]!.GetValue<double>());
+            var rev = files.Where(f => f!["status"]!.GetValue<string>() == "sent").Sum(f => f!["total_price"]!.GetValue<double>());
             if (isOwn) { cur.Own += 1; cur.OwnFiles += files.Count; cur.OwnPages += pages; cur.OwnRev += rev; }
             else { cur.Acc += 1; cur.AccFiles += files.Count; cur.AccPages += pages; cur.AccRev += rev; }
         }
@@ -462,8 +538,7 @@ public sealed class SettlementService
             if (!byMonth.TryGetValue(month, out var cur)) byMonth[month] = cur = new MonthAgg();
             cur.Orders += 1;
             cur.Files += files.Count;
-            if (!row.IsAdminPrint)
-                cur.Revenue += files.Where(f => f["status"]!.GetValue<string>() == "sent" && !f["is_free"]!.GetValue<bool>()).Sum(f => f["calc_price"]!.GetValue<double>());
+            cur.Revenue += files.Where(f => f["status"]!.GetValue<string>() == "sent").Sum(f => f["total_price"]!.GetValue<double>());
         }
         var months = new JsonArray();
         foreach (var (month, v) in byMonth.OrderBy(k => k.Key, StringComparer.Ordinal))
@@ -485,7 +560,7 @@ public sealed class SettlementService
             || !int.TryParse(ms, NumberStyles.Integer, CultureInfo.InvariantCulture, out var month) || month < 1 || month > 12)
             return Fail(400, "参数非法：year 需为 1970-2100、month 需为 1-12");
         var prefix = $"{year:0000}-{month:00}";
-        var (sp, dp) = ReadPrices();
+        var (sp, dp, csp, cdp) = ReadPrices();
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
         var ids = new List<long>();
         await using (var q = conn.CreateCommand())
@@ -516,14 +591,18 @@ public sealed class SettlementService
 
     // ==================== admin recent orders ====================
 
-    public async Task<ServiceResult> GetRecentOrdersAsync(string? limitRaw, string? pageRaw, string? perPageRaw, bool pagingRequested, CancellationToken ct = default)
+    public Task<ServiceResult> GetRecentOrdersAsync(string? limitRaw, string? pageRaw, string? perPageRaw, bool pagingRequested, CancellationToken ct = default)
+        => GetRecentOrdersAsync(limitRaw, pageRaw, perPageRaw, pagingRequested, null, null, null, null, ct);
+
+    public async Task<ServiceResult> GetRecentOrdersAsync(string? limitRaw, string? pageRaw, string? perPageRaw, bool pagingRequested,
+        string? q, string? status, string? source, string? date, CancellationToken ct = default)
     {
         await using var conn = await _factory.OpenAsync(readOnly: true, cancellationToken: ct).ConfigureAwait(false);
         long limit = 10;
-        await using (var q = conn.CreateCommand())
+        await using (var qc = conn.CreateCommand())
         {
-            q.CommandText = "SELECT value FROM app_flags WHERE key='recent_orders_limit'";
-            var v = await q.ExecuteScalarAsync(ct) as string;
+            qc.CommandText = "SELECT value FROM app_flags WHERE key='recent_orders_limit'";
+            var v = await qc.ExecuteScalarAsync(ct) as string;
             if (int.TryParse(v, out var saved)) limit = Math.Clamp(saved, 1, 100);
         }
         if (!string.IsNullOrWhiteSpace(limitRaw))
@@ -535,33 +614,125 @@ public sealed class SettlementService
         var page = 1; var perPage = (int)limit;
         if (pagingRequested)
         {
-            if (!string.IsNullOrWhiteSpace(pageRaw) && (!int.TryParse(pageRaw.Trim(), out page) || page < 1)) return Fail(400, "page 必须为 ≥1 的整数");
-            if (!string.IsNullOrWhiteSpace(perPageRaw) && (!int.TryParse(perPageRaw.Trim(), out perPage) || perPage is not (10 or 20 or 50 or 100)))
+            if (!string.IsNullOrWhiteSpace(pageRaw) && (!int.TryParse(pageRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out page) || page < 1))
+                return Fail(400, "page 必须为 ≥1 的整数");
+            if (!string.IsNullOrWhiteSpace(perPageRaw) && (!int.TryParse(perPageRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out perPage) || perPage is not (10 or 20 or 50 or 100)))
                 return Fail(400, "per_page 只能取 10/20/50/100");
+        }
+        var where = new List<string>();
+        var parameters = new List<(string Name, object Value)>();
+        var srcFilter = (source ?? "").Trim().ToLowerInvariant();
+        if (srcFilter == "local") where.Add("(COALESCE(source,'')='local' OR COALESCE(openid,'')='local')");
+        else if (srcFilter == "cloud") where.Add("(COALESCE(source,'')!='local' AND COALESCE(openid,'')!='local')");
+        else if (srcFilter is "wechat" or "app") { where.Add("source=$src"); parameters.Add(("$src", srcFilter)); }
+        var dateFilter = (date ?? "").Trim().ToLowerInvariant();
+        if (dateFilter is "today" or "7d" or "30d" or "month")
+        {
+            var today = NowLocal.Date;
+            if (dateFilter == "today") { where.Add("substr(created_at,1,10)=$dFrom"); parameters.Add(("$dFrom", today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))); }
+            else if (dateFilter == "7d") { where.Add("substr(created_at,1,10)>=$dFrom"); parameters.Add(("$dFrom", today.AddDays(-6).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))); }
+            else if (dateFilter == "30d") { where.Add("substr(created_at,1,10)>=$dFrom"); parameters.Add(("$dFrom", today.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))); }
+            else { where.Add("substr(created_at,1,7)=$dMonth"); parameters.Add(("$dMonth", today.ToString("yyyy-MM", CultureInfo.InvariantCulture))); }
+        }
+        var statusFilter = (status ?? "").Trim().ToLowerInvariant();
+        if (statusFilter == "active")
+            where.Add("COALESCE(status,'') NOT IN ('sent','failed','timeout','canceled','rejected','abandoned')");
+        else if (statusFilter == "abnormal")
+            where.Add("COALESCE(status,'') IN ('failed','timeout','canceled','rejected','abandoned','offline_unknown')");
+        else if (statusFilter is "sent" or "completed")
+            where.Add("status='sent'");
+        else if (statusFilter.Length > 0 && statusFilter != "all")
+        {
+            where.Add("status=$status"); parameters.Add(("$status", statusFilter));
+        }
+        var keyword = (q ?? "").Trim();
+        if (keyword.Length > 64) keyword = keyword[..64];
+        if (keyword.Length > 0)
+        {
+            var likePattern = "%" + keyword.ToLowerInvariant() + "%";
+            parameters.Add(("$qLike", likePattern));
+            var kwClauses = new List<string>
+            {
+                "LOWER(COALESCE(order_number,'')) LIKE $qLike",
+                "LOWER(COALESCE(remark,'')) LIKE $qLike",
+                "LOWER(COALESCE(owner_name,'')) LIKE $qLike",
+                "EXISTS (SELECT 1 FROM order_files of_q WHERE of_q.order_id=orders.id AND LOWER(COALESCE(of_q.file_name,'')) LIKE $qLike)",
+            };
+            var matchedOpenids = new List<string>();
+            await using (var uq = conn.CreateCommand())
+            {
+                uq.CommandText = "SELECT openid FROM users WHERE LOWER(COALESCE(nickname,'')) LIKE $qLike LIMIT 50";
+                uq.Parameters.AddWithValue("$qLike", likePattern);
+                await using var ur = await uq.ExecuteReaderAsync(ct);
+                while (await ur.ReadAsync(ct))
+                {
+                    var oid = ur.IsDBNull(0) ? "" : ur.GetString(0);
+                    if (oid.Length > 0) matchedOpenids.Add(oid);
+                }
+            }
+            if (matchedOpenids.Count > 0)
+            {
+                var names = new List<string>();
+                for (var i = 0; i < matchedOpenids.Count; i++)
+                {
+                    var p = "$qo" + i;
+                    names.Add(p);
+                    parameters.Add((p, matchedOpenids[i]));
+                }
+                kwClauses.Add("openid IN (" + string.Join(",", names) + ")");
+            }
+            where.Add("(" + string.Join(" OR ", kwClauses) + ")");
+        }
+        var whereSql = where.Count > 0 ? " WHERE " + string.Join(" AND ", where) : "";
+        long allTotal;
+        await using (var aq = conn.CreateCommand())
+        {
+            aq.CommandText = "SELECT COUNT(*) FROM orders";
+            allTotal = Convert.ToInt64(await aq.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
         long total;
         await using (var cq = conn.CreateCommand())
         {
-            cq.CommandText = "SELECT COUNT(*) FROM orders";
+            cq.CommandText = "SELECT COUNT(*) FROM orders" + whereSql;
+            foreach (var (name, value) in parameters) cq.Parameters.AddWithValue(name, value);
             total = Convert.ToInt64(await cq.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
         var rows = new List<OrderRow>();
-        await using (var q = conn.CreateCommand())
+        await using (var rq = conn.CreateCommand())
         {
-            q.CommandText = """
+            rq.CommandText = """
                 SELECT o.id, o.order_number, o.source, o.openid, o.status, o.total_price, o.created_at, o.delivery_enabled,
                        o.delivery_location, o.urgency, o.cover_page, o.owner_name, o.is_admin_print, o.auto_print, o.remark,
                        o.print_started_at, o.received_client, o.delivery_percentage, o.urgency_price, o.cover_page_price,
                        o.pickup_address, o.manual_status_by, o.manual_status_at, o.manual_user_by, o.manual_user_at,
                        o.duplex_stage, o.duplex_note, o.coverage_avg, o.coverage_equiv, o.coverage_pages, o.coverage_source, o.scheduled_at
-                FROM orders o ORDER BY o.created_at DESC, o.id DESC LIMIT $l OFFSET $off
-                """;
-            q.Parameters.AddWithValue("$l", pagingRequested ? perPage : (int)limit);
-            q.Parameters.AddWithValue("$off", pagingRequested ? (page - 1) * perPage : 0);
-            await using var r = await q.ExecuteReaderAsync(ct);
+                FROM orders o
+                """ + (where.Count > 0 ? " WHERE " + string.Join(" AND ", where.Select(w => w.Replace("orders.id", "o.id")).Select(w => w
+                    .Replace("(COALESCE(source", "(COALESCE(o.source").Replace("openid='local'", "o.openid='local'")
+                    .Replace("COALESCE(openid", "COALESCE(o.openid").Replace("source=$src", "o.source=$src")
+                    .Replace("substr(created_at", "substr(o.created_at").Replace("COALESCE(status", "COALESCE(o.status")
+                    .Replace("status='sent'", "o.status='sent'").Replace("status=$status", "o.status=$status")
+                    .Replace("order_number", "o.order_number").Replace("remark", "o.remark").Replace("owner_name", "o.owner_name")
+                    .Replace("openid IN (", "o.openid IN ("))) : "")
+                + " ORDER BY o.created_at DESC, o.id DESC LIMIT $l OFFSET $off";
+            foreach (var (name, value) in parameters) rq.Parameters.AddWithValue(name, value);
+            rq.Parameters.AddWithValue("$l", pagingRequested ? perPage : (int)limit);
+            rq.Parameters.AddWithValue("$off", pagingRequested ? (page - 1) * perPage : 0);
+            await using var r = await rq.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) rows.Add(ReadRow(r));
         }
         var filesByOrder = await LoadFileRowsAsync(conn, rows.Select(r => r.Id), null, ct);
+        var profiles = new Dictionary<string, string>(StringComparer.Ordinal);
+        var openids = rows.Select(r => r.Openid).Where(x => x.Length > 0 && x != "local").Distinct().ToList();
+        if (openids.Count > 0)
+        {
+            var ph = string.Join(",", openids.Select((_, i) => "$u" + i));
+            await using var uq = conn.CreateCommand();
+            uq.CommandText = $"SELECT openid, COALESCE(nickname,'') FROM users WHERE openid IN ({ph})";
+            for (var i = 0; i < openids.Count; i++) uq.Parameters.AddWithValue("$u" + i, openids[i]);
+            await using var ur = await uq.ExecuteReaderAsync(ct);
+            while (await ur.ReadAsync(ct)) profiles[ur.GetString(0)] = ur.GetString(1);
+        }
         var arr = new JsonArray();
         foreach (var row in rows)
         {
@@ -571,22 +742,71 @@ public sealed class SettlementService
             var sheets = files.Sum(f => f["total_sheets"]!.GetValue<int>());
             var reason = files.Select(f => f["reject_reason"]?.GetValue<string>() ?? "").FirstOrDefault(r => r.Length > 0)
                 ?? (agg == "canceled" ? "用户取消了该订单" : agg == "failed" ? "打印失败" : "");
+            var ownerName = (row.Owner ?? "").Trim();
+            string owner;
+            if (row.Source == "local" || row.Openid is "" or "local")
+                owner = ownerName.Length > 0 ? ownerName : "本机打印";
+            else
+            {
+                var nick = profiles.TryGetValue(row.Openid, out var nn) ? (nn ?? "").Trim() : "";
+                if (nick.Length > 0 && !IsPlaceholderNickname(nick)) owner = nick;
+                else if (ownerName.Length > 0) owner = ownerName;
+                else owner = row.Openid.Length >= 4 ? "用户" + row.Openid[^4..] : "微信用户";
+            }
+            var fixable = OrderStatusRules.ManualFixSet.Contains(agg.Trim()) && files.All(f =>
+                OrderStatusRules.ManualFixSet.Contains((f["status"]?.GetValue<string>() ?? "").Trim()));
+            var pricePending = files.Any(f => f["price_pending"]?.GetValue<bool>() == true);
+            var recv = row.ReceivedClient;
             arr.Add(new JsonObject
             {
-                ["order_id"] = row.Id, ["order_number"] = row.OrderNumber, ["owner"] = row.Owner, ["owner_name"] = row.Owner,
-                ["owner_masked"] = MaskOwner(row.Owner), ["openid"] = row.Openid, ["created_at"] = row.CreatedAt,
-                ["file_count"] = files.Count, ["page_count"] = pages, ["sheet_count"] = sheets, ["total_sheets"] = sheets,
-                ["total_price"] = Math.Round(row.TotalPrice, 2), ["status"] = agg, ["source"] = row.Source,
+                ["order_id"] = row.Id, ["order_number"] = row.OrderNumber, ["owner"] = owner, ["owner_name"] = row.Owner,
+                ["owner_masked"] = MaskOwner(owner), ["openid"] = row.Openid, ["created_at"] = row.CreatedAt,
+                ["print_started_at"] = row.PrintStartedAt,
+                ["file_count"] = files.Count > 0 ? files.Count : 1, ["page_count"] = pages, ["sheet_count"] = sheets,
+                ["total_sheets"] = sheets, ["total_sheet_count"] = sheets, ["total_pages"] = pages,
+                ["total_price"] = Math.Round(row.TotalPrice, 2), ["status"] = agg, ["fixable"] = fixable,
+                ["files"] = new JsonArray(files.Select(f => f.DeepClone()).ToArray()),
+                ["price_pending"] = pricePending, ["source"] = row.Source.Length > 0 ? row.Source : "wechat",
                 ["is_admin_print"] = row.IsAdminPrint, ["status_reason"] = reason,
+                ["received_client"] = recv, ["received_label"] = recv.Length > 0 ? $"设备（{recv}）" : "—",
                 ["remark"] = row.Remark, ["delivery_enabled"] = row.DeliveryEnabled, ["delivery_location"] = row.DeliveryLocation,
-                ["urgency"] = row.Urgency, ["auto_print"] = row.AutoPrint, ["scheduled_at"] = row.ScheduledAt,
+                ["delivery_percentage"] = row.DeliveryPercentage, ["urgency"] = row.Urgency,
+                ["urgency_price"] = Math.Round(row.UrgencyPrice, 2), ["cover_page"] = row.CoverPage,
+                ["cover_page_price"] = Math.Round(row.CoverPagePrice, 2), ["pickup_address"] = row.PickupAddress,
+                ["auto_print"] = row.AutoPrint, ["scheduled_at"] = row.ScheduledAt,
                 ["manual_status_by"] = row.ManualStatusBy, ["manual_status_at"] = row.ManualStatusAt,
+                ["manual_user_by"] = row.ManualUserBy, ["manual_user_at"] = row.ManualUserAt,
+                ["duplex_stage"] = row.DuplexStage, ["duplex_note"] = row.DuplexNote,
+                ["wait_seconds"] = WaitSeconds(row.CreatedAt, row.PrintStartedAt),
             });
         }
         var body = new JsonObject { ["success"] = true, ["limit"] = limit, ["orders"] = arr, ["total"] = total };
         if (pagingRequested)
         {
-            body["page"] = page; body["per_page"] = perPage; body["total_pages"] = (int)Math.Ceiling(total / (double)perPage);
+            double revSum; int abnormalCount, activeCount;
+            await using (var sq = conn.CreateCommand())
+            {
+                sq.CommandText = """
+                    SELECT COALESCE(SUM(CASE WHEN COALESCE(is_admin_print,0)=0 AND COALESCE(status,'')='sent' THEN total_price ELSE 0 END),0),
+                           COALESCE(SUM(CASE WHEN COALESCE(status,'') IN ('failed','timeout','canceled','rejected','abandoned','offline_unknown') THEN 1 ELSE 0 END),0),
+                           COALESCE(SUM(CASE WHEN COALESCE(status,'') NOT IN ('sent','failed','timeout','canceled','rejected','abandoned') THEN 1 ELSE 0 END),0)
+                    FROM orders
+                    """ + whereSql;
+                foreach (var (name, value) in parameters) sq.Parameters.AddWithValue(name, value);
+                await using var sr = await sq.ExecuteReaderAsync(ct);
+                if (await sr.ReadAsync(ct)) { revSum = sr.GetDouble(0); abnormalCount = sr.GetInt32(1); activeCount = sr.GetInt32(2); }
+                else { revSum = 0; abnormalCount = 0; activeCount = 0; }
+            }
+            var totalPages = perPage > 0 ? (int)((total + perPage - 1) / perPage) : 0;
+            body["all_total"] = allTotal;
+            body["page"] = page; body["per_page"] = perPage; body["total_pages"] = totalPages;
+            body["has_more"] = page < totalPages;
+            body["limit"] = perPage;
+            body["summary"] = new JsonObject
+            {
+                ["total_orders"] = total, ["revenue_sum"] = Math.Round(revSum, 2, MidpointRounding.AwayFromZero),
+                ["abnormal_count"] = abnormalCount, ["active_count"] = activeCount,
+            };
         }
         return Ok(body);
     }
@@ -596,6 +816,15 @@ public sealed class SettlementService
         if (string.IsNullOrEmpty(owner)) return "";
         if (owner.Length == 1) return owner + "*";
         return owner[0] + new string('*', Math.Min(3, owner.Length - 1));
+    }
+
+    private static bool IsPlaceholderNickname(string nickname)
+    {
+        var n = nickname.Trim();
+        if (n.Length != 13 || !n.StartsWith("user_", StringComparison.Ordinal)) return false;
+        for (var i = 5; i < n.Length; i++)
+            if (n[i] is not ((>= 'a' and <= 'z') or (>= '0' and <= '9'))) return false;
+        return true;
     }
 
     public async Task<ServiceResult> GetRecentOrdersLimitAsync(AuthenticatedUser user, CancellationToken ct = default)
@@ -643,9 +872,11 @@ public sealed class SettlementService
         });
     }
 
-    private static async Task<int> CountLocalThumbsAsync(SqliteConnection conn, string orderNumber, string name, CancellationToken ct)
+    private async Task<int> CountLocalThumbsAsync(SqliteConnection conn, string orderNumber, string name, CancellationToken ct)
     {
-        return await Hn.Backend.Files.ThumbnailService.CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
+        var dbPages = await Hn.Backend.Files.ThumbnailService.CountOrderThumbsAsync(conn, orderNumber, name, ct).ConfigureAwait(false);
+        var diskPages = Hn.Backend.Files.ThumbnailService.CountLocalThumbPagesOnDisk(_options, orderNumber, name);
+        return Math.Max(dbPages, diskPages);
     }
 
     private static async Task<ServiceResult> CheckLocalVisibilityAsync(SqliteConnection conn, AuthenticatedUser user, string orderNumber, CancellationToken ct)
@@ -712,7 +943,12 @@ public sealed class SettlementService
         q.Parameters.AddWithValue("$o", orderNumber); q.Parameters.AddWithValue("$k", key); q.Parameters.AddWithValue("$p", page);
         await using var r = await q.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            await r.DisposeAsync();
+            if (Hn.Backend.Files.ThumbnailService.TryReadLocalThumbFromDisk(_options, orderNumber, name, page, out var diskData, out var diskFmt))
+                return new LocalThumbFetch(null, diskData, diskFmt == "webp" ? "image/webp" : "image/jpeg", page, pages);
             return new LocalThumbFetch(Fail(404, "该页没有缩略图"), null, "", page, pages);
+        }
         var fmt = r.IsDBNull(0) ? "jpeg" : r.GetString(0);
         return new LocalThumbFetch(null, (byte[])r[1], fmt == "webp" ? "image/webp" : "image/jpeg", page, pages);
     }

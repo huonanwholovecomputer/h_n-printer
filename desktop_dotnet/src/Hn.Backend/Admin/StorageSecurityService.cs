@@ -14,14 +14,23 @@ public sealed class StorageSecurityService
     private readonly SqliteConnectionFactory _factory;
     private readonly FileAuditService _audit;
     private readonly TimeProvider _clock;
+    private readonly BackendOptions? _options;
     private static readonly string[] ActiveStatuses = { "queued", "printing", "accepted", "reserved", "scheduled", "waiting", "downloading" };
 
-    public StorageSecurityService(SqliteConnectionFactory factory, FileAuditService audit, TimeProvider? clock = null)
-    { _factory = factory; _audit = audit; _clock = clock ?? TimeProvider.System; }
+    public StorageSecurityService(SqliteConnectionFactory factory, FileAuditService audit, TimeProvider? clock = null, BackendOptions? options = null)
+    { _factory = factory; _audit = audit; _clock = clock ?? TimeProvider.System; _options = options; }
 
     private DateTimeOffset Now => _clock.GetUtcNow().ToOffset(Beijing);
     private string NowText() => Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
     private static ServiceResult Fail(int status, string message) => new(status, new JsonObject { ["success"] = false, ["message"] = message });
+
+    private string LocalThumbRoot()
+    {
+        if (_options is not null && !string.IsNullOrWhiteSpace(_options.UploadDirectory))
+            return LocalThumbsGovernance.Root(_options);
+        var dbDirectory = Path.GetDirectoryName(_factory.DatabasePath) ?? AppContext.BaseDirectory;
+        return Path.GetFullPath(Path.Combine(dbDirectory, "uploads", "local_thumbs"));
+    }
 
     private static string DisplaySize(long bytes) => bytes >= 1024L * 1024 * 1024 ? $"{bytes / 1073741824.0:0.00} GB" : $"{bytes / 1048576.0:0.0} MB";
 
@@ -145,9 +154,12 @@ public sealed class StorageSecurityService
             deleted++; deletedBytes += file.Size;
             await _audit.RecordAsync("delete", "ok", file.Id, "", "storage-cleanup", ct: ct).ConfigureAwait(false);
         }
+        // 清空/清理后同步清理 local_thumbs 下删空的订单子目录（不碰非空目录）。
+        var localThumbDirsRemoved = LocalThumbsGovernance.RemoveEmptySubdirectories(LocalThumbRoot(), ct);
         var stats = await StatsAsync(conn, ct).ConfigureAwait(false);
         stats["success"] = true; stats["message"] = $"已清理 {deleted} 个过期文件"; stats["deleted_count"] = deleted;
         stats["deleted_size_display"] = DisplaySize(deletedBytes); stats["live_tasks_deleted"] = 0;
+        stats["local_thumb_dirs_removed"] = localThumbDirsRemoved;
         return new ServiceResult(200, stats);
     }
 

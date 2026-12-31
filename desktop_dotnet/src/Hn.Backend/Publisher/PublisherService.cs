@@ -100,8 +100,10 @@ public sealed class PublisherService
         var pricingNode = pricing.Body["pricing"] as JsonObject ?? new JsonObject();
         var simplexPrice = decimal.TryParse(pricingNode["simplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var sp) ? sp : 0.2m;
         var duplexPrice = decimal.TryParse(pricingNode["duplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dp) ? dp : 0.3m;
+        var colorSimplexPrice = decimal.TryParse(pricingNode["color_simplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var csp) ? csp : 0.4m;
+        var colorDuplexPrice = decimal.TryParse(pricingNode["color_duplex_price"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var cdp) ? cdp : 0.6m;
 
-        var planned = new List<(string FileId, string FileName, int Copies, int PageCount, bool Verified, string PageRange, string Duplex, string Simplex, string Orientation, int SortIndex, OrderPriceSnapshot Snap, string Status)>();
+        var planned = new List<(string FileId, string FileName, int Copies, int PageCount, bool Verified, string PageRange, string Duplex, string Simplex, string Orientation, int SortIndex, OrderPriceSnapshot Snap, string Status, string ColorMode, int PagesPerSheet, bool Collate, string PptOptions)>();
         var pos = 0;
         foreach (var raw in filesInput)
         {
@@ -133,9 +135,15 @@ public sealed class PublisherService
             var simplex = (item["simplex_pages"]?.ToString() ?? "").Trim();
             var orientation = (item["image_orientation"]?.ToString() ?? "auto").Trim(); if (orientation.Length == 0) orientation = "auto";
             var sortIndex = item["sort_index"] is not null && int.TryParse(item["sort_index"]!.ToString(), out var si) ? si : pos;
-            var snap = OrderMath.Compute(pageCount, copies, duplex, pageRange, simplex, simplexPrice, duplexPrice);
+            var colorMode = OrderMath.NormalizeColorMode(item["color_mode"]);
+            var pagesPerSheet = OrderMath.NormalizePagesPerSheet(item["pages_per_sheet"]);
+            var collate = OrderMath.NormalizeCollate(item["collate"]);
+            var pptOptions = OrderMath.NormalizePptOptions(item["ppt_options"]);
+            var snap = OrderMath.Compute(pageCount, copies, duplex, pageRange, simplex, simplexPrice, duplexPrice,
+                colorMode, colorSimplexPrice, colorDuplexPrice, pagesPerSheet);
             var initialStatus = scheduleMode == "now" ? "queued" : "scheduled";
-            planned.Add((fileId, fileName, copies, pageCount, verified, pageRange, duplex, simplex, orientation, sortIndex, snap, initialStatus));
+            planned.Add((fileId, fileName, copies, pageCount, verified, pageRange, duplex, simplex, orientation, sortIndex, snap, initialStatus,
+                colorMode, pagesPerSheet, collate, pptOptions));
             pos++;
         }
         var baseTotal = planned.Sum(p => p.Snap.TotalPrice);
@@ -224,7 +232,10 @@ public sealed class PublisherService
             ins.Parameters.AddWithValue("$fid", first.FileId.Length > 0 ? first.FileId : DBNull.Value);
             ins.Parameters.AddWithValue("$file", first.FileName); ins.Parameters.AddWithValue("$copies", first.Copies); ins.Parameters.AddWithValue("$status", scheduleMode == "now" ? "queued" : "scheduled");
             ins.Parameters.AddWithValue("$now", nowText); ins.Parameters.AddWithValue("$duplex", first.Duplex); ins.Parameters.AddWithValue("$pages", first.PageCount);
-            ins.Parameters.AddWithValue("$pp", (double)simplexPrice); ins.Parameters.AddWithValue("$total", total); ins.Parameters.AddWithValue("$num", orderNumber);
+            var firstPerPage = first.ColorMode == "color"
+                ? (first.Duplex == "on" ? colorDuplexPrice : colorSimplexPrice)
+                : (first.Duplex == "on" ? duplexPrice : simplexPrice);
+            ins.Parameters.AddWithValue("$pp", (double)firstPerPage); ins.Parameters.AddWithValue("$total", total); ins.Parameters.AddWithValue("$num", orderNumber);
             ins.Parameters.AddWithValue("$remark", remark); ins.Parameters.AddWithValue("$mode", scheduleMode); ins.Parameters.AddWithValue("$sat", scheduledAt);
             ins.Parameters.AddWithValue("$auto", autoPrint); ins.Parameters.AddWithValue("$owner", ownerName); ins.Parameters.AddWithValue("$adminPrint", isAdminPrint);
             ins.Parameters.AddWithValue("$req", clientRequestId); ins.Parameters.AddWithValue("$target", targetClient); ins.Parameters.AddWithValue("$client", clientId);
@@ -245,15 +256,24 @@ public sealed class PublisherService
             fi.Transaction = tx;
             fi.CommandText = """
                 INSERT INTO order_files(order_id, file_id, file_name, copies, page_count, price_per_page, total_price, is_free, status, created_at,
-                    page_range, duplex, sort_index, page_range_original, image_orientation, simplex_pages, page_count_verified)
-                VALUES($oid,$fid,$name,$copies,$pages,$pp,$total,0,$status,$now,$range,$duplex,$sort,'',$orient,$simplex,$verified)
+                    page_range, duplex, sort_index, page_range_original, image_orientation, simplex_pages, page_count_verified,
+                    color_mode, pages_per_sheet, "collate", ppt_options)
+                VALUES($oid,$fid,$name,$copies,$pages,$pp,$total,0,$status,$now,$range,$duplex,$sort,'',$orient,$simplex,$verified,
+                    $cm,$nup,$col,$ppt)
                 """;
             fi.Parameters.AddWithValue("$oid", orderId); fi.Parameters.AddWithValue("$fid", p.FileId.Length > 0 ? p.FileId : DBNull.Value);
             fi.Parameters.AddWithValue("$name", p.FileName); fi.Parameters.AddWithValue("$copies", p.Copies); fi.Parameters.AddWithValue("$pages", p.PageCount);
-            fi.Parameters.AddWithValue("$pp", (double)simplexPrice); fi.Parameters.AddWithValue("$total", p.Snap.TotalPrice); fi.Parameters.AddWithValue("$status", p.Status);
+            var perPage = p.ColorMode == "color"
+                ? (p.Duplex == "on" ? colorDuplexPrice : colorSimplexPrice)
+                : (p.Duplex == "on" ? duplexPrice : simplexPrice);
+            fi.Parameters.AddWithValue("$pp", (double)perPage); fi.Parameters.AddWithValue("$total", p.Snap.TotalPrice); fi.Parameters.AddWithValue("$status", p.Status);
             fi.Parameters.AddWithValue("$now", nowText); fi.Parameters.AddWithValue("$range", p.PageRange); fi.Parameters.AddWithValue("$duplex", p.Duplex);
             fi.Parameters.AddWithValue("$sort", p.SortIndex); fi.Parameters.AddWithValue("$orient", p.Orientation); fi.Parameters.AddWithValue("$simplex", p.Simplex);
             fi.Parameters.AddWithValue("$verified", p.Verified ? 1 : 0);
+            fi.Parameters.AddWithValue("$cm", p.ColorMode);
+            fi.Parameters.AddWithValue("$nup", p.PagesPerSheet);
+            fi.Parameters.AddWithValue("$col", p.Collate ? 1 : 0);
+            fi.Parameters.AddWithValue("$ppt", p.PptOptions);
             await fi.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -328,9 +348,16 @@ public sealed class PublisherService
                 });
             }
         }
+        var (sp, dp, csp, cdp) = await ReadPricesAsync(ct).ConfigureAwait(false);
         await using (var files = conn.CreateCommand())
         {
-            files.CommandText = "SELECT order_id, id, COALESCE(file_id,''), file_name, COALESCE(copies,1), COALESCE(page_count,1), COALESCE(duplex,'on'), COALESCE(page_range,''), COALESCE(status,'') FROM order_files WHERE order_id IN (SELECT id FROM orders WHERE openid='local' AND submitted_by_client=$c) ORDER BY id";
+            files.CommandText = """
+                SELECT order_id, id, COALESCE(file_id,''), file_name, COALESCE(copies,1), COALESCE(page_count,1), COALESCE(duplex,'on'),
+                       COALESCE(page_range,''), COALESCE(status,''), COALESCE(total_price,0), COALESCE(color_mode,'grayscale'),
+                       COALESCE("collate",1), COALESCE(pages_per_sheet,1), COALESCE(ppt_options,'{}'), COALESCE(page_count_verified,1),
+                       COALESCE(is_free,0), COALESCE(reject_reason,''), COALESCE(md_engine,'')
+                FROM order_files WHERE order_id IN (SELECT id FROM orders WHERE openid='local' AND submitted_by_client=$c) ORDER BY sort_index ASC, id ASC
+                """;
             files.Parameters.AddWithValue("$c", clientId);
             var byOrder = new Dictionary<long, JsonArray>();
             foreach (var node in orders) byOrder[(long)node!["id"]!] = new JsonArray();
@@ -339,9 +366,59 @@ public sealed class PublisherService
             {
                 var oid = fr.GetInt64(0);
                 if (!byOrder.TryGetValue(oid, out var arr)) continue;
-                arr.Add(new JsonObject { ["id"] = fr.GetInt64(1), ["file_id"] = fr.IsDBNull(2) ? "" : fr.GetString(2), ["file_name"] = fr.IsDBNull(3) ? "" : fr.GetString(3), ["copies"] = fr.IsDBNull(4) ? 1 : fr.GetInt64(4), ["page_count"] = fr.IsDBNull(5) ? 1 : fr.GetInt64(5), ["duplex"] = fr.IsDBNull(6) ? "on" : fr.GetString(6), ["page_range"] = fr.IsDBNull(7) ? "" : fr.GetString(7), ["status"] = fr.IsDBNull(8) ? "" : fr.GetString(8) });
+                var fileName = fr.IsDBNull(3) ? "" : fr.GetString(3);
+                var pageCount = fr.IsDBNull(5) ? 1 : fr.GetInt32(5);
+                var copies = fr.IsDBNull(4) ? 1 : fr.GetInt32(4);
+                var duplex = fr.IsDBNull(6) ? "on" : fr.GetString(6);
+                var pageRange = fr.IsDBNull(7) ? "" : fr.GetString(7);
+                var colorMode = OrderMath.NormalizeColorMode(fr.IsDBNull(10) ? "" : fr.GetString(10));
+                var collate = OrderMath.NormalizeCollate(fr.IsDBNull(11) ? 1 : fr.GetInt32(11));
+                var nup = OrderMath.NormalizePagesPerSheet(fr.IsDBNull(12) ? 1 : fr.GetInt32(12));
+                var pptJson = fr.IsDBNull(13) ? "{}" : fr.GetString(13);
+                var verified = !fr.IsDBNull(14) && fr.GetInt32(14) != 0;
+                var isFree = !fr.IsDBNull(15) && fr.GetInt32(15) != 0;
+                var snap = OrderMath.Compute(pageCount, copies, duplex, pageRange, "", sp, dp, colorMode, csp, cdp, nup);
+                arr.Add(new JsonObject
+                {
+                    ["id"] = fr.GetInt64(1), ["task_id"] = fr.GetInt64(1), ["file_id"] = fr.IsDBNull(2) ? "" : fr.GetString(2),
+                    ["file_name"] = fileName, ["copies"] = copies, ["page_count"] = pageCount, ["raw_page_count"] = pageCount,
+                    ["duplex"] = duplex, ["page_range"] = pageRange, ["status"] = fr.IsDBNull(8) ? "" : fr.GetString(8),
+                    ["total_price"] = Math.Round(fr.IsDBNull(9) ? 0 : fr.GetDouble(9), 2),
+                    ["color_mode"] = colorMode, ["collate"] = collate, ["is_collated"] = collate, ["pages_per_sheet"] = nup,
+                    ["ppt_options"] = OrderMath.ParsePptOptions(pptJson), ["ppt_options_json"] = pptJson,
+                    ["has_color"] = colorMode == "color",
+                    ["price_pending"] = OrderMath.IsPricePending(fileName, pageCount, verified ? 1 : 0, isFree),
+                    ["effective_pages"] = snap.EffectivePagesPerCopy, ["sheets"] = snap.SheetsPerCopy,
+                    ["total_pages"] = snap.TotalPackedPages, ["total_sheets"] = snap.TotalSheets,
+                    ["page_count_verified"] = verified, ["is_free"] = isFree,
+                    ["reject_reason"] = fr.IsDBNull(16) ? "" : fr.GetString(16),
+                    ["md_engine"] = fr.IsDBNull(17) ? "" : fr.GetString(17),
+                    ["stage"] = "",
+                });
             }
-            foreach (var node in orders) node!["files"] = byOrder[(long)node["id"]!];
+            foreach (var node in orders)
+            {
+                var oid = (long)node!["id"]!;
+                var arr = byOrder[oid];
+                node["files"] = arr;
+                long totalPages = 0, totalSheets = 0;
+                bool hasColor = false, pricePending = false;
+                foreach (var fn in arr)
+                {
+                    if (fn is not JsonObject fo) continue;
+                    totalPages += fo["total_pages"]?.GetValue<int>() ?? 0;
+                    totalSheets += fo["total_sheets"]?.GetValue<int>() ?? 0;
+                    if (fo["has_color"]?.GetValue<bool>() == true) hasColor = true;
+                    if (fo["price_pending"]?.GetValue<bool>() == true) pricePending = true;
+                }
+                node["total_page_count"] = totalPages;
+                node["total_sheet_count"] = totalSheets;
+                node["total_pages"] = totalPages;
+                node["total_sheets"] = totalSheets;
+                node["file_count"] = arr.Count;
+                node["has_color"] = hasColor;
+                node["price_pending"] = pricePending;
+            }
         }
         return OkTime("OK", "ok", new JsonObject { ["orders"] = orders });
     }
@@ -419,5 +496,15 @@ public sealed class PublisherService
             ? $"{name} ({cid})"
             : cid;
         return (label, online);
+    }
+
+    private async Task<(decimal Simplex, decimal Duplex, decimal ColorSimplex, decimal ColorDuplex)> ReadPricesAsync(CancellationToken ct)
+    {
+        var pricing = await _pricing.GetAsync(ct).ConfigureAwait(false);
+        var node = pricing.Body["pricing"] as JsonObject ?? new JsonObject();
+        static decimal Parse(JsonObject n, string key, decimal fallback)
+            => decimal.TryParse(n[key]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : fallback;
+        return (Parse(node, "simplex_price", 0.2m), Parse(node, "duplex_price", 0.3m),
+            Parse(node, "color_simplex_price", 0.4m), Parse(node, "color_duplex_price", 0.6m));
     }
 }

@@ -468,6 +468,69 @@ public class BackendP4FTests : IDisposable
     }
 
     [Fact]
+    public async Task Station_register_persists_max_queue_validates_and_updates_only_when_provided()
+    {
+        var host = await StartAsync("station-maxq");
+        await using var hostGuard = host;
+        var token = await IssueDeviceTokenAsync(host, "dev-station-maxq", "print");
+        var client = "dev-station-maxq";
+
+        foreach (var invalid in new JsonNode?[]
+                 {
+                     0, 101, "12", 12.5, true, null,
+                 })
+        {
+            var body = new JsonObject
+            {
+                ["name"] = "测试站点", ["capabilities"] = new JsonObject { ["duplex"] = "none" },
+                ["max_queue"] = invalid,
+            };
+            var raw = await SendRawFullAsync(host, HttpMethod.Post, "/api/station/register",
+                new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+                printerToken: token, clientId: client, stationApi: "1");
+            Assert.True(raw.Status == HttpStatusCode.BadRequest, $"invalid max_queue={invalid?.ToJsonString() ?? "null"}: {raw.Status} {raw.Text}");
+            Assert.Equal("CODE_INVALID", Json(raw.Text)["code"]!.GetValue<string>());
+        }
+
+        var reg12 = await SendJsonAsync(host, HttpMethod.Post, "/api/station/register", new JsonObject
+        {
+            ["name"] = "测试站点", ["capabilities"] = new JsonObject { ["duplex"] = "none" },
+            ["owner_name"] = "站点甲", ["max_queue"] = 12,
+        }, printerToken: token, clientId: client, stationApi: "1");
+        Assert.True(reg12["success"]!.GetValue<bool>(), reg12.ToJsonString());
+        await using (var conn = await host.Factory.OpenAsync())
+        {
+            await using var q = conn.CreateCommand();
+            q.CommandText = "SELECT max_queue, owner_name FROM stations WHERE id=$s";
+            q.Parameters.AddWithValue("$s", client);
+            await using var r = await q.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal(12, r.GetInt32(0));
+            Assert.Equal("站点甲", r.GetString(1));
+        }
+        var state12 = await SendJsonAsync(host, HttpMethod.Get, "/api/station/state", printerToken: token, clientId: client, stationApi: "1");
+        Assert.Equal(12, state12["max_queue"]!.GetValue<int>());
+        Assert.Equal("站点甲", state12["owner_name"]!.GetValue<string>());
+
+        // 不带 max_queue 的重新注册保留已保存值。
+        var regKeep = await SendJsonAsync(host, HttpMethod.Post, "/api/station/register", new JsonObject
+        {
+            ["name"] = "测试站点", ["capabilities"] = new JsonObject { ["duplex"] = "none" },
+        }, printerToken: token, clientId: client, stationApi: "1");
+        Assert.True(regKeep["success"]!.GetValue<bool>(), regKeep.ToJsonString());
+        var stateKeep = await SendJsonAsync(host, HttpMethod.Get, "/api/station/state", printerToken: token, clientId: client, stationApi: "1");
+        Assert.Equal(12, stateKeep["max_queue"]!.GetValue<int>());
+
+        var reg17 = await SendJsonAsync(host, HttpMethod.Post, "/api/station/register", new JsonObject
+        {
+            ["name"] = "测试站点", ["capabilities"] = new JsonObject { ["duplex"] = "none" }, ["max_queue"] = 17,
+        }, printerToken: token, clientId: client, stationApi: "1");
+        Assert.True(reg17["success"]!.GetValue<bool>(), reg17.ToJsonString());
+        var state17 = await SendJsonAsync(host, HttpMethod.Get, "/api/station/state", printerToken: token, clientId: client, stationApi: "1");
+        Assert.Equal(17, state17["max_queue"]!.GetValue<int>());
+    }
+
+    [Fact]
     public async Task Station_compat_six_routes_auth_idempotency_stage_monotonic_duplex_filter_and_final_override()
     {
         var host = await StartAsync("h3");

@@ -34,7 +34,8 @@ public static class BackendApplication
         IEnumerable<ILoggerProvider>? loggerProviders = null,
         IPreviewConverter? previewConverter = null,
         IDownloadUrlSigner? downloadSigner = null,
-        IPdfPageRenderer? pdfPageRenderer = null)
+        IPdfPageRenderer? pdfPageRenderer = null,
+        TimeProvider? timeProvider = null)
     {
         var effective = BackendOptions.FromEnvironment(options).NormalizeDerivedPaths();
         // 只提供下载码所需的四项 COS 配置时自动启用真实 V5 预签名器；缺项保持 Null → 503 cos_not_configured。
@@ -52,7 +53,10 @@ public static class BackendApplication
         builder.Services.AddSingleton(effective);
         builder.Services.AddSingleton(factory);
         builder.Services.AddSingleton(memory);
-        builder.Services.AddSingleton(TimeProvider.System);
+        if (timeProvider is not null)
+            builder.Services.AddSingleton<TimeProvider>(timeProvider);
+        else
+            builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
         builder.Services.AddSingleton<InMemoryRateLimiter>();
         builder.Services.AddSingleton<LoginTokenService>();
         builder.Services.AddSingleton<DeviceTokenService>();
@@ -74,17 +78,21 @@ public static class BackendApplication
         builder.Services.AddSingleton<DownloadTokenService>();
         builder.Services.AddSingleton<SignedDownloadService>();
         builder.Services.AddSingleton<DeviceRegistryService>();
+        builder.Services.AddSingleton<DeviceModeService>();
         builder.Services.AddSingleton<RealtimeHub>();
         builder.Services.AddSingleton<PublisherService>();
         builder.Services.AddSingleton<DownloadCodeAdminService>();
         builder.Services.AddSingleton<StorageSecurityService>();
         builder.Services.AddSingleton<LogService>();
         builder.Services.AddSingleton<StationCompatService>();
+        builder.Services.AddSingleton<StationControlService>();
         builder.Services.AddSingleton<TimeoutTasksReclaimJob>();
         builder.Services.AddSingleton<ExpiredFilesCleanupJob>();
+        builder.Services.AddSingleton<LocalThumbsCleanupJob>();
         builder.Services.AddSingleton<ExpiredDownloadTokensCleanupJob>();
         builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<TimeoutTasksReclaimJob>());
         builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<ExpiredFilesCleanupJob>());
+        builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<LocalThumbsCleanupJob>());
         builder.Services.AddSingleton<IScheduledWriteJob>(sp => sp.GetRequiredService<ExpiredDownloadTokensCleanupJob>());
         if (weChatClient is not null)
             builder.Services.AddSingleton(weChatClient);

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Hn.Backend.Auth;
 using Hn.Backend.Data;
+using Hn.Backend.Files;
 using Hn.Backend.Orders;
 using Hn.Backend.Realtime;
 using Hn.Core.Duplex;
@@ -538,6 +539,93 @@ public class BackendAuditRegressionTests : IDisposable
         Assert.True(revenue["success"]?.GetValue<bool>() == true, revenue.ToJsonString());
         var localStat = revenue["data"]!["orders"]!.AsArray().OfType<JsonObject>().Single(o => o["order_number"]!.GetValue<string>() == "HN-LOCAL-AUDIT");
         Assert.True(localStat["files"]![0]!["has_preview"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Saved_price_revenue_and_disk_preview_fallbacks_share_consistent_has_preview()
+    {
+        var host = await StartAsync("saved-price-preview-fallback");
+        await using var guard = host;
+        var adminDevice = await IssueDeviceTokenAsync(host, "dev-audit-fix", "admin");
+        var adminBearer = await LoginAsync(host, "TEST-ADMIN-A");
+        await File.WriteAllTextAsync(host.Options.PricingPath, new JsonObject
+        {
+            ["simplex_price"] = 0.3, ["duplex_price"] = 0.4, ["cover_page_price"] = 0.1,
+            ["color_simplex_price"] = 0.4, ["color_duplex_price"] = 0.6,
+        }.ToJsonString());
+        await ExecSqlAsync(host, """
+            INSERT INTO orders(id,file_id,file,copies,status,created_at,openid,duplex,page_count,price_per_page,total_price,is_free,order_number,source,owner_name,is_admin_print)
+            VALUES
+                (9910,NULL,'TEST-saved.pdf',1,'sent','2026-12-21 10:00:00','TEST-AUDIT-SAVED','on',8,0.25,1.8,0,'TEST-ORDER-SAVED','wechat','TEST-OWNER-SAVED',0),
+                (9911,NULL,'TEST-Disk.PDF',1,'sent','2026-12-21 10:00:00','local','off',1,0.2,0.2,0,'TEST-ORDER-DISK','local','TEST-OWNER-SAVED',0),
+                (9912,NULL,'TEST-no-cache.pdf',1,'sent','2026-12-21 10:00:00','local','off',1,0.2,0,0,'TEST-ORDER-NOCACHE','local','TEST-OWNER-SAVED',0);
+            INSERT INTO order_files(id,order_id,file_id,file_name,copies,page_count,price_per_page,total_price,is_free,status,created_at,duplex)
+            VALUES
+                (9920,9910,'','TEST-saved.pdf',1,8,0.25,1.8,0,'sent','2026-12-21 10:00:00','on'),
+                (9921,9911,'','TEST-Disk.PDF',1,1,0.2,0.2,0,'sent','2026-12-21 10:00:00','off'),
+                (9922,9912,'TEST-NO-CACHE-FILE','TEST-no-cache.pdf',1,1,0.2,0,0,'sent','2026-12-21 10:00:00','off');
+            """);
+        var thumbDir = Path.Combine(host.Options.UploadDirectory, "local_thumbs", "TEST-ORDER-DISK");
+        Directory.CreateDirectory(thumbDir);
+        var thumbBytes = new byte[40];
+        thumbBytes[0] = 0xFF; thumbBytes[1] = 0xD8; thumbBytes[2] = 0xFF; thumbBytes[3] = 0xE0;
+        var key = ThumbnailService.NameKey("TEST-Disk.PDF");
+        await File.WriteAllBytesAsync(Path.Combine(thumbDir, key + "_p1.jpg"), thumbBytes);
+
+        // 穿越/符号链接式目录名不得被读：转发到 local_thumbs 外的同名文件也不能命中。
+        var outsideDir = Path.Combine(host.Options.UploadDirectory, "evil");
+        Directory.CreateDirectory(outsideDir);
+        await File.WriteAllBytesAsync(Path.Combine(outsideDir, key + "_p1.jpg"), thumbBytes);
+        var unsafeDir = Path.Combine(host.Options.UploadDirectory, "local_thumbs", ".._evil");
+        Directory.CreateDirectory(unsafeDir);
+        await File.WriteAllBytesAsync(Path.Combine(unsafeDir, key + "_p1.jpg"), thumbBytes);
+        Assert.False(ThumbnailService.TryReadLocalThumbFromDisk(host.Options, "../evil", "TEST-Disk.PDF", 1, out _, out _));
+        Assert.Equal(0, ThumbnailService.CountLocalThumbPagesOnDisk(host.Options, "../evil", "TEST-Disk.PDF"));
+        Assert.True(ThumbnailService.LocalThumbExistsOnDisk(host.Options, "TEST-ORDER-DISK", "TEST-Disk.PDF"));
+
+        var info = await SendJsonAsync(host, HttpMethod.Get,
+            "/api/local_order_thumb/info?order_number=TEST-ORDER-DISK&name=" + Uri.EscapeDataString("TEST-Disk.PDF"), bearer: adminBearer);
+        Assert.True(info["success"]!.GetValue<bool>(), info.ToJsonString());
+        Assert.Equal(1, info["pages"]!.GetValue<int>());
+        var fetchPath = "/api/local_order_thumb?order_number=TEST-ORDER-DISK&name=" + Uri.EscapeDataString("TEST-Disk.PDF") + "&page=1";
+        using (var mediaReq = new HttpRequestMessage(HttpMethod.Get, fetchPath))
+        {
+            mediaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminBearer);
+            using var mediaResp = await host.Http.SendAsync(mediaReq);
+            Assert.Equal(HttpStatusCode.OK, mediaResp.StatusCode);
+            Assert.Equal(thumbBytes, await mediaResp.Content.ReadAsByteArrayAsync());
+        }
+        using (var deviceReq = new HttpRequestMessage(HttpMethod.Get,
+                   "/api/admin/local_order_thumb?order_number=TEST-ORDER-DISK&name=" + Uri.EscapeDataString("TEST-Disk.PDF") + "&page=1"))
+        {
+            deviceReq.Headers.TryAddWithoutValidation("X-Printer-Token", adminDevice);
+            using var deviceResp = await host.Http.SendAsync(deviceReq);
+            Assert.Equal(HttpStatusCode.OK, deviceResp.StatusCode);
+            Assert.Equal(thumbBytes, await deviceResp.Content.ReadAsByteArrayAsync());
+        }
+
+        var rev = await SendJsonAsync(host, HttpMethod.Get,
+            "/api/admin/statistics/revenue?start_date=2026-12-21&end_date=2026-12-21", printerToken: adminDevice);
+        Assert.True(rev["success"]!.GetValue<bool>(), rev.ToJsonString());
+        var data = rev["data"]!.AsObject();
+        var orders = data["orders"]!.AsArray().OfType<JsonObject>().ToList();
+        var saved = orders.Single(o => o["order_number"]!.GetValue<string>() == "TEST-ORDER-SAVED");
+        Assert.Equal(1.8, saved["revenue"]!.GetValue<double>(), 2);
+        Assert.Equal(1.6, saved["files"]![0]!["calc_price"]!.GetValue<double>(), 2);
+        var savedResponse = data["revenue_summary"]!;
+        Assert.Equal(2.0, savedResponse["total"]!.GetValue<double>(), 2);
+        var byUser = data["by_user"]!.AsArray().OfType<JsonObject>().Single(u => u["openid"]!.GetValue<string>() == "TEST-AUDIT-SAVED");
+        Assert.Equal(1.8, byUser["revenue"]!.GetValue<double>(), 2);
+        Assert.True(orders.Single(o => o["order_number"]!.GetValue<string>() == "TEST-ORDER-DISK")["files"]![0]!["has_preview"]!.GetValue<bool>());
+        Assert.True(orders.Single(o => o["order_number"]!.GetValue<string>() == "TEST-ORDER-NOCACHE")["files"]![0]!["has_preview"]!.GetValue<bool>());
+
+        var owners = await SendJsonAsync(host, HttpMethod.Get,
+            "/api/admin/statistics/owners?start_date=2026-12-21&end_date=2026-12-21", printerToken: adminDevice);
+        var owner = owners["data"]!["owners"]!.AsArray().OfType<JsonObject>().Single(o => o["owner_name"]!.GetValue<string>() == "TEST-OWNER-SAVED");
+        Assert.Equal(2.0, owner["accepted_revenue"]!.GetValue<double>(), 2);
+        var months = await SendJsonAsync(host, HttpMethod.Get, "/api/admin/statistics/months", printerToken: adminDevice);
+        var month = months["data"]!["months"]!.AsArray().OfType<JsonObject>().Single(m => m["month"]!.GetValue<string>() == "2026-12");
+        Assert.Equal(2.0, month["revenue"]!.GetValue<double>(), 2);
     }
 
     [Fact]
