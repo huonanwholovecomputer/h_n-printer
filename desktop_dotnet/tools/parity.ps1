@@ -54,7 +54,6 @@ $Sln = Join-Path $RepoRoot 'desktop_dotnet\Hn.Desktop.sln'
 $BackendSln = Join-Path $RepoRoot 'desktop_dotnet\Hn.Backend.sln'
 $ArchProj = Join-Path $RepoRoot 'desktop_dotnet\tests\Hn.Architecture.Tests\Hn.Architecture.Tests.csproj'
 $SelfTestProj = Join-Path $RepoRoot 'desktop_dotnet\tests\Hn.SelfTestHost\Hn.SelfTestHost.csproj'
-$Py = 'python'
 
 $results = [System.Collections.Generic.List[object]]::new()
 $failedSteps = 0
@@ -78,6 +77,9 @@ function Record([string]$name, [int]$code) {
 # ── 环境 ────────────────────────────────────────────────────────────────
 if (-not (Test-Path $EnvScript)) { throw "找不到 env.ps1：$EnvScript" }
 . $EnvScript | Out-Null
+# 用 env.ps1 固定下来的 HN_PYTHON（3.12），而不是裸 'python'：否则步骤 7/8 会
+# 随调用者 PATH 漂移，整套门禁与单独复跑的解释器不一致（2026-12-31 偶发红的根因之一）。
+$Py = if ($env:HN_PYTHON) { $env:HN_PYTHON } else { 'python' }
 $Dotnet = if ($env:DSH_DOTNET) { $env:DSH_DOTNET } else { 'dotnet' }
 if (-not (Get-Command $Dotnet -ErrorAction SilentlyContinue) -and (Test-Path 'D:\dotnet-sdk\dotnet.exe')) {
     $Dotnet = 'D:\dotnet-sdk\dotnet.exe'

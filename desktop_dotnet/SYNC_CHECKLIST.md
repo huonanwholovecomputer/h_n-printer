@@ -1,7 +1,7 @@
 # C# 5.0 同步销项表（Python master → C# 分支）
 
 - **基线**：`b402ba6`（4.9.0，C# 分支 `refactor/csharp-desktop` 的分叉点）
-- **本轮核对范围**：`b402ba6..master`，共 **38 个提交**，截止 `f6de7a4`（4.9.3，2026-12-30）
+- **本轮核对范围**：`b402ba6..master`，共 **39 个提交**，截止 `c33dfdc`（4.9.3 之后拆单常驻窗/30 张阈值，2026-12-31）
 - **最近一次更新**：2026-12-31
 - **状态口径**（三选一）：
   - **已移植**：C# 已有对应实现/资产，或有明确等价实现与 C# 测试；
@@ -13,10 +13,10 @@
 
 | 状态 | 数量 |
 |------|------|
-| 已移植 | 14 |
+| 已移植 | 15 |
 | 纯 Python 不需要 | 24 |
 | 待移植 | 0 |
-| **合计** | **38** |
+| **合计** | **39** |
 
 **本轮已完成的同步/核对**（2026-12-31）：
 
@@ -24,6 +24,7 @@
 - 结算页：`desktop_dotnet/src/Hn.Desktop/Static/finance/settlement.html` 与 `master:local_print_tool/finance/settlement.html` 哈希一致（`400a44d254fecbee1a8b5a2d7e60a094ce14d570`），即 4.9.3 最终版（含 v7.43/v7.44、多纸库、评分、转账链、结算页升级）。
 - 后端路由：C# `M4RouteSnapshotTests` 逐条对照 Python 4.9.3 的 `backend_route_snapshot.json`（135 条登记项 / 130 个唯一路径），全绿。
 - C# 门禁：`desktop_dotnet/tools/parity.ps1` 8 步全绿（桌面/后端构建 0 警告 + 全量 xUnit + 架构守卫 + 自检宿主 + Python parity 夹具 + engine CLI 契约）。
+- 2026-12-31 追加核对：master `c33dfdc`（空白拆单 ≥30 张阈值、拆单常驻窗、大作业逐块确认）的业务语义已由 C# `72a660d` 覆盖（`ThresholdBlanks = 30`、`SplitPrintDialog`、逐块确认与对应测试），**无需再移植**；该提交无移动端源码变化，移动端两目录不需要再次单向同步。同批把 C# `env.ps1`/`parity.ps1` 显式固定到 Python 3.12，消除门禁解释器随 PATH 漂移的问题。
 
 ## 逐条销项
 
@@ -67,6 +68,7 @@
 | 36 | `a95c35e` | 12-29 | 4.9.2 完整转账链、全端视觉统一、发布准备 | 已移植 | 结算页静态文件哈希一致（转账链在结算页内）；移动端已同步；72a660d 桌面中性哑光色板/图标；ce20ba5 后端 admin/files 变更 |
 | 37 | `36662af` | 12-30 | 小型打印主机双端同级控制台、浅深主题统一、移动端体验优化 | 已移植 | C# 595cf31（Hn.Station.Console 控制台、状态/补救/起打列）+ 72a660d（主题）+ ce20ba5（站控接口）；结算页哈希一致；移动端已同步 |
 | 38 | `f6de7a4` | 12-30 | 4.9.3 版本号、最终安装包、打印链路修复（N-up/颜色/非对照透传） | 已移植 | C# 4fe7c9c + 72a660d：N-up（`NupLayout`、`NupColorCollateCoordinatorTests`）、彩打/逐面颜色（`ColorModeRenderingTests`、`M2DuplexColorPropagationTests`）、非对照（`CollateTests`、`PrintSequencePlanner`）；Python 旧接口调用 bug 不适用于 C# 自有管线；后端路由快照已对齐 |
+| 39 | `c33dfdc` | 12-31 | 空白拆单 ≥30 张绝对阈值、拆单/进度/取纸常驻窗、大作业逐块确认；验收 runner 固定子进程解释器 | 已移植 | C# `72a660d` 已于 12-31 桌面大改包含等价实现与测试：`ThresholdBlanks = 30`、`SplitPrintDialog`（常驻拆单窗）、大作业「下一块」确认；三项 Python 专项验收（空白拆单/拆单常驻窗/大作业分块）全绿。runner 解释器固定属 Python 测试基础设施，C# 侧对应为 `env.ps1`/`parity.ps1` 固定 3.12；本提交无移动端源码变化，不需要再次同步 |
 
 ## 备注
 

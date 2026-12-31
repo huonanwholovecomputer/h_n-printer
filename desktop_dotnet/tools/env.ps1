@@ -1,4 +1,4 @@
-# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
+﻿# desktop_dotnet/tools/env.ps1 — C# 桌面重构的统一环境（点源使用）
 #
 # 用法（每个新 shell / 每个 agent 第一步）：
 #   . D:\hn-desktop-cs\desktop_dotnet\tools\env.ps1
@@ -34,18 +34,38 @@ foreach ($v in 'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy'
 }
 $env:NO_PROXY = 'localhost,127.0.0.1,::1'
 
-# ---- Python（唯一可用解释器是 3.12）----
+# ---- Python（唯一可用解释器是 3.12；显式优先，别让 PATH 上的别名/其它版本混入）----
+# 2026-12-31 现场：注释一直写「唯一可用解释器是 3.12」，实际却先取 Get-Command python，
+# 若 PATH 前面有 WindowsApps 别名或别的版本（如 WorkBuddy 自带 3.13），parity 的
+# Python 夹具步骤就会静默换解释器 ⇒ 依赖缺失的偶发红。这里显式优先 3.12 并校验版本，
+# 再把它的目录前置到 PATH，保证门禁各步与点源后启动的子进程用的是同一个解释器。
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONPATH = ''
-$py = (Get-Command python -ErrorAction SilentlyContinue).Source
-if (-not $py -and $env:LOCALAPPDATA) {
-    $candidate = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
-    if (Test-Path $candidate) { $py = $candidate }
+$py = $null
+$candidates = @()
+if ($env:DSH_PYTHON) { $candidates += $env:DSH_PYTHON }
+if ($env:LOCALAPPDATA) {
+    $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe')
+}
+foreach ($candidate in $candidates) {
+    if ($candidate -and (Test-Path $candidate)) { $py = $candidate; break }
+}
+if (-not $py) {
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { $py = $cmd.Source }
 }
 if ($py) {
     $env:HN_PYTHON = $py
     $env:PATH = (Split-Path $py) + ';' + $env:PATH
+    try {
+        $ver = (& $py -c 'import sys; print(sys.version_info[0], sys.version_info[1])' 2>$null | Select-Object -First 1)
+        if ($ver -ne '3 12') {
+            Write-Warning "[env] HN_PYTHON 是 Python $ver，门禁按 3.12 编写，可能出现依赖差异：$py"
+        }
+    } catch { }
+} else {
+    Write-Warning '[env] 未找到 python；parity 步骤 7/8 会失败。'
 }
 
 # ---- 控制台编码（中文输出不乱码，日志可直接搜）----

@@ -2328,7 +2328,16 @@ public class M5RunnerTests
             catch (IOException)
             {
             }
-            Thread.Sleep(200);
+            // 2026-12-31 门禁抖动修复：原来固定 Thread.Sleep(200) 再断言 keepalive >= 2，
+            // 整套测试并行跑时 50ms 心跳定时器可能被饿死，导致偶发红。改成「打印期间
+            // 等到至少 2 次心跳」的条件等待（带 5s 硬上限），既保住「打印中周期上报」
+            // 这个语义，又不再赌线程调度时序；上限到点后仍由下面的 Count 断言判红。
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (h.Cloud.EventsOf(StationEvents.PrintKeepalive).Count < 2
+                   && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(10);
+            }
         };
         h.Cloud.EnqueuePull(order);
 
