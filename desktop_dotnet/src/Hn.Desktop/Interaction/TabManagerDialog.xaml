@@ -74,7 +74,7 @@
                     MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
             <Button x:Name="DeleteFrozenButton" Grid.Column="2" Content="删除所有已完成订单" Click="OnDeleteFrozenClick"
                     Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
-            <Button x:Name="ClearAllButton" Grid.Column="3" Content="✖ 清空全部标签页" Click="OnClearAllClick"
+            <Button x:Name="ClearAllButton" Grid.Column="3" Content="清空全部标签页" Click="OnClearAllClick"
                     Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0" />
             <Button Grid.Column="5" Content="关闭" Click="OnCloseClick" MinWidth="92" Padding="16,6" />
         </Grid>

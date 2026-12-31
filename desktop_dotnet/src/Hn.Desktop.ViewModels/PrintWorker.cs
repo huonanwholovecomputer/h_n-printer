@@ -42,6 +42,7 @@ public sealed class PrintWorker : IDisposable
     private readonly PrintJobSpec? _singleJob;
     private readonly IReadOnlyList<PrintSide>? _singleSides;
     private readonly Func<PrintSide, RenderedPrintFrame?>? _frameProvider;
+    private readonly PrintChunkHooks? _hooks;
     private bool _singleRan;
     private bool _disposed;
     private PrintWorkerPhase _phase = PrintWorkerPhase.Idle;
@@ -53,13 +54,15 @@ public sealed class PrintWorker : IDisposable
         ManualDuplexPrintController? manual,
         PrintJobSpec? singleJob,
         IReadOnlyList<PrintSide>? singleSides,
-        Func<PrintSide, RenderedPrintFrame?>? frameProvider)
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider,
+        PrintChunkHooks? hooks = null)
     {
         _backend = backend;
         _manual = manual;
         _singleJob = singleJob;
         _singleSides = singleSides;
         _frameProvider = frameProvider;
+        _hooks = hooks;
     }
 
     public static PrintWorker ForManualDuplex(
@@ -67,23 +70,25 @@ public sealed class PrintWorker : IDisposable
         ManualDuplexSession session,
         ManualDuplexJobPlan plan,
         IManualDuplexOutcomeSink? outcomeSink = null,
-        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null)
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null,
+        PrintChunkHooks? hooks = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        var controller = new ManualDuplexPrintController(backend, session, plan, outcomeSink, frameProvider);
-        return new PrintWorker(backend, controller, null, null, frameProvider);
+        var controller = new ManualDuplexPrintController(backend, session, plan, outcomeSink, frameProvider, hooks);
+        return new PrintWorker(backend, controller, null, null, frameProvider, hooks);
     }
 
     public static PrintWorker ForSinglePass(
         IPrintBackend backend,
         PrintJobSpec job,
         IReadOnlyList<PrintSide> sides,
-        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null)
+        Func<PrintSide, RenderedPrintFrame?>? frameProvider = null,
+        PrintChunkHooks? hooks = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(sides);
-        return new PrintWorker(backend, null, job, sides, frameProvider);
+        return new PrintWorker(backend, null, job, sides, frameProvider, hooks);
     }
 
     public bool IsManualDuplex => _manual is not null;
@@ -120,7 +125,7 @@ public sealed class PrintWorker : IDisposable
             _phase = PrintWorkerPhase.Running;
             try
             {
-                var result = ChunkedPrintOrchestrator.Execute(_backend, _singleJob!, _singleSides!, _frameProvider, cancellationToken);
+                var result = ChunkedPrintOrchestrator.Execute(_backend, _singleJob!, _singleSides!, _frameProvider, cancellationToken, _hooks);
                 _lastResult = result;
                 _phase = PrintWorkerPhase.Completed;
                 return result;

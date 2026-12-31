@@ -165,16 +165,22 @@ internal static class SettingsDiagnosticsCommand
 
             var window = new SettingsWindow(configPath);
             window.ShowPageForRender(page);
-            const int width = 720;
-            const int height = 690;
-            if (window.Content is not FrameworkElement content)
+            // 真实窗口/真实调度器排版后截图，避免固定小尺寸导致 ScrollViewer 与底部按钮裁切。
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            System.Threading.Thread.Sleep(120);
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            if (window.Content is not FrameworkElement)
             {
                 throw new InvalidOperationException("设置窗口没有可渲染的内容树");
             }
-
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
+            var width = (int)Math.Round(window.ActualWidth);
+            var height = (int)Math.Round(window.ActualHeight);
 
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             var background = new DrawingVisual();
@@ -184,13 +190,14 @@ internal static class SettingsDiagnosticsCommand
             }
 
             bitmap.Render(background);
-            bitmap.Render(content);
+            bitmap.Render(window);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using (var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 encoder.Save(stream);
             }
+            window.Close();
 
             Console.WriteLine($"SETTINGS RENDER SAVED {fullPath} ({width}x{height})");
             return 0;

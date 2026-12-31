@@ -2,8 +2,11 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using Hn.Core.Presentation;
 using Hn.Core.Pricing;
+using Hn.Core.Printing;
 using Hn.Desktop.Engine;
+using Hn.Persistence;
 using PageRangeCore = Hn.Core.Pages.PageRange;
 
 namespace Hn.Desktop.Batch;
@@ -38,6 +41,11 @@ public sealed class FileRow : INotifyPropertyChanged
     private bool _suppressManualOverride;
     private decimal _simplexPrice = 0.2m;
     private decimal _duplexPrice = 0.3m;
+    private decimal _colorSimplexPrice = 0.4m;
+    private decimal _colorDuplexPrice = 0.6m;
+    private string _colorMode = ColorModes.Default;
+    private int _pagesPerSheet = 1;
+    private bool _collate = true;
     private string _agentDuplex = "off";
     private string _agentDuplexMode = "";
     private string _agentRemark = "";
@@ -46,6 +54,12 @@ public sealed class FileRow : INotifyPropertyChanged
     private string _agentImageOrientation = "auto";
     private string _agentMdEngine = "";
     private string _agentXlsxOptionsJson = "{}";
+    private string _agentPptOptionsJson = "{}";
+    private string _pptAppliedSignature = "";
+    private string _pptAppliedEngine = "";
+    private string _pptEngine = "";
+    private bool _pptEngineDirty;
+    private DefaultTaskOptions? _pptDefaults;
     private bool _blankTailExclude;
     private string _bundleId = "";
     private string _remedyPending = "";
@@ -74,8 +88,111 @@ public sealed class FileRow : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(EffectiveDuplex));
             OnPropertyChanged(nameof(DuplexDisplay));
+            OnPropertyChanged(nameof(PhysicalPageCount));
+            OnPropertyChanged(nameof(CollateUsable));
+            OnPropertyChanged(nameof(EffectiveCollate));
             OnPropertyChanged(nameof(CostValue));
             OnPropertyChanged(nameof(CostText));
+        }
+    }
+
+    // ============================================================
+    // M2：颜色模式 / 每版多页（N-up）/ 多份对照
+    // ============================================================
+
+    /// <summary>颜色模式：grayscale（灰度，默认）| bw（纯黑白）| color（彩色）。</summary>
+    public string ColorMode
+    {
+        get => _colorMode;
+        set
+        {
+            var normalized = ColorModes.Normalize(value);
+            if (_colorMode == normalized) return;
+            _colorMode = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EffectiveColorMode));
+            OnPropertyChanged(nameof(ColorModeDisplay));
+            OnPropertyChanged(nameof(CostValue));
+            OnPropertyChanged(nameof(CostText));
+        }
+    }
+
+    public string EffectiveColorMode => ColorModes.Normalize(_colorMode);
+
+    public string ColorModeDisplay => EffectiveColorMode switch
+    {
+        ColorModes.Color => "彩色",
+        ColorModes.Bw => "纯黑白",
+        _ => "灰度",
+    };
+
+    /// <summary>当前文件格式是否支持通用每版多页（仅 PDF / Word 系 / 纯文本）；不适用时强制 1。</summary>
+    public bool NupApplies => NupLayout.Applies(Path);
+
+    /// <summary>每版打印 N 页（1/2/4/6/8/16）；不适用格式强制 1。</summary>
+    public int PagesPerSheet
+    {
+        get => _pagesPerSheet;
+        set
+        {
+            var normalized = NupApplies ? NupLayout.NormalizePagesPerSheet(value) : 1;
+            if (_pagesPerSheet == normalized) return;
+            _pagesPerSheet = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EffectivePagesPerSheet));
+            OnPropertyChanged(nameof(PagesPerSheetDisplay));
+            // N-up > 1 时封面单面页不适用：自动清空（恢复 1 时不自动勾回）。
+            if (normalized > 1 && _simplexPages.Length > 0)
+            {
+                _simplexPages = "";
+                _firstPageSimplex = false;
+                OnPropertyChanged(nameof(SimplexPages));
+                OnPropertyChanged(nameof(FirstPageSimplex));
+                OnPropertyChanged(nameof(FirstPageSimplexHint));
+            }
+
+            Revalidate();
+        }
+    }
+
+    public int EffectivePagesPerSheet => NupApplies ? NupLayout.NormalizePagesPerSheet(_pagesPerSheet) : 1;
+
+    public string PagesPerSheetDisplay => $"每版 {EffectivePagesPerSheet} 页";
+
+    /// <summary>多份对照（true=对照：1,2,3 1,2,3；false=非对照：1,1,1 2,2,2）。</summary>
+    public bool Collate
+    {
+        get => _collate;
+        set
+        {
+            if (_collate == value) return;
+            _collate = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EffectiveCollate));
+            OnPropertyChanged(nameof(CollateDisplay));
+        }
+    }
+
+    /// <summary>对照是否可启用：仅份数 &gt; 1 且物理页数不是 1（页数未知按可启用处理，对齐 Python）。</summary>
+    public bool CollateUsable => (Copies ?? 1) > 1 && PhysicalPageCount != 1;
+
+    /// <summary>实际生效的对照设置：不可用时强制 true（行内原始偏好仍保留，待份数/页数满足后生效）。</summary>
+    public bool EffectiveCollate => CollateUsable ? _collate : true;
+
+    public string CollateDisplay => EffectiveCollate ? "对照（1,2,3 1,2,3）" : "非对照（1,1,1 2,2,2）";
+
+    /// <summary>
+    /// 物理页数：页码范围选中的有效页数按 N-up 折叠为物理版面数（ceil(有效页数 / N)）；
+    /// 页数未知返回 null；不适用 N-up 的文件强制 1 后即有效页数。
+    /// </summary>
+    public int? PhysicalPageCount
+    {
+        get
+        {
+            if (PageCount is not int pages || pages <= 0) return null;
+            var effective = PageRangeCore.Count(PageRange, pages);
+            var nup = EffectivePagesPerSheet;
+            return nup > 1 ? NupLayout.PageCount(effective, nup) : effective;
         }
     }
 
@@ -107,10 +224,29 @@ public sealed class FileRow : INotifyPropertyChanged
         get => _agentEngine;
         set
         {
-            if (_agentEngine == value) return;
-            _agentEngine = value ?? "";
+            var normalized = value ?? "";
+            if (_agentEngine == normalized) return;
+            _agentEngine = normalized;
+            if (IsPresentation)
+            {
+                var nextEngine = NormalizePptEngine(normalized, Path);
+                if (_pptEngine != nextEngine)
+                {
+                    _pptEngine = nextEngine;
+                    OnPropertyChanged(nameof(PptEngine));
+                }
+
+                if (!string.Equals(nextEngine, _pptAppliedEngine, StringComparison.OrdinalIgnoreCase))
+                {
+                    _pptEngineDirty = true;
+                }
+            }
+
             OnPropertyChanged();
             OnPropertyChanged(nameof(EngineText));
+            OnPropertyChanged(nameof(FormatNote));
+            OnPropertyChanged(nameof(PptEngineDisplay));
+            OnPropertyChanged(nameof(PptPendingReconvert));
         }
     }
 
@@ -158,6 +294,185 @@ public sealed class FileRow : INotifyPropertyChanged
             _agentXlsxOptionsJson = value ?? "{}";
             OnPropertyChanged();
         }
+    }
+
+    // ============================================================
+    // M3：演示文稿版式（PPT）每文件选项 / 已应用签名 / 引擎
+    // ============================================================
+
+    /// <summary>演示文稿每文件版式 JSON（完整六键或稀疏覆盖；"{}" = 跟随全局默认）。</summary>
+    public string AgentPptOptionsJson
+    {
+        get => _agentPptOptionsJson;
+        set
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? "{}" : value;
+            if (_agentPptOptionsJson == normalized) return;
+            _agentPptOptionsJson = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PptEffectiveSignature));
+            OnPropertyChanged(nameof(PptPendingReconvert));
+        }
+    }
+
+    /// <summary>全局默认任务参数快照（用于把 PPT 每文件选项与全局默认合并后计算生效签名）。</summary>
+    internal DefaultTaskOptions? PptDefaults
+    {
+        get => _pptDefaults;
+        set
+        {
+            if (Equals(_pptDefaults, value)) return;
+            _pptDefaults = value;
+            OnPropertyChanged(nameof(PptEffectiveSignature));
+            OnPropertyChanged(nameof(PptPendingReconvert));
+        }
+    }
+
+    /// <summary>当前生效版式（全局默认 + 每文件覆盖）的签名；null 选项与默认版式签名均为空串。</summary>
+    public string PptEffectiveSignature
+    {
+        get
+        {
+            var resolved = PptTaskOptions.Resolve(_pptDefaults, _agentPptOptionsJson);
+            var effective = resolved is null ? null : PptOptions.FromJson(resolved);
+            return PptOptions.Signature(effective);
+        }
+    }
+
+    /// <summary>最近一次成功转换/载入时所应用的版式签名（不持久化，恢复时置为当前）。</summary>
+    public string PptAppliedSignature
+    {
+        get => _pptAppliedSignature;
+        set
+        {
+            var normalized = value ?? "";
+            var signatureChanged = _pptAppliedSignature != normalized;
+            _pptAppliedSignature = normalized;
+            if (signatureChanged) OnPropertyChanged();
+            if (string.Equals(normalized, PptEffectiveSignature, StringComparison.Ordinal))
+            {
+                var engineChanged = _pptEngineDirty
+                    || !string.Equals(_pptAppliedEngine, PptEngine, StringComparison.OrdinalIgnoreCase);
+                _pptEngineDirty = false;
+                _pptAppliedEngine = PptEngine;
+                if (engineChanged) OnPropertyChanged(nameof(PptAppliedEngine));
+            }
+            OnPropertyChanged(nameof(PptPendingReconvert));
+        }
+    }
+
+    /// <summary>最近一次成功转换时使用的演示文稿引擎（空 = 尚未应用）。</summary>
+    public string PptAppliedEngine => _pptAppliedEngine;
+
+    /// <summary>
+    /// 当前演示文稿有效引擎（powerpoint / wps / libreoffice）。默认按 AgentEngine → 扩展名兜底；
+    /// 主窗在选中行时会按 PptPrinter 探测/作者引擎写入解析后的默认值。
+    /// </summary>
+    public string PptEngine
+    {
+        get => string.IsNullOrWhiteSpace(_pptEngine) ? NormalizePptEngine(_agentEngine, Path) : _pptEngine;
+        set
+        {
+            var normalized = NormalizePptEngine(value, Path);
+            if (_pptEngine == normalized) return;
+            _pptEngine = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EngineText));
+            OnPropertyChanged(nameof(FormatNote));
+            OnPropertyChanged(nameof(PptEngineDisplay));
+            OnPropertyChanged(nameof(PptPendingReconvert));
+        }
+    }
+
+    public string PptEngineDisplay => PptEngine switch
+    {
+        PptOptions.EngineWps => "WPS 演示",
+        PptOptions.EngineLibreOffice => "LibreOffice",
+        _ => "PowerPoint",
+    };
+
+    /// <summary>演示文稿当前生效每文件选项（未配置且无全局默认时返回 null = 内置默认）。</summary>
+    internal PptLayoutOptions? ResolvePptLayoutOptions()
+    {
+        var resolved = PptTaskOptions.Resolve(_pptDefaults, _agentPptOptionsJson);
+        return resolved is null ? null : PptOptions.FromJson(resolved);
+    }
+
+    /// <summary>
+    /// 待应用重转：当前生效版式签名与已应用签名不同，或引擎已改选但尚未应用；
+    /// 不持久化（恢复/载入时重新置签名=当前，pending 清除）。
+    /// </summary>
+    public bool PptPendingReconvert
+    {
+        get
+        {
+            if (!IsPresentation) return false;
+            if (!string.Equals(PptEffectiveSignature, _pptAppliedSignature, StringComparison.Ordinal)) return true;
+            return _pptEngineDirty && !string.Equals(PptEngine, _pptAppliedEngine, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>记录某次演示文稿转换/载入成功：更新已应用签名/引擎并清除 pending。</summary>
+    public void MarkPptApplied(string? signature = null, string? engine = null)
+    {
+        var nextSignature = signature ?? PptEffectiveSignature;
+        var nextEngine = engine is null ? PptEngine : NormalizePptEngine(engine, Path);
+        _pptAppliedSignature = nextSignature ?? "";
+        _pptAppliedEngine = nextEngine;
+        _pptEngineDirty = false;
+        if (!string.IsNullOrWhiteSpace(engine) && _pptEngine != nextEngine) _pptEngine = nextEngine;
+        OnPropertyChanged(nameof(PptAppliedSignature));
+        OnPropertyChanged(nameof(PptAppliedEngine));
+        OnPropertyChanged(nameof(PptEngine));
+        OnPropertyChanged(nameof(PptEngineDisplay));
+        OnPropertyChanged(nameof(EngineText));
+        OnPropertyChanged(nameof(FormatNote));
+        OnPropertyChanged(nameof(PptPendingReconvert));
+    }
+
+    /// <summary>显式标记演示文稿引擎已改选，需要「应用并重新转换」。</summary>
+    public void MarkPptEngineChanged()
+    {
+        if (!IsPresentation) return;
+        _pptEngineDirty = true;
+        OnPropertyChanged(nameof(PptPendingReconvert));
+    }
+
+    /// <summary>复制行时原样保留 PPT 选项/已应用签名/引擎待应用状态（pending 不丢失）。</summary>
+    internal void CopyPptConversionStateFrom(FileRow source)
+    {
+        _agentPptOptionsJson = source._agentPptOptionsJson;
+        _pptAppliedSignature = source._pptAppliedSignature;
+        _pptAppliedEngine = source._pptAppliedEngine;
+        _pptEngine = source._pptEngine;
+        _pptEngineDirty = source._pptEngineDirty;
+        _pptDefaults = source._pptDefaults;
+        OnPropertyChanged(nameof(AgentPptOptionsJson));
+        OnPropertyChanged(nameof(PptAppliedSignature));
+        OnPropertyChanged(nameof(PptAppliedEngine));
+        OnPropertyChanged(nameof(PptEngine));
+        OnPropertyChanged(nameof(PptEngineDisplay));
+        OnPropertyChanged(nameof(PptEffectiveSignature));
+        OnPropertyChanged(nameof(PptPendingReconvert));
+        OnPropertyChanged(nameof(EngineText));
+        OnPropertyChanged(nameof(FormatNote));
+    }
+
+    /// <summary>归一演示文稿引擎标签；.dps 不支持 PowerPoint（回退 WPS 演示）。</summary>
+    public static string NormalizePptEngine(string? engine, string? pathOrExt)
+    {
+        var value = (engine ?? string.Empty).Trim().ToLowerInvariant();
+        if (value is "pp" or "microsoft powerpoint" or "ms powerpoint") value = PptOptions.EnginePowerPoint;
+        if (value is "kwpp" or "wpps" or "wps presentation") value = PptOptions.EngineWps;
+        if (value is "lo" or "soffice") value = PptOptions.EngineLibreOffice;
+        var isDps = string.Equals(System.IO.Path.GetExtension(pathOrExt ?? string.Empty), ".dps", StringComparison.OrdinalIgnoreCase);
+        return value switch
+        {
+            PptOptions.EnginePowerPoint => isDps ? PptOptions.EngineWps : PptOptions.EnginePowerPoint,
+            PptOptions.EngineWps => PptOptions.EngineWps,
+            PptOptions.EngineLibreOffice => PptOptions.EngineLibreOffice,
+            _ => isDps ? PptOptions.EngineWps : PptOptions.EnginePowerPoint,
+        };
     }
 
     /// <summary>排除末尾空白页（每文件开关；主窗口参数面板绑定）。</summary>
@@ -242,14 +557,23 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public bool IsPdf => Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
-    public string FormatNote => IsPdf ? "PDF（页数由引擎读取）": "非 PDF（暂未读取页数）";
+    /// <summary>演示文稿（.ppt/.pptx/.dps/.odp）：右侧显示演示文稿版式面板并启用 PPT 引擎下拉。</summary>
+    public bool IsPresentation => PptOptions.IsPresentation(Path);
+
+    public string FormatNote => IsPdf
+        ? "PDF（页数由引擎读取）"
+        : IsPresentation
+            ? $"演示文稿（{PptEngineDisplay} 转 PDF）"
+            : IsSpreadsheet
+                ? "表格（Excel 版式可调）"
+                : "非 PDF（暂未读取页数）";
 
     // ============================================================
     // 主窗口营业表格与参数面板用的派生显示（中文人话；不参与页序计算）
     // ============================================================
 
-    /// <summary>实际生效的单/双面：1 页文件请求双面一律降为单面（单页硬闸门）。</summary>
-    public string EffectiveDuplex => AgentDuplex == "on" && PageCount != 1 ? "on": "off";
+    /// <summary>实际生效的单/双面：物理页数只有 1 版时请求双面一律降为单面（单页硬闸门，含 N-up 折叠后）。</summary>
+    public string EffectiveDuplex => AgentDuplex == "on" && PhysicalPageCount != 1 ? "on": "off";
 
     /// <summary>表格「单/双面」列：单面 / 双面(长边) / 双面(短边)。</summary>
     public string DuplexDisplay => EffectiveDuplex != "on"
@@ -293,7 +617,7 @@ public sealed class FileRow : INotifyPropertyChanged
                 ".pdf" => "PDF",
                 ".doc" or ".docx" or ".wps" or ".rtf" or ".odt" => string.IsNullOrWhiteSpace(AgentEngine) ? (ext == ".wps" ? "WPS" : "Word") : AgentEngine,
                 ".xls" or ".xlsx" or ".xlsm" or ".xlsb" or ".et" => "表格",
-                ".ppt" or ".pptx" => "PPT",
+                ".ppt" or ".pptx" or ".dps" or ".odp" => PptEngineDisplay,
                 ".md" or ".markdown" => string.IsNullOrWhiteSpace(AgentMdEngine) || AgentMdEngine == "auto"? "Markdown": AgentMdEngine,
                 ".txt" or ".csv" => "文本",
                 ".html" or ".htm" => "HTML",
@@ -305,11 +629,17 @@ public sealed class FileRow : INotifyPropertyChanged
 
     public bool IsSpreadsheet => System.IO.Path.GetExtension(Path).ToLowerInvariant() is ".xls" or ".xlsx" or ".xlsm" or ".xlsb" or ".et";
 
-    public void SetPrices(decimal simplexPrice, decimal duplexPrice)
+    public void SetPrices(decimal simplexPrice, decimal duplexPrice) =>
+        SetPrices(simplexPrice, duplexPrice, _colorSimplexPrice, _colorDuplexPrice);
+
+    public void SetPrices(decimal simplexPrice, decimal duplexPrice, decimal colorSimplexPrice, decimal colorDuplexPrice)
     {
-        if (_simplexPrice == simplexPrice && _duplexPrice == duplexPrice) return;
+        if (_simplexPrice == simplexPrice && _duplexPrice == duplexPrice
+            && _colorSimplexPrice == colorSimplexPrice && _colorDuplexPrice == colorDuplexPrice) return;
         _simplexPrice = simplexPrice;
         _duplexPrice = duplexPrice;
+        _colorSimplexPrice = colorSimplexPrice;
+        _colorDuplexPrice = colorDuplexPrice;
         OnPropertyChanged(nameof(CostValue));
         OnPropertyChanged(nameof(CostText));
     }
@@ -322,8 +652,11 @@ public sealed class FileRow : INotifyPropertyChanged
         }
 
         var copies = Copies ?? 1;
-        var simplexPages = _simplexPages;
-        return PrintPriceCalculator.CalcCost(pages, copies, EffectiveDuplex, _simplexPrice, _duplexPrice, PageRange, simplexPages);
+        var nup = EffectivePagesPerSheet;
+        var simplexPages = nup > 1 ? "" : _simplexPages;
+        return PrintPriceCalculator.CalcCost(
+            pages, copies, EffectiveDuplex, _simplexPrice, _duplexPrice, PageRange, simplexPages,
+            EffectiveColorMode, _colorSimplexPrice, _colorDuplexPrice, nup);
     }
 
     public decimal CostValue => ComputeCost().Cost;
@@ -377,7 +710,11 @@ public sealed class FileRow : INotifyPropertyChanged
         }
     }
 
-    public int? Copies => TryParseRangeValue(CopiesText, 1, 1000) is var copies && copies > 0 ? copies : null;
+    /// <summary>份数区间唯一口径（对齐 Python gui.COPIES_MIN/COPIES_MAX 与 Ctrl+=/Ctrl+- 边界）。</summary>
+    public const int MinCopies = 1;
+    public const int MaxCopies = 99;
+
+    public int? Copies => TryParseRangeValue(CopiesText, MinCopies, MaxCopies) is var copies && copies > 0 ? copies : null;
 
     /// <summary>页码范围输入（如 1-3,5；留空 = 全部）。</summary>
     public string PageRange
@@ -398,13 +735,19 @@ public sealed class FileRow : INotifyPropertyChanged
         get => _firstPageSimplex;
         set
         {
-            var normalized = value ? "1": "";
-            var changed = _firstPageSimplex != value;
-            _firstPageSimplex = value;
+            var normalized = value && EffectivePagesPerSheet <= 1 ? "1": "";
+            var next = normalized == "1";
+            var changed = _firstPageSimplex != next;
+            _firstPageSimplex = next;
             if (SetField(ref _simplexPages, normalized)) OnPropertyChanged(nameof(SimplexPages));
             if (!changed) return;
             OnPropertyChanged(nameof(FirstPageSimplex));
             OnPropertyChanged(nameof(FirstPageSimplexHint));
+            OnPropertyChanged(nameof(EffectiveDuplex));
+            OnPropertyChanged(nameof(DuplexDisplay));
+            OnPropertyChanged(nameof(PhysicalPageCount));
+            OnPropertyChanged(nameof(CollateUsable));
+            OnPropertyChanged(nameof(EffectiveCollate));
             OnPropertyChanged(nameof(CostValue));
             OnPropertyChanged(nameof(CostText));
         }
@@ -419,7 +762,8 @@ public sealed class FileRow : INotifyPropertyChanged
         get => _simplexPages;
         set
         {
-            var normalized = (value ?? "").Trim();
+            // N-up > 1 时封面单面页不适用（不参与计费/拆分），一律清空。
+            var normalized = EffectivePagesPerSheet > 1 ? "" : (value ?? "").Trim();
             if (!SetField(ref _simplexPages, normalized)) return;
             var isFirstOnly = string.Equals(normalized, "1", StringComparison.Ordinal);
             if (_firstPageSimplex != isFirstOnly)
@@ -429,6 +773,11 @@ public sealed class FileRow : INotifyPropertyChanged
             }
             OnPropertyChanged(nameof(SimplexPages));
             OnPropertyChanged(nameof(FirstPageSimplexHint));
+            OnPropertyChanged(nameof(EffectiveDuplex));
+            OnPropertyChanged(nameof(DuplexDisplay));
+            OnPropertyChanged(nameof(PhysicalPageCount));
+            OnPropertyChanged(nameof(CollateUsable));
+            OnPropertyChanged(nameof(EffectiveCollate));
             OnPropertyChanged(nameof(CostValue));
             OnPropertyChanged(nameof(CostText));
         }
@@ -581,6 +930,9 @@ public sealed class FileRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(PageCountDisplay));
         OnPropertyChanged(nameof(EffectiveDuplex));
         OnPropertyChanged(nameof(DuplexDisplay));
+        OnPropertyChanged(nameof(PhysicalPageCount));
+        OnPropertyChanged(nameof(CollateUsable));
+        OnPropertyChanged(nameof(EffectiveCollate));
         OnPropertyChanged(nameof(CostValue));
         OnPropertyChanged(nameof(CostText));
     }
@@ -671,17 +1023,16 @@ public sealed class FileRow : INotifyPropertyChanged
 
         if (CopiesText.Trim().Length == 0)
         {
-            copiesError = "份数不能为空（1–1000）。";
+            copiesError = "份数不能为空（1–99）。";
         }
-        else if (TryParseRangeValue(CopiesText, 1, 1000) <= 0)
+        else if (TryParseRangeValue(CopiesText, MinCopies, MaxCopies) <= 0)
         {
-            copiesError = "份数需为 1–1000 的整数。";
+            copiesError = "份数需为 1–99 的整数。";
         }
 
         RangeError = rangeError;
         RangeWarning = rangeWarning;
         CopiesError = copiesError;
-
         OnPropertyChanged(nameof(PageCount));
         OnPropertyChanged(nameof(Copies));
         OnPropertyChanged(nameof(PageCountSourceText));
@@ -696,6 +1047,10 @@ public sealed class FileRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(OrientationText));
         OnPropertyChanged(nameof(EffectiveDuplex));
         OnPropertyChanged(nameof(DuplexDisplay));
+        OnPropertyChanged(nameof(PhysicalPageCount));
+        OnPropertyChanged(nameof(CollateUsable));
+        OnPropertyChanged(nameof(EffectiveCollate));
+        OnPropertyChanged(nameof(CollateDisplay));
         OnPropertyChanged(nameof(CostValue));
         OnPropertyChanged(nameof(CostText));
     }

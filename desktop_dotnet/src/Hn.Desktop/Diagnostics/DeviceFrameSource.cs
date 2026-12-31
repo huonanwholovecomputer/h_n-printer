@@ -1,4 +1,5 @@
 using System.IO;
+using Hn.Core.Printing;
 using Hn.Printing;
 using Hn.Raster;
 
@@ -15,6 +16,7 @@ internal sealed class DeviceFrameSource : IDisposable
     private readonly WinGdiPrintBackend _backend;
     private readonly string _pdfPath;
     private readonly bool _monochrome;
+    private readonly string _colorMode;
     private readonly string _printerName;
     private readonly TextWriter _writer;
     private RasterFrameSource? _frames;
@@ -25,11 +27,16 @@ internal sealed class DeviceFrameSource : IDisposable
         string pdfPath,
         bool monochrome,
         string printerName,
-        TextWriter writer)
+        TextWriter writer,
+        string? colorMode = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _pdfPath = pdfPath ?? throw new ArgumentNullException(nameof(pdfPath));
-        _monochrome = monochrome;
+        // 显式 ColorMode 优先；旧调用只给 monochrome=false 时按彩色兼容。
+        _colorMode = string.IsNullOrWhiteSpace(colorMode)
+            ? (monochrome ? ColorModes.Grayscale : ColorModes.Color)
+            : ColorModes.Normalize(colorMode);
+        _monochrome = _colorMode != ColorModes.Color;
         _printerName = printerName ?? string.Empty;
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
     }
@@ -68,10 +75,11 @@ internal sealed class DeviceFrameSource : IDisposable
                 PrintableWidth = metrics.PrintableWidth,
                 PrintableHeight = metrics.PrintableHeight,
                 MonochromeDevice = _monochrome,
+                ColorMode = _colorMode,
             });
             _writer.WriteLine(
                 $"PRINT DEVICE backend=win-gdi printer=\"{_printerName}\" dpi={metrics.DpiX} "
-                + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={_monochrome}");
+                + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={_monochrome} color={_colorMode}");
             _writer.Flush();
         }
 

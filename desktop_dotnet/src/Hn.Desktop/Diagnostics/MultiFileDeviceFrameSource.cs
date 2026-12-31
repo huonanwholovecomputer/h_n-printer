@@ -1,4 +1,5 @@
 using System.IO;
+using Hn.Core.Printing;
 using Hn.Printing;
 using Hn.Raster;
 
@@ -15,6 +16,7 @@ internal sealed class MultiFileDeviceFrameSource : IDisposable
     private readonly WinGdiPrintBackend _backend;
     private readonly IReadOnlyDictionary<string, string> _pdfByLabel;
     private readonly bool _monochrome;
+    private readonly string _colorMode;
     private readonly string _printerName;
     private readonly TextWriter _writer;
     private readonly Dictionary<string, RasterFrameSource> _framesByLabel = new(StringComparer.Ordinal);
@@ -26,11 +28,15 @@ internal sealed class MultiFileDeviceFrameSource : IDisposable
         IReadOnlyDictionary<string, string> pdfByLabel,
         bool monochrome,
         string printerName,
-        TextWriter writer)
+        TextWriter writer,
+        string? colorMode = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _pdfByLabel = pdfByLabel ?? throw new ArgumentNullException(nameof(pdfByLabel));
-        _monochrome = monochrome;
+        _colorMode = string.IsNullOrWhiteSpace(colorMode)
+            ? (monochrome ? ColorModes.Grayscale : ColorModes.Color)
+            : ColorModes.Normalize(colorMode);
+        _monochrome = _colorMode != ColorModes.Color;
         _printerName = printerName ?? string.Empty;
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
     }
@@ -61,7 +67,7 @@ internal sealed class MultiFileDeviceFrameSource : IDisposable
             Dpi = metrics.DpiX;
             _writer.WriteLine(
                 $"PRINT DEVICE backend=win-gdi printer=\"{_printerName}\" dpi={metrics.DpiX} "
-                + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={_monochrome}");
+                + $"printable={metrics.PrintableWidth}x{metrics.PrintableHeight} monochrome={_monochrome} color={_colorMode}");
             _writer.Flush();
         }
 
@@ -80,6 +86,7 @@ internal sealed class MultiFileDeviceFrameSource : IDisposable
                 PrintableWidth = _metrics.PrintableWidth,
                 PrintableHeight = _metrics.PrintableHeight,
                 MonochromeDevice = _monochrome,
+                ColorMode = _colorMode,
             });
             _framesByLabel[side.Label!] = frames;
         }

@@ -4,16 +4,22 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Hn.Cloud;
 using Hn.Core.Duplex;
 using Hn.Core.Pages;
+using Hn.Core.Presentation;
+using Hn.Core.Printing;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.Preferences;
+using Hn.Desktop.Settings;
 using Hn.Desktop.ViewModels;
+using Hn.Documents.Presentation;
 using Hn.Persistence;
 using Hn.Printing;
 using Hn.Raster;
@@ -41,6 +47,8 @@ public partial class MainWindow
     private bool _suppressConvertedCopyPrompt;
     private bool _syncingScalePanel;
     private bool _scaleRowUsable;
+    private bool _nupRowUsable;
+    private bool _collateRowUsable;
     private DateTime _prevOrderWatchDeadline;
     private double _prevOrderEstimateSeconds;
     private string _prevOrderLabel = "";
@@ -63,7 +71,9 @@ public partial class MainWindow
         LoadMembersFromConfig();
         foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox,
                                     RowDuplexCombo, RowDuplexModeCombo, RowEngineCombo, RowDpiCombo,
-                                    RowImageOrientationCombo, PanelScaleModeBox })
+                                    RowImageOrientationCombo, PanelScaleModeBox,
+                                    RowColorModeCombo, RowPagesPerSheetCombo, RowCollateCombo,
+                                    PptLayoutCombo, PptSlidesPerPageCombo, PptOrderCombo, PptOrientationCombo })
         {
             if (box is not null && box.SelectedIndex < 0 && box.Items.Count > 0) box.SelectedIndex = 0;
         }
@@ -235,11 +245,11 @@ public partial class MainWindow
 
     internal decimal TotalForTab(MainTab tab)
     {
-        foreach (var row in tab.Files) row.SetPrices(_simplexPrice, _duplexPrice);
+        foreach (var row in tab.Files) ApplyRowPrices(row);
         var baseTotal = tab.Files.Sum(row => row.CostValue);
         var delivery = tab.DeliveryEnabled ? DeliveryFeeFor(baseTotal, tab.DeliveryLocation) : 0m;
         return baseTotal + delivery
-               + (_urgencyPrices.TryGetValue(tab.Urgency, out var urgency) ? urgency : 0m)
+               + (tab.Urgency != "低" && _urgencyPrices.TryGetValue(tab.Urgency, out var urgency) ? urgency : 0m)
                + (tab.CoverPageEnabled ? _coverPagePrice : 0m);
     }
 
@@ -441,37 +451,58 @@ public partial class MainWindow
         var blanks = 0;
         foreach (var row in tab.Files)
         {
-            row.SetPrices(_simplexPrice, _duplexPrice);
+            ApplyRowPrices(row);
             baseTotal += row.CostValue;
-            if (row.PageCount is not int pages || pages <= 0) continue;
-            try
-            {
-                var selected = CorePageRange.SelectedPages(row.PageRange, pages);
-                if (selected.Count == 0) selected = Enumerable.Range(1, pages).ToList();
-                var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.SimplexPages);
-                var copies = row.Copies ?? 1;
-                if (row.EffectiveDuplex == "on")
-                {
-                    var (pairs, remainder) = ManualDuplexPlanner.ChargeUnits(selected, simplex);
-                    sheets += (pairs + remainder) * copies;
-                    if (remainder > 0) blanks += copies;
-                }
-                else
-                {
-                    sheets += selected.Count * copies;
-                }
-            }
-            catch (ArgumentException)
-            {
-            }
+            var info = RowSheetInfo(row);
+            var copies = row.Copies ?? 1;
+            sheets += info.SheetsPerCopy * copies;
+            blanks += info.BlanksPerCopy * copies;
         }
 
-        var urgencyExtra = _urgencyPrices.TryGetValue(tab.Urgency, out var u) ? u : 0m;
+        var urgencyExtra = tab.Urgency != "低" && _urgencyPrices.TryGetValue(tab.Urgency, out var u) ? u : 0m;
         var coverExtra = tab.CoverPageEnabled ? _coverPagePrice : 0m;
         var deliveryPercent = DeliveryPercentFor(tab.DeliveryLocation);
         var deliveryExtra = tab.DeliveryEnabled ? DeliveryFeeFor(baseTotal, tab.DeliveryLocation) : 0m;
         var total = baseTotal + urgencyExtra + coverExtra + deliveryExtra;
         return (total, baseTotal, urgencyExtra, coverExtra, deliveryExtra, deliveryPercent, sheets, blanks);
+    }
+
+    /// <summary>
+    /// 单行（每一份）的物理张数与空白背面张数：页码范围取有效页 → N-up 折叠成物理面数 →
+    /// 双面按 2 面 1 张（N-up&gt;1 时忽略封面单面页，对齐计费口径）。页数未知返回全 0。
+    /// </summary>
+    private static (int EffectivePages, int SheetsPerCopy, int BlanksPerCopy) RowSheetInfo(FileRow row)
+    {
+        if (row.PageCount is not int pages || pages <= 0) return (0, 0, 0);
+        try
+        {
+            var selectedCount = CorePageRange.Count(row.PageRange, pages);
+            if (selectedCount <= 0) selectedCount = pages;
+            var nup = row.EffectivePagesPerSheet;
+            var physical = nup > 1 ? NupLayout.PageCount(selectedCount, nup) : selectedCount;
+            if (physical <= 0) return (selectedCount, 0, 0);
+            if (row.EffectiveDuplex == "on" && physical > 1)
+            {
+                if (nup > 1)
+                {
+                    var pairs = physical / 2;
+                    var remainder = physical % 2;
+                    return (physical, pairs + remainder, remainder > 0 ? 1 : 0);
+                }
+
+                var selected = CorePageRange.SelectedPages(row.PageRange, pages);
+                if (selected.Count == 0) selected = Enumerable.Range(1, pages).ToList();
+                var simplex = CorePageRange.SimplexPageSet(row.PageRange, pages, row.SimplexPages);
+                var (d, r) = ManualDuplexPlanner.ChargeUnits(selected, simplex);
+                return (selectedCount, d + r, r > 0 ? 1 : 0);
+            }
+
+            return (nup > 1 ? physical : selectedCount, physical, 0);
+        }
+        catch (ArgumentException)
+        {
+            return (0, 0, 0);
+        }
     }
 
     /// <summary>为本地标签页确保订单号：云端在线优先调 POST /api/next_order_number 预占正式单号，否则生成统一 -L 本地单号。</summary>
@@ -508,16 +539,43 @@ public partial class MainWindow
     {
         var summary = ComputeTabTotal(tab);
         var filesArr = new JsonArray();
+        var colorPages = 0;
+        var colorSheets = 0;
+        var bwPages = 0;
+        var bwSheets = 0;
         foreach (var row in tab.Files)
         {
+            var pageCount = row.PageCount ?? 0;
+            var copies = row.Copies ?? 1;
+            var nup = row.EffectivePagesPerSheet;
+            var simplexPages = nup > 1 ? "" : (row.SimplexPages ?? "");
+            var colorMode = row.EffectiveColorMode;
+            var (eff, perSheets) = Hn.LocalServer.SettlementMath.FileSheets(
+                pageCount, row.EffectiveDuplex, row.PageRange ?? "", simplexPages, nup);
+            if (colorMode == ColorModes.Color)
+            {
+                colorPages += eff * copies;
+                colorSheets += perSheets * copies;
+            }
+            else
+            {
+                bwPages += eff * copies;
+                bwSheets += perSheets * copies;
+            }
+
             filesArr.Add(new JsonObject
             {
                 ["file_name"] = row.Label,
-                ["pages"] = row.PageCount ?? 0,
-                ["copies"] = row.Copies ?? 1,
+                ["pages"] = pageCount,
+                ["page_count"] = pageCount,
+                ["copies"] = copies,
                 ["duplex"] = row.EffectiveDuplex == "on" ? "on" : "off",
                 ["page_range"] = row.PageRange ?? "",
-                ["simplex_pages"] = row.SimplexPages ?? "",
+                ["simplex_pages"] = simplexPages,
+                ["color_mode"] = colorMode,
+                ["collate"] = row.EffectiveCollate,
+                ["pages_per_sheet"] = nup,
+                ["ppt_options"] = ParseJsonObjectOrEmpty(row.IsPresentation ? row.AgentPptOptionsJson : "{}"),
                 ["cost"] = (double)row.CostValue,
             });
         }
@@ -537,8 +595,28 @@ public partial class MainWindow
             ["cover_page"] = tab.CoverPageEnabled ? 1 : 0,
             ["cover_page_fee"] = (double)summary.CoverExtra,
             ["remark"] = tab.Remark ?? "",
+            ["total_page_count"] = colorPages + bwPages,
+            ["total_sheet_count"] = colorSheets + bwSheets,
+            ["color_pages"] = colorPages,
+            ["color_sheets"] = colorSheets,
+            ["bw_pages"] = bwPages,
+            ["bw_sheets"] = bwSheets,
+            ["has_color"] = colorPages > 0,
             ["files"] = filesArr,
         };
+    }
+
+    internal static JsonObject ParseJsonObjectOrEmpty(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new JsonObject();
+        try
+        {
+            return JsonNode.Parse(json) as JsonObject ?? new JsonObject();
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return new JsonObject();
+        }
     }
 
     /// <summary>本地打印完成后上报 /api/local_orders；离线或失败时持久写入 SQLite offline_orders.db 等待补报。</summary>
@@ -656,11 +734,15 @@ public partial class MainWindow
                         DuplexMode = row.AgentDuplexMode,
                         PageRange = row.PageRange,
                         SimplexPages = row.SimplexPages,
+                        ColorMode = row.EffectiveColorMode,
+                        Collate = row.Collate,
+                        PagesPerSheet = row.EffectivePagesPerSheet,
                         Engine = row.AgentEngine,
                         Dpi = row.AgentDpi,
                         ImageOrientation = row.AgentImageOrientation,
                         MdEngine = row.AgentMdEngine,
                         XlsxOptionsJson = row.AgentXlsxOptionsJson,
+                        PptOptionsJson = row.AgentPptOptionsJson,
                         BlankTailExclude = row.BlankTailExclude,
                         BundleId = row.BundleId,
                         RemedyPending = row.RemedyPending,
@@ -717,6 +799,7 @@ public partial class MainWindow
         }
 
         if (state.Tabs.Count == 0) return true;
+        var pptDefaults = ReadDefaultTaskOptions();
         var restoredTabs = new List<MainTab>();
         foreach (var savedTab in state.Tabs)
         {
@@ -745,17 +828,22 @@ public partial class MainWindow
                     AgentDuplexMode = f.DuplexMode ?? "",
                     PageRange = f.PageRange ?? "",
                     SimplexPages = f.SimplexPages ?? "",
+                    ColorMode = ColorModes.Normalize(f.ColorMode),
+                    PagesPerSheet = f.PagesPerSheet,
+                    Collate = f.Collate,
                     AgentEngine = f.Engine ?? "",
                     AgentDpi = f.Dpi,
                     AgentImageOrientation = string.IsNullOrWhiteSpace(f.ImageOrientation) ? "auto" : f.ImageOrientation,
                     AgentMdEngine = f.MdEngine ?? "",
                     AgentXlsxOptionsJson = string.IsNullOrWhiteSpace(f.XlsxOptionsJson) ? "{}" : f.XlsxOptionsJson,
+                    AgentPptOptionsJson = string.IsNullOrWhiteSpace(f.PptOptionsJson) ? "{}" : f.PptOptionsJson,
                     BlankTailExclude = f.BlankTailExclude,
                     BundleId = f.BundleId ?? "",
                     RemedyPending = f.RemedyPending ?? "",
                 };
                 if (f.PageCount is int pc && pc > 0) row.ApplyInspect(pc, f.LandscapePages);
-                row.SetPrices(_simplexPrice, _duplexPrice);
+                ApplyRowPrices(row);
+                if (row.IsPresentation) InitializePptRowState(row, pptDefaults);
                 tab.Files.Add(row);
             }
 
@@ -1021,10 +1109,18 @@ public partial class MainWindow
         TabSwitchButton.Content = (_tabs.IndexOf(_activeTab) + 1).ToString(CultureInfo.InvariantCulture);
         TabBadgeText.Text = _activeTab.IsFrozen ? "已锁": "";
         TabBadgeText.ToolTip = _activeTab.IsFrozen ? "已完成并冻结为只读": "正在编辑（打印完成后冻结为只读）";
-        TabTimeText.Text = _activeTab.TimeText;
-        TabTimeText.SetResourceReference(
+        var hasFirstAdded = _activeTab.FirstAddedAt != default;
+        TabFirstAddedText.Text = $"首次添加：{(hasFirstAdded ? _activeTab.FirstAddedAt.ToString("yyyy-MM-dd HH:mm:ss") : "—")}";
+        TabFirstAddedText.IsEnabled = hasFirstAdded;
+        TabFirstAddedText.SetResourceReference(
             System.Windows.Controls.TextBlock.ForegroundProperty,
-            _activeTab.FirstAddedAt == default ? "DisabledForegroundBrush" : "SubtleForegroundBrush");
+            hasFirstAdded ? "SubtleForegroundBrush" : "DisabledForegroundBrush");
+        var startedAt = _activeTab.PrintStartedAt;
+        TabStartedText.Text = $"打印发起：{(startedAt is DateTime started ? started.ToString("yyyy-MM-dd HH:mm:ss") : "—")}";
+        TabStartedText.IsEnabled = startedAt is not null;
+        TabStartedText.SetResourceReference(
+            System.Windows.Controls.TextBlock.ForegroundProperty,
+            startedAt is not null ? "SubtleForegroundBrush" : "DisabledForegroundBrush");
         if (ClearTabButton is not null)
         {
             var hasOtherEmpty = _tabs.Any(t => !ReferenceEquals(t, _activeTab) && t.Files.Count == 0);
@@ -1151,6 +1247,19 @@ public partial class MainWindow
             {
                 UpdateRowSelectionUi();
             }
+            else if (ReferenceEquals(row, FileList.SelectedItem)
+                && e.PropertyName is nameof(FileRow.CopiesText) or nameof(FileRow.PageCount) or nameof(FileRow.PageRange)
+                    or nameof(FileRow.PagesPerSheet) or nameof(FileRow.Collate) or nameof(FileRow.ColorMode)
+                    or nameof(FileRow.SimplexPages))
+            {
+                UpdateRowDependentControls();
+                UpdateColorHintForSelection();
+            }
+            else if (ReferenceEquals(row, FileList.SelectedItem)
+                && e.PropertyName is nameof(FileRow.PptPendingReconvert) or nameof(FileRow.AgentPptOptionsJson))
+            {
+                UpdatePptHintForSelection();
+            }
 
             RefreshTotals();
         }
@@ -1172,12 +1281,12 @@ public partial class MainWindow
             {
                 _undoClearFiles = null;
                 _undoClearTab = null;
-                ClearButton.Content = "✖ 清空列表";
+                SetClearButtonVisual(undoState: false);
                 timer.Stop();
             }
             else
             {
-                ClearButton.Content = $"↩ 撤销清空（{Math.Ceiling(remaining.TotalSeconds):0}s）";
+                SetClearButtonVisual(undoState: true, $"{Math.Ceiling(remaining.TotalSeconds):0}s");
             }
         };
         return timer;
@@ -1200,13 +1309,20 @@ public partial class MainWindow
         return fallback;
     }
 
+    private void ApplyRowPrices(FileRow row) =>
+        row.SetPrices(_simplexPrice, _duplexPrice, _colorSimplexPrice, _colorDuplexPrice);
+
     private void LoadPricesFromConfig()
     {
         try
         {
-            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
-            _simplexPrice = Math.Max(0m, ReadDecimal(document.Root, "simplex_price", 0.2m));
-            _duplexPrice = Math.Max(0m, ReadDecimal(document.Root, "duplex_price", 0.3m));
+            var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+            var document = PrintConfigStore.Read(configPath);
+            var prices = PrintConfigPrices.ReadPrices(configPath);
+            _simplexPrice = Math.Max(0m, prices.Simplex);
+            _duplexPrice = Math.Max(0m, prices.Duplex);
+            _colorSimplexPrice = Math.Max(0m, prices.ColorSimplex);
+            _colorDuplexPrice = Math.Max(0m, prices.ColorDuplex);
             _coverPagePrice = Math.Max(0m, ReadDecimal(document.Root, "cover_page_price", 0.10m));
             _urgencyPrices.Clear();
             if (document.Root["urgency_prices"] is JsonObject urgency)
@@ -1235,7 +1351,7 @@ public partial class MainWindow
         LoadDeliveryOptionsFromConfig();
         SyncScalePanelFromConfig();
         UpdateUnitPriceLabels();
-        foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
+        foreach (var row in _tabs.SelectMany(t => t.Files)) ApplyRowPrices(row);
     }
 
     internal void ApplyCloudPricingJson(JsonObject pricing, bool refreshUi = true)
@@ -1243,9 +1359,13 @@ public partial class MainWindow
         if (pricing is null) return;
         var sp = ReadDecimal(pricing, "simplex_price", _simplexPrice);
         var dp = ReadDecimal(pricing, "duplex_price", _duplexPrice);
+        var csp = ReadDecimal(pricing, "color_simplex_price", _colorSimplexPrice);
+        var cdp = ReadDecimal(pricing, "color_duplex_price", _colorDuplexPrice);
         var cp = ReadDecimal(pricing, "cover_page_price", _coverPagePrice);
         if (sp > 0) _simplexPrice = sp;
         if (dp > 0) _duplexPrice = dp;
+        if (csp > 0) _colorSimplexPrice = csp;
+        if (cdp > 0) _colorDuplexPrice = cdp;
         if (cp >= 0) _coverPagePrice = cp;
 
         if (pricing["urgency_prices"] is JsonObject urgency && urgency.Count > 0)
@@ -1269,7 +1389,7 @@ public partial class MainWindow
         if (refreshUi)
         {
             UpdateUnitPriceLabels();
-            foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
+            foreach (var row in _tabs.SelectMany(t => t.Files)) ApplyRowPrices(row);
             RefreshTotals();
         }
     }
@@ -1278,7 +1398,10 @@ public partial class MainWindow
     {
         if (PriceInfoText is not null)
         {
-            PriceInfoText.Text = string.Create(CultureInfo.InvariantCulture, $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张");
+            PriceInfoText.Text = string.Create(CultureInfo.InvariantCulture,
+                $"单面：{_simplexPrice:0.00} 双面：{_duplexPrice:0.00}　彩色：{_colorSimplexPrice:0.00}/{_colorDuplexPrice:0.00} 元/张");
+            PriceInfoText.ToolTip = string.Create(CultureInfo.InvariantCulture,
+                $"来自 print_config.json：simplex_price={_simplexPrice:0.00}、duplex_price={_duplexPrice:0.00}、color_simplex_price={_colorSimplexPrice:0.00}、color_duplex_price={_colorDuplexPrice:0.00}");
         }
     }
 
@@ -1289,15 +1412,20 @@ public partial class MainWindow
         try
         {
             var tab = _activeTab;
-            foreach (var row in _tabs.SelectMany(t => t.Files)) row.SetPrices(_simplexPrice, _duplexPrice);
+            foreach (var row in _tabs.SelectMany(t => t.Files)) ApplyRowPrices(row);
             var (total, _, urgencyExtra, coverExtra, deliveryExtra, deliveryPercent, sheets, blanks) = ComputeTabTotal(tab);
             var detail = new StringBuilder();
+            var orderMetaEditable = !tab.IsFrozen && !IsTabFromCloud(tab);
+            var deliveryLabelEnabled = orderMetaEditable && tab.DeliveryEnabled;
+            DeliveryLocationBox.IsEnabled = deliveryLabelEnabled;
+            DeliveryLocationLabel.IsEnabled = deliveryLabelEnabled;
+            DeliveryPercentText.IsEnabled = deliveryLabelEnabled;
             DeliveryPercentText.Text = $"{deliveryPercent:0}%";
             DeliveryPercentText.SetResourceReference(
                 System.Windows.Controls.TextBlock.ForegroundProperty,
-                tab.DeliveryEnabled && deliveryPercent > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
+                deliveryLabelEnabled ? "ReadonlyValueForegroundBrush" : "DisabledForegroundBrush");
 
-            PriceInfoText.Text = $"单面：{_simplexPrice:0.00} 元/张　双面：{_duplexPrice:0.00} 元/张";
+            UpdateUnitPriceLabels();
             PaperSummaryText.Text = $"耗纸: {sheets}张; 预估时间: {sheets * 4 / 60}分{sheets * 4 % 60}秒";
             // 对齐 Python _print_estimate_label：没有文件时整块隐藏（否则 0 张占位把合计/复制推挤，展开复制明细会溢出）。
             PaperSummaryText.Visibility = tab.Files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1306,21 +1434,26 @@ public partial class MainWindow
             BlankRateText.Text = $"空白页率 {rate:0}%（{sheets} 张里 {blanks} 张背面空）";
             // 与 Python 一致：没有空白背面就整块隐藏；否则空列表也常驻一条 0%，会把「单面文件优先打印」推远。
             BlankRateText.Visibility = blanks > 0 && sheets > 0 ? Visibility.Visible : Visibility.Collapsed;
+            var urgencyEnabled = tab.Urgency != "低" && urgencyExtra > 0;
             UrgencyPriceText.Text = $"{urgencyExtra:0.00} 元";
+            UrgencyPriceText.IsEnabled = urgencyEnabled;
             UrgencyPriceText.SetResourceReference(
                 System.Windows.Controls.TextBlock.ForegroundProperty,
-                urgencyExtra > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
+                urgencyEnabled ? "ReadonlyValueForegroundBrush" : "DisabledForegroundBrush");
+            var coverEnabled = tab.CoverPageEnabled;
             CoverPriceText.Text = $"{coverExtra:0.00} 元";
+            CoverPriceText.IsEnabled = coverEnabled;
             CoverPriceText.SetResourceReference(
                 System.Windows.Controls.TextBlock.ForegroundProperty,
-                coverExtra > 0 ? "ForegroundBrush" : "DisabledForegroundBrush");
-            DeliveryLocationBox.IsEnabled = !tab.IsFrozen && tab.DeliveryEnabled;
+                coverEnabled ? "ReadonlyValueForegroundBrush" : "DisabledForegroundBrush");
 
             detail.Append($"计费明细（{DateTime.Now:HH:mm:ss}）：页数未确认的文件不参与合计");
             foreach (var row in tab.Files)
             {
                 detail.AppendLine();
-                detail.Append($"· {row.Label}：{row.CostText}（{row.Copies ?? 1} 份 / {row.DuplexDisplay} / 范围 {row.RangeDisplay}）");
+                var nupText = row.EffectivePagesPerSheet > 1 ? $" / {row.PagesPerSheetDisplay}" : "";
+                var collateText = row.CollateUsable && !row.EffectiveCollate ? " / 非对照" : "";
+                detail.Append($"· {row.Label}：{row.CostText}（{row.Copies ?? 1} 份 / {row.DuplexDisplay} / {row.ColorModeDisplay} / 范围 {row.RangeDisplay}{nupText}{collateText}）");
             }
 
             if (urgencyExtra > 0)
@@ -1344,6 +1477,13 @@ public partial class MainWindow
             detail.AppendLine();
             detail.Append($"合计：¥{total:0.00}");
             _priceDetailSnapshot = detail.ToString();
+            // 页数未确认时禁用复制价格/计费明细，并把拦截原因放进 tooltip（新参数仍走同一计价/守卫）。
+            var priceBlocked = PriceCopyBlockMessage("复制价格", tab.Files);
+            var detailBlocked = PriceCopyBlockMessage("复制计费明细", tab.Files);
+            CopyPriceButton.ToolTip = priceBlocked.Length > 0 ? priceBlocked : "复制当前订单合计金额（页数未确认时禁止复制）";
+            CopyPriceButton.IsEnabled = priceBlocked.Length == 0 && _copyPriceFeedbackTimer?.IsEnabled != true;
+            CopyDetailButton.ToolTip = detailBlocked.Length > 0 ? detailBlocked : "复制当前展开的计费明细到剪贴板（含订单号；无成员时禁止）";
+            CopyDetailButton.IsEnabled = detailBlocked.Length == 0 && _copyDetailFeedbackTimer?.IsEnabled != true;
             UpdateTableColumnWidths(tab);
         }
         finally
@@ -1439,7 +1579,7 @@ public partial class MainWindow
             Clipboard.SetText(copyText);
             StatusBlock.Text = $"已复制合计金额：¥{summary.Total:0.00}（{orderNumber}）";
             PushLog($"已复制合计：¥{summary.Total:0.00}（订单号：{orderNumber}）");
-            CopyPriceButton.Content = "已复制";
+            SetButtonGlyph(CopyPriceIcon, CopyPriceText, "IconCheck", "已复制", "IconSuccessBrush");
             CopyPriceButton.IsEnabled = false;
             _copyPriceFeedbackTimer?.Stop();
             var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -1447,8 +1587,8 @@ public partial class MainWindow
             timer.Tick += (_, _) =>
             {
                 timer.Stop();
-                CopyPriceButton.Content = "复制";
-                CopyPriceButton.IsEnabled = true;
+                SetButtonGlyph(CopyPriceIcon, CopyPriceText, "IconCopy", "复制");
+                CopyPriceButton.IsEnabled = _activeTab is not null && PriceCopyBlockMessage("复制价格", _activeTab.Files).Length == 0;
             };
             timer.Start();
         }
@@ -1463,7 +1603,7 @@ public partial class MainWindow
         // 对齐 Python _on_toggle_detail：这里只展开/收起「复制计费明细」按钮，不再内联展示计费明细文本窗。
         var show = CopyDetailButton.Visibility != Visibility.Visible;
         CopyDetailButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        DetailToggleButton.Content = show ? "⏶": "⏷";
+        DetailToggleIcon.Data = (Geometry)FindResource(show ? "IconDetailUp" : "IconDetailDown");
         DetailToggleButton.ToolTip = show ? "隐藏计费明细": "展开计费明细";
         if (show) RefreshTotals();
     }
@@ -1475,7 +1615,7 @@ public partial class MainWindow
     {
         var ok = await CopyPriceDetailToClipboardAsync().ConfigureAwait(true);
         if (!ok) return;
-        CopyDetailButton.Content = "已复制";
+        SetButtonGlyph(CopyDetailIcon, CopyDetailText, "IconCheck", "已复制", "IconSuccessBrush");
         CopyDetailButton.IsEnabled = false;
         _copyDetailFeedbackTimer?.Stop();
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -1483,8 +1623,8 @@ public partial class MainWindow
         timer.Tick += (_, _) =>
         {
             timer.Stop();
-            CopyDetailButton.Content = "复制计费明细";
-            CopyDetailButton.IsEnabled = true;
+            SetButtonGlyph(CopyDetailIcon, CopyDetailText, "IconCopy", "复制计费明细");
+            CopyDetailButton.IsEnabled = _activeTab is not null && PriceCopyBlockMessage("复制计费明细", _activeTab.Files).Length == 0;
         };
         timer.Start();
     }
@@ -1565,6 +1705,7 @@ public partial class MainWindow
         if (selected.Count == 0)
         {
             SheetLayoutGroup.Visibility = Visibility.Collapsed;
+            PptLayoutGroup.Visibility = Visibility.Collapsed;
             SimplexPagesRow.Visibility = Visibility.Collapsed;
             _syncingRowUi = true;
             try
@@ -1572,9 +1713,12 @@ public partial class MainWindow
                 // 未选中任务：下拉回到可见的默认展示（整组已禁用，呈灰色默认值而不是空白）。
                 SelectComboByTag(RowDuplexCombo, "on");
                 SelectComboByTag(RowDuplexModeCombo, "");
-                SelectComboByTag(RowEngineCombo, "");
+                SyncRowEngineCombo(selected, editable);
                 SelectComboByTag(RowDpiCombo, "0");
                 SelectComboByTag(RowImageOrientationCombo, "auto");
+                SelectComboByTag(RowColorModeCombo, ColorModes.Default);
+                SelectComboByTag(RowPagesPerSheetCombo, "1");
+                SelectComboByTag(RowCollateCombo, "true");
                 SimplexEnabledCheck.IsChecked = false;
             }
             finally
@@ -1584,20 +1728,51 @@ public partial class MainWindow
 
             UpdateScaleRowUsable(selected, editable);
             UpdateDuplexHintForSelection();
+            UpdateRowDependentControls();
+            UpdateColorHintForSelection();
+            UpdatePptControlsState();
             return;
         }
 
         var first = selected[0];
+        var showPpt = selected.Any(r => r.IsPresentation);
+        PptLayoutGroup.Visibility = showPpt ? Visibility.Visible : Visibility.Collapsed;
+        DefaultTaskOptions? pptDefaults = showPpt ? ReadDefaultTaskOptions() : null;
         _syncingRowUi = true;
         try
         {
             SelectComboByTag(RowDuplexCombo, first.AgentDuplex == "on"? "on": "off");
             SelectComboByTag(RowDuplexModeCombo, first.AgentDuplexMode);
-            SelectComboByTag(RowEngineCombo, first.AgentEngine);
             SelectComboByTag(RowImageOrientationCombo, string.IsNullOrEmpty(first.AgentImageOrientation) ? "auto": first.AgentImageOrientation);
             SelectComboByTag(RowDpiCombo, Math.Max(0, first.AgentDpi).ToString(CultureInfo.InvariantCulture));
-            SimplexEnabledCheck.IsChecked = first.SimplexPages.Length > 0;
-            SimplexPagesRow.Visibility = SimplexEnabledCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            SelectComboByTag(RowColorModeCombo, first.EffectiveColorMode);
+            SelectComboByTag(RowPagesPerSheetCombo, first.EffectivePagesPerSheet.ToString(CultureInfo.InvariantCulture));
+            SelectComboByTag(RowCollateCombo, first.EffectiveCollate ? "true" : "false");
+            var nupBlocksSimplex = selected.Any(r => r.EffectivePagesPerSheet > 1);
+            SimplexEnabledCheck.IsChecked = !nupBlocksSimplex && first.SimplexPages.Length > 0;
+            SimplexPagesRow.Visibility = nupBlocksSimplex || SimplexEnabledCheck.IsChecked == true
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            SyncRowEngineCombo(selected, editable);
+            if (showPpt)
+            {
+                var pptRows = selected.Where(r => r.IsPresentation).ToList();
+                foreach (var row in pptRows) row.PptDefaults = pptDefaults;
+                var defaults = pptDefaults ?? DefaultTaskOptions.Default;
+                var effectiveJson = PptTaskOptions.Resolve(defaults, pptRows[0].AgentPptOptionsJson)
+                    ?? PptTaskOptions.Defaults(defaults);
+                var opts = PptOptions.FromJson(effectiveJson) ?? PptLayoutOptions.Default;
+                var panelLayout = opts.Layout is PptOptions.LayoutSlides or PptOptions.LayoutHandouts
+                    ? PptOptions.LayoutSlides
+                    : opts.Layout;
+                var shownSpp = opts.Layout == PptOptions.LayoutSlides ? 1 : opts.SlidesPerPage;
+                SelectComboByTag(PptLayoutCombo, panelLayout);
+                SelectComboByTag(PptSlidesPerPageCombo, shownSpp.ToString(CultureInfo.InvariantCulture));
+                SelectComboByTag(PptOrderCombo, opts.HandoutOrder);
+                SelectComboByTag(PptOrientationCombo, opts.HandoutOrientation);
+                PptFrameSlidesCheck.IsChecked = opts.FrameSlides;
+                PptPrintHiddenCheck.IsChecked = opts.PrintHidden;
+            }
         }
         finally
         {
@@ -1629,6 +1804,594 @@ public partial class MainWindow
 
         UpdateScaleRowUsable(selected, editable);
         UpdateDuplexHintForSelection();
+        UpdateRowDependentControls();
+        UpdateColorHintForSelection();
+        UpdatePptControlsState();
+        UpdatePptHintForSelection(selected);
+    }
+
+    /// <summary>
+    /// 选中行的动态可用性：N-up（仅适用格式）、多份对照（份数 &gt; 1 且物理页数不是 1）、
+    /// 封面单独打印（N-up &gt; 1 时强制停用并清空单面页，恢复 1 时不自动勾回）。灰控件不回写。
+    /// </summary>
+    private void UpdateRowDependentControls()
+    {
+        if (RowPagesPerSheetCombo is null || RowCollateCombo is null || SimplexEnabledCheck is null) return;
+        var selected = SelectedRows();
+        var editable = _activeTab is not null && !_activeTab.IsFrozen && selected.Count > 0;
+
+        var nupUsable = editable && selected.All(r => r.NupApplies);
+        _nupRowUsable = nupUsable;
+        RowPagesPerSheetCombo.IsEnabled = nupUsable;
+        PagesPerSheetLabel.IsEnabled = nupUsable;
+        if (!nupUsable)
+        {
+            var reason = selected.Count == 0
+                ? "每版合并打印页数（仅 PDF / Word 系 / 纯文本支持）"
+                : "当前选中的文件格式不支持每版多页（仅 PDF / Word / 纯文本支持）；已强制每版 1 页";
+            RowPagesPerSheetCombo.ToolTip = reason;
+            PagesPerSheetLabel.ToolTip = reason;
+        }
+        else
+        {
+            const string tip = "每版合并打印页数（仅 PDF / Word 系 / 纯文本支持）；每版大于 1 页时自动停用封面单独打印。";
+            RowPagesPerSheetCombo.ToolTip = tip;
+            PagesPerSheetLabel.ToolTip = tip;
+        }
+
+        var collateUsable = editable && selected.All(r => r.CollateUsable);
+        _collateRowUsable = collateUsable;
+        RowCollateCombo.IsEnabled = collateUsable;
+        CollateLabel.IsEnabled = collateUsable;
+        if (!collateUsable)
+        {
+            var reason = "多份对照仅在份数 > 1 且物理页数 > 1 时可用；当前已强制按对照。";
+            RowCollateCombo.ToolTip = reason;
+            CollateLabel.ToolTip = reason;
+            if (ComboTag(RowCollateCombo) != "true")
+            {
+                _syncingRowUi = true;
+                try
+                {
+                    SelectComboByTag(RowCollateCombo, "true");
+                }
+                finally
+                {
+                    _syncingRowUi = false;
+                }
+            }
+        }
+        else
+        {
+            const string tip = "打印多份且超过 1 版时的出纸顺序：对照 = 逐份成套（1,2,3 1,2,3）；非对照 = 逐页连续（1,1,1 2,2,2）。";
+            RowCollateCombo.ToolTip = tip;
+            CollateLabel.ToolTip = tip;
+            // 重新启用时回显选中行的真实对照偏好（禁用期间显示的是强制「对照」）。
+            if (selected.Count > 0)
+            {
+                var wanted = selected[0].EffectiveCollate ? "true" : "false";
+                if (ComboTag(RowCollateCombo) != wanted)
+                {
+                    _syncingRowUi = true;
+                    try
+                    {
+                        SelectComboByTag(RowCollateCombo, wanted);
+                    }
+                    finally
+                    {
+                        _syncingRowUi = false;
+                    }
+                }
+            }
+        }
+
+        if (selected.Count == 0)
+        {
+            SimplexEnabledCheck.IsEnabled = false;
+            SimplexPagesRow.IsEnabled = false;
+            SimplexPagesRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var nupBlocksSimplex = selected.Any(r => r.EffectivePagesPerSheet > 1);
+        SimplexEnabledCheck.IsEnabled = editable && !nupBlocksSimplex;
+        SimplexEnabledCheck.ToolTip = nupBlocksSimplex
+            ? "每版多页（N-up）大于 1 时封面单独打印不适用，已自动取消并清空单面页；恢复每版 1 页后可重新勾选。"
+            : "勾上后，下面填写的页每页各占一张纸、背面留空（按单面纸计费），其余页照旧两页一张；默认预填第 1 页；整单由程序分两趟打印。";
+        if (nupBlocksSimplex)
+        {
+            if (SimplexEnabledCheck.IsChecked == true)
+            {
+                _syncingRowUi = true;
+                try
+                {
+                    SimplexEnabledCheck.IsChecked = false;
+                }
+                finally
+                {
+                    _syncingRowUi = false;
+                }
+            }
+
+            // 整体灰显：单面页行保持可见但禁用，输入框/按钮/占位提示随 IsEnabled 灰阶。
+            SimplexPagesRow.Visibility = Visibility.Visible;
+            SimplexPagesRow.IsEnabled = false;
+        }
+        else
+        {
+            SimplexPagesRow.IsEnabled = editable;
+            SimplexPagesRow.Visibility = SimplexEnabledCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>当前选中的颜色为彩色且当前队列（档案或探测）明确不支持彩色时，显示友好提示（不拦下单/计费）。</summary>
+    private void UpdateColorHintForSelection()
+    {
+        if (ColorModeHintText is null || RowColorModeCombo is null) return;
+        var selected = SelectedRows();
+        var mode = selected.Count > 0 ? selected[0].EffectiveColorMode : ComboTag(RowColorModeCombo);
+        if (selected.Count == 0 || mode != ColorModes.Color)
+        {
+            ColorModeHintText.Text = "";
+            ColorModeHintText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var printer = ResolveActivePrinterName();
+        bool? supports = ReadPrinterProfile(printer)?.SupportsColor;
+        if (supports is null && printer.Length > 0)
+        {
+            if (!_printerColorCaps.TryGetValue(printer, out supports))
+            {
+                supports = PrinterColorProbe.Probe(printer);
+                _printerColorCaps[printer] = supports;
+            }
+        }
+
+        var blocked = supports == false;
+        ColorModeHintText.Text = blocked ? "当前打印机为黑白机，彩色按彩色计价，将自动以灰度平滑出纸" : "";
+        ColorModeHintText.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ============================================================
+    // M3：演示文稿版式面板 / PPT 引擎下拉 / 待应用闸门
+    // ============================================================
+
+    private static readonly (string Content, string Tag)[] BaseRowEngineItems =
+    {
+        ("自动", ""),
+        ("Word / WPS（COM）", "word"),
+        ("LibreOffice", "libreoffice"),
+        ("wkhtmltopdf", "wkhtmltopdf"),
+        ("浏览器（无头）", "browser"),
+        ("pandoc", "pandoc"),
+    };
+
+    private static readonly (string Content, string Tag)[] PptRowEngineItems =
+    {
+        ("PowerPoint", PptOptions.EnginePowerPoint),
+        ("WPS 演示", PptOptions.EngineWps),
+        ("LibreOffice", PptOptions.EngineLibreOffice),
+    };
+
+    private string _engineComboKind = "";
+
+    /// <summary>测试可注入的演示文稿引擎可用性（默认 PptPrinter.GetAvailability；不会启动 Office）。</summary>
+    internal Func<PptEngineAvailability>? PptAvailabilityProvider { get; set; }
+
+    /// <summary>测试可注入的作者引擎解析（默认 PptPrinter.AuthorEngine）。</summary>
+    internal Func<string, string>? PptAuthorEngineProvider { get; set; }
+
+    private PptEngineAvailability ResolvePptAvailability()
+    {
+        try
+        {
+            return PptAvailabilityProvider?.Invoke() ?? PptPrinter.GetAvailability();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new PptEngineAvailability(false, false, false);
+        }
+    }
+
+    private string ResolvePptAuthorEngine(string path)
+    {
+        try
+        {
+            return (PptAuthorEngineProvider is not null ? PptAuthorEngineProvider(path) : PptPrinter.AuthorEngine(path)) ?? "";
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return "";
+        }
+    }
+
+    private static bool IsPptEngineAllowedForPath(string engine, string path)
+    {
+        if (engine is not (PptOptions.EnginePowerPoint or PptOptions.EngineWps or PptOptions.EngineLibreOffice))
+        {
+            return false;
+        }
+
+        return !(string.Equals(System.IO.Path.GetExtension(path ?? ""), ".dps", StringComparison.OrdinalIgnoreCase)
+                 && engine == PptOptions.EnginePowerPoint);
+    }
+
+    /// <summary>
+    /// 演示文稿默认显示引擎：row.AgentEngine（有效且可用）→ 作者引擎（可用）→ 首个可用引擎；
+    /// 全部不可用时仍返回一个合法标签（.dps → WPS 演示），让面板/提示继续可见，重转/打印按正常失败处理。
+    /// </summary>
+    private string ResolvePptDisplayEngine(FileRow row, PptEngineAvailability availability)
+    {
+        var own = (row.AgentEngine ?? "").Trim().ToLowerInvariant();
+        if (own == "pp") own = PptOptions.EnginePowerPoint;
+        if (IsPptEngineAllowedForPath(own, row.Path) && availability.IsAvailable(own)) return own;
+
+        var author = ResolvePptAuthorEngine(row.Path).Trim().ToLowerInvariant();
+        if (IsPptEngineAllowedForPath(author, row.Path) && availability.IsAvailable(author)) return author;
+
+        foreach (var engine in new[] { PptOptions.EnginePowerPoint, PptOptions.EngineWps, PptOptions.EngineLibreOffice })
+        {
+            if (IsPptEngineAllowedForPath(engine, row.Path) && availability.IsAvailable(engine)) return engine;
+        }
+
+        if (IsPptEngineAllowedForPath(own, row.Path)) return own;
+        return string.Equals(System.IO.Path.GetExtension(row.Path), ".dps", StringComparison.OrdinalIgnoreCase)
+            ? PptOptions.EngineWps
+            : PptOptions.EnginePowerPoint;
+    }
+
+    /// <summary>新加入 / 恢复 / 云任务 / Agent 同步的演示文稿行：置全局默认快照、解析默认引擎，并把已应用签名置为当前。</summary>
+    private void InitializePptRowState(FileRow row, DefaultTaskOptions? defaults = null)
+    {
+        if (!row.IsPresentation) return;
+        var snapshot = defaults ?? ReadDefaultTaskOptions();
+        row.PptDefaults = snapshot;
+        var engine = ResolvePptDisplayEngine(row, ResolvePptAvailability());
+        row.PptEngine = engine;
+        row.MarkPptApplied(row.PptEffectiveSignature, engine);
+    }
+
+    /// <summary>转换成功：以当前有效版式签名/引擎清 pending（失败不调用）。</summary>
+    private void MarkPptAppliedAfterConversion(FileRow row)
+    {
+        if (!row.IsPresentation) return;
+        var defaults = ReadDefaultTaskOptions();
+        row.PptDefaults = defaults;
+        row.MarkPptApplied(row.PptEffectiveSignature, row.PptEngine);
+    }
+
+    private void RestoreBaseEngineItems()
+    {
+        if (RowEngineCombo is null) return;
+        var alreadyBase = RowEngineCombo.Items.Count == BaseRowEngineItems.Length;
+        if (alreadyBase)
+        {
+            for (var i = 0; i < BaseRowEngineItems.Length; i++)
+            {
+                if (RowEngineCombo.Items[i] is not ComboBoxItem item
+                    || !string.Equals(item.Tag as string ?? "", BaseRowEngineItems[i].Tag, StringComparison.Ordinal)
+                    || !string.Equals(item.Content as string ?? "", BaseRowEngineItems[i].Content, StringComparison.Ordinal))
+                {
+                    alreadyBase = false;
+                    break;
+                }
+            }
+        }
+
+        if (alreadyBase) return;
+        RowEngineCombo.Items.Clear();
+        foreach (var (content, tag) in BaseRowEngineItems)
+        {
+            RowEngineCombo.Items.Add(new ComboBoxItem { Content = content, Tag = tag });
+        }
+    }
+
+    /// <summary>按选区刷新引擎下拉：纯演示文稿 → PowerPoint/WPS 演示/LibreOffice（不可用灰显）；其它 → 原有 Word/Markdown 项。</summary>
+    private void SyncRowEngineCombo(IReadOnlyList<FileRow> selected, bool editable)
+    {
+        if (RowEngineCombo is null) return;
+        var pptOnly = selected.Count > 0 && selected.All(r => r.IsPresentation);
+        if (pptOnly)
+        {
+            var availability = ResolvePptAvailability();
+            var hasDps = selected.Any(r => string.Equals(System.IO.Path.GetExtension(r.Path), ".dps", StringComparison.OrdinalIgnoreCase));
+            RowEngineCombo.Items.Clear();
+            foreach (var (content, tag) in PptRowEngineItems)
+            {
+                var allowed = !(hasDps && tag == PptOptions.EnginePowerPoint);
+                var available = availability.IsAvailable(tag);
+                var item = new ComboBoxItem
+                {
+                    Content = content,
+                    Tag = tag,
+                    IsEnabled = allowed && available,
+                };
+                if (!allowed)
+                {
+                    item.ToolTip = "Microsoft PowerPoint 不支持 .dps 格式，请使用 WPS 演示或 LibreOffice";
+                }
+                else if (!available)
+                {
+                    item.ToolTip = $"{content} 未安装或不可用";
+                }
+                else
+                {
+                    item.ToolTip = $"使用 {content} 转换演示文稿";
+                }
+
+                RowEngineCombo.Items.Add(item);
+            }
+
+            _engineComboKind = "ppt";
+            var resolved = ResolvePptDisplayEngine(selected[0], availability);
+            foreach (var row in selected)
+            {
+                var engine = ReferenceEquals(row, selected[0]) ? resolved : ResolvePptDisplayEngine(row, availability);
+                if (!string.Equals(row.PptEngine, engine, StringComparison.OrdinalIgnoreCase)) row.PptEngine = engine;
+            }
+
+            SelectComboByTag(RowEngineCombo, resolved);
+            RowEngineCombo.IsEnabled = editable && selected.Count > 0;
+            RowEngineCombo.ToolTip = "演示文稿转 PDF 使用的引擎（PowerPoint / WPS 演示 / LibreOffice；.dps 不支持 PowerPoint）";
+            return;
+        }
+
+        _engineComboKind = "";
+        RestoreBaseEngineItems();
+        if (selected.Count == 0)
+        {
+            SelectComboByTag(RowEngineCombo, "");
+        }
+        else
+        {
+            SelectComboByTag(RowEngineCombo, selected[0].AgentEngine);
+        }
+
+        RowEngineCombo.IsEnabled = editable && selected.Count > 0;
+        RowEngineCombo.ToolTip = "Office/Markdown 转 PDF 使用的引擎（PDF 原文件无需转换）";
+    }
+
+    private static void SetPptRowVisibilityAndEnabled(TextBlock label, ComboBox combo, bool visible, bool enabled)
+    {
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        label.Visibility = visibility;
+        combo.Visibility = visibility;
+        label.IsEnabled = enabled;
+        combo.IsEnabled = enabled;
+    }
+
+    /// <summary>按 Python _sync_ppt_controls：版式/每页张数联动显隐与启用，并同步禁用标签灰显。</summary>
+    private void UpdatePptControlsState()
+    {
+        if (PptLayoutGroup is null || PptLayoutCombo is null) return;
+        var selected = SelectedRows();
+        var pptSelected = selected.Where(r => r.IsPresentation).ToList();
+        var shown = PptLayoutGroup.Visibility == Visibility.Visible && pptSelected.Count > 0 && _activeTab is not null;
+        var editable = shown && _activeTab is { IsFrozen: false };
+        PptLayoutGroup.IsEnabled = editable;
+
+        var panelLayout = ComboTag(PptLayoutCombo) is { Length: > 0 } layout ? layout : PptOptions.LayoutSlides;
+        if (!int.TryParse(ComboTag(PptSlidesPerPageCombo), NumberStyles.Integer, CultureInfo.InvariantCulture, out var spp)
+            || !PptOptions.SlidesPerPageChoices.Contains(spp))
+        {
+            spp = 1;
+        }
+
+        var isSlides = panelLayout == PptOptions.LayoutSlides;
+        var showOrder = isSlides && spp is 4 or 6 or 9;
+        var showOrientation = (isSlides && spp > 1) || panelLayout is PptOptions.LayoutNotes or PptOptions.LayoutOutline;
+        var slideOptions = panelLayout is PptOptions.LayoutSlides or PptOptions.LayoutNotes;
+
+        SetPptRowVisibilityAndEnabled(PptSlidesPerPageLabel, PptSlidesPerPageCombo, shown && isSlides, editable && isSlides);
+        SetPptRowVisibilityAndEnabled(PptOrderLabel, PptOrderCombo, shown && showOrder, editable && showOrder);
+        SetPptRowVisibilityAndEnabled(PptOrientationLabel, PptOrientationCombo, shown && showOrientation, editable && showOrientation);
+
+        var checkVisibility = shown && slideOptions ? Visibility.Visible : Visibility.Collapsed;
+        PptFrameSlidesCheck.Visibility = checkVisibility;
+        PptFrameSlidesCheck.IsEnabled = editable && slideOptions;
+        PptPrintHiddenCheck.Visibility = checkVisibility;
+        PptPrintHiddenCheck.IsEnabled = editable && slideOptions;
+
+        PptLayoutLabel.IsEnabled = editable;
+        PptLayoutCombo.IsEnabled = editable;
+        PptApplyButton.IsEnabled = editable;
+        PptFollowDefaultButton.IsEnabled = editable;
+        UpdatePptEngineHint(pptSelected);
+    }
+
+    private void UpdatePptHintForSelection(IReadOnlyList<FileRow>? selected = null)
+    {
+        if (PptHintText is null) return;
+        selected ??= SelectedRows();
+        var pending = selected.Where(r => r.IsPresentation && r.PptPendingReconvert).ToList();
+        if (pending.Count == 0)
+        {
+            PptHintText.Text = "";
+            PptHintText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        PptHintText.Text = "版式已修改，需点『应用并重新转换』后生效，当前不可直接打印";
+        PptHintText.Visibility = Visibility.Visible;
+    }
+
+    private void UpdatePptEngineHint(IReadOnlyList<FileRow> selected)
+    {
+        if (PptEngineHintText is null) return;
+        if (selected.Count == 0 || !selected.Any(r => r.IsPresentation))
+        {
+            PptEngineHintText.Text = "";
+            return;
+        }
+
+        var availability = ResolvePptAvailability();
+        var available = new List<string>();
+        var missing = new List<string>();
+        foreach (var (content, tag) in PptRowEngineItems)
+        {
+            if (availability.IsAvailable(tag)) available.Add(content);
+            else missing.Add(content);
+        }
+
+        var hasDps = selected.Any(r => string.Equals(System.IO.Path.GetExtension(r.Path), ".dps", StringComparison.OrdinalIgnoreCase));
+        if (available.Count == 0)
+        {
+            PptEngineHintText.Text = "警告：未检测到可用的演示文稿转换引擎（PowerPoint / WPS 演示 / LibreOffice 均不可用）；重新转换和打印会失败，请先安装其一。";
+            return;
+        }
+
+        var text = "可用引擎：" + string.Join("、", available);
+        if (missing.Count > 0) text += "；不可用：" + string.Join("、", missing);
+        if (hasDps) text += "；.dps 不支持 PowerPoint";
+        PptEngineHintText.Text = text;
+    }
+
+    private PptLayoutOptions ReadPptPanelOptions()
+    {
+        var panelLayout = ComboTag(PptLayoutCombo) is { Length: > 0 } layout ? layout : PptOptions.LayoutSlides;
+        if (!int.TryParse(ComboTag(PptSlidesPerPageCombo), NumberStyles.Integer, CultureInfo.InvariantCulture, out var spp)
+            || !PptOptions.SlidesPerPageChoices.Contains(spp))
+        {
+            spp = 1;
+        }
+
+        var resolvedLayout = panelLayout == PptOptions.LayoutSlides
+            ? (spp == 1 ? PptOptions.LayoutSlides : PptOptions.LayoutHandouts)
+            : panelLayout;
+        return PptOptions.Normalize(new PptLayoutOptions
+        {
+            Layout = resolvedLayout,
+            SlidesPerPage = spp,
+            HandoutOrder = ComboTag(PptOrderCombo) is { Length: > 0 } order ? order : PptOptions.OrderHorizontal,
+            HandoutOrientation = ComboTag(PptOrientationCombo) is { Length: > 0 } orientation ? orientation : PptOptions.OrientationAuto,
+            FrameSlides = PptFrameSlidesCheck.IsChecked == true,
+            PrintHidden = PptPrintHiddenCheck.IsChecked == true,
+        });
+    }
+
+    private void OnPptComboChanged(object sender, SelectionChangedEventArgs e) => ApplyPptPanelEdits();
+
+    private void OnPptOptionChanged(object sender, RoutedEventArgs e) => ApplyPptPanelEdits();
+
+    /// <summary>控件值变化（非同步/非冻结）：完整六键 JSON 写入选中演示文稿行；不自动重转，仅重算 pending/提示。</summary>
+    private void ApplyPptPanelEdits()
+    {
+        if (_syncingRowUi || _activeTab is null || _activeTab.IsFrozen) return;
+        if (PptLayoutGroup is null || PptLayoutGroup.Visibility != Visibility.Visible) return;
+        var selected = SelectedRows();
+        var targets = selected.Where(r => r.IsPresentation).ToList();
+        if (targets.Count == 0) return;
+
+        UpdatePptControlsState();
+        var options = ReadPptPanelOptions();
+        var json = PptOptions.ToJson(options).ToJsonString();
+        var defaults = ReadDefaultTaskOptions();
+        foreach (var row in targets)
+        {
+            row.PptDefaults = defaults;
+            row.AgentPptOptionsJson = json;
+        }
+
+        UpdatePptHintForSelection(selected);
+    }
+
+    private void OnPptFollowDefaultClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab is null) return;
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能修改演示文稿版式。";
+            return;
+        }
+
+        var targets = SelectedRows().Where(r => r.IsPresentation).ToList();
+        if (targets.Count == 0) return;
+        var defaults = ReadDefaultTaskOptions();
+        foreach (var row in targets)
+        {
+            row.PptDefaults = defaults;
+            row.AgentPptOptionsJson = "{}";
+        }
+
+        UpdateRowSelectionUi();
+        PushLog($"演示文稿版式：{targets.Count} 个文件已重置为跟随默认（尚未重新转换）。");
+        StatusBlock.Text = "演示文稿版式已重置为跟随默认；需点『应用并重新转换』后生效。";
+    }
+
+    private async void OnApplyPptLayoutClick(object sender, RoutedEventArgs e) => await ApplyPptLayoutAsync().ConfigureAwait(true);
+
+    internal async Task ApplyPptLayoutAsync()
+    {
+        if (_activeTab is null) return;
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已冻结（只读），不能重新转换演示文稿。";
+            PushLog("演示文稿版式：标签页已冻结，不能应用并重新转换。");
+            return;
+        }
+
+        RefreshPptDefaultsSnapshot(Files);
+        var selectedPpt = SelectedRows().Where(r => r.IsPresentation).ToList();
+        var pendingPpt = Files.Where(r => r.IsPresentation && r.PptPendingReconvert).ToList();
+        var targets = pendingPpt.Count > 0 ? pendingPpt : selectedPpt;
+        if (targets.Count == 0)
+        {
+            StatusBlock.Text = "演示文稿版式没有改动，不需要重新转换。";
+            PushLog("演示文稿版式：没有改动，未重新转换。");
+            return;
+        }
+
+        var defaults = ReadDefaultTaskOptions();
+        foreach (var row in targets)
+        {
+            row.PptDefaults = defaults;
+            _convertedPreview.Remove(row);
+        }
+
+        StatusBlock.Text = $"正在按演示文稿版式重新转换 {targets.Count} 个文件…";
+        PushLog($"演示文稿版式：开始应用并重新转换 {targets.Count} 个文件。");
+        await ReconvertRowsAsync(targets).ConfigureAwait(true);
+        var stillPending = targets.Where(r => r.IsPresentation && r.PptPendingReconvert).ToList();
+        if (stillPending.Count > 0)
+        {
+            StatusBlock.Text = $"演示文稿版式应用失败：{stillPending.Count} 个文件未能完成转换，仍待应用（详见日志）。";
+            PushLog("演示文稿版式：重新转换失败/未完成：" + string.Join("、", stillPending.Select(r => r.Label)));
+        }
+        else
+        {
+            StatusBlock.Text = $"演示文稿版式已应用并重新转换：{targets.Count} 个文件。";
+            PushLog($"演示文稿版式：已应用并重新转换 {targets.Count} 个文件。");
+        }
+
+        UpdateRowSelectionUi();
+    }
+
+    internal const string PptPendingGateMessage = "有演示文稿版式已修改但尚未应用并重新转换，请先点『应用并重新转换』";
+
+    /// <summary>打印闸门/应用重转前刷新全局默认快照，确保全局默认改动后行的 pending 及时反映。</summary>
+    private void RefreshPptDefaultsSnapshot(IEnumerable<FileRow> rows)
+    {
+        DefaultTaskOptions? defaults = null;
+        foreach (var row in rows)
+        {
+            if (!row.IsPresentation) continue;
+            defaults ??= ReadDefaultTaskOptions();
+            row.PptDefaults = defaults;
+        }
+    }
+
+    /// <summary>待应用闸门：存在未应用重转的演示文稿行时返回 true（状态栏+日志中文提示，不启动打印）。</summary>
+    internal bool BlockedByPendingPptReconvert(IEnumerable<FileRow>? rows = null, string? action = null)
+    {
+        var candidates = (rows ?? Files).ToList();
+        RefreshPptDefaultsSnapshot(candidates);
+        var pending = candidates.Where(r => r.IsPresentation && r.PptPendingReconvert).ToList();
+        if (pending.Count == 0) return false;
+        if (StatusBlock is not null) StatusBlock.Text = PptPendingGateMessage;
+        var prefix = string.IsNullOrEmpty(action) ? "打印被拦截" : action + "被拦截";
+        PushLog($"{prefix}：{PptPendingGateMessage}（{string.Join("、", pending.Select(r => r.Label))}）");
+        return true;
     }
 
     private static bool IsScaleCapableRow(FileRow row)
@@ -1786,20 +2549,92 @@ public partial class MainWindow
         ApplyToSelectedRows(row => row.AgentDuplexMode = tag);
     }
 
+    private void OnRowColorModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi) return;
+        var tag = ComboTag(RowColorModeCombo);
+        if (tag.Length == 0) return;
+        var mode = ColorModes.Normalize(tag);
+        ApplyToSelectedRows(row => row.ColorMode = mode);
+        UpdateColorHintForSelection();
+        StatusBlock.Text = mode switch
+        {
+            ColorModes.Color => "颜色模式：彩色（按彩打单价计费）",
+            ColorModes.Bw => "颜色模式：纯黑白（按黑白单价计费）",
+            _ => "颜色模式：灰度（按黑白单价计费）",
+        };
+    }
+
+    private void OnRowPagesPerSheetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi || _activeTab is null || _activeTab.IsFrozen || !_nupRowUsable) return;
+        if (!int.TryParse(ComboTag(RowPagesPerSheetCombo), NumberStyles.Integer, CultureInfo.InvariantCulture, out var nup)) return;
+        nup = NupLayout.NormalizePagesPerSheet(nup);
+        ApplyToSelectedRows(row =>
+        {
+            row.PagesPerSheet = row.NupApplies ? nup : 1;
+            if (nup > 1) row.SimplexPages = "";
+        });
+        // 重新同步面板：N-up>1 时取消勾选封面单面并灰显（恢复 1 时不自动勾回）。
+        UpdateRowSelectionUi();
+        StatusBlock.Text = nup > 1
+            ? $"每版打印 {nup} 页：已开启（物理页数按每版 {nup} 页折算；封面单面已停用）。"
+            : "每版打印 1 页（正常打印，封面单面可用）。";
+    }
+
+    private void OnRowCollateChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingRowUi || !_collateRowUsable) return;
+        var collate = string.Equals(ComboTag(RowCollateCombo), "true", StringComparison.Ordinal);
+        ApplyToSelectedRows(row => row.Collate = collate);
+        StatusBlock.Text = collate ? "多份对照：对照（逐份成套 1,2,3 1,2,3）" : "多份对照：非对照（逐页连续 1,1,1 2,2,2）";
+    }
+
     private async void OnRowEngineChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingRowUi || _activeTab is null || _activeTab.IsFrozen) return;
         var tag = ComboTag(RowEngineCombo);
         var selected = SelectedRows();
         if (selected.Count == 0) return;
+
+        if (_engineComboKind == "ppt" && selected.Any(r => r.IsPresentation))
+        {
+            if (tag is not (PptOptions.EnginePowerPoint or PptOptions.EngineWps or PptOptions.EngineLibreOffice)) return;
+            var changed = new List<FileRow>();
+            foreach (var row in selected.Where(r => r.IsPresentation))
+            {
+                if (!IsPptEngineAllowedForPath(tag, row.Path)) continue;
+                var oldEngine = row.PptEngine;
+                row.AgentEngine = tag;
+                row.PptEngine = tag;
+                if (!string.Equals(oldEngine, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    row.MarkPptEngineChanged();
+                    _convertedPreview.Remove(row);
+                    changed.Add(row);
+                }
+            }
+
+            if (changed.Count > 0)
+            {
+                StatusBlock.Text = $"演示文稿转换引擎已改为 {PptEngineDisplayName(tag)}；旧转换已作废，请点『应用并重新转换』。";
+                PushLog($"演示文稿引擎：{changed.Count} 个文件切换为 {tag}（待应用并重新转换）。");
+            }
+
+            UpdatePptHintForSelection(selected);
+            RefreshTotals();
+            return;
+        }
+
         foreach (var row in selected)
         {
+            if (row.IsPresentation) continue;
             row.AgentEngine = tag;
             if (tag is "" or "browser" or "wkhtmltopdf" or "pandoc") row.AgentMdEngine = tag;
             if (!row.IsPdf) _convertedPreview.Remove(row);
         }
 
-        var toReconvert = selected.Where(r => !r.IsPdf).ToList();
+        var toReconvert = selected.Where(r => !r.IsPdf && !r.IsPresentation).ToList();
         if (toReconvert.Count > 0)
         {
             await ReconvertRowsAsync(toReconvert).ConfigureAwait(true);
@@ -1809,6 +2644,13 @@ public partial class MainWindow
             RefreshTotals();
         }
     }
+
+    private static string PptEngineDisplayName(string engine) => engine switch
+    {
+        PptOptions.EngineWps => "WPS 演示",
+        PptOptions.EngineLibreOffice => "LibreOffice",
+        _ => "PowerPoint",
+    };
 
     private async void OnRowImageOrientationChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1892,9 +2734,9 @@ public partial class MainWindow
     }
 
     /// <summary>清缓存并重新转换/读取页数（右键「重新转换」、改引擎、改图片方向、应用表格版式共用）。</summary>
-    internal async Task ReconvertRowsAsync(IReadOnlyList<FileRow> rows)
+    internal async Task<int> ReconvertRowsAsync(IReadOnlyList<FileRow> rows)
     {
-        if (rows.Count == 0) return;
+        if (rows.Count == 0) return 0;
         StatusBlock.Text = $"正在重新转换/检测 {rows.Count} 个文件…";
         var convertedCount = 0;
         foreach (var row in rows)
@@ -1911,6 +2753,7 @@ public partial class MainWindow
             if (converted is null) continue;
             convertedCount++;
             _convertedPreview[row] = converted;
+            if (row.IsPresentation) MarkPptAppliedAfterConversion(row);
             try
             {
                 var inspect = await _agentPdfInspect.InspectAsync(new[] { converted }).ConfigureAwait(true);
@@ -1927,6 +2770,7 @@ public partial class MainWindow
         RefreshTotals();
         StatusBlock.Text = $"重新转换/检测完成：{rows.Count} 个文件。";
         PushLog($"重新转换/检测：{rows.Count} 个文件。");
+        return convertedCount;
     }
 
     private void OnRowDpiChanged(object sender, SelectionChangedEventArgs e)
@@ -1944,6 +2788,24 @@ public partial class MainWindow
         if (_syncingRowUi) return;
         var selected = SelectedRows();
         if (selected.Count == 0) return;
+        if (selected.Any(r => r.EffectivePagesPerSheet > 1))
+        {
+            // N-up>1 时封面单独打印不可用：强制取消勾选并清空单面页。
+            _syncingRowUi = true;
+            try
+            {
+                SimplexEnabledCheck.IsChecked = false;
+            }
+            finally
+            {
+                _syncingRowUi = false;
+            }
+
+            SimplexPagesRow.IsEnabled = false;
+            SimplexPagesRow.Visibility = Visibility.Visible;
+            return;
+        }
+
         var on = SimplexEnabledCheck.IsChecked == true;
         foreach (var row in selected)
         {
@@ -1958,6 +2820,7 @@ public partial class MainWindow
         }
 
         SimplexPagesRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        SimplexPagesRow.IsEnabled = !_activeTab.IsFrozen;
         RefreshTotals();
         StatusBlock.Text = on
             ? "封面单独打印：已开启（默认预填第 1 页，可改多段如 1,16-23）。"
@@ -2000,7 +2863,9 @@ public partial class MainWindow
     internal static bool RowNeedsBackSide(FileRow row)
     {
         if (row.PageCount is not int pages || pages <= 0) return true;
-        if (row.EffectiveDuplex != "on" || pages <= 1) return false;
+        if (row.EffectiveDuplex != "on") return false;
+        if (row.PhysicalPageCount is not int physical || physical <= 1) return false;
+        if (row.EffectivePagesPerSheet > 1) return true;
         IReadOnlyList<int> selected;
         try
         {
@@ -2218,6 +3083,7 @@ public partial class MainWindow
         }
 
         UpdateDuplexHintForSelection();
+        UpdateColorHintForSelection();
         SyncStackListButton();
     }
 
@@ -2306,24 +3172,82 @@ public partial class MainWindow
     }
 
     /// <summary>读取当前顶栏所选打印队列的本地能力档案（ProfilesPathFor 必须传 print_config.json 文件路径）。</summary>
-    internal PrinterProfile? ReadActivePrinterProfile(string? printerNameOverride = null)
+    internal PrinterProfile? ReadActivePrinterProfile(string? printerNameOverride = null) =>
+        ReadPrinterProfile(string.IsNullOrWhiteSpace(printerNameOverride) ? ResolveActivePrinterName() : printerNameOverride.Trim());
+
+    /// <summary>按队列名读取档案：独立 printer_profiles.json 优先，旧配置 print_config.printer_profiles 镜像兜底。</summary>
+    internal PrinterProfile? ReadPrinterProfile(string? printerName)
     {
-        var name = string.IsNullOrWhiteSpace(printerNameOverride) ? ResolveActivePrinterName() : printerNameOverride.Trim();
+        var name = (printerName ?? string.Empty).Trim();
         if (name.Length == 0) return null;
         try
         {
-            var profilesPath = PrinterProfileStore.ProfilesPathFor(Path.Combine(SprintDataDirectory, "print_config.json"));
+            var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+            var profilesPath = PrinterProfileStore.ProfilesPathFor(configPath);
             var read = PrinterProfileStore.ReadFile(profilesPath);
             if (read.Healthy && read.Profiles.TryGetValue(name, out var profile))
             {
                 return profile;
             }
+
+            var document = PrintConfigStore.Read(configPath);
+            if (document.Root["printer_profiles"] is JsonObject mirror && mirror[name] is JsonNode node)
+            {
+                var element = JsonSerializer.SerializeToElement(node);
+                if (element.ValueKind == JsonValueKind.Object)
+                {
+                    return PrinterProfileStore.ParseProfile(element);
+                }
+            }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or JsonException or NotSupportedException)
         {
         }
 
         return null;
+    }
+
+    /// <summary>新任务实际生效的默认颜色：队列覆写 &gt; 全局 default_task_options.color_mode &gt; grayscale。</summary>
+    internal string EffectiveDefaultColorModeForActivePrinter(string? printerNameOverride = null)
+    {
+        var name = string.IsNullOrWhiteSpace(printerNameOverride) ? ResolveActivePrinterName() : printerNameOverride.Trim();
+        try
+        {
+            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            var options = DefaultTaskOptions.Read(document);
+            return PrinterColorPolicy.EffectiveDefaultColorMode(options, ReadPrinterProfile(name));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or JsonException)
+        {
+            return ColorModes.Default;
+        }
+    }
+
+    /// <summary>
+    /// 新加入文件继承默认任务参数（颜色按队列生效默认；N-up 仅适用格式生效；对照默认）；
+    /// 已在列表中的行保留自己的行值，切换打印机或改默认都不覆盖它们。
+    /// </summary>
+    internal void ApplyNewRowDefaults(FileRow row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var color = ColorModes.Default;
+        var pagesPerSheet = 1;
+        var collate = true;
+        try
+        {
+            var document = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            var options = DefaultTaskOptions.Read(document);
+            color = PrinterColorPolicy.EffectiveDefaultColorMode(options, ReadActivePrinterProfile());
+            pagesPerSheet = NupLayout.NormalizePagesPerSheet(options.PagesPerSheet);
+            collate = options.Collate;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or JsonException)
+        {
+        }
+
+        row.ColorMode = color;
+        row.PagesPerSheet = row.NupApplies ? pagesPerSheet : 1;
+        row.Collate = collate;
     }
 
     /// <summary>当前顶栏所选打印队列是否为手动翻纸机型（读取 PrinterProfileStore 权威结构：auto_duplex == false）。</summary>
@@ -2346,7 +3270,7 @@ public partial class MainWindow
         UpdateDuplexComboLabel(manual);
         var selected = SelectedRows();
         var usable = _activeTab is { IsFrozen: false } && selected.Count > 0
-            && selected.All(row => row.PageCount != 1 && !IsImageRow(row));
+            && selected.All(row => row.PhysicalPageCount != 1 && !IsImageRow(row));
         var duplexOn = selected.Count > 0 && selected[0].AgentDuplex == "on";
         DuplexHintText.Visibility = manual && usable && duplexOn ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -2390,6 +3314,12 @@ public partial class MainWindow
         {
             PushLog("打印：文件列表为空。");
             StatusBlock.Text = "文件列表为空：请先添加文件。";
+            return;
+        }
+
+        // M3 待应用闸门：演示文稿版式/引擎改了但尚未「应用并重新转换」→ 不启动打印（避免用旧 PDF）。
+        if (BlockedByPendingPptReconvert(Files, "开始打印"))
+        {
             return;
         }
 
@@ -2530,13 +3460,7 @@ public partial class MainWindow
 
         var batchStartedUtc = DateTime.UtcNow;
         var activeProfile = ReadActivePrinterProfile(printerName);
-        var estimatedSheets = Files.Sum(r =>
-        {
-            var pages = r.PageCount ?? 0;
-            var copies = Math.Max(1, r.Copies ?? 1);
-            if (pages <= 0) return 0;
-            return r.EffectiveDuplex == "on" && pages > 1 ? ((pages + 1) / 2) * copies : pages * copies;
-        });
+        var estimatedSheets = ComputeTabTotal(targetTab).Sheets;
 
         _printingTabs.Add(targetTab);
         PrintProgressBar.Value = 5;
@@ -2734,7 +3658,7 @@ public partial class MainWindow
         }
         else
         {
-            CloudStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SubtleForegroundBrush");
+            CloudStatusText.SetResourceReference(TextBlock.ForegroundProperty, "CloudStatusOffBrush");
         }
 
         if (SettlementMenuItem is not null)

@@ -4,10 +4,13 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Threading;
 using Hn.Cloud;
+using Hn.Core.Printing;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Cloud;
+using Hn.Desktop.Preferences;
 using Hn.Desktop.Settings;
 using Hn.Desktop.ViewModels;
+using Hn.LocalServer;
 using Hn.Persistence;
 using Hn.Printing;
 
@@ -32,11 +35,18 @@ public partial class MainWindow
     private CloudTasksWindow? _cloudTasksWindow;
     private DispatcherTimer? _pauseTickTimer;
     private bool? _lastReportedPaused;
+    private int _localOrderSubmittedSuppress;
 
     /// <summary>同订单多文件等待窗口（对齐 Python AUTO_PRINT_DEBOUNCE_MS 的防抖意图）；测试可缩短。</summary>
     internal TimeSpan CloudAutoPrintDebounce { get; set; } = TimeSpan.FromMilliseconds(2000);
     internal CloudDesktopRuntime? CloudRuntimeForTest => _ownedCloudRuntime;
     internal CloudTasksWindow? CloudTasksWindowForTest => _cloudTasksWindow;
+    /// <summary>测试注入已构造的运行时（正常流程走 EnsureCloudRuntimeAsync）。</summary>
+    internal void SetCloudRuntimeForTest(CloudDesktopRuntime? runtime)
+    {
+        _ownedCloudRuntime = runtime;
+        _cloudRuntime = runtime;
+    }
 
     private CloudClientOptions ReadCloudOptions()
     {
@@ -218,6 +228,9 @@ public partial class MainWindow
             runtime.Http.MdEnginesReport = () => Hn.Documents.External.MarkdownEngineCatalog.AvailableCsv();
             runtime.DeviceModeProvider = ComputeCurrentDeviceMode;
             runtime.OnOfflineOrdersFlushAsync = FlushOfflineLocalOrdersAsync;
+            runtime.LocalOrderSubmitted += OnLocalOrderSubmitted;
+            runtime.StorageRetentionChanged += OnStorageRetentionChanged;
+            runtime.ClearLocalCacheRequested += OnClearLocalCacheRequested;
             runtime.TaskReceived += OnCloudRuntimeTaskReceived;
             runtime.TakeOrdersMessage += (_, message) => DispatchLog(message);
             runtime.ConnectionStateChanged += OnCloudRuntimeConnectionStateChanged;
@@ -612,17 +625,28 @@ public partial class MainWindow
         foreach (var item in downloaded)
         {
             var before = Files.Count;
-            await AddPathsAsync(new[] { item.LocalPath }).ConfigureAwait(true);
+            var t = item.Task;
+            await AddPathsAsync(new[] { item.LocalPath }, row =>
+            {
+                // 转换前先落云端版式/引擎选项，确保云订单预览按云端版式转换。
+                row.AgentImageOrientation = string.IsNullOrWhiteSpace(t.ImageOrientation) ? "auto" : t.ImageOrientation;
+                row.AgentMdEngine = t.MdEngine ?? "";
+                row.AgentPptOptionsJson = string.IsNullOrWhiteSpace(t.PptOptionsJson) ? "{}" : t.PptOptionsJson;
+            }).ConfigureAwait(true);
             var row = Files.Skip(before).FirstOrDefault();
             if (row is null) continue;
-            var t = item.Task;
             row.CopiesText = Math.Max(1, t.Copies).ToString(CultureInfo.InvariantCulture);
             row.AgentDuplex = string.Equals(t.Duplex, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "on";
             row.PageRange = t.PageRange ?? "";
             row.SimplexPages = t.SimplexPages ?? "";
+            row.PagesPerSheet = row.NupApplies ? NupLayout.NormalizePagesPerSheet(t.PagesPerSheet) : 1;
+            row.Collate = t.Collate;
+            row.ColorMode = ColorModes.Normalize(t.ColorMode);
             row.BlankTailExclude = t.BlankTailExclude;
             row.AgentImageOrientation = string.IsNullOrWhiteSpace(t.ImageOrientation) ? "auto" : t.ImageOrientation;
             row.AgentMdEngine = t.MdEngine ?? "";
+            row.AgentPptOptionsJson = string.IsNullOrWhiteSpace(t.PptOptionsJson) ? "{}" : t.PptOptionsJson;
+            if (row.IsPresentation) InitializePptRowState(row);
             _rowCloudTasks[row] = t;
         }
 
@@ -656,6 +680,7 @@ public partial class MainWindow
     {
         var runtime = _ownedCloudRuntime;
         if (runtime is null) return 0;
+        var thumbs = new LocalThumbStore(SprintDataDirectory);
         var synced = 0;
         try
         {
@@ -673,12 +698,44 @@ public partial class MainWindow
                     continue;
                 }
 
-                var result = await runtime.SubmitLocalOrderAsync(payload, cancellationToken).ConfigureAwait(false);
+                var payloadOrderNumber = payload["order_number"] is JsonValue numberValue && numberValue.TryGetValue<string>(out var numberText)
+                    ? numberText.Trim()
+                    : record.LocalOrderNumber.Trim();
+                // 本方法成功后显式补传本机缩略图；暂时抑制运行时事件回调，避免同一单重复上传。
+                Interlocked.Increment(ref _localOrderSubmittedSuppress);
+                CloudLocalOrderResult result;
+                try
+                {
+                    result = await runtime.SubmitLocalOrderAsync(payload, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _localOrderSubmittedSuppress);
+                }
                 if (result.Success)
                 {
-                    store.MarkSynced(record.Id, result.OrderNumber);
+                    var targetOrderNumber = !string.IsNullOrWhiteSpace(result.OrderNumber) ? result.OrderNumber.Trim() : payloadOrderNumber;
+                    if (payloadOrderNumber.Length > 0 && targetOrderNumber.Length > 0
+                        && !string.Equals(payloadOrderNumber, targetOrderNumber, StringComparison.Ordinal))
+                    {
+                        thumbs.RenameOrder(payloadOrderNumber, targetOrderNumber);
+                    }
+                    store.MarkSynced(record.Id, targetOrderNumber);
                     synced++;
                     DispatchLog($"离线补报成功：{record.LocalOrderNumber}" + (result.OrderNumber.Length > 0 ? $" → {result.OrderNumber}" : ""));
+                    if (targetOrderNumber.Length > 0)
+                    {
+                        try
+                        {
+                            var uploaded = await LocalOrderThumbUploader.UploadOrderThumbsAsync(
+                                thumbs, targetOrderNumber, payload, runtime, DispatchLog, cancellationToken).ConfigureAwait(false);
+                            if (uploaded > 0) DispatchLog($"离线单缩略图补传：{targetOrderNumber} 共 {uploaded} 页");
+                        }
+                        catch (Exception uploadException) when (uploadException is not OutOfMemoryException and not OperationCanceledException)
+                        {
+                            DispatchLog("离线单缩略图补传异常：" + uploadException.Message);
+                        }
+                    }
                 }
                 else
                 {
@@ -699,6 +756,74 @@ public partial class MainWindow
         }
 
         return synced;
+    }
+
+    /// <summary>本地单上报成功后补传本机 LocalThumbStore 中该单缩略图（在线收尾路径；离线补报在 Flush 内显式等待）。</summary>
+    private void OnLocalOrderSubmitted(object? sender, CloudLocalOrderSubmitted submitted)
+    {
+        if (Volatile.Read(ref _localOrderSubmittedSuppress) != 0) return;
+        var orderNumber = (submitted.OrderNumber ?? "").Trim();
+        if (orderNumber.Length == 0) return;
+        var runtime = sender as CloudDesktopRuntime ?? _ownedCloudRuntime;
+        if (runtime is null) return;
+        var payload = submitted.Payload;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var thumbs = new LocalThumbStore(SprintDataDirectory);
+                var payloadOrderNumber = payload["order_number"] is JsonValue nv && nv.TryGetValue<string>(out var numberText)
+                    ? numberText.Trim()
+                    : "";
+                if (payloadOrderNumber.Length > 0 && !string.Equals(payloadOrderNumber, orderNumber, StringComparison.Ordinal))
+                {
+                    thumbs.RenameOrder(payloadOrderNumber, orderNumber);
+                }
+                await LocalOrderThumbUploader.UploadOrderThumbsAsync(thumbs, orderNumber, payload, runtime, DispatchLog).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                DispatchLog("本地单缩略图补传异常：" + exception.Message);
+            }
+        });
+    }
+
+    private void OnStorageRetentionChanged(object? sender, int hours)
+    {
+        try
+        {
+            DesktopLog.StoreThumbRetentionHours(SprintDataDirectory, hours);
+            var removed = LocalThumbStore.PruneExpired(SprintDataDirectory, hours);
+            DispatchLog(removed > 0
+                ? $"缓存保留期已同步为 {hours}h：已清理 {removed} 个过期本地单缩略图目录"
+                : $"缓存保留期已同步为 {hours}h：没有过期的本地单缩略图");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog("同步缓存保留期清理缩略图失败：" + exception.Message);
+        }
+    }
+
+    internal void OnClearLocalCacheRequested(object? sender, string message)
+    {
+        try
+        {
+            var removed = LocalThumbStore.ClearAll(SprintDataDirectory);
+            DispatchLog($"收到清空缓存指令（{message}）：已清空本地单缩略图 {removed} 张");
+            try
+            {
+                var pruned = NupCacheCleaner.Prune(SprintDataDirectory);
+                DispatchLog($"缓存清理：已清理 N-up 拼版缓存 {pruned.DeletedCount} 个（{pruned.DeletedBytes} 字节），保留 {pruned.KeptCount} 个（{pruned.RemainingBytes} 字节）");
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                DispatchLog("缓存清理：N-up 拼版缓存清理失败：" + exception.Message);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            DispatchLog("清空本地单缩略图失败：" + exception.Message);
+        }
     }
 
     internal PrintSafetyGate? ReadCloudAutoPrintGate()
@@ -943,6 +1068,14 @@ public partial class MainWindow
             {
                 index++;
                 var row = new FileRow(item.LocalPath);
+                row.AgentPptOptionsJson = string.IsNullOrWhiteSpace(item.Task.PptOptionsJson) ? "{}" : item.Task.PptOptionsJson;
+                if (row.IsPresentation) InitializePptRowState(row);
+                if (BlockedByPendingPptReconvert(new[] { row }, "自动打印"))
+                {
+                    await runtime.FailTaskAsync(item.Task.TaskId, PptPendingGateMessage).ConfigureAwait(true);
+                    continue;
+                }
+
                 var job = await BuildPrintJobAsync(
                     row, item.Task, gate, MapCloudDuplex(item.Task.Duplex, IsManualDuplexPrinter()), index, CancellationToken.None).ConfigureAwait(true);
                 if (job is null)

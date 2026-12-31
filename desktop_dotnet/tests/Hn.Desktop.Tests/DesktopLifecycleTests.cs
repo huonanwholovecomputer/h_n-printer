@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using Hn.Desktop.Preferences;
+using Hn.LocalServer;
 
 namespace Hn.Desktop.Tests;
 
@@ -137,6 +138,82 @@ public class DesktopLifecycleTests
 
             Assert.Equal(Enumerable.Range(0, 40).Select(i => "并发-" + i).OrderBy(x => x).ToArray(),
                 lines.Select(l => l[11..]).OrderBy(x => x).ToArray());
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
+
+    [Fact]
+    public void DesktopLog_cleanup_prunes_expired_local_thumbs_using_persisted_retention_hours()
+    {
+        var dir = TempDir();
+        try
+        {
+            var now = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.FromHours(8));
+            LocalThumbStore.Save(dir, "HN20261230-OLD1", "TEST-old.pdf", new byte[] { 1, 2, 3 }, "jpeg", 1);
+            LocalThumbStore.Save(dir, "HN20261230-NEW2", "TEST-new.pdf", new byte[] { 4, 5, 6 }, "jpeg", 1);
+            var store = new LocalThumbStore(dir);
+            var oldDir = store.OrderDirectory("HN20261230-OLD1", create: false);
+            Directory.SetLastWriteTimeUtc(oldDir, now.UtcDateTime.AddHours(-25));
+
+            // 无 retention.json → 默认 24h；启动清理入口在清日志的同时清掉过期缩略图目录、保留新目录。
+            Assert.Equal(24, DesktopLog.ReadThumbRetentionHours(dir));
+            Assert.Equal(0, DesktopLog.Cleanup(dir, now));
+            Assert.False(Directory.Exists(oldDir));
+            Assert.NotEqual("", store.Find("HN20261230-NEW2", "TEST-new.pdf", 1));
+
+            // 云端下发 retention_days=7 → 168h（封顶），24h*3=72h 也允许；持久化后下次启动沿用。
+            DesktopLog.StoreThumbRetentionHours(dir, 7 * 24);
+            Assert.Equal(168, DesktopLog.ReadThumbRetentionHours(dir));
+            var newDir = store.OrderDirectory("HN20261230-NEW2", create: false);
+            Directory.SetLastWriteTimeUtc(newDir, now.UtcDateTime.AddHours(-72));
+            Assert.Equal(0, DesktopLog.Cleanup(dir, now));
+            Assert.NotEqual("", store.Find("HN20261230-NEW2", "TEST-new.pdf", 1));
+
+            // 超过 168h 才清；非法值（0/999）按 24h/168h 夹紧。
+            Directory.SetLastWriteTimeUtc(newDir, now.UtcDateTime.AddHours(-169));
+            Assert.Equal(0, DesktopLog.Cleanup(dir, now));
+            Assert.Equal("", store.Find("HN20261230-NEW2", "TEST-new.pdf", 1));
+            DesktopLog.StoreThumbRetentionHours(dir, 0);
+            Assert.Equal(24, DesktopLog.ReadThumbRetentionHours(dir));
+            DesktopLog.StoreThumbRetentionHours(dir, 999);
+            Assert.Equal(168, DesktopLog.ReadThumbRetentionHours(dir));
+            File.WriteAllText(DesktopLog.RetentionPath(dir), "{broken", Encoding.UTF8);
+            Assert.Equal(24, DesktopLog.ReadThumbRetentionHours(dir)); // 损坏回落 24h 安全值
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
+
+    [Fact]
+    public void DesktopLog_cleanup_also_prunes_nup_cache_but_keeps_active_reference()
+    {
+        var dir = TempDir();
+        try
+        {
+            var now = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.FromHours(8));
+            var cacheDir = Path.Combine(dir, "nup_cache");
+            Directory.CreateDirectory(cacheDir);
+            var active = Path.Combine(cacheDir, "active.pdf");
+            var orphan = Path.Combine(cacheDir, "orphan.pdf");
+            File.WriteAllBytes(active, new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(orphan, new byte[] { 4, 5, 6 });
+            var old = now.UtcDateTime.AddDays(-10);
+            File.SetLastWriteTimeUtc(active, old);
+            File.SetLastWriteTimeUtc(orphan, old);
+            File.WriteAllText(
+                Path.Combine(dir, "workspace_state.json"),
+                "{\"tabs\":[{\"files\":[{\"staged_path\":\"" + active.Replace("\\", "\\\\") + "\"}]}]}",
+                Encoding.UTF8);
+
+            Assert.Equal(0, DesktopLog.Cleanup(dir, now));
+
+            Assert.True(File.Exists(active));
+            Assert.False(File.Exists(orphan));
         }
         finally
         {

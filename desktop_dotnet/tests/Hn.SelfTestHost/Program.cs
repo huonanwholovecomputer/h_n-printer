@@ -30,7 +30,7 @@ internal static class Program
         Environment.SetEnvironmentVariable(AppPaths.DataDirOverrideEnv, isolatedDataDir);
         try
         {
-            var app = new Hn.Desktop.App();
+            var app = new Hn.Desktop.App { SuppressStartup = true };
             app.InitializeComponent();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 

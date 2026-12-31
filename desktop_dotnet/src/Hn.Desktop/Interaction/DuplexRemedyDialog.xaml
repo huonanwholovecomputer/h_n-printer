@@ -82,7 +82,7 @@
             <Button x:Name="WholeReprintButton" Grid.Column="1" Content="整单重打" Click="OnWholeReprintClick"
                     MinWidth="0" Padding="14,6" Margin="0,0,8,0"
                     ToolTip="两趟从头重来（需要白纸 + 再翻一次纸）；第 2 趟已经打残、纸已混了就选它" />
-            <Button x:Name="AbandonButton" Grid.Column="2" Content="✖ 作废（按失败收尾）" Click="OnAbandonClick"
+            <Button x:Name="AbandonButton" Grid.Column="2" Content="作废（按失败收尾）" Click="OnAbandonClick"
                     MinWidth="0" Padding="14,6" Margin="0,0,8,0"
                     ToolTip="这份纸不要了：订单回落「失败」，台账记录归档" />
             <Button Grid.Column="4" Content="关闭" Click="OnCloseClick" MinWidth="92" Padding="16,6" />

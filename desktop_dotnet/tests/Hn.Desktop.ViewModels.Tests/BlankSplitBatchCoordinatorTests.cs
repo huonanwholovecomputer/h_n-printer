@@ -117,7 +117,7 @@ public class BlankSplitBatchCoordinatorTests
     }
 
     [Fact]
-    public async Task Declining_pickup_after_simplex_blocks_stops_before_duplex_without_tray_deduction()
+    public async Task Declining_pickup_after_simplex_blocks_still_prints_rest_without_tray_deduction()
     {
         var dir = Path.Combine(Path.GetTempPath(), "hn-blank-pickup-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -134,14 +134,14 @@ public class BlankSplitBatchCoordinatorTests
                 prompts.Add(prompt.Kind);
                 return Task.FromResult(prompt.Kind != "pickup");
             }, trayLedgerPath: tray);
-            Assert.False(result.Success);
+            Assert.True(result.Success);
             Assert.True(result.SplitApplied);
-            Assert.True(result.StoppedForPickup);
-            Assert.Equal(new[] { "S1", "S2" }, order);
+            Assert.False(result.StoppedForPickup);
+            Assert.Equal(new[] { "S1", "S2", "D" }, order);
             Assert.Equal(new[] { "split", "pickup" }, prompts);
             Assert.Equal(0, result.SheetsTaken);
             Assert.Equal(10, JsonNode.Parse(File.ReadAllText(tray))!["sheets"]!.GetValue<int>());
-            Assert.Contains("未确认取走", result.Error);
+            Assert.Null(result.Error);
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }
@@ -181,5 +181,99 @@ public class BlankSplitBatchCoordinatorTests
         Assert.False(bundleResult.SplitApplied);
         Assert.Equal(0.25, bundleResult.Threshold);
         Assert.Equal(new[] { "D", "S1", "S2" }, order);
+    }
+
+    [Fact]
+    public async Task Min_blanks_alone_triggers_split_and_reports_stage_and_progress()
+    {
+        var jobs = new[]
+        {
+            Job("S", 60, PrintSequenceMode.Simplex),
+            Job("D", 416, PrintSequenceMode.ManualDuplex),
+        };
+        var order = new List<string>();
+        var stages = new List<BlankSplitStageUpdate>();
+        var progress = new List<(int Sent, int Total)>();
+        var prompts = new List<BlankSplitPrompt>();
+        var coordinator = new BlankSplitBatchCoordinator(async (job, hooks, _) =>
+        {
+            order.Add(job.Id);
+            hooks?.OnProgress?.Invoke(job.Pages.Count / 2, job.Pages.Count);
+            hooks?.OnProgress?.Invoke(job.Pages.Count, job.Pages.Count);
+            await Task.CompletedTask;
+            return Done(job);
+        });
+        var result = await coordinator.RunAsync(
+            jobs,
+            interactive: true,
+            decide: prompt =>
+            {
+                prompts.Add(prompt);
+                return Task.FromResult(new BlankSplitDecision("split", Remember: true));
+            },
+            thresholdOverride: 0.40,
+            minBlanksOverride: BlankSplit.ThresholdBlanks,
+            onStage: stages.Add,
+            onProgress: (sent, total) => progress.Add((sent, total)));
+        Assert.True(result.Success, result.Error);
+        Assert.True(result.SplitApplied);
+        Assert.Equal(30, result.MinBlanks);
+        Assert.Equal(new[] { "split", "pickup" }, prompts.Select(p => p.Kind).ToArray());
+        Assert.Equal(268, prompts[0].Stat.Sheets);
+        Assert.Equal(60, prompts[0].Stat.Blanks);
+        Assert.Equal(30, prompts[0].MinBlanks);
+        Assert.Equal(1, prompts[0].SimplexFiles);
+        Assert.Equal(1, prompts[0].DuplexFiles);
+        Assert.Equal(60, prompts[0].TakeSheets);
+        Assert.Contains("张数 ≥30 张", prompts[0].Message);
+        Assert.Equal(new[] { "S", "D" }, order);
+        Assert.Equal(new[] { "printing_simplex", "printing_rest", "done" }, stages.Select(s => s.Stage).ToArray());
+        Assert.Equal((1, 60), (stages[0].Files, stages[0].Sheets));
+        Assert.Equal((1, 208), (stages[1].Files, stages[1].Sheets));
+        Assert.NotEmpty(progress);
+        Assert.Equal((476, 476), progress[^1]);
+    }
+
+    [Fact]
+    public async Task Ask_false_splits_directly_without_prompt()
+    {
+        var jobs = new[] { Job("D", 4), Job("S", 1, PrintSequenceMode.Simplex), Job("S", 1, PrintSequenceMode.Simplex) };
+        var order = new List<string>();
+        var prompts = new List<string>();
+        var coordinator = new BlankSplitBatchCoordinator((job, _) => { order.Add(job.Id); return Task.FromResult(Done(job)); });
+        var result = await coordinator.RunAsync(
+            jobs,
+            interactive: true,
+            confirm: prompt => { prompts.Add(prompt.Kind); return Task.FromResult(false); },
+            ask: false);
+        Assert.True(result.Success, result.Error);
+        Assert.True(result.SplitApplied);
+        Assert.Equal(new[] { "pickup" }, prompts); // 没有询问阶段，只剩取纸确认（false=未取走，照打）
+        Assert.Equal(0, result.SheetsTaken);
+        Assert.Equal(new[] { "S", "S", "D" }, order);
+    }
+
+    [Fact]
+    public async Task Bundled_only_simplex_entries_abort_split_even_when_threshold_hit()
+    {
+        var jobs = new[]
+        {
+            Job("D", 4) with { BundleId = "B1" },
+            Job("S1", 1) with { BundleId = "B1" },
+            Job("S2", 1) with { BundleId = "B1" },
+        };
+        var order = new List<string>();
+        var stages = new List<BlankSplitStageUpdate>();
+        var coordinator = new BlankSplitBatchCoordinator((job, _) => { order.Add(job.Id); return Task.FromResult(Done(job)); });
+        var result = await coordinator.RunAsync(
+            jobs,
+            interactive: true,
+            ask: false,
+            thresholdOverride: 0.25,
+            onStage: stages.Add);
+        Assert.True(result.Success, result.Error);
+        Assert.False(result.SplitApplied);
+        Assert.Equal(new[] { "D", "S1", "S2" }, order);
+        Assert.Equal(new[] { "aborted" }, stages.Select(s => s.Stage).ToArray());
     }
 }

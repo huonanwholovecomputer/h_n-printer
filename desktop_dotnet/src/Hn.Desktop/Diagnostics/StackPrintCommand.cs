@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Hn.Core.Duplex;
+using Hn.Core.Printing;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
 using Hn.Printing;
@@ -97,6 +98,9 @@ public static class StackPrintCommand
 
         var backendName = kind == PrintBackendKind.WinGdi ? WinGdiPrintBackend.BackendSwitchValue : "record-only";
         var printAttempted = kind == PrintBackendKind.WinGdi;
+        var colorByLabel = files.ToDictionary(f => f.Label, f => ColorModes.Normalize(f.ColorMode), StringComparer.Ordinal);
+        var anyColor = files.Any(f => ColorModes.IsColor(f.ColorMode));
+        var defaultColorMode = anyColor ? ColorModes.Color : ColorModes.Grayscale;
         using var backend = kind == PrintBackendKind.WinGdi
             ? (IPrintBackend)WinGdiPrintBackend.CreateReal()
             : new RecordOnlyBackend();
@@ -114,7 +118,7 @@ public static class StackPrintCommand
                 throw new PrintBackendException(PrintErrorCodes.RenderFailed, "真实渲染需要 WinGdi 后端");
             }
 
-            multiFrames ??= new MultiFileDeviceFrameSource(real, pdfByLabel, true, printer, writer);
+            multiFrames ??= new MultiFileDeviceFrameSource(real, pdfByLabel, !anyColor, printer, writer, colorMode: defaultColorMode);
             return multiFrames.GetFrame(side);
         }
 
@@ -159,6 +163,10 @@ public static class StackPrintCommand
                         Duplex = file.Duplex,
                         FilePages = file.Pages.ToList(),
                     };
+                    if (!string.Equals(file.ColorMode, ColorModes.Grayscale, StringComparison.Ordinal))
+                    {
+                        plan.ExtensionData["color_mode"] = JsonSerializer.SerializeToElement(file.ColorMode);
+                    }
                     var sheets = DuplexStackPlans.SheetCountOfPlans(new[] { plan });
                     var admission = stack.Admit(sheets, rotate: true, unknownPages: false);
                     if (!admission.Ok)
@@ -188,10 +196,10 @@ public static class StackPrintCommand
                 }
 
                 var planAll = stack.BuildPlan();
-                var pass1Sides = planAll.FirstPass.Select(slot => MakeSide(slot, pass: 1)).ToList();
-                var pass2Sides = planAll.SecondPass.Select(slot => MakeSide(slot, pass: 2)).ToList();
-                var job1 = MakeJob(printer, " [pass 1]", args);
-                var job2 = MakeJob(printer, " [pass 2]", args);
+                var pass1Sides = planAll.FirstPass.Select(slot => MakeSide(slot, pass: 1, colorByLabel.GetValueOrDefault(slot.Label, ColorModes.Grayscale))).ToList();
+                var pass2Sides = planAll.SecondPass.Select(slot => MakeSide(slot, pass: 2, colorByLabel.GetValueOrDefault(slot.Label, ColorModes.Grayscale))).ToList();
+                var job1 = MakeJob(printer, " [pass 1]", args, defaultColorMode);
+                var job2 = MakeJob(printer, " [pass 2]", args, defaultColorMode);
                 Func<PrintSide, RenderedPrintFrame?>? frameProvider = printAttempted ? FrameProvider : null;
 
                 if (operatorFile is not null)
@@ -308,27 +316,37 @@ public static class StackPrintCommand
         }
     }
 
-    private static PrintSide MakeSide(PassSlot slot, int pass) => new()
+    private static PrintSide MakeSide(PassSlot slot, int pass, string colorMode)
     {
-        PageNumber = slot.Page,
-        SheetIndex = slot.SheetIndex,
-        Pass = pass,
-        Rotation = pass == 2 && slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
-        Label = slot.Label,
-        Monochrome = true,
-    };
+        var normalized = ColorModes.Normalize(colorMode);
+        return new PrintSide
+        {
+            PageNumber = slot.Page,
+            SheetIndex = slot.SheetIndex,
+            Pass = pass,
+            Rotation = pass == 2 && slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
+            Label = slot.Label,
+            Monochrome = !ColorModes.IsColor(normalized),
+            ColorMode = normalized,
+        };
+    }
 
-    private static PrintJobSpec MakeJob(string printer, string suffix, IReadOnlyList<string> args) => new()
+    private static PrintJobSpec MakeJob(string printer, string suffix, IReadOnlyList<string> args, string colorMode)
     {
-        JobName = "HN|csharp stack" + suffix,
-        PrinterName = printer,
-        Duplex = "off",
-        Copies = 1,
-        Monochrome = true,
-        SplitAllowed = false,
-        ChunkPauseMs = ParseInt(Value(args, "--chunk-pause-ms"), 400, "--chunk-pause-ms"),
-        DrainTimeoutSeconds = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout"),
-    };
+        var normalized = ColorModes.Normalize(colorMode);
+        return new PrintJobSpec
+        {
+            JobName = "HN|csharp stack" + suffix,
+            PrinterName = printer,
+            Duplex = "off",
+            Copies = 1,
+            Monochrome = !ColorModes.IsColor(normalized),
+            ColorMode = normalized,
+            SplitAllowed = false,
+            ChunkPauseMs = ParseInt(Value(args, "--chunk-pause-ms"), 400, "--chunk-pause-ms"),
+            DrainTimeoutSeconds = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout"),
+        };
+    }
 
     private static void WaitForGo(TextWriter writer, string? operatorFile, TextReader reader, string stage, string prompt)
     {
@@ -471,7 +489,7 @@ public static class StackPrintCommand
 
     private static string Clean(string message) => message.Replace('\r', ' ').Replace('\n', ' ').Trim();
 
-    private sealed record StackFile(string Label, string? Title, string PdfPath, List<int> Pages, bool Duplex, string? Note);
+    private sealed record StackFile(string Label, string? Title, string PdfPath, List<int> Pages, bool Duplex, string? Note, string ColorMode = "grayscale");
 
     private sealed class StackManifest
     {
@@ -481,7 +499,7 @@ public static class StackPrintCommand
         public string BaseDirectory { get; private init; } = string.Empty;
         public List<RawFile> RawFiles { get; private init; } = new();
 
-        public sealed record RawFile(string? Label, string? Title, string Pdf, List<int>? Pages, bool Duplex, string? Note);
+        public sealed record RawFile(string? Label, string? Title, string Pdf, List<int>? Pages, bool Duplex, string? Note, string ColorMode = "grayscale");
 
         public static StackManifest Load(string manifestPath)
         {
@@ -566,7 +584,8 @@ public static class StackPrintCommand
                     duplex = duplexEl.GetBoolean();
                 }
 
-                rawFiles.Add(new RawFile(ReadString(fileEl, "label"), ReadString(fileEl, "title"), pdf.Trim(), pages, duplex, ReadString(fileEl, "note")));
+                var colorMode = ColorModes.Normalize(ReadString(fileEl, "color_mode"));
+                rawFiles.Add(new RawFile(ReadString(fileEl, "label"), ReadString(fileEl, "title"), pdf.Trim(), pages, duplex, ReadString(fileEl, "note"), colorMode));
             }
 
             return new StackManifest
@@ -619,7 +638,7 @@ public static class StackPrintCommand
                     throw new FormatException($"manifest 的 pages 超出范围或为空：{label}（文档 {pageCount} 页）");
                 }
 
-                result.Add(new StackFile(label, raw.Title, pdfPath, pages, raw.Duplex, raw.Note));
+                result.Add(new StackFile(label, raw.Title, pdfPath, pages, raw.Duplex, raw.Note, raw.ColorMode));
             }
 
             return result;

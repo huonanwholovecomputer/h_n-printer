@@ -118,7 +118,7 @@
                     <Button x:Name="ResumeQueueButton" Content="▶ 继续队列" Click="OnResumeQueueClick"
                             Padding="10,4" Margin="0,0,6,0" IsEnabled="False"
                             ToolTip="只有 resume=true 且无补救占用的批次可续打；真实出纸先确认" />
-                    <Button x:Name="QueueUpButton" Content="↑ 上移" Click="OnQueueUpClick"
+                    <Button x:Name="QueueUpButton" Content="上移" Click="OnQueueUpClick"
                             Padding="10,4" Margin="0,0,6,0" IsEnabled="False" />
                     <Button x:Name="QueueTopButton" Content="⤒ 置顶" Click="OnQueueTopClick"
                             Padding="10,4" Margin="0,0,6,0" IsEnabled="False" />

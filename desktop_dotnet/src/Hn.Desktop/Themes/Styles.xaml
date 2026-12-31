@@ -1,11 +1,16 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
+    <ResourceDictionary.MergedDictionaries>
+        <!-- 单色线性矢量图标几何（对照 Python ui/icons.py）；合并进 Styles，确保测试/诊断只加载 Styles 时也能解析。 -->
+        <ResourceDictionary Source="Icons.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+
     <!--
-        共享控件样式 — 视觉口径对齐 Python 版 local_print_tool/styles_*.qss：
-          · 按钮：#ccd0da/#e6e9ef（浅）或 #181818（深）下沉井、6px 圆角、80px 最小宽
-          · 输入框：4px 圆角、聚焦描边强调色
-          · 表格：表头 #dce0e8/#202020、隔行底色、选中 #cfe3ff/#264f78
+        共享控件样式 — 视觉口径对齐 Python 4.9.3 local_print_tool/styles_*.qss：
+          · 按钮：浅色纯白卡片 / 深色下沉井 #181818、6px 圆角
+          · 输入框：6px（深色 5px）圆角、聚焦描边强调色
+          · 表格：表头 #f9fafb/#202020、隔行底色、选中 #cfe3ff/#264f78
           · 复选框/单选框：16px 方框/圆环 + 主题色对勾/圆点（对应 ThemedCheckBox）
           · 滚动条：8px 细条（Python 版 5px 的画法，WPF 太细拖不动）
         全部颜色走 DynamicResource token，深浅主题切换即时生效。
@@ -31,6 +36,7 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource ButtonHoverBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource ControlHoverBorderBrush}" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource ButtonPressedBackgroundBrush}" />
@@ -63,11 +69,43 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource PrimaryButtonHoverBrush}" />
-                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource PrimaryButtonHoverBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource PrimaryButtonHoverBorderBrush}" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource PrimaryButtonPressedBrush}" />
-                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource PrimaryButtonPressedBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource PrimaryButtonPressedBorderBrush}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource PrimaryButtonDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource PrimaryButtonDisabledBorderBrush}" />
+                <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource PrimaryButtonDisabledForegroundBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <!-- 设置页「保存本页/保存」使用统一品牌蓝（Python QPushButton#settingsSave），深浅主题都走 Accent。 -->
+    <ControlTemplate x:Key="AccentButtonTemplate" TargetType="Button">
+        <Border x:Name="bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{DynamicResource ControlCornerRadius}"
+                SnapsToDevicePixels="True">
+            <ContentPresenter x:Name="content"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Margin="{TemplateBinding Padding}"
+                              RecognizesAccessKey="True"
+                              SnapsToDevicePixels="True" />
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
@@ -105,9 +143,17 @@
         <Setter Property="BorderBrush" Value="{DynamicResource PrimaryButtonBorderBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonForegroundBrush}" />
         <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontSize" Value="{DynamicResource PrimaryButtonFontSize}" />
         <Setter Property="Padding" Value="20,8" />
         <Setter Property="Template" Value="{StaticResource PrimaryButtonTemplate}" />
+    </Style>
+
+    <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Template" Value="{StaticResource AccentButtonTemplate}" />
     </Style>
 
     <!-- 危险操作（全部打回 / 作废 / 清空等）：实心红，对应 Python #d20f39 / #f38ba8 -->
@@ -194,7 +240,8 @@
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource InputFocusBorderBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource InputDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
                 <Setter TargetName="PART_ContentHost" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
@@ -203,7 +250,7 @@
     <Style TargetType="TextBox">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="Padding" Value="8,4" />
         <Setter Property="FontSize" Value="13" />
@@ -237,15 +284,15 @@
     <ControlTemplate x:Key="CheckBoxTemplate" TargetType="CheckBox">
         <StackPanel x:Name="root" Orientation="Horizontal" Background="Transparent">
             <Border x:Name="box"
-                    Width="16" Height="16"
+                    Width="18" Height="18"
                     CornerRadius="4"
-                    Background="{DynamicResource InputBackgroundBrush}"
-                    BorderBrush="{DynamicResource ButtonBorderBrush}"
+                    Background="{DynamicResource CheckBoxBackgroundBrush}"
+                    BorderBrush="{DynamicResource CheckBoxBorderBrush}"
                     BorderThickness="{DynamicResource HairlineBorder}"
                     VerticalAlignment="Center"
                     SnapsToDevicePixels="True">
                 <!-- 对号独立 Viewbox 居中（不按 16px 斜线坐标偏移；蓝底内上下左右对称）。 -->
-                <Viewbox Width="9" Height="7" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Viewbox Width="10" Height="8" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Path x:Name="check"
                           Data="M 0,3.5 L 3.5,7 L 9,0"
                           Stroke="{DynamicResource AccentForegroundBrush}"
@@ -274,10 +321,19 @@
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="box" Property="Background" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
-                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="box" Property="Background" Value="{DynamicResource CheckBoxDisabledBackgroundBrush}" />
+                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
                 <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsChecked" Value="True" />
+                    <Condition Property="IsEnabled" Value="False" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="box" Property="Background" Value="{DynamicResource CheckBoxCheckedDisabledBackgroundBrush}" />
+                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource CheckBoxCheckedDisabledBorderBrush}" />
+                <Setter TargetName="check" Property="Stroke" Value="{DynamicResource DisabledForegroundBrush}" />
+            </MultiTrigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
 
@@ -298,18 +354,18 @@
     <ControlTemplate x:Key="RadioButtonTemplate" TargetType="RadioButton">
         <StackPanel x:Name="root" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
             <Grid x:Name="indicator"
-                  Width="16" Height="16"
+                  Width="18" Height="18"
                   VerticalAlignment="Center"
                   UseLayoutRounding="False">
                 <Ellipse x:Name="ring"
-                         Width="16" Height="16"
+                         Width="18" Height="18"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
-                         Fill="{DynamicResource InputBackgroundBrush}"
-                         Stroke="{DynamicResource ButtonBorderBrush}"
-                         StrokeThickness="{DynamicResource HairlineThickness}" />
+                         Fill="{DynamicResource RadioBackgroundBrush}"
+                         Stroke="{DynamicResource RadioBorderBrush}"
+                         StrokeThickness="1" />
                 <Ellipse x:Name="dot"
-                         Width="8" Height="8"
+                         Width="10" Height="10"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
                          Fill="{DynamicResource RadioDotBrush}"
@@ -323,7 +379,6 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="dot" Property="Visibility" Value="Visible" />
-                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
@@ -332,8 +387,8 @@
                 <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="ring" Property="Fill" Value="{DynamicResource ButtonDisabledBackgroundBrush}" />
-                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource ButtonDisabledBorderBrush}" />
+                <Setter TargetName="ring" Property="Fill" Value="{DynamicResource CheckBoxDisabledBackgroundBrush}" />
+                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
                 <Setter TargetName="dot" Property="Fill" Value="{DynamicResource DisabledForegroundBrush}" />
                 <Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
@@ -361,7 +416,7 @@
     <ControlTemplate x:Key="ComboBoxToggleButtonTemplate" TargetType="ToggleButton">
         <Border x:Name="bd"
                 Background="{DynamicResource InputBackgroundBrush}"
-                BorderBrush="{DynamicResource BorderBrush}"
+                BorderBrush="{DynamicResource InputBorderBrush}"
                 BorderThickness="{DynamicResource HairlineBorder}"
                 CornerRadius="{DynamicResource InputCornerRadius}"
                 SnapsToDevicePixels="True">
@@ -386,12 +441,14 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource ControlHoverBorderBrush}" />
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource ComboHoverBackgroundBrush}" />
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource InputDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -526,10 +583,12 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource RowHoverBrush}" />
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuHoverBrush}" />
+                            <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuHoverForegroundBrush}" />
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource RowHoverBrush}" />
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuHoverBrush}" />
+                            <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuHoverForegroundBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="bd" Property="Opacity" Value="0.5" />
@@ -543,7 +602,7 @@
     <Style TargetType="ComboBox">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Padding" Value="8,4" />
@@ -591,9 +650,9 @@
         <Setter Property="Foreground" Value="{DynamicResource TableHeaderForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
-        <Setter Property="Padding" Value="8,6" />
-        <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,7" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="12" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template" Value="{StaticResource GridViewColumnHeaderTemplate}" />
@@ -747,9 +806,9 @@
         <Setter Property="Foreground" Value="{DynamicResource TableHeaderForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
-        <Setter Property="Padding" Value="8,7" />
-        <Setter Property="FontWeight" Value="Bold" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,7" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="12" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -797,7 +856,7 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="Padding" Value="10,5" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
@@ -835,13 +894,13 @@
     <Style TargetType="DataGrid">
         <Setter Property="Background" Value="{DynamicResource TableBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TableBorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
         <Setter Property="RowBackground" Value="{DynamicResource TableBackgroundBrush}" />
         <Setter Property="AlternatingRowBackground" Value="{DynamicResource TableAlternateBackgroundBrush}" />
         <Setter Property="GridLinesVisibility" Value="Horizontal" />
-        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
-        <Setter Property="VerticalGridLinesBrush" Value="{DynamicResource TableHeaderBorderBrush}" />
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource TableGridLineBrush}" />
+        <Setter Property="VerticalGridLinesBrush" Value="{DynamicResource TableGridLineBrush}" />
         <Setter Property="HeadersVisibility" Value="Column" />
         <Setter Property="RowHeaderWidth" Value="0" />
         <Setter Property="AutoGenerateColumns" Value="False" />
@@ -869,7 +928,7 @@
         <Setter Property="Background" Value="{DynamicResource ProgressTrackBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
-        <Setter Property="Height" Value="20" />
+        <Setter Property="Height" Value="18" />
         <Setter Property="Minimum" Value="0" />
         <Setter Property="Maximum" Value="100" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -892,8 +951,9 @@
                                 Visibility="Collapsed" />
                         <TextBlock x:Name="PercentText"
                                    Text="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=Value, StringFormat={}{0:0}%}"
-                                   FontSize="13"
-                                   Foreground="{DynamicResource ForegroundBrush}"
+                                   FontFamily="{DynamicResource MonoFontFamily}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource ProgressTextBrush}"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
                                    SnapsToDevicePixels="True" />
@@ -999,14 +1059,15 @@
     </Style>
 
     <!-- ============================================================ -->
-    <!-- 分组框（Python 版 QGroupBox：8px 圆角 + 标题嵌在边线上）        -->
+    <!-- 分组框（Python 版 QGroupBox：8px 圆角 + 标题嵌在边线上；标题背景用卡片底色，
+         不回压灰阶贴片到白卡内部）                                        -->
     <!-- ============================================================ -->
     <Style TargetType="GroupBox">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Padding" Value="10,20,10,10" />
+        <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
+        <Setter Property="Padding" Value="10,18,10,10" />
         <Setter Property="Margin" Value="0,10,0,0" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
@@ -1020,16 +1081,17 @@
                                 CornerRadius="{DynamicResource PanelCornerRadius}"
                                 Margin="0,8,0,0"
                                 SnapsToDevicePixels="True" />
-                        <Border Background="{DynamicResource WindowBackgroundBrush}"
+                        <Border Background="{DynamicResource PanelBackgroundBrush}"
                                 Padding="6,0,6,0"
+                                Height="16"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Top"
                                 Margin="10,0,0,0">
                             <ContentPresenter ContentSource="Header"
                                               RecognizesAccessKey="True"
                                               TextElement.Foreground="{DynamicResource SubtleForegroundBrush}"
-                                              TextElement.FontWeight="Bold"
-                                              TextElement.FontSize="13" />
+                                              TextElement.FontWeight="SemiBold"
+                                              TextElement.FontSize="12" />
                         </Border>
                         <ContentPresenter x:Name="content"
                                           Margin="{TemplateBinding Padding}"
@@ -1181,10 +1243,28 @@
             </Trigger>
             <Trigger Property="IsHighlighted" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuHoverBrush}" />
+                <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuHoverForegroundBrush}" />
             </Trigger>
             <Trigger Property="IsSubmenuOpen" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuHoverBrush}" />
+                <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuHoverForegroundBrush}" />
             </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="Role" Value="TopLevelHeader" />
+                    <Condition Property="IsHighlighted" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuBarHoverBrush}" />
+                <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuBarHoverForegroundBrush}" />
+            </MultiTrigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="Role" Value="TopLevelHeader" />
+                    <Condition Property="IsSubmenuOpen" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource MenuBarHoverBrush}" />
+                <Setter TargetName="bd" Property="TextElement.Foreground" Value="{DynamicResource MenuBarHoverForegroundBrush}" />
+            </MultiTrigger>
             <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="Check" Property="Visibility" Value="Visible" />
             </Trigger>
@@ -1196,7 +1276,7 @@
 
     <Style TargetType="Menu">
         <Setter Property="Background" Value="{DynamicResource MenuBarBackgroundBrush}" />
-        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource MenuBarForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
         <Setter Property="BorderThickness" Value="{DynamicResource HairlineBottomBorder}" />
         <Setter Property="Padding" Value="4,2" />
@@ -1320,6 +1400,11 @@
             </Setter.Value>
         </Setter>
         <Setter Property="Template" Value="{StaticResource MenuItemTemplate}" />
+        <Style.Triggers>
+            <Trigger Property="Role" Value="TopLevelHeader">
+                <Setter Property="Foreground" Value="{DynamicResource MenuBarForegroundBrush}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
@@ -1465,6 +1550,49 @@
         <Setter Property="CornerRadius" Value="{DynamicResource PanelCornerRadius}" />
         <Setter Property="Padding" Value="{DynamicResource PanelPadding}" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <!-- ============================================================ -->
+    <!-- 单色矢量图标（Themes/Icons.xaml 提供 Geometry；随主题自动着色） -->
+    <!-- ============================================================ -->
+    <Style x:Key="IconGlyphStyle" TargetType="Path">
+        <Setter Property="Fill" Value="Transparent" />
+        <Setter Property="Stroke" Value="{DynamicResource IconForegroundBrush}" />
+        <Setter Property="StrokeThickness" Value="1.9" />
+        <Setter Property="StrokeStartLineCap" Value="Round" />
+        <Setter Property="StrokeEndLineCap" Value="Round" />
+        <Setter Property="StrokeLineJoin" Value="Round" />
+        <Setter Property="Stretch" Value="None" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <Style x:Key="IconAccentGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource IconAccentBrush}" />
+    </Style>
+
+    <Style x:Key="IconMutedGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource IconMutedBrush}" />
+    </Style>
+
+    <Style x:Key="IconWarningGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource IconWarningBrush}" />
+    </Style>
+
+    <Style x:Key="IconSuccessGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource IconSuccessBrush}" />
+    </Style>
+
+    <Style x:Key="IconOnPrimaryGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Setter Property="Stroke" Value="{DynamicResource IconOnPrimaryBrush}" />
+    </Style>
+
+    <!-- 按钮内部的单色图标：按钮禁用时同步进入禁用灰阶（对齐 Python 禁用态标签） -->
+    <Style x:Key="ButtonIconGlyphStyle" TargetType="Path" BasedOn="{StaticResource IconGlyphStyle}">
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=Button}}" Value="False">
+                <Setter Property="Stroke" Value="{DynamicResource DisabledForegroundBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
 
 </ResourceDictionary>

@@ -140,7 +140,8 @@ public static class PrintFileCommand
                 Paper = Value(args, "--paper") ?? "A4",
                 Orientation = Value(args, "--orientation") ?? "portrait",
                 DuplexMode = Value(args, "--duplex-mode") ?? string.Empty,
-                Monochrome = !HasFlag(args, "--color"),
+                ColorMode = ResolveColorMode(args),
+                Monochrome = ResolveColorMode(args) != Hn.Core.Printing.ColorModes.Color,
                 SplitAllowed = HasFlag(args, "--no-split") ? false : null,
                 ChunkSides = ParseInt(Value(args, "--chunk-sides"), 40, "--chunk-sides"),
                 ChunkThreshold = ParseInt(Value(args, "--chunk-threshold"), 60, "--chunk-threshold"),
@@ -238,7 +239,7 @@ public static class PrintFileCommand
                     throw new PrintBackendException(PrintErrorCodes.RenderFailed, "真实渲染需要 WinGdi 后端");
                 }
 
-                deviceFrames ??= new DeviceFrameSource(real, fullPath, options.Monochrome, options.PrinterName, writer);
+                deviceFrames ??= new DeviceFrameSource(real, fullPath, options.Monochrome, options.PrinterName, writer, options.ColorMode);
                 var frame = deviceFrames.GetFrame(side);
                 observedDpi = deviceFrames.Dpi;
                 return frame;
@@ -696,6 +697,15 @@ public static class PrintFileCommand
     }
 
     private static bool HasFlag(IReadOnlyList<string> args, string flag) => IndexOf(args, flag) >= 0;
+
+    private static string ResolveColorMode(IReadOnlyList<string> args)
+    {
+        var explicitMode = Value(args, "--color-mode");
+        if (!string.IsNullOrWhiteSpace(explicitMode)) return Hn.Core.Printing.ColorModes.Normalize(explicitMode);
+        if (HasFlag(args, "--color")) return Hn.Core.Printing.ColorModes.Color;
+        if (HasFlag(args, "--bw")) return Hn.Core.Printing.ColorModes.Bw;
+        return Hn.Core.Printing.ColorModes.Grayscale;
+    }
 
     private static string? Value(IReadOnlyList<string> args, string name)
     {

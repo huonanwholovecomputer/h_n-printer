@@ -22,7 +22,8 @@ namespace Hn.Desktop.Diagnostics;
 ///     → 再用手动双面（两趟）打需要背面的块；
 ///   · 多 PDF 逐面渲染由 <see cref="MultiFileDeviceFrameSource"/> 按 side.Label 懒加载，逐面即用即弃；
 ///   · 默认 record-only；只有显式 --printer-backend win-gdi（或环境变量）才真实出纸。
-/// 该入口只做单趟/手动双面，不做自动双面与分块（块内小批量）；测试/验收用，不改变 --print-file 行为。
+        /// 该入口只做单趟/手动双面，不做自动双面与分块（块内小批量）；测试/验收用，不改变 --print-file 行为。
+        /// 颜色：输入是诊断夹具（无用户任务颜色），固定单色；真实任务颜色走 PrintSprintCoordinator/StackPrintCommand。
 /// </summary>
 public static class BatchPrintCommand
 {

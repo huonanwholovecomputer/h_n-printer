@@ -243,10 +243,11 @@ public class WorkspaceBatch3ParityTests
             var snap = new PrintSprintSnapshot(PrintJobPhase.Completed, "1", "demo.pdf", false, false, false, null, null, 1, 0, null, null);
             await sink.HandleAsync(new PrintSprintEvent(PrintSprintEventKind.Printed, localJob, snap, ThumbnailPng: pngBytes));
 
-            var key = LocalOrderThumbnailKey.Create("HN20261228-L999", "demo.pdf");
-            var savedThumb = Path.Combine(dir, "order_thumbs", "HN20261228-L999", $"{key.FileNameMd5}_p1.jpg");
+            var nameKey = Hn.LocalServer.LocalThumbStore.NameKey("demo.pdf");
+            var savedThumb = Path.Combine(dir, "order_thumbs", "HN20261228-L999", $"{nameKey}.jpg");
             Assert.True(File.Exists(savedThumb));
             Assert.True(new FileInfo(savedThumb).Length > 100);
+            Assert.NotEqual("", new Hn.LocalServer.LocalThumbStore(dir).Find("HN20261228-L999", "demo.pdf", 1));
         }
         finally { Cleanup(dir); }
     }

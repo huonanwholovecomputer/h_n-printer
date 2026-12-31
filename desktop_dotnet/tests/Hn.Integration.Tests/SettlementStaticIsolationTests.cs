@@ -75,4 +75,43 @@ public class SettlementStaticIsolationTests
         }
         finally { try { Directory.Delete(isolated, recursive: true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public async Task Csharp_settlement_source_carries_v754_color_fields_and_injects_placeholders()
+    {
+        var repo = FindRepoRoot();
+        var csharpStaticFinance = Path.Combine(repo, "desktop_dotnet", "src", "Hn.Desktop", "Static", "finance");
+        var sourceHtml = Path.Combine(csharpStaticFinance, "settlement.html");
+        var sourceText = await File.ReadAllTextAsync(sourceHtml);
+        Assert.Contains("var APP_VER = 'v7.54';", sourceText);
+        Assert.Contains("color_simplex_price", sourceText);
+        Assert.Contains("color_duplex_price", sourceText);
+        Assert.Contains("pages_per_sheet", sourceText);
+        Assert.Contains("color_mode", sourceText);
+        Assert.Contains("'__LAUNCH_TOKEN__'", sourceText);
+        Assert.Contains("'__PRINT_MODEL_JSON__'", sourceText);
+
+        var dataDir = Path.Combine(Path.GetTempPath(), "hn-finance-v754-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataDir);
+        try
+        {
+            await using var server = await LocalSettlementServer.StartAsync(new LocalSettlementOptions
+            {
+                Port = 0,
+                DataDirectory = dataDir,
+                StaticDirectory = csharpStaticFinance,
+                LaunchToken = "TEST-LAUNCH-V754",
+            });
+            using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var response = await client.GetAsync("/?token=TEST-LAUNCH-V754");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var served = await response.Content.ReadAsStringAsync();
+            Assert.Contains("var LAUNCH_TOKEN = 'TEST-LAUNCH-V754'", served);
+            Assert.DoesNotContain("__LAUNCH_TOKEN__", served);
+            Assert.DoesNotContain("__FINANCE_MODE__", served);
+            Assert.DoesNotContain("__PRINT_MODEL_JSON__", served);
+            Assert.Contains("var APP_VER = 'v7.54';", served);
+        }
+        finally { try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { } }
+    }
 }

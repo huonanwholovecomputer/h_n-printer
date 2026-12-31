@@ -27,6 +27,7 @@
     <!-- 独立自检宿主 tests/Hn.SelfTestHost 需要读取 Desktop 的内部窗口/状态（P0-03 拆离）。 -->
     <InternalsVisibleTo Include="Hn.SelfTestHost" />
     <InternalsVisibleTo Include="Hn.Desktop.Tests" />
+    <InternalsVisibleTo Include="Hn.StartupIsolation.Tests" />
   </ItemGroup>
 
   <ItemGroup>

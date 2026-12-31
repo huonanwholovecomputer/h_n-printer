@@ -78,11 +78,11 @@ public sealed class CloudFontRow : INotifyPropertyChanged
     {
         "available" or "ok" => Installed ? "本机已装": "可一键装",
         "installed" => "本机已装",
-        "subset" => "◐ 只有子集字体",
+        "subset" => "只有子集字体",
         "mismatch" => "名称与内容不符",
         "missing" => "云端还没有",
         "exempt" => "Word 云字体",
-        "unfixable" => "✗ 无法修复",
+        "unfixable" => "无法修复",
         _ => Installed ? "本机已装": Status,
     };
 
@@ -129,9 +129,14 @@ public partial class CloudFontsWindow : Window
     private readonly CloudFontClient? _client;
     private readonly CloudFontService? _service;
     private readonly UserFontInstaller _installer;
+    private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly object _pendingGate = new();
+    private readonly List<Task> _pendingOperations = new();
     private bool _busy;
     private bool _diagnostic;
     private bool _filtersReady;
+    private bool _closed;
+    private Task? _drainTask;
 
     public CloudFontsWindow(CloudClientOptions options, string dataDirectory, CloudFontClient? client = null, CloudFontService? service = null, UserFontInstaller? installer = null)
     {
@@ -185,10 +190,103 @@ public partial class CloudFontsWindow : Window
 
     public IReadOnlyList<CloudFontRow> Rows { get; private set; } = Array.Empty<CloudFontRow>();
 
+    internal bool IsClosedForWork => _closed;
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        _closed = true;
+        try
+        {
+            _lifetimeCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 已排空释放：关闭幂等
+        }
+
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        _ = WaitForPendingOperationsAsync();
+    }
+
+    /// <summary>关闭后等待已登记的在飞异步任务结束（最多 2 秒），随后释放取消令牌源；晚到回调只做防护不再触碰 UI。</summary>
+    internal Task WaitForPendingOperationsAsync()
+    {
+        lock (_pendingGate)
+        {
+            return _drainTask ??= DrainPendingOperationsAsync();
+        }
+    }
+
+    private async Task DrainPendingOperationsAsync()
+    {
+        Task[] pending;
+        lock (_pendingGate)
+        {
+            pending = _pendingOperations.ToArray();
+        }
+
+        try
+        {
+            if (pending.Length > 0)
+            {
+                await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+        }
+        catch (Exception)
+        {
+            // 取消/超时/异常都不阻塞窗口关闭；任务自身已做窗口状态防护
+        }
+
+        try
+        {
+            _lifetimeCts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private Task TrackAsync(Task task)
+    {
+        lock (_pendingGate)
+        {
+            if (!task.IsCompleted)
+            {
+                _pendingOperations.Add(task);
+                _ = task.ContinueWith(
+                    completed =>
+                    {
+                        lock (_pendingGate)
+                        {
+                            _pendingOperations.Remove(completed);
+                        }
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+
+        return task;
+    }
+
+    internal Task RefreshForTestAsync(bool force = false) => TrackAsync(RefreshAsync(force));
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (_diagnostic || _client is null) return;
-        await RefreshAsync(force: false);
+        if (_closed || _diagnostic || _client is null) return;
+        try
+        {
+            await TrackAsync(RefreshAsync(force: false)).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
     }
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
@@ -203,12 +301,18 @@ public partial class CloudFontsWindow : Window
 
     private async Task RefreshAsync(bool force)
     {
-        if (_client is null || _busy) return;
+        if (_closed || _client is null || _busy) return;
+        var token = _lifetimeCts.Token;
         _busy = true;
         StatusText.Text = "正在读取云端字体清单…";
         try
         {
-            var catalog = await _client.CatalogAsync(force);
+            var catalog = await _client.CatalogAsync(force, cancellationToken: token).ConfigureAwait(true);
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (!catalog.Success)
             {
                 Rows = Array.Empty<CloudFontRow>();
@@ -218,6 +322,11 @@ public partial class CloudFontsWindow : Window
             }
 
             var installedTable = WindowsInstalledFonts.Collect();
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
+            }
+
             var rows = new List<CloudFontRow>();
             foreach (var node in catalog.Fonts)
             {
@@ -255,7 +364,7 @@ public partial class CloudFontsWindow : Window
             }
 
             // 排序组：可一键装 → 只有子集 → 名称不符 → 云端没有 → 已装（与 Python _GROUP 一致）
-            Rows = rows
+            var orderedRows = rows
                 .OrderBy(r => r.Status switch
                 {
                     "available" or "ok" or "installed" when !r.Installed => 0,
@@ -266,6 +375,12 @@ public partial class CloudFontsWindow : Window
                 })
                 .ThenBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            Rows = orderedRows;
             ApplyFilter();
             var installedCount = installedTable.Count;
             var sourceLabel = catalog.Source switch { "network" => "网络", "cache" => "缓存", "stale" => "离线缓存", _ => catalog.Source };
@@ -273,14 +388,24 @@ public partial class CloudFontsWindow : Window
             ConnectionText.Text = $"清单来源：{sourceLabel}，共 {Rows.Count} 个字体（{installable} 个可一键装）；本机已装 {installedCount} 个字体。";
             StatusText.Text = string.IsNullOrEmpty(catalog.Message) ? "就绪。": catalog.Message;
         }
+        catch (OperationCanceledException) when (_closed || token.IsCancellationRequested)
+        {
+            // 窗口关闭：取消在飞请求后直接返回，不再更新已关窗 UI
+        }
         catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException or ArgumentException)
         {
-            StatusText.Text = "读取清单异常：" + exception.Message;
+            if (!_closed && !token.IsCancellationRequested)
+            {
+                StatusText.Text = "读取清单异常：" + exception.Message;
+            }
         }
         finally
         {
             _busy = false;
-            UpdateActionAvailability();
+            if (!_closed)
+            {
+                UpdateActionAvailability();
+            }
         }
     }
 
@@ -366,8 +491,14 @@ public partial class CloudFontsWindow : Window
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
-        if (_diagnostic || _client is null || _busy) return;
-        await RefreshAsync(force: true);
+        if (_closed || _diagnostic || _client is null || _busy) return;
+        try
+        {
+            await TrackAsync(RefreshAsync(force: true)).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
     }
 
     private void OnSelectAllClick(object sender, RoutedEventArgs e)
@@ -381,7 +512,7 @@ public partial class CloudFontsWindow : Window
 
     private async void OnInstallClick(object sender, RoutedEventArgs e)
     {
-        if (_busy) return;
+        if (_closed || _busy) return;
         if (_client is null)
         {
             StatusText.Text = _diagnostic
@@ -402,12 +533,29 @@ public partial class CloudFontsWindow : Window
 
         _busy = true;
         UpdateActionAvailability();
+        try
+        {
+            await TrackAsync(InstallSelectedAsync(targets)).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
+    }
+
+    private async Task InstallSelectedAsync(List<CloudFontRow> targets)
+    {
+        var token = _lifetimeCts.Token;
         var installed = new List<string>();
         var failed = new List<string>();
         try
         {
             for (var index = 0; index < targets.Count; index++)
             {
+                if (_closed || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 var row = targets[index];
                 StatusText.Text = $"正在下载并安装（{index + 1}/{targets.Count}）「{row.Family}」…";
                 if (string.IsNullOrWhiteSpace(row.Sha256))
@@ -419,12 +567,21 @@ public partial class CloudFontsWindow : Window
                 try
                 {
                     var downloadDir = Path.Combine(_dataDirectory, "font_downloads");
-                    var path = await _client.DownloadFontAsync(row.Id, row.Sha256, row.Ext, downloadDir);
+                    var path = await _client!.DownloadFontAsync(row.Id, row.Sha256, row.Ext, downloadDir, token).ConfigureAwait(true);
+                    if (_closed || token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
                     var report = _installer.Install(new[] { path });
                     if (report.Installed.Count > 0) installed.Add(row.Family);
                     else if (report.Errors.Count > 0) failed.Add($"{row.Family}（{report.Errors[0].Reason}）");
                     else if (report.Skipped.Count > 0) failed.Add($"{row.Family}（{report.Skipped[0].Reason}）");
                     else failed.Add($"{row.Family}（安装未产生结果）");
+                }
+                catch (OperationCanceledException) when (_closed || token.IsCancellationRequested)
+                {
+                    return;
                 }
                 catch (CloudFontException exception)
                 {
@@ -434,6 +591,11 @@ public partial class CloudFontsWindow : Window
                 {
                     failed.Add($"{row.Family}（{exception.Message}）");
                 }
+            }
+
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
             }
 
             var parts = new List<string>();
@@ -457,14 +619,17 @@ public partial class CloudFontsWindow : Window
         finally
         {
             _busy = false;
-            UpdateActionAvailability();
-            ApplyFilter();
+            if (!_closed)
+            {
+                UpdateActionAvailability();
+                ApplyFilter();
+            }
         }
     }
 
     private async void OnReportClick(object sender, RoutedEventArgs e)
     {
-        if (_busy) return;
+        if (_closed || _busy) return;
         if (_service is null)
         {
             StatusText.Text = _diagnostic
@@ -485,7 +650,24 @@ public partial class CloudFontsWindow : Window
         UpdateActionAvailability();
         try
         {
-            var result = await _service.LookupAsync(names, force: false, reportMissing: true, flush: true);
+            await TrackAsync(ReportMissingAsync(names)).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
+    }
+
+    private async Task ReportMissingAsync(List<string> names)
+    {
+        var token = _lifetimeCts.Token;
+        try
+        {
+            var result = await _service!.LookupAsync(names, force: false, reportMissing: true, flush: true, cancellationToken: token).ConfigureAwait(true);
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (!result.Success)
             {
                 StatusText.Text = "查询失败：" + (result.Message ?? "云端清单不可用");
@@ -502,16 +684,22 @@ public partial class CloudFontsWindow : Window
             StatusText.Text = $"匹配 {result.Matches.Count} 个：可安装 {available}、云端缺失 {missing}；{queuedText}。";
             MissingNamesBox.Text = "";
         }
+        catch (OperationCanceledException) when (_closed || token.IsCancellationRequested)
+        {
+        }
         finally
         {
             _busy = false;
-            UpdateActionAvailability();
+            if (!_closed)
+            {
+                UpdateActionAvailability();
+            }
         }
     }
 
     private async void OnUploadClick(object sender, RoutedEventArgs e)
     {
-        if (_busy) return;
+        if (_closed || _busy) return;
         if (_client is null)
         {
             StatusText.Text = "云端未配置，无法上传字体。";
@@ -531,27 +719,69 @@ public partial class CloudFontsWindow : Window
         UpdateActionAvailability();
         try
         {
+            await TrackAsync(UploadFilesAsync(dialog.FileNames)).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
+    }
+
+    private async Task UploadFilesAsync(string[] files)
+    {
+        var token = _lifetimeCts.Token;
+        try
+        {
             var ok = 0;
             var fail = 0;
             string lastMsg = "";
-            foreach (var file in dialog.FileNames)
+            foreach (var file in files)
             {
+                if (_closed || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 StatusText.Text = $"正在上传：{Path.GetFileName(file)}…";
-                var res = await _client.UploadFontAsync(file).ConfigureAwait(true);
+                var res = await _client!.UploadFontAsync(file, token).ConfigureAwait(true);
+                if (_closed || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 if (res.Success) ok++;
                 else { fail++; lastMsg = res.Message ?? "上传失败"; }
+            }
+
+            if (_closed || token.IsCancellationRequested)
+            {
+                return;
             }
 
             StatusText.Text = fail == 0
                 ? $"字体上传完成：成功 {ok} 个，正在刷新清单…"
                 : $"字体上传完成：成功 {ok} 个，失败 {fail} 个（{lastMsg}）。";
-            if (ok > 0) await RefreshAsync(force: true).ConfigureAwait(true);
+            if (ok > 0)
+            {
+                _busy = false;
+                if (!_closed)
+                {
+                    UploadButton.IsEnabled = _client is not null;
+                    UpdateActionAvailability();
+                    await RefreshAsync(force: true).ConfigureAwait(true);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_closed || token.IsCancellationRequested)
+        {
         }
         finally
         {
             _busy = false;
-            UploadButton.IsEnabled = _client is not null;
-            UpdateActionAvailability();
+            if (!_closed)
+            {
+                UploadButton.IsEnabled = _client is not null;
+                UpdateActionAvailability();
+            }
         }
     }
 

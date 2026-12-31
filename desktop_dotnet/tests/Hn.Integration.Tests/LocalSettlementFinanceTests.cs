@@ -495,4 +495,323 @@ public class LocalSettlementFinanceTests
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public async Task Local_order_thumb_hit_is_marked_local_and_miss_proxies_cloud_with_headers_types_limits_and_errors()
+    {
+        var dir = TempDir();
+        var slowDir = TempDir();
+        var refusedDir = TempDir();
+        try
+        {
+            var localBytes = new byte[] { 82, 73, 70, 70, 9, 8, 7 };
+            LocalThumbStore.Save(dir, "LOCAL-ORDER-1", "TEST-a.pdf", localBytes, "webp", 1);
+            LocalThumbStore.Save(dir, "LOCAL-ORDER-1", "TEST-a.pdf", new byte[] { 82, 73, 70, 70, 6, 5 }, "webp", 2);
+            var cloudBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4 };
+            var upstreamCalls = new List<(string Query, string Token)>();
+            await using var upstream = await LocalHttpHost.StartAsync(new LocalHttpHostOptions { Port = 0 }, app =>
+            {
+                app.MapGet("/api/admin/local_order_thumb", async (HttpContext ctx) =>
+                {
+                    var query = ctx.Request.QueryString.Value ?? "";
+                    var order = ctx.Request.Query["order_number"].ToString();
+                    var name = ctx.Request.Query["name"].ToString();
+                    var page = ctx.Request.Query["page"].ToString();
+                    var token = ctx.Request.Headers["X-Printer-Token"].ToString();
+                    lock (upstreamCalls) upstreamCalls.Add((query, token));
+                    switch (order)
+                    {
+                        case "CLOUD-ORDER-1":
+                            ctx.Response.Headers["X-Preview-Page"] = "2";
+                            ctx.Response.Headers["X-Preview-Pages"] = "4";
+                            return Results.Bytes(cloudBytes, "image/webp");
+                        case "DENY-401":
+                            return Results.Json(new { success = false, message = "TEST-令牌已失效" }, statusCode: 401);
+                        case "DENY-403":
+                            return Results.Json(new { success = false, message = "TEST-权限不足" }, statusCode: 403);
+                        case "MISS-404":
+                            return Results.Json(new { success = false, message = "TEST-云端暂无该本地单缩略图" }, statusCode: 404);
+                        case "EMPTY-404":
+                            return Results.Json(new { success = false }, statusCode: 404);
+                        case "OLD-404":
+                            return Results.Text("not json", "text/plain", Encoding.UTF8, 404);
+                        case "ERR-500":
+                            return Results.Json(new { success = false, message = "TEST-内部错误" }, statusCode: 500);
+                        case "BAD-TYPE":
+                            return Results.Text("<html>TEST</html>", "text/html", Encoding.UTF8, 200);
+                        case "BIG":
+                            return Results.Bytes(new byte[1500], "image/jpeg");
+                        case "EMPTY":
+                            return Results.Bytes(Array.Empty<byte>(), "image/jpeg");
+                        case "LOCAL-ORDER-1":
+                            // 云端也没有这一页但带了页码提示：验证「本机共 N 页，云端也未找到第 N 页」。
+                            return Results.Json(new { success = false }, statusCode: 404);
+                        case "SLOW":
+                            await Task.Delay(1500, ctx.RequestAborted);
+                            return Results.Bytes(cloudBytes, "image/jpeg");
+                        default:
+                            return Results.Json(new { success = false, message = "TEST-未知" }, statusCode: 404);
+                    }
+                });
+            });
+
+            var options = Options(dir) with
+            {
+                CloudApiUrl = upstream.BaseUrl,
+                CloudToken = "TEST-CLOUD-TOKEN",
+                ThumbProxyMaxBytes = 1024,
+                ThumbProxyTimeout = TimeSpan.FromSeconds(5),
+            };
+            await using var server = await LocalSettlementServer.StartAsync(options);
+            using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+
+            // 1) 本机命中：X-Thumb-Source: local，带页数/页码与 no-store。
+            var local = await Send(client, HttpMethod.Get, "/api/local/order_thumb/LOCAL-ORDER-1?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.OK, local.StatusCode);
+            Assert.Equal("image/webp", local.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(localBytes, await local.Content.ReadAsByteArrayAsync());
+            Assert.Equal("local", local.Headers.GetValues("X-Thumb-Source").Single());
+            Assert.Equal("1", local.Headers.GetValues("X-Preview-Page").Single());
+            Assert.Equal("2", local.Headers.GetValues("X-Preview-Pages").Single());
+            Assert.Contains("no-store", local.Headers.CacheControl?.ToString() ?? "");
+            Assert.Empty(upstreamCalls);
+
+            // 2) 本机缺失回源云端：只发 order_number/name/page 与 X-Printer-Token 头（不把 token 拼进 URL）。
+            var cloud = await Send(client, HttpMethod.Get, "/api/local/order_thumb/CLOUD-ORDER-1?name=TEST-Report%2001.PDF&page=2", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.OK, cloud.StatusCode);
+            Assert.Equal("image/webp", cloud.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(cloudBytes, await cloud.Content.ReadAsByteArrayAsync());
+            Assert.Equal("cloud", cloud.Headers.GetValues("X-Thumb-Source").Single());
+            Assert.Equal("2", cloud.Headers.GetValues("X-Preview-Page").Single());
+            Assert.Equal("4", cloud.Headers.GetValues("X-Preview-Pages").Single());
+            Assert.Contains("no-store", cloud.Headers.CacheControl?.ToString() ?? "");
+            var call = Assert.Single(upstreamCalls);
+            Assert.Contains("order_number=CLOUD-ORDER-1", call.Query);
+            Assert.Contains("name=TEST-Report%2001.PDF", call.Query);
+            Assert.Contains("page=2", call.Query);
+            Assert.Equal("TEST-CLOUD-TOKEN", call.Token);
+            Assert.DoesNotContain("TEST-CLOUD-TOKEN", call.Query, StringComparison.Ordinal);
+
+            // 3) 失败映射：401/403 保原码、404 区分旧接口/JSON message/无 message、其它 502，message 均为中文人话。
+            var denied401 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/DENY-401?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.Unauthorized, denied401.StatusCode);
+            var denied401Body = JsonNode.Parse(await denied401.Content.ReadAsStringAsync())!.AsObject();
+            Assert.Contains("本机未找到该单缩略图；云端拒绝访问", denied401Body["message"]!.GetValue<string>());
+            Assert.Contains("TEST-令牌已失效", denied401Body["message"]!.GetValue<string>());
+
+            var denied403 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/DENY-403?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.Forbidden, denied403.StatusCode);
+            Assert.Contains("TEST-权限不足", JsonNode.Parse(await denied403.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var missing404 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/MISS-404?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.NotFound, missing404.StatusCode);
+            var missing404Message = JsonNode.Parse(await missing404.Content.ReadAsStringAsync())!["message"]!.GetValue<string>();
+            Assert.Contains("本机未找到该单缩略图；TEST-云端暂无该本地单缩略图", missing404Message);
+
+            var empty404 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/EMPTY-404?name=TEST-a.pdf&page=2", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.NotFound, empty404.StatusCode);
+            Assert.Contains("本机和云端均未找到该单缩略图", JsonNode.Parse(await empty404.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var old404 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/OLD-404?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.NotFound, old404.StatusCode);
+            Assert.Contains("尚未更新跨机本地缩略图接口", JsonNode.Parse(await old404.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var serverError = await Send(client, HttpMethod.Get, "/api/local/order_thumb/ERR-500?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, serverError.StatusCode);
+            Assert.Contains("云端返回异常（HTTP 500）", JsonNode.Parse(await serverError.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var badType = await Send(client, HttpMethod.Get, "/api/local/order_thumb/BAD-TYPE?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, badType.StatusCode);
+            Assert.Contains("云端返回异常（HTTP 200）", JsonNode.Parse(await badType.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var tooBig = await Send(client, HttpMethod.Get, "/api/local/order_thumb/BIG?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, tooBig.StatusCode);
+            Assert.Contains("体积超限", JsonNode.Parse(await tooBig.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var empty = await Send(client, HttpMethod.Get, "/api/local/order_thumb/EMPTY?name=TEST-a.pdf&page=1", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, empty.StatusCode);
+            Assert.Contains("体积超限", JsonNode.Parse(await empty.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            var local404 = await Send(client, HttpMethod.Get, "/api/local/order_thumb/LOCAL-ORDER-1?name=TEST-a.pdf&page=3", server.LaunchToken);
+            Assert.Equal(HttpStatusCode.NotFound, local404.StatusCode);
+            Assert.Contains("共 2 页", JsonNode.Parse(await local404.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            // 4) 超时：用短超时服务器指向 SLOW 上游，必须是 502 + 检查网络连接提示。
+            await using var slowServer = await LocalSettlementServer.StartAsync(Options(slowDir) with
+            {
+                CloudApiUrl = upstream.BaseUrl,
+                CloudToken = "TEST-CLOUD-TOKEN",
+                ThumbProxyTimeout = TimeSpan.FromMilliseconds(250),
+            });
+            using var slowClient = new HttpClient { BaseAddress = new Uri(slowServer.BaseUrl) };
+            var slow = await Send(slowClient, HttpMethod.Get, "/api/local/order_thumb/SLOW?name=TEST-a.pdf&page=1", slowServer.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, slow.StatusCode);
+            Assert.Contains("尝试从云端拉取失败", JsonNode.Parse(await slow.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            // 5) 网络不可达（连接拒绝）：同样 502 + 人话。
+            await using var refusedServer = await LocalSettlementServer.StartAsync(Options(refusedDir) with
+            {
+                CloudApiUrl = "http://127.0.0.1:1",
+                CloudToken = "TEST-CLOUD-TOKEN",
+                ThumbProxyTimeout = TimeSpan.FromSeconds(2),
+            });
+            using var refusedClient = new HttpClient { BaseAddress = new Uri(refusedServer.BaseUrl) };
+            var refused = await Send(refusedClient, HttpMethod.Get, "/api/local/order_thumb/NET-DOWN?name=TEST-a.pdf&page=1", refusedServer.LaunchToken);
+            Assert.Equal(HttpStatusCode.BadGateway, refused.StatusCode);
+            Assert.Contains("检查网络连接后重试", JsonNode.Parse(await refused.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+
+            // 6) 未配置 CloudToken（或缺 CloudApiUrl）不回源，本机缺失直接 404 人话。
+            var before = upstreamCalls.Count;
+            await using var noTokenServer = await LocalSettlementServer.StartAsync(Options(refusedDir + "-2") with { CloudApiUrl = upstream.BaseUrl, CloudToken = "" });
+            using var noTokenClient = new HttpClient { BaseAddress = new Uri(noTokenServer.BaseUrl) };
+            var noToken = await Send(noTokenClient, HttpMethod.Get, "/api/local/order_thumb/LOCAL-ORDER-1?name=TEST-a.pdf&page=1", noTokenServer.LaunchToken);
+            Assert.Equal(HttpStatusCode.NotFound, noToken.StatusCode);
+            Assert.Contains("当前未连接云端", JsonNode.Parse(await noToken.Content.ReadAsStringAsync())!["message"]!.GetValue<string>());
+            Assert.Equal(before, upstreamCalls.Count);
+        }
+        finally
+        {
+            foreach (var path in new[] { dir, slowDir, refusedDir }) { try { Directory.Delete(path, recursive: true); } catch (IOException) { } }
+            try { Directory.Delete(refusedDir + "-2", recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Local_thumb_store_prune_clear_legacy_page1_and_dot_order_traversal_safety()
+    {
+        var dir = TempDir();
+        try
+        {
+            var store = new LocalThumbStore(dir);
+            var oldOrder = "HN20261221-OLD1";
+            var newOrder = "HN20261221-NEW2";
+            var oldPath = LocalThumbStore.Save(dir, oldOrder, "TEST-old.pdf", new byte[] { 1, 2, 3 }, "jpeg", 1);
+            var newPath = LocalThumbStore.Save(dir, newOrder, "TEST-new.pdf", new byte[] { 4, 5, 6 }, "jpeg", 1);
+            LocalThumbStore.Save(dir, newOrder, "TEST-new.pdf", new byte[] { 7, 8, 9 }, "jpeg", 2);
+            Assert.NotEqual("", oldPath);
+            Assert.NotEqual("", newPath);
+            var oldDir = store.OrderDirectory(oldOrder, create: false);
+            Directory.SetLastWriteTimeUtc(oldDir, DateTime.UtcNow.AddHours(-72));
+
+            var now = DateTimeOffset.UtcNow;
+            Assert.Equal(0, store.PruneExpired(0, now));
+            Assert.Equal(0, store.PruneExpired(-1, now));
+            Assert.Equal(1, store.PruneExpired(24, now));
+            Assert.False(Directory.Exists(oldDir));
+            Assert.NotEqual("", store.Find(newOrder, "TEST-new.pdf", 1));
+            Assert.Equal("", store.Find(oldOrder, "TEST-old.pdf", 1));
+            Assert.Equal(1, LocalThumbStore.PruneExpired(dir, 24, DateTimeOffset.UtcNow.AddHours(400))); // 静态入口也清过期目录
+            Assert.False(Directory.Exists(store.OrderDirectory(newOrder, create: false)));
+
+            // 旧版 DesktopPrintSink 写出的 `_p1.jpg` 仍可被 page=1 找到，PageCount 认它。
+            var legacyKey = LocalThumbStore.NameKey("TEST-legacy.pdf");
+            var legacyDir = store.OrderDirectory("HN20261221-LEGACY", create: true);
+            File.WriteAllBytes(Path.Combine(legacyDir, legacyKey + "_p1.jpg"), new byte[] { 0xFF, 0xD8, 0xFF, 1 });
+            Assert.EndsWith(legacyKey + "_p1.jpg", store.Find("HN20261221-LEGACY", "TEST-legacy.pdf", 1));
+            Assert.Equal(1, store.PageCount("HN20261221-LEGACY", "TEST-legacy.pdf"));
+
+            // 路径净化：`..` / `.` / `...` 绝不能落回 order_thumbs 根目录或其父目录。
+            foreach (var evil in new[] { "..", ".", "...", "../escape", "a/../b" })
+            {
+                var directory = store.OrderDirectory(evil, create: false);
+                Assert.StartsWith(Path.Combine(Path.GetFullPath(dir), "order_thumbs", "x"), directory, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("..", Path.GetFileName(directory));
+                Assert.Equal("", store.Find(evil, "TEST-a.pdf", 1));
+            }
+
+            LocalThumbStore.Save(dir, "HN20261221-CLEAR", "TEST-clear.pdf", new byte[] { 1 }, "jpeg", 1);
+            LocalThumbStore.Save(dir, "HN20261221-CLEAR", "TEST-clear.pdf", new byte[] { 1 }, "jpeg", 2);
+            var filesBefore = Directory.EnumerateFiles(Path.Combine(dir, "order_thumbs"), "*", SearchOption.AllDirectories).Count();
+            Assert.True(filesBefore >= 3);
+            Assert.Equal(filesBefore, LocalThumbStore.ClearAll(dir));
+            Assert.Empty(Directory.GetDirectories(Path.Combine(dir, "order_thumbs")));
+            Assert.Empty(Directory.GetFiles(Path.Combine(dir, "order_thumbs"), "*", SearchOption.AllDirectories));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task Local_orders_projection_projects_color_nup_collate_ppt_options_and_old_db_defaults()
+    {
+        var dir = TempDir();
+        try
+        {
+            var db = Path.Combine(dir, "printer-local.db");
+            using (var connection = new SqliteConnection($"Data Source={db}"))
+            {
+                connection.Open();
+                using var create = connection.CreateCommand();
+                // 旧库兼容：只建老列（无 status 列），synced=1 时按 sent 处理；files_json 缺新字段时回落默认口径。
+                create.CommandText = """
+                    CREATE TABLE offline_orders (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      order_number TEXT NOT NULL,
+                      files_json TEXT NOT NULL,
+                      total_price REAL DEFAULT 0,
+                      created_at TEXT NOT NULL,
+                      owner_name TEXT DEFAULT '',
+                      is_admin_print INTEGER DEFAULT 1,
+                      synced INTEGER DEFAULT 0
+                    );
+                    INSERT INTO offline_orders(order_number,files_json,total_price,created_at,owner_name,is_admin_print,synced) VALUES
+                    ('HN20261230-0001','[{"seq":"f1","file_name":"TEST-color.pdf","copies":2,"page_count":6,"cost":0.8,"duplex":"on","color_mode":"color","pages_per_sheet":4,"collate":false,"ppt_options":{"layout":"handouts","slides_per_page":4}},{"seq":"f2","file_name":"TEST-bw.pdf","copies":3,"page_count":3,"cost":0.9,"duplex":"off","color_mode":"bw","pages_per_sheet":2,"collate":true},{"seq":"f3","file_name":"TEST-old.pdf","copies":1,"page_count":5,"cost":0.3,"duplex":"on","color_mode":"bogus","pages_per_sheet":3,"collate":0}]',2.0,'2026-12-30 09:00:00','TEST-Owner',0,1);
+                    """;
+                create.ExecuteNonQuery();
+            }
+
+            await using var server = await LocalSettlementServer.StartAsync(Options(dir));
+            using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var root = JsonNode.Parse(await (await Send(client, HttpMethod.Get, "/api/local/orders", server.LaunchToken)).Content.ReadAsStringAsync())!.AsObject();
+            Assert.True(root["success"]!.GetValue<bool>());
+            var order = root["data"]!["orders"]!.AsArray().Single()!.AsObject();
+            Assert.Equal("sent", order["status"]!.GetValue<string>()); // 旧库无 status → synced=1 视为 sent
+            Assert.Equal("synced", order["sync_status"]!.GetValue<string>());
+            // 对齐 stats_server._file_sheets：N-up 时 effective_pages 直接取物理面数（ceil(eff/N)），再 × 份数。
+            Assert.Equal(15, order["total_page_count"]!.GetValue<int>());
+            Assert.Equal(11, order["total_sheet_count"]!.GetValue<int>());
+            Assert.Equal(4, order["color_pages"]!.GetValue<int>());
+            Assert.Equal(2, order["color_sheets"]!.GetValue<int>());
+            Assert.Equal(11, order["bw_pages"]!.GetValue<int>());
+            Assert.Equal(9, order["bw_sheets"]!.GetValue<int>());
+            Assert.True(order["has_color"]!.GetValue<bool>());
+
+            var files = order["files"]!.AsArray().Select(n => n!.AsObject()).ToList();
+            var color = files[0];
+            Assert.Equal("color", color["color_mode"]!.GetValue<string>());
+            Assert.Equal(4, color["pages_per_sheet"]!.GetValue<int>());
+            Assert.False(color["collate"]!.GetValue<bool>());
+            Assert.Equal(2, color["effective_pages"]!.GetValue<int>()); // ceil(6 / 4) 物理面
+            Assert.Equal(1, color["sheets"]!.GetValue<int>()); // 4 合 1：ceil(6/4)=2 物理面，双面 1 张
+            Assert.Equal(4, color["total_pages"]!.GetValue<int>());
+            Assert.Equal(2, color["total_sheets"]!.GetValue<int>());
+            Assert.Equal("handouts", color["ppt_options"]!["layout"]!.GetValue<string>());
+            Assert.Equal(4, color["ppt_options"]!["slides_per_page"]!.GetValue<int>());
+
+            var bw = files[1];
+            Assert.Equal("bw", bw["color_mode"]!.GetValue<string>());
+            Assert.Equal(2, bw["pages_per_sheet"]!.GetValue<int>());
+            Assert.Equal(2, bw["effective_pages"]!.GetValue<int>());
+            Assert.Equal(2, bw["sheets"]!.GetValue<int>()); // 2 合 1 单面：ceil(3/2)=2 张
+            Assert.Equal(6, bw["total_pages"]!.GetValue<int>());
+            Assert.Equal(6, bw["total_sheets"]!.GetValue<int>());
+            Assert.False(bw.ContainsKey("ppt_options"));
+
+            var old = files[2];
+            Assert.Equal("grayscale", old["color_mode"]!.GetValue<string>()); // 非法值归一
+            Assert.Equal(1, old["pages_per_sheet"]!.GetValue<int>()); // 非 {1,2,4,6,8,16} 归一 1
+            Assert.False(old["collate"]!.GetValue<bool>()); // 0 → false
+            Assert.Equal(3, old["sheets"]!.GetValue<int>());
+            Assert.False(old.ContainsKey("ppt_options"));
+
+            // N-up 单一真相（对齐 stats_server._file_sheets / printer_config.nup_page_count）。
+            Assert.Equal(4, SettlementMath.NormalizePagesPerSheet(4));
+            Assert.Equal(1, SettlementMath.NormalizePagesPerSheet(3));
+            Assert.Equal(2, SettlementMath.NupPageCount(6, 4));
+            Assert.Equal((2, 1), SettlementMath.FileSheets(6, "on", "", "", 4));
+            Assert.Equal((2, 2), SettlementMath.FileSheets(6, "off", "", "", 4));
+            Assert.Equal((2, 1), SettlementMath.FileSheets(3, "on", "", "", 2));
+            Assert.Equal((5, 3), SettlementMath.FileSheets(5, "on", "", "", 1));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
 }

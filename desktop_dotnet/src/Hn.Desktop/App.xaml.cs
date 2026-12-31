@@ -21,13 +21,27 @@ public partial class App : Application
 {
     private SingleInstanceGuard? _instanceGuard;
     private SingleInstanceSignal? _instanceSignal;
+    private LegacyPythonSingleInstance? _pythonInstance;
     private const string InstanceMutexName = @"Local\HN-PrinterTool-Desktop";
     private const string InstanceActivateEventName = @"Local\HN-PrinterTool-Desktop-Activate";
     private static BitmapFrame? _appIcon;
 
+    /// <summary>自检宿主专用：跳过正式启动流程（单实例/迁移/日志/主窗口）。正式入口保持 false。</summary>
+    internal bool SuppressStartup { get; set; }
+
+    /// <summary>测试隔离用命名覆盖；正式入口恒使用默认名称。</summary>
+    internal string StartupInstanceMutexName { get; set; } = InstanceMutexName;
+    internal string StartupActivateEventName { get; set; } = InstanceActivateEventName;
+    internal PythonInstanceNames StartupPythonInstanceNames { get; set; } = PythonInstanceNames.Default;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (SuppressStartup)
+        {
+            return;
+        }
+
         HookWindowIcons();
         // 原生标题栏跟随应用深浅色：Loaded 类处理器统一给每个窗口套用 DWM immersive dark mode。
         Hn.Desktop.Themes.TitleBarTheme.HookAllWindows();
@@ -298,6 +312,23 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--render-publisher"))
+        {
+            TryUseUtf8Console();
+            var output = ArgumentValue(args, "--render-publisher") ?? Path.Combine("artifacts", "phase3", "publisher-window.png");
+            try
+            {
+                Environment.Exit(PublisherDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("PUBLISHER RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--logs-probe"))
         {
             TryUseUtf8Console();
@@ -368,7 +399,7 @@ public partial class App : Application
             return;
         }
 
-        if (HasArgument(args, "--render"))
+        if (HasArgument(args, "--render") || HasArgument(args, "--render-m2") || HasArgument(args, "--render-m3") || HasArgument(args, "--render-readme"))
         {
             RunRender(args);
             return;
@@ -392,6 +423,24 @@ public partial class App : Application
             return;
         }
 
+        if (HasArgument(args, "--render-split-dialogs"))
+        {
+            TryUseUtf8Console();
+            var splitOut = ArgumentValue(args, "--render-split-dialogs")
+                ?? Path.Combine("docs", "screenshots", "split_print_window");
+            try
+            {
+                Environment.Exit(SplitDialogsRenderCommand.Run(splitOut));
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("SPLIT DIALOGS RENDER FAIL " + exception);
+                Environment.Exit(1);
+            }
+
+            return;
+        }
+
         if (HasArgument(args, "--render-flip"))
         {
             RunRenderFlip(args);
@@ -407,15 +456,39 @@ public partial class App : Application
         // 平滑滚轮：所有窗口（主窗/设置/各对话框/内嵌表单）统一 180ms OutCubic 鼠标滚轮过渡。
         Hn.Desktop.Interaction.SmoothScroll.InstallGlobal();
 
-        _instanceGuard = SingleInstanceGuard.TryAcquire(InstanceMutexName);
-        if (_instanceGuard is null)
+        // H-4：先探测 Python 4.9.x（临时句柄，立即关闭不留自锁）；占用则通知其前端事件并退出。
+        var pythonInstance = new LegacyPythonSingleInstance(StartupPythonInstanceNames);
+        if (pythonInstance.IsOtherInstanceRunning())
         {
-            SingleInstanceSignal.Signal(InstanceActivateEventName);
+            pythonInstance.SignalFrontEvents();
+            SingleInstanceSignal.Signal(StartupActivateEventName);
+            pythonInstance.Dispose();
             Shutdown(0);
             return;
         }
 
-        _instanceSignal = new SingleInstanceSignal(InstanceActivateEventName);
+        _instanceGuard = SingleInstanceGuard.TryAcquire(StartupInstanceMutexName);
+        if (_instanceGuard is null)
+        {
+            SingleInstanceSignal.Signal(StartupActivateEventName);
+            pythonInstance.Dispose();
+            Shutdown(0);
+            return;
+        }
+
+        // 持有 Python 兼容 Mutex（legacy + SID Local；Global 尝试失败忽略），阻止随后启动的 Python 4.9.x。
+        if (!pythonInstance.TryAcquire())
+        {
+            SingleInstanceSignal.Signal(StartupActivateEventName);
+            _instanceGuard.Dispose();
+            _instanceGuard = null;
+            pythonInstance.Dispose();
+            Shutdown(0);
+            return;
+        }
+
+        _pythonInstance = pythonInstance;
+        _instanceSignal = new SingleInstanceSignal(StartupActivateEventName);
         _instanceSignal.StartListening(ActivateMainWindow);
         DesktopLog.Cleanup(AppPaths.DataDirectory);
         MigrateLegacyDataOnStartup();
@@ -484,6 +557,8 @@ public partial class App : Application
     {
         _instanceSignal?.Dispose();
         _instanceGuard?.Dispose();
+        _pythonInstance?.Dispose();
+        _pythonInstance = null;
         base.OnExit(e);
     }
 
@@ -575,9 +650,16 @@ public partial class App : Application
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         TryUseUtf8Console();
-        var outputPath = ArgumentValue(args, "--render") ?? Path.Combine("docs", "overnight_cs", "ui-render2.png");
-        var dark = HasArgument(args, "--dark");
+        var outputPath = ArgumentValue(args, "--render-readme")
+            ?? ArgumentValue(args, "--render")
+            ?? ArgumentValue(args, "--render-m2")
+            ?? ArgumentValue(args, "--render-m3")
+            ?? Path.Combine("docs", "overnight_cs", "ui-render2.png");
+        var readmeShowcase = HasArgument(args, "--render-readme");
+        var dark = HasArgument(args, "--dark") || (readmeShowcase && !HasArgument(args, "--light"));
         var runPreview = !HasArgument(args, "--no-preview");
+        var m2Showcase = HasArgument(args, "--m2") || HasArgument(args, "--render-m2");
+        var m3Showcase = HasArgument(args, "--m3") || HasArgument(args, "--render-m3");
 
         var frame = new DispatcherFrame();
         var exitCode = 1;
@@ -585,7 +667,9 @@ public partial class App : Application
         {
             try
             {
-                exitCode = await UiRenderCommand.RunAsync(outputPath, dark, runPreview).ConfigureAwait(true);
+                exitCode = readmeShowcase
+                    ? await UiRenderCommand.RunReadmeAsync(outputPath, dark).ConfigureAwait(true)
+                    : await UiRenderCommand.RunAsync(outputPath, dark, runPreview, m2Showcase, m3Showcase).ConfigureAwait(true);
             }
             catch (Exception exception)
             {

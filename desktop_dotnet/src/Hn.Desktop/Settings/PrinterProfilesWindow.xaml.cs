@@ -115,6 +115,8 @@ public partial class PrinterProfilesWindow : Window
         FlipReadySec = p.FlipReadySec,
         LandscapeFill = p.LandscapeFill,
         NextOrderGate = p.NextOrderGate,
+        SupportsColor = p.SupportsColor,
+        DefaultColorMode = p.DefaultColorMode,
         ExtensionData = new Dictionary<string, JsonElement>(p.ExtensionData),
     };
 

@@ -67,7 +67,7 @@ public static class ControlledProcessLauncher
             var full = Path.GetFullPath(filePath);
             if (!File.Exists(full)) return false;
             var ext = Path.GetExtension(full).ToLowerInvariant();
-            var allowed = ext is ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx"
+            var allowed = ext is ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".dps" or ".odp"
                 or ".txt" or ".md" or ".markdown" or ".csv" or ".rtf" or ".odt"
                 or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tif" or ".tiff";
             if (!allowed) return false;

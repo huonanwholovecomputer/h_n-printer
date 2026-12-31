@@ -160,7 +160,7 @@ internal static class InProcessStackReader
                 Label = fp.Label,
                 Pages = new List<int>(fp.Pages),
                 Duplex = fp.Duplex,
-                SecondRotate = null, // Python StackEntry.from_dict 归一化后丢弃该字段
+                SecondRotate = fp.SecondRotate,
                 Taken = e.TakenPlans.Contains(i),
                 SecondBlank = second.Count > 0 && second.All(p => p is null),
                 SecondPages = second,
@@ -179,7 +179,7 @@ internal static class InProcessStackReader
         }
 
         var plan = ManualDuplexPlanner.PlanPasses(
-            new[] { new FilePlan(fp.Label, fp.Pages, fp.Duplex, SecondRotate: null) },
+            new[] { new FilePlan(fp.Label, fp.Pages, fp.Duplex, fp.SecondRotate) },
             copies: 1,
             first: first,
             reverseSecond: true,
@@ -256,6 +256,7 @@ internal static class InProcessStackReader
         public string Label { get; set; } = string.Empty;
         public List<int> Pages { get; set; } = new();
         public bool Duplex { get; set; } = true;
+        public bool? SecondRotate { get; set; }
     }
 
     private static ParsedStack? TryLoadManifest(string batchDir)
@@ -409,6 +410,7 @@ internal static class InProcessStackReader
                     Label = GetString(fpEl, "label"),
                     Pages = pages,
                     Duplex = GetBoolPy(fpEl, "duplex", true),
+                    SecondRotate = GetPlanSecondRotate(fpEl),
                 });
             }
         }
@@ -600,6 +602,29 @@ internal static class InProcessStackReader
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 文件计划逐份 second_rotate：缺键/null => null（继承整叠 rotate）；
+    /// bool/数值/字符串按 Python _plan_rotate 同口径转 bool，未知类型按 False。
+    /// </summary>
+    private static bool? GetPlanSecondRotate(JsonElement obj)
+    {
+        if (!obj.TryGetProperty("second_rotate", out var el)
+            || el.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        return el.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => el.TryGetDouble(out var d) && d != 0,
+            JsonValueKind.String => (el.GetString() ?? string.Empty).Trim().ToLowerInvariant()
+                is "1" or "true" or "yes" or "on",
+            _ => false,
+        };
     }
 
     private static bool PyTruthy(JsonElement el) => el.ValueKind switch

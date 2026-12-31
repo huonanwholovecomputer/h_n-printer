@@ -55,6 +55,14 @@ internal static class SmoothScroll
         if (e.Handled || e.Delta == 0) return;
         if (e.OriginalSource is not DependencyObject source) return;
         var target = FindScrollableAncestor(source);
+        // 滚动面板内的下拉框/数值控件：鼠标滚轮只允许滚动外层，绝不改动控件当前值
+        // （对齐 Python _disable_combo_wheel / verify_default_task_and_scroll_ux.py）。
+        if (IsInsideClosedCombo(source))
+        {
+            if (target is not null) SmoothWheel(target, e.Delta);
+            e.Handled = true;
+            return;
+        }
         if (target is null) return;
         if (SmoothWheel(target, e.Delta))
         {
@@ -80,10 +88,26 @@ internal static class SmoothScroll
         if (e.Handled || e.Delta == 0 || sender is not DependencyObject root) return;
         var target = FindScrollableDescendant(root);
         if (target is null && e.OriginalSource is DependencyObject source) target = FindScrollableAncestor(source);
+        if (e.OriginalSource is DependencyObject wheelSource && IsInsideClosedCombo(wheelSource))
+        {
+            if (target is not null) SmoothWheel(target, e.Delta);
+            e.Handled = true;
+            return;
+        }
         if (target is not null && SmoothWheel(target, e.Delta))
         {
             e.Handled = true;
         }
+    }
+
+    /// <summary>滚轮落点是否位于一个未展开的 ComboBox 内（展开时滚动下拉项应归控件自身）。</summary>
+    private static bool IsInsideClosedCombo(DependencyObject source)
+    {
+        for (var node = source; node is not null; node = ParentOf(node))
+        {
+            if (node is ComboBox combo) return !combo.IsDropDownOpen;
+        }
+        return false;
     }
 
     private static ScrollViewer? FindScrollableDescendant(DependencyObject root)

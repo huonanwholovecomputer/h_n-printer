@@ -88,7 +88,7 @@
                                             MinWidth="0" Padding="8,3" FontSize="12"
                                             IsEnabled="{Binding CanOperate}"
                                             ToolTip="下载该订单全部文件并加入主窗口新标签页（仍由操作员点「开始打印」）" />
-                                    <Button Content="↩ 打回" Click="OnRejectOrderClick"
+                                    <Button Content="打回" Click="OnRejectOrderClick"
                                             Style="{StaticResource DangerButtonStyle}"
                                             MinWidth="0" Padding="8,3" FontSize="12" Margin="6,0,0,0"
                                             IsEnabled="{Binding CanOperate}"
@@ -121,7 +121,7 @@
             <Button x:Name="AddAllButton" Grid.Column="1" Content="全部添加到新标签页" Click="OnAddAllClick"
                     Style="{StaticResource CompactButtonStyle}" Padding="12,6" Margin="0,0,8,0"
                     ToolTip="下载全部待确认订单的文件并加入主窗口新标签页；不自动打印" />
-            <Button x:Name="RejectAllButton" Grid.Column="2" Content="↩ 全部打回" Click="OnRejectAllClick"
+            <Button x:Name="RejectAllButton" Grid.Column="2" Content="全部打回" Click="OnRejectAllClick"
                     Style="{StaticResource DangerButtonStyle}" MinWidth="0" Padding="14,6" Margin="0,0,8,0"
                     ToolTip="把全部待确认订单退回云端（需确认）" />
             <Button Grid.Column="4" Content="关闭" Click="OnCloseClick" MinWidth="96" />

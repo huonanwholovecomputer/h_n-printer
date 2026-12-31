@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using Hn.Core.Printing;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.ViewModels;
 using Hn.Persistence;
@@ -113,6 +114,34 @@ public static class RemedyReprintCommand
             }
 
             var drainTimeout = ParseInt(Value(args, "--drain-timeout"), 180, "--drain-timeout");
+            // 与原任务逐面颜色一致：优先 PassColorModes(2)，缺省回退记录级 color_mode（缺省 grayscale）。
+            var restored = PrintSprintCoordinator.JobFromRemedy(record);
+            var fallbackColor = restored.EffectiveColorMode;
+            var slotColors = build.Plan.PassColorModes(2);
+            var sides = build.Plan.SecondPass.Select((slot, index) =>
+            {
+                var colorMode = index < slotColors.Count && !string.IsNullOrWhiteSpace(slotColors[index])
+                    ? ColorModes.Normalize(slotColors[index])
+                    : fallbackColor;
+                return new PrintSide
+                {
+                    PageNumber = slot.Page,
+                    SheetIndex = slot.SheetIndex,
+                    Pass = 2,
+                    Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
+                    Label = string.IsNullOrWhiteSpace(slot.Label) ? Path.GetFileName(pdfPath) : slot.Label,
+                    Monochrome = !ColorModes.IsColor(colorMode),
+                    ColorMode = colorMode,
+                };
+            }).ToList();
+            if (sides.Count == 0)
+            {
+                writer.WriteLine("REPRINT FAILED code=INVALID_STATE error=重建出的第 2 趟没有任何槽位");
+                return 1;
+            }
+
+            var jobColorMode = sides.Any(side => ColorModes.IsColor(side.ColorMode)) ? ColorModes.Color : fallbackColor;
+            var monochrome = !ColorModes.IsColor(jobColorMode);
             var job = new PrintJobSpec
             {
             JobName = "HN|remedy pass2: " + id,
@@ -121,25 +150,12 @@ public static class RemedyReprintCommand
                 Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4" : record.Paper,
                 Orientation = "portrait",
                 Copies = 1,
-                Monochrome = true,
+                Monochrome = monochrome,
+                ColorMode = jobColorMode,
                 SplitAllowed = false,
                 ChunkPauseMs = 400,
                 DrainTimeoutSeconds = drainTimeout,
             };
-            var sides = build.Plan.SecondPass.Select(slot => new PrintSide
-            {
-                PageNumber = slot.Page,
-                SheetIndex = slot.SheetIndex,
-                Pass = 2,
-                Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
-                Label = string.IsNullOrWhiteSpace(slot.Label) ? Path.GetFileName(pdfPath) : slot.Label,
-                Monochrome = true,
-            }).ToList();
-            if (sides.Count == 0)
-            {
-                writer.WriteLine("REPRINT FAILED code=INVALID_STATE error=重建出的第 2 趟没有任何槽位");
-                return 1;
-            }
 
             var printAttempted = kind == PrintBackendKind.WinGdi;
             var backendName = printAttempted ? WinGdiPrintBackend.BackendSwitchValue : "record-only";
@@ -154,7 +170,7 @@ public static class RemedyReprintCommand
                 ? (IPrintBackend)WinGdiPrintBackend.CreateReal()
                 : new RecordOnlyBackend();
             using var deviceFrames = printAttempted && backend is WinGdiPrintBackend real
-                ? new DeviceFrameSource(real, pdfPath, monochrome: true, printer, writer)
+                ? new DeviceFrameSource(real, pdfPath, monochrome: monochrome, printer, writer, colorMode: jobColorMode)
                 : null;
             Func<PrintSide, RenderedPrintFrame?>? frameProvider = deviceFrames is null ? null : side => deviceFrames.GetFrame(side);
             using var worker = PrintWorker.ForSinglePass(backend, job, sides, frameProvider);

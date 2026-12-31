@@ -41,9 +41,9 @@
             <StackPanel>
                 <TextBlock Text="③ 看实际出纸结果，再点对应结论（只由操作员人工确认）：" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
                 <WrapPanel>
-                    <Button x:Name="ConfirmOkButton" Content="✔ 双面都正常出纸 → 人工确认支持自动双面" Click="OnConfirmOkClick"
+                    <Button x:Name="ConfirmOkButton" Content="双面都正常出纸 → 人工确认支持自动双面" Click="OnConfirmOkClick"
                             MinWidth="0" Padding="12,6" Margin="0,0,8,0" IsEnabled="False" />
-                    <Button x:Name="ConfirmFailButton" Content="✖ 只出一面 / 未双面 / 卡纸 → 人工确认不支持自动双面" Click="OnConfirmFailClick"
+                    <Button x:Name="ConfirmFailButton" Content="只出一面 / 未双面 / 卡纸 → 人工确认不支持自动双面" Click="OnConfirmFailClick"
                             MinWidth="0" Padding="12,6" IsEnabled="False" />
                 </WrapPanel>
                 <TextBlock x:Name="ElapsedText" Margin="0,8,0,0" Foreground="{DynamicResource SubtleForegroundBrush}" />

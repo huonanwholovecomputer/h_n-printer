@@ -1,6 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Hn.Core.Duplex;
 using Hn.Core.Interaction;
+using Hn.Core.Pages;
+using Hn.Core.Printing;
 using Hn.Persistence;
 using Hn.Printing;
 using Hn.Printing.Capabilities;
@@ -33,6 +36,7 @@ public sealed class PrintSprintCoordinator : IDisposable
     private readonly Func<IEnumerable<string>>? _keepPathsProvider;
     private readonly Func<DateTime> _clock;
     private readonly Func<double>? _sessionClock;
+    private readonly string _nupDirectory;
     private readonly object _notifyGate = new();
 
     private FileStream? _activeLock;
@@ -49,6 +53,9 @@ public sealed class PrintSprintCoordinator : IDisposable
     private string? _lastRemedyId;
     private int _lastQueueId;
     private PrintSprintSnapshot? _lastTerminal;
+    private PrintChunkHooks? _currentHooks;
+    private int _passProgressBase;
+    private int _jobSidesSent;
     private bool _disposed;
 
     public PrintSprintCoordinator(
@@ -58,12 +65,16 @@ public sealed class PrintSprintCoordinator : IDisposable
         Func<PrintSprintJob, IPrintBackend>? backendFactory = null,
         Func<IEnumerable<string>>? keepPathsProvider = null,
         Func<DateTime>? clock = null,
-        Func<double>? monotonicClock = null)
+        Func<double>? monotonicClock = null,
+        string? nupDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         _dataDirectory = Path.GetFullPath(dataDirectory);
         _configPath = Path.Combine(_dataDirectory, "print_config.json");
         _fileCacheRoot = Path.Combine(_dataDirectory, "file_cache");
+        _nupDirectory = Path.GetFullPath(string.IsNullOrWhiteSpace(nupDirectory)
+            ? Path.Combine(_dataDirectory, "nup_cache")
+            : nupDirectory);
         _sink = sink ?? throw new ArgumentNullException(nameof(sink));
         _thumbnailFactory = thumbnailFactory ?? DefaultThumbnail;
         _backendFactory = backendFactory;
@@ -75,6 +86,8 @@ public sealed class PrintSprintCoordinator : IDisposable
     public string LastSinkError { get; private set; } = "";
     public string ConfigPath => _configPath;
     public string FileCacheRoot => _fileCacheRoot;
+    /// <summary>N-up 拼版缓存目录（默认 dataDirectory/nup_cache；可由构造函数注入）。</summary>
+    public string NupDirectory => _nupDirectory;
     public ManualDuplexTimingPolicy.Timing? LastManualTiming { get; private set; }
 
     /// <summary>当前正在执行的任务（翻纸确认窗读取订单号/显示名；null = 无进行中任务）。</summary>
@@ -113,7 +126,11 @@ public sealed class PrintSprintCoordinator : IDisposable
         }
     }
 
-    public async Task<PrintSprintSnapshot> RunAsync(PrintSprintJob job, PrintSafetyGate gate, CancellationToken cancellationToken = default)
+    public async Task<PrintSprintSnapshot> RunAsync(
+        PrintSprintJob job,
+        PrintSafetyGate gate,
+        CancellationToken cancellationToken = default,
+        PrintChunkHooks? hooks = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(job);
@@ -138,13 +155,19 @@ public sealed class PrintSprintCoordinator : IDisposable
         _lastResult = null;
         _lastTerminal = null;
         _currentPlan = null;
+        _currentHooks = hooks;
+        _passProgressBase = 0;
+        _jobSidesSent = 0;
         IPrintBackend? backend = null;
         try
         {
             ValidateJob(job);
-            var options = BuildSequenceOptions(job, gate);
+            var colorMode = PrintColorResolver.Effective(job.ColorMode, job.Monochrome);
+            var render = PrepareRenderSource(job);
+            var options = BuildSequenceOptions(job, gate, render.Pages, colorMode);
             var plan = PrintSequencePlanner.Build(options);
             _currentPlan = plan;
+            var workerHooks = BuildWorkerHooks(hooks, plan, allowChunkCallbacks: true);
             var capabilityError = CheckAutoDuplexCapability(gate, plan, options.PrinterName);
             if (capabilityError is not null) throw new PrintFlowException(capabilityError);
             if (gate.IsPhysical && !gate.PhysicalAllowed)
@@ -163,13 +186,13 @@ public sealed class PrintSprintCoordinator : IDisposable
             Func<PrintSide, RenderedPrintFrame?>? frameProvider = null;
             if (backend is WinGdiPrintBackend real)
             {
-                _currentRenderer = new DeviceFrameRenderer(real, job.StagedPath, job.Monochrome, job.ScaleMode, job.ScalePercent, job.RenderDpi);
+                _currentRenderer = new DeviceFrameRenderer(real, render.PdfPath, colorMode, job.ScaleMode, job.ScalePercent, job.RenderDpi);
                 frameProvider = side => _currentRenderer.GetFrame(side);
             }
 
             if (plan.SingleJob is not null)
             {
-                var worker = PrintWorker.ForSinglePass(backend, plan.SingleJob, plan.SingleSides!, frameProvider);
+                var worker = PrintWorker.ForSinglePass(backend, plan.SingleJob, plan.SingleSides!, frameProvider, workerHooks);
                 _currentWorker = worker;
                 _currentPhase = PrintJobPhase.Running;
                 backend = null; // worker 接管释放
@@ -189,7 +212,7 @@ public sealed class PrintSprintCoordinator : IDisposable
             var ledger = DuplexRemedyLedger.ForConfigDirectory(_dataDirectory);
             var remedySink = new DuplexRemedyOutcomeSink(
                 ledger,
-                outcome => BuildRemedyRecord(outcome, options, plan, job, job.StagedPath, ledger),
+                outcome => BuildRemedyRecord(outcome, options, plan, job, render.PdfPath, ledger),
                 (id, _) => _lastRemedyId = id);
             _currentRemedySink = remedySink;
             var timing = ResolveManualTiming(options.PrinterName, plan.Sheets);
@@ -204,7 +227,13 @@ public sealed class PrintSprintCoordinator : IDisposable
                 GateExtra: timing.GateExtra,
                 Sheets: plan.Sheets,
                 FlipTimeoutSeconds: FlipGate.DefaultFlipTimeoutSeconds);
-            var manualWorker = PrintWorker.ForManualDuplex(backend, session, manualPlan, remedySink, frameProvider);
+            var manualWorker = PrintWorker.ForManualDuplex(
+                backend,
+                session,
+                manualPlan,
+                remedySink,
+                frameProvider,
+                BuildWorkerHooks(hooks, plan, allowChunkCallbacks: false));
             _currentWorker = manualWorker;
             _currentPhase = PrintJobPhase.Running;
             backend = null; // worker 接管释放
@@ -220,7 +249,7 @@ public sealed class PrintSprintCoordinator : IDisposable
                 return await FailCurrentAsync(exception).ConfigureAwait(false);
             }
         }
-        catch (Exception exception) when (exception is PrintFlowException or ArgumentException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException or InvalidOperationException or PrintBackendException)
+        catch (Exception exception) when (exception is PrintFlowException or ArgumentException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException or InvalidOperationException or PrintBackendException or PdfRasterException)
         {
             _lastError = exception.Message;
             _lastRemedyId = _currentRemedySink?.LastRecordId;
@@ -258,6 +287,7 @@ public sealed class PrintSprintCoordinator : IDisposable
         }
 
         _currentPhase = PrintJobPhase.ReadyForPass2;
+        _passProgressBase = _currentPlan?.Pass1Sides?.Count ?? 0;
         try
         {
             var result = await Task.Run(() => worker.RunPass2(cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -320,7 +350,23 @@ public sealed class PrintSprintCoordinator : IDisposable
     {
         var item = record.Items.FirstOrDefault() ?? new DuplexRemedyItem();
         var plan = record.FilePlans.FirstOrDefault();
-        var pages = plan?.Pages is { Count: > 0 } listed ? listed.ToList() : (item.PageCount > 0 ? Enumerable.Range(1, item.PageCount).ToList() : new List<int>());
+        List<int> pages;
+        if (record.FilePlans.Count > 0 && record.FilePlans.Any(fp => fp.Pages is { Count: > 0 }))
+        {
+            pages = record.FilePlans
+                .SelectMany(fp => fp.Pages ?? new List<int>())
+                .Where(page => page > 0)
+                .Distinct()
+                .OrderBy(page => page)
+                .ToList();
+        }
+        else
+        {
+            pages = item.PageCount > 0 ? Enumerable.Range(1, item.PageCount).ToList() : new List<int>();
+        }
+
+        var colorMode = ReadRemedyColorMode(record, plan);
+        var color = IsColor(colorMode);
         return new PrintSprintJob
         {
             Id = record.Id,
@@ -339,8 +385,33 @@ public sealed class PrintSprintCoordinator : IDisposable
             ReverseSecond = record.ReverseSecond,
             SecondRotate180 = record.SecondRotate180,
             PrinterName = record.Printer,
+            // 补救 PDF 已是最终打印件（N-up 已拼版），不可再次套用原 PagesPerSheet/页码范围。
+            PagesPerSheet = 1,
+            Collate = true,
+            ColorMode = colorMode,
+            Monochrome = !color,
+            SourcePageCount = pages.Count,
         };
     }
+
+    private static string ReadRemedyColorMode(DuplexRemedyRecord record, DuplexRemedyFilePlan? plan)
+    {
+        static string FromExtension(IReadOnlyDictionary<string, JsonElement>? data)
+        {
+            if (data is not null && data.TryGetValue("color_mode", out var value) && value.ValueKind == JsonValueKind.String)
+            {
+                return value.GetString() ?? string.Empty;
+            }
+
+            return string.Empty;
+        }
+
+        var raw = FromExtension(plan?.ExtensionData);
+        if (string.IsNullOrWhiteSpace(raw)) raw = FromExtension(record.ExtensionData);
+        return string.IsNullOrWhiteSpace(raw) ? ColorModes.Grayscale : ColorModes.Normalize(raw);
+    }
+
+    private static bool IsColor(string? colorMode) => ColorModes.IsColor(colorMode);
 
     private async Task<PrintSprintSnapshot> CompleteCurrentAsync(PrintJobRunResult result)
     {
@@ -429,6 +500,9 @@ public sealed class PrintSprintCoordinator : IDisposable
                 ["display_name"] = job.DisplayName,
                 ["duplex"] = job.Mode switch { PrintSequenceMode.AutoDuplex => "auto", PrintSequenceMode.ManualDuplex => "manual", _ => "off" },
                 ["copies"] = job.Copies,
+                ["color_mode"] = job.EffectiveColorMode,
+                ["pages_per_sheet"] = NupLayout.NormalizePagesPerSheet(job.PagesPerSheet),
+                ["collate"] = job.Collate,
                 ["first"] = job.First,
                 ["printer"] = job.PrinterName,
                 ["remedy_pending"] = "",
@@ -550,14 +624,18 @@ public sealed class PrintSprintCoordinator : IDisposable
         if (!path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) throw new PrintFlowException("主窗口打印只支持 PDF：" + job.DisplayName);
     }
 
-    private PrintSequenceOptions BuildSequenceOptions(PrintSprintJob job, PrintSafetyGate gate)
+    private PrintSequenceOptions BuildSequenceOptions(
+        PrintSprintJob job,
+        PrintSafetyGate gate,
+        IReadOnlyList<int> pages,
+        string colorMode)
     {
         var printer = gate.IsPhysical ? gate.PrinterName.Trim() : (string.IsNullOrWhiteSpace(job.PrinterName) ? "record-only" : job.PrinterName);
         var path = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath;
         return new PrintSequenceOptions
         {
             Label = string.IsNullOrWhiteSpace(job.DisplayName) ? Path.GetFileName(path) : job.DisplayName,
-            Pages = job.Pages,
+            Pages = pages,
             Copies = job.Copies,
             Mode = job.Mode,
             First = job.First,
@@ -568,13 +646,73 @@ public sealed class PrintSprintCoordinator : IDisposable
             Paper = job.Paper,
             Orientation = job.Orientation,
             DuplexMode = job.DuplexMode,
-            Monochrome = job.Monochrome,
+            Monochrome = colorMode != ColorModes.Color,
+            ColorMode = colorMode,
+            Collate = job.Collate,
             ChunkSides = job.ChunkSides,
             ChunkThreshold = job.ChunkThreshold,
             ChunkPauseMs = job.ChunkPauseMs,
             DrainTimeoutSeconds = job.DrainTimeoutSeconds,
             HealthGate = job.HealthGate,
         };
+    }
+
+    /// <summary>
+    /// 打印前按 job.Pages + PagesPerSheet + 适用格式决定是否做 N-up：适用则在注入的缓存目录生成
+    /// 矢量拼版 PDF 并返回拼版后的物理页（1..P）；不适用时保持原 PDF 与原页。原 page_range 不再二次应用。
+    /// </summary>
+    private (string PdfPath, IReadOnlyList<int> Pages) PrepareRenderSource(PrintSprintJob job)
+    {
+        var sourcePdf = job.StagedPath.Length > 0 ? job.StagedPath : job.SourcePath;
+        var requested = NupLayout.NormalizePagesPerSheet(job.PagesPerSheet);
+        if (requested <= 1 || !NupApplies(job))
+        {
+            return (sourcePdf, job.Pages);
+        }
+
+        var indices = job.Pages.Select(page => page - 1).ToList();
+        var rangeKey = BuildNupRangeKey(job, sourcePdf);
+        var imposed = NupPdfComposer.ComposeCached(
+            sourcePdf,
+            _nupDirectory,
+            requested,
+            pageIndices: indices,
+            pageRange: rangeKey);
+        var physicalPages = PdfRasterizer.GetPageCount(imposed);
+        if (physicalPages <= 0)
+        {
+            throw new PrintBackendException(PrintErrorCodes.RenderFailed, $"N-up 拼版未生成可打印页面：{job.DisplayName}");
+        }
+
+        return (imposed, Enumerable.Range(1, physicalPages).ToList());
+    }
+
+    private static bool NupApplies(PrintSprintJob job) =>
+        NupLayout.Applies(job.SourcePath) || NupLayout.Applies(job.DisplayName);
+
+    private static string BuildNupRangeKey(PrintSprintJob job, string sourcePdf)
+    {
+        var range = (job.PageRange ?? string.Empty).Trim();
+        if (range.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            var total = PdfRasterizer.GetPageCount(sourcePdf);
+            var parsed = PageRange.Parse(range, total).ToList();
+            if (parsed.Count == job.Pages.Count && parsed.SequenceEqual(job.Pages))
+            {
+                return range;
+            }
+        }
+        catch (Exception exception) when (exception is PdfRasterException or ArgumentException)
+        {
+        }
+
+        // 子集任务（封面/拆单/补救等）与 PageRange 不再一一对应：按实际选中页做隔离键。
+        return "pages:" + string.Join(",", job.Pages);
     }
 
     private string? CheckAutoDuplexCapability(PrintSafetyGate gate, PrintSequencePlan plan, string printer)
@@ -620,6 +758,23 @@ public sealed class PrintSprintCoordinator : IDisposable
     {
         var recordId = DuplexRemedyLedger.GenerateId(ledger.LoadAll().Select(record => record.Id));
         var ledgerPdf = ledger.KeepPdf(pdfPath, recordId);
+        var expandedPlans = ManualDuplexPlanner.ExpandPlansForCopies(
+            new[] { new FilePlan(options.Label, options.Pages, Duplex: true, SecondRotate: null, ColorMode: options.ColorMode) },
+            options.Copies,
+            options.Collate);
+        var remedyFilePlans = expandedPlans.Select(filePlan =>
+        {
+            var model = new DuplexRemedyFilePlan
+            {
+                Label = filePlan.Label,
+                Pages = filePlan.Pages.ToList(),
+                Duplex = filePlan.Duplex,
+                SecondRotate = filePlan.SecondRotate,
+            };
+            model.ExtensionData["color_mode"] = JsonSerializer.SerializeToElement(
+                string.IsNullOrWhiteSpace(filePlan.ColorMode) ? options.ColorMode : filePlan.ColorMode);
+            return model;
+        }).ToList();
         var reason = outcome.Kind switch
         {
             ManualDuplexOutcomeKind.Skipped => "翻纸未确认/被跳过",
@@ -638,15 +793,7 @@ public sealed class PrintSprintCoordinator : IDisposable
             secondRotate180: options.SecondRotate180,
             sheetCount: plan.Sheets,
             totalSides: plan.TotalSides,
-            filePlans: new[]
-            {
-                new DuplexRemedyFilePlan
-                {
-                    Label = options.Label,
-                    Pages = options.Pages.ToList(),
-                    Duplex = true,
-                },
-            },
+            filePlans: remedyFilePlans,
             items: new[]
             {
                 new DuplexRemedyItem
@@ -660,7 +807,7 @@ public sealed class PrintSprintCoordinator : IDisposable
                     Duplex = "on",
                     OrderNumber = job.OrderNumber ?? "",
                     PageRange = job.PageRange,
-                    PageCount = job.Pages.Count,
+                    PageCount = options.Pages.Count,
                     OwnerName = job.OwnerName ?? "",
                     IsAdminPrint = job.IsAdminPrint,
                 },
@@ -668,6 +815,9 @@ public sealed class PrintSprintCoordinator : IDisposable
             pdf: ledgerPdf);
         record.ScaleMode = string.IsNullOrWhiteSpace(job.ScaleMode) ? "fit" : job.ScaleMode;
         record.ScalePercent = job.ScalePercent > 0 ? (int)Math.Round(job.ScalePercent) : 100;
+        record.ExtensionData["color_mode"] = JsonSerializer.SerializeToElement(options.ColorMode);
+        record.ExtensionData["pages_per_sheet"] = JsonSerializer.SerializeToElement(1); // 留存 PDF 已是拼版终稿
+        record.ExtensionData["collate"] = JsonSerializer.SerializeToElement(options.Collate);
         if (recordId.Length > 0) record.Id = recordId;
         return record;
     }
@@ -743,7 +893,35 @@ public sealed class PrintSprintCoordinator : IDisposable
         _currentRemedySink = null;
         _currentRenderer = null;
         _currentSession = null;
+        _currentHooks = null;
+        _passProgressBase = 0;
+        _jobSidesSent = 0;
         _currentPhase = PrintJobPhase.Pending;
+    }
+
+    /// <summary>
+    /// 把编排层的「本次运行已送 / 本次运行总面数」折算成「本任务累计已送 / 本任务总面数」
+    /// （手动双面两趟合起来算一个任务；第 2 趟从第 1 趟结束处接着数），再转发给对话框 hooks。
+    /// </summary>
+    private PrintChunkHooks? BuildWorkerHooks(PrintChunkHooks? source, PrintSequencePlan plan, bool allowChunkCallbacks)
+    {
+        if (source is null)
+        {
+            return null;
+        }
+
+        var onProgress = source.OnProgress is null
+            ? null
+            : new Action<int, int>((sentInRun, _) =>
+            {
+                var sent = _passProgressBase + sentInRun;
+                if (sent > _jobSidesSent) _jobSidesSent = sent;
+                source.OnProgress(_jobSidesSent, plan.TotalSides);
+            });
+        return new PrintChunkHooks(
+            allowChunkCallbacks ? source.OnChunkStart : null,
+            allowChunkCallbacks ? source.ChunkGate : null,
+            onProgress);
     }
 
     public void Dispose()
@@ -774,17 +952,17 @@ public sealed class PrintSprintCoordinator : IDisposable
     {
         private readonly WinGdiPrintBackend _backend;
         private readonly string _pdfPath;
-        private readonly bool _monochrome;
+        private readonly string _colorMode;
         private readonly string _scaleMode;
         private readonly double _scalePercent;
         private readonly int _renderDpi;
         private RasterFrameSource? _frames;
 
-        public DeviceFrameRenderer(WinGdiPrintBackend backend, string pdfPath, bool monochrome, string? scaleMode = null, double scalePercent = 100, int renderDpi = 0)
+        public DeviceFrameRenderer(WinGdiPrintBackend backend, string pdfPath, string colorMode, string? scaleMode = null, double scalePercent = 100, int renderDpi = 0)
         {
             _backend = backend;
             _pdfPath = pdfPath;
-            _monochrome = monochrome;
+            _colorMode = ColorModes.Normalize(colorMode);
             _scaleMode = scaleMode is "fit" or "actual" or "percent" ? scaleMode : "fit";
             _scalePercent = double.IsFinite(scalePercent) ? Math.Clamp(scalePercent, 10, 400) : 100;
             _renderDpi = Math.Max(0, renderDpi);
@@ -802,7 +980,8 @@ public sealed class PrintSprintCoordinator : IDisposable
                     Dpi = metrics.DpiX,
                     PrintableWidth = metrics.PrintableWidth,
                     PrintableHeight = metrics.PrintableHeight,
-                    MonochromeDevice = _monochrome,
+                    MonochromeDevice = _colorMode != ColorModes.Color,
+                    ColorMode = _colorMode,
                     ScaleMode = _scaleMode,
                     ScalePercent = _scalePercent,
                     DpiCap = _renderDpi,

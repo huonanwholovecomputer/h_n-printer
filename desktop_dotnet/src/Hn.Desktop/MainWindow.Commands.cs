@@ -378,8 +378,27 @@ public partial class MainWindow
             return;
         }
 
+        if (ctrl && (mods & (ModifierKeys.Alt | ModifierKeys.Windows)) == 0
+            && key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
+        {
+            e.Handled = true;
+            var delta = key is Key.OemPlus or Key.Add ? 1 : -1;
+            AdjustSelectedCopiesFromShortcut(delta);
+            return;
+        }
+
         if (textEditing)
         {
+            return;
+        }
+
+        // Python verify_open_and_copies_shortcut.py：表格获焦时回车打开选中的全部文件（等同双击，原件优先），
+        // Ctrl+Enter 已在上面分流到开始打印；不在输入框/下拉框里抢回车。
+        if (key == Key.Enter && (mods & (ModifierKeys.Alt | ModifierKeys.Shift | ModifierKeys.Windows)) == 0
+            && FileList.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            OpenSelectedFilesDefault();
             return;
         }
 
@@ -596,14 +615,19 @@ public partial class MainWindow
             AgentImageOrientation = source.AgentImageOrientation,
             AgentMdEngine = source.AgentMdEngine,
             AgentXlsxOptionsJson = source.AgentXlsxOptionsJson,
+            AgentPptOptionsJson = source.AgentPptOptionsJson,
             AgentRemark = source.AgentRemark,
             CopiesText = source.CopiesText,
             PageRange = source.PageRange,
             FirstPageSimplex = source.FirstPageSimplex,
             SimplexPages = source.SimplexPages,
+            ColorMode = source.EffectiveColorMode,
+            PagesPerSheet = source.EffectivePagesPerSheet,
+            Collate = source.EffectiveCollate,
             BlankTailExclude = source.BlankTailExclude,
         };
         if (source.PageCount is int pages && pages > 0) copy.ApplyInspect(pages, source.LandscapePages);
+        copy.CopyPptConversionStateFrom(source);
         // 严禁把原 _rowCloudTasks[source] 复制给新标签页副本（避免补打新页篡改/串单到原云端订单）！
         if (_convertedPreview.TryGetValue(source, out var pdf)) _convertedPreview[copy] = pdf;
         return copy;
@@ -694,9 +718,11 @@ public partial class MainWindow
             if (Marquee.Width <= 0 || Marquee.Height <= 0) return;
             var bounds = new Rect(0, 0, AdornedElement.RenderSize.Width, AdornedElement.RenderSize.Height);
             drawingContext.PushClip(new RectangleGeometry(bounds));
-            var fill = new SolidColorBrush(Color.FromArgb(42, 0, 120, 212));
+            var accent = (Application.Current?.TryFindResource("AccentBrush") as SolidColorBrush)?.Color
+                ?? Color.FromRgb(0x25, 0x63, 0xEB);
+            var fill = new SolidColorBrush(Color.FromArgb(42, accent.R, accent.G, accent.B));
             fill.Freeze();
-            var pen = new Pen(new SolidColorBrush(Color.FromRgb(0, 120, 212)), 1);
+            var pen = new Pen(new SolidColorBrush(accent), 1);
             pen.Freeze();
             drawingContext.DrawRectangle(fill, pen, Marquee);
             drawingContext.Pop();
@@ -1009,14 +1035,7 @@ public partial class MainWindow
 
     private void OpenFileExternally(FileRow row)
     {
-        var path = File.Exists(row.Path) ? row.Path : row.StagedPath;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            StatusBlock.Text = $"原文件不存在：{row.Label}";
-            return;
-        }
-
-        if (Hn.Desktop.Preferences.ControlledProcessLauncher.TryOpenDocument(path))
+        if (TryOpenRowFile(row, out var path))
         {
             StatusBlock.Text = $"已用系统默认程序打开：{row.Label}";
             PushLog($"打开/预览原文件：{row.Label}");
@@ -1025,5 +1044,101 @@ public partial class MainWindow
         {
             StatusBlock.Text = $"无法用系统默认程序打开：{row.Label}（仅支持文档/图片类文件，可执行文件/脚本已拒绝）";
         }
+    }
+
+    /// <summary>原件优先；原件不存在时回退暂存副本。只读操作，不看冻结状态。</summary>
+    private static bool TryOpenRowFile(FileRow row, out string path)
+    {
+        path = File.Exists(row.Path) ? row.Path : row.StagedPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        return Hn.Desktop.Preferences.ControlledProcessLauncher.TryOpenDocument(path);
+    }
+
+    /// <summary>回车打开表格选中的全部文件：与双击同一口径（原件优先），多选逐个打开并汇总日志。</summary>
+    internal void OpenSelectedFilesDefault()
+    {
+        var rows = SelectedRows();
+        if (rows.Count == 0) return;
+        var opened = 0;
+        var failed = new List<string>();
+        foreach (var row in rows)
+        {
+            if (TryOpenRowFile(row, out _)) opened++;
+            else failed.Add(row.Label);
+        }
+
+        if (opened > 0)
+        {
+            StatusBlock.Text = $"已用系统默认程序打开 {opened} 个文件。";
+        }
+
+        if (opened > 1) PushLog($"已用默认程序打开 {opened} 个文件");
+        if (failed.Count > 0)
+        {
+            var summary = string.Join("、", failed.Take(5)) + (failed.Count > 5 ? "…" : "");
+            StatusBlock.Text = $"有文件没能打开（{summary}）；请检查原文件是否存在或系统关联。";
+            PushLog("有文件没能打开（找不到原文件，或系统没有关联的打开方式）：" + summary);
+        }
+    }
+
+    /// <summary>
+    /// Ctrl+= / Ctrl+-：对表格选中的每个文件各自 ±1 份（不是把面板值套给整片选区）；
+    /// 夹在 1–99（对齐 Python COPIES_MIN/MAX 与 _on_shortcut_copies）；冻结页拒绝修改。
+    /// </summary>
+    internal void AdjustSelectedCopiesFromShortcut(int delta)
+    {
+        var rows = SelectedRows();
+        if (rows.Count == 0)
+        {
+            PushLog("没选中文件：Ctrl+= / Ctrl+- 改的是选中文件的份数");
+            StatusBlock.Text = "没选中文件：请先在文件表格里选中要改份数的行。";
+            return;
+        }
+        if (_activeTab.IsFrozen)
+        {
+            PushLog("当前标签页已锁定，份数不能改（要改请右键「添加到新标签页」）");
+            StatusBlock.Text = "当前标签页已锁定，份数不能改。";
+            return;
+        }
+
+        var step = delta >= 0 ? 1 : -1;
+        var limit = step > 0 ? FileRow.MaxCopies : FileRow.MinCopies;
+        var changed = 0;
+        var atLimit = 0;
+        foreach (var row in rows)
+        {
+            var old = Math.Clamp(row.Copies ?? FileRow.MinCopies, FileRow.MinCopies, FileRow.MaxCopies);
+            var next = Math.Clamp(old + step, FileRow.MinCopies, FileRow.MaxCopies);
+            if (next == old)
+            {
+                atLimit++;
+                continue;
+            }
+            row.CopiesText = next.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            changed++;
+        }
+
+        if (changed == 0)
+        {
+            if (atLimit > 0)
+            {
+                PushLog($"选中的 {atLimit} 个文件都已经是 {limit} 份了，不能再{(step > 0 ? "加" : "减")}");
+                StatusBlock.Text = $"选中的文件都已经是 {limit} 份了。";
+            }
+            return;
+        }
+
+        RefreshTotals();
+        // 份数变化会改变「多份对照」可用性（仅份数 > 1 且物理页数 > 1 可启用）。
+        UpdateRowDependentControls();
+        SaveWorkspaceState();
+        var message = $"份数{(step > 0 ? "加" : "减")} 1：{changed} 个文件"
+            + (atLimit > 0 ? $"（另 {atLimit} 个已在 {limit} 份边界）" : "");
+        StatusBlock.Text = message + "。";
+        PushLog(message);
     }
 }

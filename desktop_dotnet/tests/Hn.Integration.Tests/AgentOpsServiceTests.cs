@@ -301,4 +301,132 @@ public class AgentOpsServiceTests
             try { Directory.Delete(dir, true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task Agent_ops_accept_validate_and_echo_color_collate_pages_per_sheet_with_pricing()
+    {
+        var dir = TempDir();
+        var state = Path.Combine(dir, "agent_api.json");
+        var token = AgentApiServer.GenerateToken();
+        var pdf = Path.Combine(dir, "TEST-m2.pdf");
+        File.WriteAllText(pdf, "%PDF-1.4\n" + string.Concat(Enumerable.Repeat("/Type /Page\n", 8)) + "%%EOF");
+        var png = MakeFile(dir, "TEST-m2.png");
+        await using var server = await AgentApiServer.StartAsync(new AgentApiOptions { Token = token, StateFile = state });
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri(server.BaseUrl) };
+            var added = await OkAsync(client, token, "files.add", new
+            {
+                paths = new[] { pdf },
+                options = new { color_mode = "color", collate = false, pages_per_sheet = 4, copies = 2, duplex = "on" },
+            });
+            var job = added["jobs"]![0]!;
+            Assert.Equal("color", job["color_mode"]!.GetValue<string>());
+            Assert.False(job["collate"]!.GetValue<bool>());
+            Assert.Equal(4, job["pages_per_sheet"]!.GetValue<int>());
+            Assert.Equal("on", job["duplex"]!.GetValue<string>());
+            // 8 页彩色 N-up 4 双面 × 2 份：物理 2 版 = 1 张 × 0.60 × 2 = 1.20
+            Assert.Equal(1.20, job["cost"]!.GetValue<double>(), 6);
+            Assert.Equal(1.20, added["brief"]!["cost"]!.GetValue<double>(), 6);
+
+            // N-up 后仅 1 版：单页硬闸门强制单面，彩色单面计价 1 张 × 0.40 × 2 = 0.80
+            var nupSingle = await OkAsync(client, token, "files.update", new { tab = "1", index = 0, pages_per_sheet = 8 });
+            Assert.Equal("off", nupSingle["duplex"]!.GetValue<string>());
+            Assert.Equal(8, nupSingle["pages_per_sheet"]!.GetValue<int>());
+            Assert.Equal(0.80, nupSingle["cost"]!.GetValue<double>(), 6);
+            Assert.Equal("color", nupSingle["color_mode"]!.GetValue<string>());
+
+            var updated = await OkAsync(client, token, "files.update", new { tab = "1", index = 0, color_mode = "bw", collate = true, pages_per_sheet = 2, duplex = "on" });
+            Assert.Equal("bw", updated["color_mode"]!.GetValue<string>());
+            Assert.True(updated["collate"]!.GetValue<bool>());
+            Assert.Equal(2, updated["pages_per_sheet"]!.GetValue<int>());
+            Assert.Equal("on", updated["duplex"]!.GetValue<string>());
+
+            var detail = await OkAsync(client, token, "tabs.get", new { tab = "1" });
+            var detailJob = detail["jobs"]![0]!;
+            Assert.Equal("bw", detailJob["color_mode"]!.GetValue<string>());
+            Assert.True(detailJob["collate"]!.GetValue<bool>());
+            Assert.Equal(2, detailJob["pages_per_sheet"]!.GetValue<int>());
+
+            var (badColor, badColorJson) = await CallAsync(client, token, "files.update", new { tab = "1", index = 0, color_mode = "sepia" });
+            Assert.Equal(HttpStatusCode.BadRequest, badColor);
+            Assert.Equal("invalid", badColorJson["error"]!["code"]!.GetValue<string>());
+            var (badCollate, badCollateJson) = await CallAsync(client, token, "files.update", new { tab = "1", index = 0, collate = 1 });
+            Assert.Equal(HttpStatusCode.BadRequest, badCollate);
+            Assert.Equal("invalid", badCollateJson["error"]!["code"]!.GetValue<string>());
+            var (badNupChoice, badNupJson) = await CallAsync(client, token, "files.update", new { tab = "1", index = 0, pages_per_sheet = 3 });
+            Assert.Equal(HttpStatusCode.BadRequest, badNupChoice);
+            Assert.Equal("invalid", badNupJson["error"]!["code"]!.GetValue<string>());
+
+            var imageAdd = await OkAsync(client, token, "files.add", new { paths = new[] { png } });
+            Assert.Equal("grayscale", imageAdd["jobs"]![0]!["color_mode"]!.GetValue<string>());
+            Assert.True(imageAdd["jobs"]![0]!["collate"]!.GetValue<bool>());
+            Assert.Equal(1, imageAdd["jobs"]![0]!["pages_per_sheet"]!.GetValue<int>());
+            var (badImageNup, badImageNupJson) = await CallAsync(client, token, "files.update", new { tab = "1", index = 1, pages_per_sheet = 4 });
+            Assert.Equal(HttpStatusCode.BadRequest, badImageNup);
+            Assert.Equal("invalid", badImageNupJson["error"]!["code"]!.GetValue<string>());
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Agent_host_sync_roundtrips_color_collate_pages_per_sheet()
+    {
+        var dir = TempDir();
+        try
+        {
+            var pdf = Path.Combine(dir, "TEST-host-m2.pdf");
+            File.WriteAllText(pdf, "%PDF-1.4\n" + string.Concat(Enumerable.Repeat("/Type /Page\n", 8)) + "%%EOF");
+            var captured = new List<AgentHostJob>();
+            var service = new AgentOpsService(new AgentOpsOptions
+            {
+                ReadHostJobs = _ => new[]
+                {
+                    new AgentHostJob
+                    {
+                        Path = pdf, Name = "TEST-host-m2.pdf", Copies = 2, Duplex = "on", PageCount = 8, PagesKnown = true,
+                        ColorMode = "color", Collate = false, PagesPerSheet = 4,
+                    },
+                },
+                ApplyHostJobsAsync = (_, jobs, _) =>
+                {
+                    captured = jobs.ToList();
+                    return Task.CompletedTask;
+                },
+            });
+            var handlers = service.Handlers();
+            var tabs = (await handlers["tabs.get"](new JsonObject { ["tab"] = "1" }, CancellationToken.None))!;
+            var job = tabs["jobs"]![0]!;
+            Assert.Equal("color", job["color_mode"]!.GetValue<string>());
+            Assert.False(job["collate"]!.GetValue<bool>());
+            Assert.Equal(4, job["pages_per_sheet"]!.GetValue<int>());
+            Assert.Equal(1.20, job["cost"]!.GetValue<double>(), 6);
+            Assert.Single(captured);
+            Assert.Equal("color", captured[0].ColorMode);
+            Assert.False(captured[0].Collate);
+            Assert.Equal(4, captured[0].PagesPerSheet);
+
+            var updated = (await handlers["files.update"](
+                new JsonObject
+                {
+                    ["tab"] = "1", ["index"] = 0,
+                    ["color_mode"] = "bw", ["collate"] = true, ["pages_per_sheet"] = 2,
+                }, CancellationToken.None))!;
+            Assert.Equal("bw", updated["color_mode"]!.GetValue<string>());
+            Assert.True(updated["collate"]!.GetValue<bool>());
+            Assert.Equal(2, updated["pages_per_sheet"]!.GetValue<int>());
+            Assert.Single(captured);
+            Assert.Equal("bw", captured[0].ColorMode);
+            Assert.True(captured[0].Collate);
+            Assert.Equal(2, captured[0].PagesPerSheet);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
 }

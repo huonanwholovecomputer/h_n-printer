@@ -14,6 +14,8 @@ internal sealed record PublisherSession(
     string OwnerName = "",
     decimal SimplexPrice = 0.30m,
     decimal DuplexPrice = 0.40m,
+    decimal ColorSimplexPrice = 0.40m,
+    decimal ColorDuplexPrice = 0.60m,
     bool CloudEnabled = false) : IDisposable
 {
     public bool IsConfigured => Client is not null;
@@ -35,6 +37,8 @@ internal static class PublisherSessionFactory
             var ownerName = ReadString(root["cloud_owner_name"]);
             var simplex = ReadDecimal(root["price_simplex"], 0.30m);
             var duplex = ReadDecimal(root["price_duplex"], 0.40m);
+            var colorSimplex = ReadDecimal(root["color_simplex_price"], 0.40m);
+            var colorDuplex = ReadDecimal(root["color_duplex_price"], 0.60m);
             var cloudEnabled = ReadBool(root["cloud_enabled"]);
             var options = CloudClientOptions.FromConfig(root, dir);
             if (!options.IsConfigured)
@@ -47,6 +51,8 @@ internal static class PublisherSessionFactory
                     ownerName,
                     simplex,
                     duplex,
+                    colorSimplex,
+                    colorDuplex,
                     cloudEnabled);
             }
 
@@ -57,7 +63,7 @@ internal static class PublisherSessionFactory
                 Token = token,
                 ClientId = options.ClientId,
             });
-            return new PublisherSession(dir, store, client, null, ownerName, simplex, duplex, true);
+            return new PublisherSession(dir, store, client, null, ownerName, simplex, duplex, colorSimplex, colorDuplex, true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
         {

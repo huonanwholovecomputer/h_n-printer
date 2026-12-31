@@ -11,7 +11,7 @@ public sealed class LogBrushConverter : IValueConverter
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
         var text = value as string ?? "";
-        var key = "SubtleForegroundBrush";
+        var key = "LogForegroundBrush";
         if (text.Contains("成功") || text.Contains("已连接") || text.Contains("已启用") || text.Contains("已复制") || text.Contains("已启动") || text.Contains('✅'))
         {
             key = "SuccessBrush";
@@ -26,7 +26,7 @@ public sealed class LogBrushConverter : IValueConverter
         }
 
         return Application.Current?.TryFindResource(key) as Brush
-            ?? new SolidColorBrush(Color.FromRgb(0x6C, 0x6F, 0x85));
+            ?? new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80));
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>

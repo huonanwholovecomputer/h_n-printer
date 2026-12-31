@@ -79,6 +79,8 @@ public partial class PublisherSubmitWindow : Window
         _ownerName = _session.OwnerName;
         _pricing.SimplexPrice = _session.SimplexPrice > 0 ? _session.SimplexPrice : 0.30m;
         _pricing.DuplexPrice = _session.DuplexPrice > 0 ? _session.DuplexPrice : 0.40m;
+        _pricing.ColorSimplexPrice = _session.ColorSimplexPrice > 0 ? _session.ColorSimplexPrice : 0.40m;
+        _pricing.ColorDuplexPrice = _session.ColorDuplexPrice > 0 ? _session.ColorDuplexPrice : 0.60m;
 
         FilesGrid.ItemsSource = _files;
         InitStaticCombos();
@@ -193,7 +195,11 @@ public partial class PublisherSubmitWindow : Window
                 row.AgentImageOrientation,
                 row.BundleId,
                 "",
-                OnFileRowChanged);
+                OnFileRowChanged,
+                row.ColorMode,
+                row.EffectivePagesPerSheet,
+                row.Collate,
+                row.AgentPptOptionsJson);
             _files.Add(item);
             if (item.PageCount <= 0 && File.Exists(path))
             {
@@ -796,6 +802,12 @@ public partial class PublisherSubmitWindow : Window
 
     internal string CurrentPriceDetailText() => (_lastFeeEstimate ?? ComputeCurrentFee()).DetailText;
 
+    /// <summary>复制价格 / 详细价格的页数闸门（空串=允许；非空=中文拦截原因）。</summary>
+    internal string CopyPriceBlockMessage(bool detail = false) =>
+        PublisherWorkbenchLogic.CopyBlockMessage(
+            CollectFiles(),
+            detail ? "复制详细价格" : "复制价格");
+
     private void RefreshFee()
     {
         if (FeeSummaryLabel is null || FeeTotalLabel is null) return;
@@ -806,20 +818,45 @@ public partial class PublisherSubmitWindow : Window
         FeeSummaryLabel.ToolTip = est.SummaryText;
         FeeTotalLabel.Text = est.PriceText;
 
-        var hasFiles = _files.Count > 0;
-        if (CopyPriceButton is not null && (_copyPriceFeedbackTimer is null || !_copyPriceFeedbackTimer.IsEnabled))
+        var priceBlock = CopyPriceBlockMessage(false);
+        var detailBlock = CopyPriceBlockMessage(true);
+        if (CopyPriceButton is not null)
         {
-            CopyPriceButton.IsEnabled = hasFiles;
+            if (priceBlock.Length > 0)
+            {
+                CopyPriceButton.IsEnabled = false;
+                CopyPriceButton.ToolTip = priceBlock;
+            }
+            else if (_copyPriceFeedbackTimer is null || !_copyPriceFeedbackTimer.IsEnabled)
+            {
+                CopyPriceButton.IsEnabled = true;
+                CopyPriceButton.ToolTip = "复制当前价格到剪贴板";
+            }
         }
-        if (CopyDetailPriceButton is not null && (_copyDetailFeedbackTimer is null || !_copyDetailFeedbackTimer.IsEnabled))
+        if (CopyDetailPriceButton is not null)
         {
-            CopyDetailPriceButton.IsEnabled = hasFiles;
+            if (detailBlock.Length > 0)
+            {
+                CopyDetailPriceButton.IsEnabled = false;
+                CopyDetailPriceButton.ToolTip = detailBlock;
+            }
+            else if (_copyDetailFeedbackTimer is null || !_copyDetailFeedbackTimer.IsEnabled)
+            {
+                CopyDetailPriceButton.IsEnabled = true;
+                CopyDetailPriceButton.ToolTip = "复制逐文件计费明细与合计到剪贴板";
+            }
         }
     }
 
     private void OnCopyPriceClick(object sender, RoutedEventArgs e)
     {
-        if (_files.Count == 0) return;
+        var block = CopyPriceBlockMessage(false);
+        if (block.Length > 0)
+        {
+            NoteLabel.Text = block;
+            RefreshFee();
+            return;
+        }
         var est = ComputeCurrentFee();
         _lastFeeEstimate = est;
         try
@@ -836,7 +873,13 @@ public partial class PublisherSubmitWindow : Window
 
     private void OnCopyDetailPriceClick(object sender, RoutedEventArgs e)
     {
-        if (_files.Count == 0) return;
+        var block = CopyPriceBlockMessage(true);
+        if (block.Length > 0)
+        {
+            NoteLabel.Text = block;
+            RefreshFee();
+            return;
+        }
         var est = ComputeCurrentFee();
         _lastFeeEstimate = est;
         try
@@ -862,7 +905,7 @@ public partial class PublisherSubmitWindow : Window
         {
             timer.Stop();
             button.Content = defaultLabel;
-            button.IsEnabled = _files.Count > 0;
+            RefreshFee();
         };
         timer.Start();
     }

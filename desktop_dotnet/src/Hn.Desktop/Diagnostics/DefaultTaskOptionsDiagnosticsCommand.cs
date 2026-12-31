@@ -81,7 +81,10 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
         DefaultTaskOptionsWindow window;
         try
         {
-            window = new DefaultTaskOptionsWindow(configPath);
+            window = new DefaultTaskOptionsWindow(
+                configPath,
+                new[] { "QueueColor", "QueueMono", "QueueUnknown" },
+                queue => queue == "QueueColor" ? true : queue == "QueueMono" ? false : null);
         }
         catch (Exception exception)
         {
@@ -100,6 +103,24 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
         Check("worksheet enabled when range active", window.WorksheetBox.IsEnabled);
         Check("simplex pages gray when simplex disabled", !window.SimplexPagesBox.IsEnabled);
         Check("dpi default", window.DpiBox.Text == "0");
+        Check("default color grayscale", SelectedTag(window.ColorModeBox) == "grayscale");
+        Check("default pages_per_sheet 1", SelectedTag(window.PagesPerSheetBox) == "1");
+        Check("default collate true", SelectedTag(window.CollateBox) == "true");
+        Check("printer color rows 3", window.PrinterColorRows.Count == 3);
+        Check("printer color cap true", window.CapabilityLabelFor("QueueColor").Contains("支持"));
+        Check("printer color cap false", window.CapabilityLabelFor("QueueMono").Contains("不支持"));
+        Check("printer color cap unknown", window.CapabilityLabelFor("QueueUnknown").Contains("未知"));
+        Check("ppt default layout slides", SelectedTag(window.PptLayoutBox) == "slides");
+        Check("ppt default slides_per_page 4", SelectedTag(window.PptSlidesPerPageBox) == "4");
+        Check("ppt default handout_order horizontal", SelectedTag(window.PptHandoutOrderBox) == "horizontal");
+        Check("ppt default orientation auto", SelectedTag(window.PptOrientationBox) == "auto");
+        Check("ppt default frame false", window.PptFrameSlidesCheck.IsChecked != true);
+        Check("ppt default hidden false", window.PptPrintHiddenCheck.IsChecked != true);
+        Check("ppt spp gray when layout slides", !window.PptSlidesPerPageBox.IsEnabled && !window.PptSlidesPerPageLabel.IsEnabled);
+        Check("ppt order gray when layout slides", !window.PptHandoutOrderBox.IsEnabled && !window.PptHandoutOrderLabel.IsEnabled);
+        Check("ppt orientation gray when layout slides", !window.PptOrientationBox.IsEnabled && !window.PptOrientationLabel.IsEnabled);
+        Check("ppt frame enabled when layout slides", window.PptFrameSlidesCheck.IsEnabled);
+        Check("ppt hidden enabled when layout slides", window.PptPrintHiddenCheck.IsEnabled);
 
         var noDirty = window.SaveDirtyOptions();
         Check("no dirty -> no writes", noDirty.Count == 0);
@@ -126,11 +147,31 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
         window.SimplexEnabledBox.IsChecked = true;
         Check("simplex pages enabled after toggle", window.SimplexPagesBox.IsEnabled);
         window.SimplexPagesBox.Text = "1-3";
+        SelectTag(window.ColorModeBox, "color");
+        SelectTag(window.PagesPerSheetBox, "4");
+        SelectTag(window.CollateBox, "false");
+        SelectTag(window.PptLayoutBox, "handouts");
+        Check("ppt spp enabled after handouts", window.PptSlidesPerPageBox.IsEnabled && window.PptSlidesPerPageLabel.IsEnabled);
+        Check("ppt orientation enabled after handouts", window.PptOrientationBox.IsEnabled && window.PptOrientationLabel.IsEnabled);
+        Check("ppt order enabled for default 4-up handouts", window.PptHandoutOrderBox.IsEnabled && window.PptHandoutOrderLabel.IsEnabled);
+        SelectTag(window.PptSlidesPerPageBox, "2");
+        Check("ppt order gray for handouts 2-up", !window.PptHandoutOrderBox.IsEnabled && !window.PptHandoutOrderLabel.IsEnabled);
+        SelectTag(window.PptSlidesPerPageBox, "6");
+        Check("ppt order enabled for handouts 6-up", window.PptHandoutOrderBox.IsEnabled && window.PptHandoutOrderLabel.IsEnabled);
+        window.PptFrameSlidesCheck.IsChecked = true;
+        window.PptPrintHiddenCheck.IsChecked = true;
+        var colorRow = window.PrinterColorRows.First(row => row.QueueName == "QueueColor");
+        for (var i = 0; i < colorRow.Combo.Items.Count; i++)
+        {
+            if ((colorRow.Combo.Items[i] as ComboBoxItem)?.Tag as string == "color") colorRow.Combo.SelectedIndex = i;
+        }
 
         var written = window.SaveDirtyOptions();
         var expected = new HashSet<string>(StringComparer.Ordinal)
         {
             "duplex", "duplex_mode", "fit", "scale", "print_range", "selection", "worksheet", "dpi", "simplex_enabled", "simplex_pages",
+            "color_mode", "pages_per_sheet", "collate", "profiles:QueueColor.default_color_mode",
+            "ppt_layout", "ppt_slides_per_page", "ppt_frame_slides", "ppt_print_hidden",
         };
         Check("dirty writes exact keys", expected.SetEquals(written));
         Check("backup created equals original", File.Exists(backupPath) && File.ReadAllText(backupPath, Encoding.UTF8) == raw);
@@ -150,6 +191,15 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
             Check("dpi saved", to.GetProperty("dpi").GetInt32() == 300);
             Check("simplex enabled saved", to.GetProperty("simplex_enabled").GetBoolean());
             Check("simplex pages saved", to.GetProperty("simplex_pages").GetString() == "1-3");
+            Check("color mode saved", to.GetProperty("color_mode").GetString() == "color");
+            Check("pages per sheet saved", to.GetProperty("pages_per_sheet").GetInt32() == 4);
+            Check("collate saved", to.GetProperty("collate").GetBoolean() == false);
+            Check("ppt layout saved", to.GetProperty("ppt_layout").GetString() == "handouts");
+            Check("ppt slides_per_page saved", to.GetProperty("ppt_slides_per_page").GetInt32() == 6);
+            Check("ppt frame saved", to.GetProperty("ppt_frame_slides").GetBoolean());
+            Check("ppt hidden saved", to.GetProperty("ppt_print_hidden").GetBoolean());
+            Check("ppt unchanged order not created", !to.TryGetProperty("ppt_handout_order", out _));
+            Check("ppt unchanged orientation not created", !to.TryGetProperty("ppt_handout_orientation", out _));
             Check("unknown nested preserved", to.GetProperty("unknown_future").GetProperty("keep")[2].GetInt32() == 3);
             Check("root unknown preserved", r.GetProperty("root_unknown").GetProperty("x").GetInt32() == 1);
             Check("unmodified paper not created", !to.TryGetProperty("paper", out _));
@@ -162,14 +212,22 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
         SelectTag(window.DuplexBox, "off");
         SelectTag(window.PrintRangeBox, "workbook");
         window.SimplexEnabledBox.IsChecked = false;
+        SelectTag(window.PptLayoutBox, "slides");
+        SelectTag(window.PptSlidesPerPageBox, "9"); // 灰掉：不应写回
+        window.PptFrameSlidesCheck.IsChecked = false;
         Check("scale gray again", !window.ScaleBox.IsEnabled);
         Check("duplex_mode gray again", !window.DuplexModeBox.IsEnabled);
         Check("selection gray when workbook", !window.SelectionBox.IsEnabled);
         Check("worksheet gray when workbook", !window.WorksheetBox.IsEnabled);
         Check("simplex pages gray again", !window.SimplexPagesBox.IsEnabled);
+        Check("ppt spp gray again", !window.PptSlidesPerPageBox.IsEnabled);
+        Check("ppt order gray again", !window.PptHandoutOrderBox.IsEnabled);
+        Check("ppt orientation gray again", !window.PptOrientationBox.IsEnabled);
+        Check("ppt frame still enabled in slides", window.PptFrameSlidesCheck.IsEnabled);
 
         var writtenSecond = window.SaveDirtyOptions();
         Check("second save excludes gray keys", !new[] { "scale", "duplex_mode", "selection", "worksheet", "simplex_pages" }.Any(writtenSecond.Contains));
+        Check("second save excludes gray ppt keys", !new[] { "ppt_slides_per_page", "ppt_handout_order", "ppt_handout_orientation" }.Any(writtenSecond.Contains));
         using (var after = JsonDocument.Parse(File.ReadAllText(configPath, Encoding.UTF8)))
         {
             var to = after.RootElement.GetProperty("default_task_options");
@@ -182,6 +240,10 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
             Check("fit now cols", to.GetProperty("fit").GetString() == "cols");
             Check("range now workbook", to.GetProperty("print_range").GetString() == "workbook");
             Check("simplex now disabled", !to.GetProperty("simplex_enabled").GetBoolean());
+            Check("ppt layout now slides", to.GetProperty("ppt_layout").GetString() == "slides");
+            Check("gray ppt slides_per_page kept 6", to.GetProperty("ppt_slides_per_page").GetInt32() == 6);
+            Check("ppt frame now false", !to.GetProperty("ppt_frame_slides").GetBoolean());
+            Check("ppt hidden still true", to.GetProperty("ppt_print_hidden").GetBoolean());
         }
 
         Console.WriteLine($"TASK OPTIONS PROBE {(failures.Count == 0 ? "OK" : "FAIL")} checks={checks} failures={failures.Count}");
@@ -200,7 +262,16 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
         var workDir = Path.Combine(Path.GetTempPath(), "hn-task-options-render-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workDir);
         var configPath = Path.Combine(workDir, "print_config.json");
-        File.WriteAllText(configPath, "{\"default_task_options\":{\"duplex\":\"on\",\"duplex_mode\":\"long-edge\",\"paper\":\"A4\",\"orientation\":\"portrait\",\"margin_top_cm\":1,\"margin_bottom_cm\":1,\"margin_left_cm\":1,\"margin_right_cm\":1,\"header_cm\":0,\"footer_cm\":0,\"center_h\":true,\"center_v\":false,\"fit\":\"cols\",\"scale\":100,\"print_range\":\"active\",\"selection\":\"\",\"worksheet\":\"\",\"dpi\":0,\"image_orientation\":\"auto\",\"blank_tail\":true,\"simplex_enabled\":false,\"simplex_pages\":\"\",\"md_engine\":\"auto\"}}", new UTF8Encoding(false));
+        File.WriteAllText(configPath, "{\"default_task_options\":{\"duplex\":\"on\",\"duplex_mode\":\"long-edge\",\"color_mode\":\"color\",\"pages_per_sheet\":4,\"collate\":false,\"paper\":\"A4\",\"orientation\":\"portrait\",\"margin_top_cm\":1,\"margin_bottom_cm\":1,\"margin_left_cm\":1,\"margin_right_cm\":1,\"header_cm\":0,\"footer_cm\":0,\"center_h\":true,\"center_v\":false,\"fit\":\"cols\",\"scale\":100,\"print_range\":\"active\",\"selection\":\"\",\"worksheet\":\"\",\"dpi\":0,\"image_orientation\":\"auto\",\"blank_tail\":true,\"simplex_enabled\":false,\"simplex_pages\":\"\",\"md_engine\":\"auto\",\"ppt_layout\":\"handouts\",\"ppt_slides_per_page\":4,\"ppt_handout_order\":\"horizontal\",\"ppt_handout_orientation\":\"auto\",\"ppt_frame_slides\":true,\"ppt_print_hidden\":false}}", new UTF8Encoding(false));
+        var sampleQueues = new[] { "示例彩色喷墨", "示例黑白激光", "示例未知设备" };
+        PrinterProfileStore.WriteFile(
+            PrinterProfileStore.ProfilesPathFor(configPath),
+            new Dictionary<string, PrinterProfile>
+            {
+                ["示例彩色喷墨"] = new PrinterProfile { SupportsColor = true, DefaultColorMode = "color", Note = "诊断示例队列（临时配置）" },
+                ["示例黑白激光"] = new PrinterProfile { SupportsColor = false, DefaultColorMode = "", Note = "诊断示例队列（临时配置）" },
+                ["示例未知设备"] = new PrinterProfile { SupportsColor = null, DefaultColorMode = "grayscale", Note = "诊断示例队列（临时配置）" },
+            });
         try
         {
             if (dark)
@@ -208,17 +279,25 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
                 ThemeManager.ApplyDark(Application.Current, true);
             }
 
-            var window = new DefaultTaskOptionsWindow(configPath);
-            const int width = 780;
-            const int height = 810;
-            if (window.Content is not FrameworkElement content)
+            var window = new DefaultTaskOptionsWindow(configPath, sampleQueues, _ => null);
+            // 仅诊断截图临时设为 1084 高：需完整展示 M2 颜色/队列行 + M3 演示文稿默认版式卡 + 底部按钮；
+            // 生产窗口默认高度保持 740（MinHeight 560），内部 ScrollViewer 负责滚动。
+            window.Height = 1084;
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            System.Threading.Thread.Sleep(120);
+            window.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            if (window.Content is not FrameworkElement)
             {
                 throw new InvalidOperationException("默认任务参数窗口没有可渲染的内容树");
             }
-
-            content.Measure(new Size(width, height));
-            content.Arrange(new Rect(0, 0, width, height));
-            content.UpdateLayout();
+            var width = (int)Math.Round(window.ActualWidth);
+            var height = (int)Math.Round(window.ActualHeight);
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             var background = new DrawingVisual();
             using (var dc = background.RenderOpen())
@@ -227,13 +306,14 @@ internal static class DefaultTaskOptionsDiagnosticsCommand
             }
 
             bitmap.Render(background);
-            bitmap.Render(content);
+            bitmap.Render(window);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using (var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 encoder.Save(stream);
             }
+            window.Close();
 
             Console.WriteLine($"TASK OPTIONS RENDER SAVED {fullPath} ({width}x{height})");
             return 0;

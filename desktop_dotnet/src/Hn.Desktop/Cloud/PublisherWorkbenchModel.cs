@@ -2,11 +2,14 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Hn.Cloud;
 using Hn.Core.Duplex;
 using Hn.Core.Pages;
+using Hn.Core.Presentation;
 using Hn.Core.Pricing;
+using Hn.Core.Printing;
 using Hn.Persistence;
 using Hn.Raster;
 
@@ -89,6 +92,110 @@ internal static class PublisherWorkbenchLogic
         new PublisherDuplexOption("on", "双面"),
         new PublisherDuplexOption("off", "单面"),
     };
+
+    public static readonly IReadOnlyList<PublisherColorOption> ColorOptions = new[]
+    {
+        new PublisherColorOption(ColorModes.Grayscale, "灰度"),
+        new PublisherColorOption(ColorModes.Bw, "纯黑白"),
+        new PublisherColorOption(ColorModes.Color, "彩色"),
+    };
+
+    public static readonly IReadOnlyList<PublisherNupOption> NupOptions = new[]
+    {
+        new PublisherNupOption(1, "1页"),
+        new PublisherNupOption(2, "2页"),
+        new PublisherNupOption(4, "4页"),
+        new PublisherNupOption(6, "6页"),
+        new PublisherNupOption(8, "8页"),
+        new PublisherNupOption(16, "16页"),
+    };
+
+    public static readonly IReadOnlyList<PublisherCollateOption> CollateOptions = new[]
+    {
+        new PublisherCollateOption(true, "对照"),
+        new PublisherCollateOption(false, "非对照"),
+    };
+
+    /// <summary>表格内含 N-up 选项目完整中文说明（ToolTip/日志共用；下拉只显示紧凑标签）。</summary>
+    public static string NupFullLabel(int pagesPerSheet) => NupLayout.NormalizePagesPerSheet(pagesPerSheet) switch
+    {
+        2 => "每版 2 页",
+        4 => "每版 4 页",
+        6 => "每版 6 页",
+        8 => "每版 8 页",
+        16 => "每版 16 页",
+        _ => "每版 1 页（正常）",
+    };
+
+    /// <summary>表格内含对照选项的完整中文说明（ToolTip/明细共用；下拉只显示紧凑标签）。</summary>
+    public static string CollateFullLabel(bool collate) =>
+        collate ? "对照（1,2,3 1,2,3）" : "非对照（1,1,1 2,2,2）";
+
+    public static string NormalizeColorMode(string? value) => ColorModes.Normalize(value);
+
+    public static string ColorModeLabel(string? value) => ColorModes.Normalize(value) switch
+    {
+        ColorModes.Bw => "纯黑白",
+        ColorModes.Color => "彩色",
+        _ => "灰度",
+    };
+
+    public static string CollateLabel(bool collate) => collate ? "对照" : "非对照";
+
+    /// <summary>
+    /// 演示文稿版式中文摘要（只用于文件名 ToolTip 提示，不参与页面/计价/提交）：
+    /// 空 / {} → 跟随默认（空串）；否则显示 幻灯片 / 讲义（每页 N 张）/ 备注页 / 大纲。
+    /// </summary>
+    public static string PptSummary(string? pptOptionsJson)
+    {
+        if (string.IsNullOrWhiteSpace(pptOptionsJson))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(pptOptionsJson) is not JsonObject obj || obj.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var options = PptOptions.FromJson(obj);
+            if (options is null)
+            {
+                return string.Empty;
+            }
+
+            return options.Layout switch
+            {
+                PptOptions.LayoutHandouts => $"讲义（每页 {options.SlidesPerPage} 张）",
+                PptOptions.LayoutNotes => "备注页",
+                PptOptions.LayoutOutline => "大纲",
+                _ => "幻灯片",
+            };
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// 复制价格/计费明细的页数闸门（与 MainWindow.PriceCopyBlockMessage / PriceCopyGuard 同口径）：
+    /// 没有文件或任一文件页数未确定（PageCount&lt;=0）都返回中文拦截原因；空串表示允许复制。
+    /// </summary>
+    public static string CopyBlockMessage(IReadOnlyList<PublisherFileIntent> files, string action)
+    {
+        if (files.Count == 0)
+        {
+            return $"还没有添加文件，暂不能{action}。";
+        }
+
+        var states = files.Select(f => new PriceCopyJobState(
+            string.IsNullOrWhiteSpace(f.FileName) ? Path.GetFileName(f.Path) : f.FileName,
+            f.PageCount > 0));
+        return PriceCopyGuard.BlockMessage(states, action);
+    }
 
     public static string MapError(string? code, string? fallback)
     {
@@ -208,19 +315,32 @@ internal static class PublisherWorkbenchLogic
         string? pageRange,
         string? simplexPages,
         decimal simplexPrice,
-        decimal duplexPrice)
+        decimal duplexPrice,
+        string? colorMode = null,
+        decimal? colorSimplexPrice = null,
+        decimal? colorDuplexPrice = null,
+        int pagesPerSheet = 1)
     {
         if (pageCount <= 0) return (0, 0, 0m);
         var effectivePages = PageRange.Count(pageRange, pageCount);
         var count = Math.Max(1, copies);
         if (effectivePages <= 0) return (0, 0, 0m);
 
-        // 硬规矩 1：1 页永远按单面计
-        var effDuplex = effectivePages <= 1 ? "off" : (string.Equals(duplex, "on", StringComparison.OrdinalIgnoreCase) ? "on" : "off");
+        var color = ColorModes.Normalize(colorMode);
+        var nup = NupLayout.NormalizePagesPerSheet(pagesPerSheet);
+        var physicalPages = nup > 1 ? NupLayout.PageCount(effectivePages, nup) : effectivePages;
+        if (physicalPages <= 0) return (0, 0, 0m);
+
+        // 硬规矩 1：1 页 / N-up 后仅 1 版永远按单面计
+        var effDuplex = physicalPages <= 1 ? "off" : (string.Equals(duplex, "on", StringComparison.OrdinalIgnoreCase) ? "on" : "off");
         int sheetsPerCopy;
         if (effDuplex == "off")
         {
-            sheetsPerCopy = effectivePages;
+            sheetsPerCopy = physicalPages;
+        }
+        else if (nup > 1)
+        {
+            sheetsPerCopy = (physicalPages + 1) / 2;
         }
         else
         {
@@ -230,8 +350,19 @@ internal static class PublisherWorkbenchLogic
             sheetsPerCopy = pairs + remainder;
         }
 
-        var (cost, _) = PrintPriceCalculator.CalcCost(pageCount, count, effDuplex, simplexPrice, duplexPrice, pageRange, simplexPages);
-        return (effectivePages * count, sheetsPerCopy * count, Math.Round(cost, 2, MidpointRounding.AwayFromZero));
+        var (cost, _) = PrintPriceCalculator.CalcCost(
+            pageCount,
+            count,
+            effDuplex,
+            simplexPrice,
+            duplexPrice,
+            pageRange,
+            simplexPages,
+            color,
+            colorSimplexPrice,
+            colorDuplexPrice,
+            nup);
+        return (physicalPages * count, sheetsPerCopy * count, Math.Round(cost, 2, MidpointRounding.AwayFromZero));
     }
 
     /// <summary>统一计算工作台费用汇总、直接显示价格文案与可复制的详细价格明细。</summary>
@@ -246,6 +377,8 @@ internal static class PublisherWorkbenchLogic
     {
         var sp = pricing.SimplexPrice;
         var dp = pricing.DuplexPrice;
+        var csp = pricing.ColorSimplexPrice;
+        var cdp = pricing.ColorDuplexPrice;
         int totPages = 0, totSheets = 0, unknownCnt = 0;
         decimal baseCost = 0m;
         var detail = new System.Text.StringBuilder();
@@ -257,19 +390,36 @@ internal static class PublisherWorkbenchLogic
             var f = files[i];
             var copies = Math.Max(1, f.Copies);
             var rangeText = string.IsNullOrWhiteSpace(f.PageRange) ? "全部" : f.PageRange.Trim();
+            var colorMode = ColorModes.Normalize(f.ColorMode);
+            var colorLabel = ColorModeLabel(colorMode);
+            var nup = NupLayout.NormalizePagesPerSheet(f.PagesPerSheet);
+            var collateLabel = CollateLabel(f.Collate);
             if (f.PageCount <= 0)
             {
                 unknownCnt++;
                 var dupLabelUnknown = string.Equals(f.Duplex, "on", StringComparison.OrdinalIgnoreCase) ? "双面" : "单面";
                 detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{i + 1}. {f.FileName}"));
                 detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"   {copies}x {dupLabelUnknown} 范围:{rangeText}（待测页）"));
+                detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"   颜色:{colorLabel} · 每版 {nup} 页 · {collateLabel}（页数尚未确定，暂不计费）"));
                 continue;
             }
 
             var effectivePages = PageRange.Count(f.PageRange, f.PageCount);
-            var effDuplex = effectivePages <= 1 ? "off" : (string.Equals(f.Duplex, "on", StringComparison.OrdinalIgnoreCase) ? "on" : "off");
-            var (ep, sh, cost) = EstimateFileCost(f.PageCount, copies, effDuplex, f.PageRange, f.SimplexPages, sp, dp);
-            var (_, formula) = PrintPriceCalculator.CalcCost(f.PageCount, copies, effDuplex, sp, dp, f.PageRange, f.SimplexPages);
+            var physicalPages = nup > 1 ? NupLayout.PageCount(effectivePages, nup) : effectivePages;
+            var effDuplex = physicalPages <= 1 ? "off" : (string.Equals(f.Duplex, "on", StringComparison.OrdinalIgnoreCase) ? "on" : "off");
+            var (ep, sh, cost) = EstimateFileCost(f.PageCount, copies, effDuplex, f.PageRange, f.SimplexPages, sp, dp, colorMode, csp, cdp, nup);
+            var (_, formula) = PrintPriceCalculator.CalcCost(
+                f.PageCount,
+                copies,
+                effDuplex,
+                sp,
+                dp,
+                f.PageRange,
+                f.SimplexPages,
+                colorMode,
+                csp,
+                cdp,
+                nup);
             totPages += ep;
             totSheets += sh;
             baseCost += cost;
@@ -277,6 +427,7 @@ internal static class PublisherWorkbenchLogic
             var dupLabel = effDuplex == "on" ? "双面" : "单面";
             detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{i + 1}. {f.FileName}"));
             detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"   {copies}x {dupLabel} 范围:{rangeText}"));
+            detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"   颜色:{colorLabel} · 每版 {nup} 页 · {collateLabel}"));
             if (!string.IsNullOrWhiteSpace(formula))
             {
                 detail.AppendLine(string.Create(CultureInfo.InvariantCulture, $"   {formula} = ¥{cost:0.00}"));
@@ -451,6 +602,21 @@ public sealed record PublisherDuplexOption(string Value, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record PublisherColorOption(string Value, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record PublisherNupOption(int Value, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record PublisherCollateOption(bool Value, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed record PublisherDeviceInfo(
     string ClientId,
     string Label,
@@ -517,6 +683,8 @@ public sealed class PublisherPricingConfig
 {
     public decimal SimplexPrice { get; set; } = 0.30m;
     public decimal DuplexPrice { get; set; } = 0.40m;
+    public decimal ColorSimplexPrice { get; set; } = 0.40m;
+    public decimal ColorDuplexPrice { get; set; } = 0.60m;
     public decimal CoverPagePrice { get; set; } = 0.10m;
     public List<string> DeliveryLocations { get; } = new();
     public Dictionary<string, double> DeliveryPercentages { get; } = new(StringComparer.Ordinal);
@@ -536,6 +704,10 @@ public sealed class PublisherPricingConfig
         if (sp > 0) SimplexPrice = (decimal)sp;
         var dp = PublisherSubmitWorker.ReadDouble(pr["duplex_price"], (double)DuplexPrice);
         if (dp > 0) DuplexPrice = (decimal)dp;
+        var csp = PublisherSubmitWorker.ReadDouble(pr["color_simplex_price"], (double)ColorSimplexPrice);
+        if (csp > 0) ColorSimplexPrice = (decimal)csp;
+        var cdp = PublisherSubmitWorker.ReadDouble(pr["color_duplex_price"], (double)ColorDuplexPrice);
+        if (cdp > 0) ColorDuplexPrice = (decimal)cdp;
         var cp = PublisherSubmitWorker.ReadDouble(pr["cover_page_price"], (double)CoverPagePrice);
         if (cp >= 0) CoverPagePrice = (decimal)cp;
 
@@ -596,6 +768,10 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
     private string _duplex = "on";
     private string _pageRange = "";
     private int _advOptionIndex;
+    private string _colorMode = ColorModes.Default;
+    private int _pagesPerSheet = 1;
+    private bool _collate = true;
+    private string _pptOptionsJson = "{}";
 
     public PublisherFileRow(
         string path,
@@ -609,7 +785,11 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
         string imageOrientation = "auto",
         string bundleId = "",
         string bundleLabel = "",
-        Action? onChanged = null)
+        Action? onChanged = null,
+        string? colorMode = null,
+        int pagesPerSheet = 1,
+        bool collate = true,
+        string? pptOptionsJson = null)
     {
         _onChanged = onChanged;
         Path = path ?? "";
@@ -621,6 +801,10 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
         _pageRange = (pageRange ?? "").Trim();
         var hasSp = !string.IsNullOrWhiteSpace(simplexPages);
         _advOptionIndex = hasSp && blankTailExclude ? 3 : (hasSp ? 1 : (blankTailExclude ? 2 : 0));
+        _colorMode = ColorModes.Normalize(colorMode);
+        _pagesPerSheet = NupLayout.Applies(Path) ? NupLayout.NormalizePagesPerSheet(pagesPerSheet) : 1;
+        _collate = collate;
+        _pptOptionsJson = string.IsNullOrWhiteSpace(pptOptionsJson) ? "{}" : pptOptionsJson!;
         ImageOrientation = string.IsNullOrWhiteSpace(imageOrientation) ? "auto" : imageOrientation;
         BundleId = bundleId ?? "";
         BundleLabel = bundleLabel ?? "";
@@ -631,6 +815,36 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
     public string ImageOrientation { get; }
     public string BundleId { get; }
     public string BundleLabel { get; }
+
+    /// <summary>演示文稿版式覆盖 JSON（稀疏六键；"{}" = 跟随全局默认；非演示文稿保持 "{}"）。</summary>
+    public string PptOptionsJson
+    {
+        get => _pptOptionsJson;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? "{}" : value;
+            if (_pptOptionsJson == next) return;
+            _pptOptionsJson = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PptSummary));
+            OnPropertyChanged(nameof(FileNameTooltip));
+        }
+    }
+
+    /// <summary>演示文稿版式摘要（仅 ToolTip；非演示文稿或跟随默认时为空串）。</summary>
+    public string PptSummary => PptOptions.IsPresentation(Path)
+        ? PublisherWorkbenchLogic.PptSummary(_pptOptionsJson)
+        : string.Empty;
+
+    /// <summary>文件名 ToolTip：完整路径（演示文稿有版式覆盖时附中文摘要）。</summary>
+    public string FileNameTooltip
+    {
+        get
+        {
+            var summary = PptSummary;
+            return summary.Length > 0 ? $"{Path}\n演示文稿版式：{summary}" : Path;
+        }
+    }
 
     public int PageCount
     {
@@ -647,17 +861,32 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
             }
             OnPropertyChanged();
             OnPropertyChanged(nameof(PageCountDisplay));
-            OnPropertyChanged(nameof(IsDuplexEditable));
-            OnPropertyChanged(nameof(DuplexTooltip));
+            NotifyPhysicalDependentProperties();
             _onChanged?.Invoke();
         }
     }
 
     public string PageCountDisplay => _pageCount > 0 ? _pageCount.ToString(CultureInfo.InvariantCulture) : "—";
 
-    public bool IsDuplexEditable => _pageCount != 1;
+    public int EffectivePages => _pageCount > 0 ? Hn.Core.Pages.PageRange.Count(_pageRange, _pageCount) : 0;
 
-    public string DuplexTooltip => _pageCount == 1 ? "1 页文件自动单面" : "选择单面或双面打印";
+    /// <summary>有效页数按 N-up 折算后的物理版面数（0=页数未定，N-up=1 时等于有效页数）。</summary>
+    public int PhysicalPages
+    {
+        get
+        {
+            var effective = EffectivePages;
+            if (effective <= 0) return 0;
+            var nup = NupLayout.Applies(Path) ? NupLayout.NormalizePagesPerSheet(_pagesPerSheet) : 1;
+            return NupLayout.PageCount(effective, nup);
+        }
+    }
+
+    public bool IsDuplexEditable => PhysicalPages != 1;
+
+    public string DuplexTooltip => PhysicalPages == 1
+        ? (_pageCount == 1 ? "1 页文件自动单面" : "每版拼版后仅 1 版，自动单面")
+        : "选择单面或双面打印";
 
     public string CopiesText
     {
@@ -667,8 +896,11 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
             var next = value ?? "";
             if (_copiesText == next) return;
             _copiesText = next;
+            NormalizeCollate();
             OnPropertyChanged();
             OnPropertyChanged(nameof(Copies));
+            OnPropertyChanged(nameof(IsCollateEditable));
+            OnPropertyChanged(nameof(CollateTooltip));
             _onChanged?.Invoke();
         }
     }
@@ -679,10 +911,10 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
 
     public string Duplex
     {
-        get => _pageCount == 1 ? "off" : _duplex;
+        get => PhysicalPages == 1 ? "off" : _duplex;
         set
         {
-            var next = _pageCount == 1 ? "off" : (string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "on");
+            var next = PhysicalPages == 1 ? "off" : (string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "on");
             if (_duplex == next) return;
             _duplex = next;
             OnPropertyChanged();
@@ -699,9 +931,74 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
             if (_pageRange == next) return;
             _pageRange = next;
             OnPropertyChanged();
+            NotifyPhysicalDependentProperties();
             _onChanged?.Invoke();
         }
     }
+
+    public string ColorMode
+    {
+        get => _colorMode;
+        set
+        {
+            var next = ColorModes.Normalize(value);
+            if (_colorMode == next) return;
+            _colorMode = next;
+            OnPropertyChanged();
+            _onChanged?.Invoke();
+        }
+    }
+
+    public bool IsNupEditable => NupLayout.Applies(Path);
+
+    public string NupTooltip => IsNupEditable
+        ? $"每版打印页数：{PublisherWorkbenchLogic.NupFullLabel(PagesPerSheet)}（可选 1/2/4/6/8/16 页，仅 PDF / Word 系 / 纯文本可用）"
+        : "该文件格式不支持每版多页（仅 PDF / Word 系 / 纯文本）；当前为每版 1 页（正常）";
+
+    public int PagesPerSheet
+    {
+        get => NupLayout.Applies(Path) ? _pagesPerSheet : 1;
+        set
+        {
+            var next = NupLayout.Applies(Path) ? NupLayout.NormalizePagesPerSheet(value) : 1;
+            if (_pagesPerSheet == next) return;
+            _pagesPerSheet = next;
+            OnPropertyChanged();
+            NotifyPhysicalDependentProperties();
+            _onChanged?.Invoke();
+        }
+    }
+
+    public bool IsCollateEditable => Copies > 1 && PhysicalPages > 1;
+
+    public string CollateTooltip
+    {
+        get
+        {
+            if (Copies <= 1) return "仅多份（份数 > 1）时需要选择对照方式";
+            if (PhysicalPages <= 1) return "仅 1 版文件无需选择对照方式";
+            return $"对照（1,2,3 1,2,3）=逐份成套输出；非对照（1,1,1 2,2,2）=逐页连打";
+        }
+    }
+
+    public bool Collate
+    {
+        get => _collate;
+        set
+        {
+            var next = IsCollateEditable ? value : true;
+            if (_collate == next) return;
+            _collate = next;
+            OnPropertyChanged();
+            _onChanged?.Invoke();
+        }
+    }
+
+    public bool IsAdvOptionEditable => PagesPerSheet <= 1;
+
+    public string AdvOptionTooltip => IsAdvOptionEditable
+        ? "封面单面 / 去末尾空白等附加选项"
+        : "每版多页时不适用附加选项（封面单面 / 去末尾空白）";
 
     public int AdvOptionIndex
     {
@@ -724,8 +1021,8 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
         Path,
         FileName,
         Copies,
-        // 硬规矩 1：1 页文件提交时生效双面恒为 off
-        PageCount == 1 ? "off" : Duplex,
+        // 硬规矩 1：1 页 / N-up 后仅 1 版提交时生效双面恒为 off
+        Duplex,
         PageRange,
         SimplexPages,
         BlankTailExclude,
@@ -733,12 +1030,40 @@ public sealed class PublisherFileRow : INotifyPropertyChanged
         sortIndex,
         BundleId,
         BundleLabel,
-        PageCount);
+        PageCount,
+        ColorMode,
+        Collate,
+        PagesPerSheet,
+        PptOptionsJson);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+
+    private void NotifyPhysicalDependentProperties()
+    {
+        NormalizeCollate();
+        OnPropertyChanged(nameof(EffectivePages));
+        OnPropertyChanged(nameof(PhysicalPages));
+        OnPropertyChanged(nameof(Duplex));
+        OnPropertyChanged(nameof(IsDuplexEditable));
+        OnPropertyChanged(nameof(DuplexTooltip));
+        OnPropertyChanged(nameof(IsCollateEditable));
+        OnPropertyChanged(nameof(CollateTooltip));
+        OnPropertyChanged(nameof(IsAdvOptionEditable));
+        OnPropertyChanged(nameof(AdvOptionTooltip));
+    }
+
+    /// <summary>对照不可用（份数=1 或物理页=1）时回到默认“对照”，对齐 FileRow/主窗口口径。</summary>
+    private void NormalizeCollate()
+    {
+        if (!IsCollateEditable && !_collate)
+        {
+            _collate = true;
+            OnPropertyChanged(nameof(Collate));
+        }
+    }
 }
 
 public sealed record PublisherTrackedOrderRow(

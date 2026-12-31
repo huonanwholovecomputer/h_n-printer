@@ -7,8 +7,11 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Hn.Cloud;
 using CorePageRange = Hn.Core.Pages.PageRange;
+using Hn.Core.Presentation;
+using Hn.Core.Printing;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.Engine;
@@ -19,6 +22,7 @@ using Hn.Desktop.ViewModels;
 using Hn.Desktop.Interaction;
 using Hn.Documents.Fonts;
 using Hn.Documents.Conversion;
+using Hn.Documents.Presentation;
 using Hn.Raster;
 using Hn.Engine.Client;
 using Hn.Persistence;
@@ -114,6 +118,7 @@ public partial class MainWindow : Window
         set
         {
             _sprintDataDirectory = string.IsNullOrWhiteSpace(value) ? AppPaths.DataDirectory : value;
+            _printerColorCaps.Clear();
             if (_activeTab is not null)
             {
                 LoadPricesFromConfig();
@@ -127,9 +132,11 @@ public partial class MainWindow : Window
 
     internal Func<PrintSprintJob, byte[]?>? PrintThumbnailFactory { get; set; }
     internal Func<PrintSprintJob, IPrintBackend>? PrintBackendFactory { get; set; }
+    /// <summary>测试可注入文档转换委托（替代真实 Office/LibreOffice 转换；默认走 DocumentConversionService）。</summary>
+    internal Func<FileRow, string, CloudPrintTask?, DocumentConversionOptions, CancellationToken, Task<DocumentConversionResult>>? ConversionDelegate { get; set; }
     /// <summary>测试可替换翻纸确认交互（默认弹 ManualDuplexWindow；测试可模拟操作员显式继续/跳过）。</summary>
     internal Func<PrintSprintCoordinator, Task>? ManualFlipHandler { get; set; }
-    /// <summary>测试可替换空白率拆单/取走确认（默认 MessageBox YesNo）。</summary>
+    /// <summary>测试可替换空白率拆单/取走确认（默认驱动统一拆单常驻窗 SplitPrintDialog）。</summary>
     internal Func<BlankSplitPrompt, Task<bool>>? BlankSplitPromptHandler { get; set; }
     internal string? TrayLedgerPath { get; set; }
     public BlankSplitBatchResult? LastBlankSplitResult { get; private set; }
@@ -204,7 +211,7 @@ public partial class MainWindow : Window
     {
         if (string.Equals(Environment.GetEnvironmentVariable("HN_DESKTOP_HEADLESS"), "1", StringComparison.Ordinal)) return true;
         var args = Environment.GetCommandLineArgs();
-        return args.Any(arg => arg is "--selftest" or "--self-test" or "--diagnostic" or "--engine-probe" or "--render");
+        return args.Any(arg => arg is "--selftest" or "--self-test" or "--diagnostic" or "--engine-probe" or "--render" or "--render-m2" or "--render-m3");
     }
 
     private string ExternalPrintLedgerPath => Path.Combine(SprintDataDirectory, "external_prints.json");
@@ -421,6 +428,9 @@ public partial class MainWindow : Window
     private bool _loadingPrinters;
     private decimal _simplexPrice = 0.2m;
     private decimal _duplexPrice = 0.3m;
+    private decimal _colorSimplexPrice = 0.4m;
+    private decimal _colorDuplexPrice = 0.6m;
+    private readonly Dictionary<string, bool?> _printerColorCaps = new(StringComparer.OrdinalIgnoreCase);
     private int _globalDpi;
     private List<FileRow>? _undoClearFiles;
     private MainTab? _undoClearTab;
@@ -481,7 +491,7 @@ public partial class MainWindow : Window
     // 文件列表操作（UI 与 selftest 共用）
     // ============================================================
 
-    public void AddPaths(IEnumerable<string> paths)
+    public void AddPaths(IEnumerable<string> paths, Action<FileRow>? configureNewRow = null)
     {
         var added = 0;
         var skipped = 0;
@@ -505,6 +515,9 @@ public partial class MainWindow : Window
             }
 
             var row = new FileRow(path, staged);
+            ApplyNewRowDefaults(row);
+            configureNewRow?.Invoke(row);
+            InitializePptRowState(row);
             Files.Add(row);
             addedRows.Add(row);
             added++;
@@ -548,7 +561,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>添加文件（先同步落列表）→ 再对新增 .pdf 批量调引擎 <c>pdf.inspect</c> 取页数。</summary>
-    public async Task AddPathsAsync(IEnumerable<string> paths)
+    public async Task AddPathsAsync(IEnumerable<string> paths, Action<FileRow>? configureNewRow = null)
     {
         var list = (paths ?? Enumerable.Empty<string>())
             .Where(path => !string.IsNullOrWhiteSpace(path))
@@ -559,7 +572,7 @@ public partial class MainWindow : Window
         }
 
         var before = Files.Count;
-        AddPaths(list);
+        AddPaths(list, configureNewRow);
         var added = Files.Skip(before).ToList();
         if (added.Count == 0)
         {
@@ -588,6 +601,7 @@ public partial class MainWindow : Window
             var converted = await ConvertToPdfAsync(row, null, conversionIndex, CancellationToken.None).ConfigureAwait(true);
             if (converted is null) continue;
             _convertedPreview[row] = converted;
+            if (row.IsPresentation) MarkPptAppliedAfterConversion(row);
             CopyConvertedPdfToDesktop(row, converted);
             try
             {
@@ -1051,7 +1065,7 @@ public partial class MainWindow : Window
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "添加打印文件（PDF / Office / 图片 / Markdown / 文本）",
-            Filter = "所有支持的文件|*.pdf;*.doc;*.docx;*.wps;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb;*.et;*.ppt;*.pptx;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.md;*.txt;*.csv|PDF 文件|*.pdf|所有文件|*.*",
+            Filter = "所有支持的文件|*.pdf;*.doc;*.docx;*.wps;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb;*.et;*.ppt;*.pptx;*.dps;*.odp;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.md;*.txt;*.csv|演示文稿|*.ppt;*.pptx;*.dps;*.odp|PDF 文件|*.pdf|所有文件|*.*",
             Multiselect = true,
         };
         if (dialog.ShowDialog(this) == true)
@@ -1262,9 +1276,27 @@ public partial class MainWindow : Window
     internal async Task<FileRow?> AddCloudTaskAsync(CloudPrintTask task, string localPath)
     {
         var before = Files.Count;
-        await AddPathsAsync(new[] { localPath }).ConfigureAwait(true);
+        await AddPathsAsync(new[] { localPath }, row =>
+        {
+            // 转换前先落云任务的引擎/版式选项，确保导入后的页数/预览按云端版式转换。
+            row.AgentImageOrientation = string.IsNullOrWhiteSpace(task.ImageOrientation) ? "auto" : task.ImageOrientation;
+            row.AgentMdEngine = task.MdEngine ?? "";
+            row.AgentPptOptionsJson = string.IsNullOrWhiteSpace(task.PptOptionsJson) ? "{}" : task.PptOptionsJson;
+        }).ConfigureAwait(true);
         var added = Files.Skip(before).FirstOrDefault();
         if (added is null) return null;
+        added.CopiesText = Math.Max(1, task.Copies).ToString(CultureInfo.InvariantCulture);
+        added.AgentDuplex = string.Equals(task.Duplex, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "on";
+        added.PageRange = task.PageRange ?? "";
+        added.SimplexPages = task.SimplexPages ?? "";
+        added.PagesPerSheet = added.NupApplies ? NupLayout.NormalizePagesPerSheet(task.PagesPerSheet) : 1;
+        added.Collate = task.Collate;
+        added.ColorMode = ColorModes.Normalize(task.ColorMode);
+        added.BlankTailExclude = task.BlankTailExclude;
+        added.AgentImageOrientation = string.IsNullOrWhiteSpace(task.ImageOrientation) ? "auto" : task.ImageOrientation;
+        added.AgentMdEngine = task.MdEngine ?? "";
+        added.AgentPptOptionsJson = string.IsNullOrWhiteSpace(task.PptOptionsJson) ? "{}" : task.PptOptionsJson;
+        if (added.IsPresentation) InitializePptRowState(added);
         _rowCloudTasks[added] = task;
         PushLog($"云端任务 #{task.TaskId}（订单 {task.OrderNumber}）：已加入主窗口列表，等待操作员点击打印。");
         return added;
@@ -1316,6 +1348,14 @@ public partial class MainWindow : Window
 
     internal async Task<PrintSprintSnapshot> RunPrintSprintAsync(PrintSafetyGate gate, PrintSequenceMode? modeOverride, CancellationToken cancellationToken = default, bool? interactive = null)
     {
+        if (BlockedByPendingPptReconvert(Files, "打印"))
+        {
+            var blocked = new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, PptPendingGateMessage, null, 0, 0, null, null);
+            LastPrintSnapshot = blocked;
+            LastErrorText = PptPendingGateMessage;
+            return blocked;
+        }
+
         PrintSprintSnapshot result;
         await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
         try
@@ -1383,15 +1423,42 @@ public partial class MainWindow : Window
                 .Concat(jobs.SelectMany(job => new[] { job.SourcePath, job.StagedPath }))
                 .Concat(PrintSprintCoordinator.CollectQueuedFilePaths(configPath)));
         _printCoordinator = coordinator;
-        var allowInteractive = interactive ?? (settings.BlankSplitAsk && ReadBlankSplitInteractive());
+        // 2026-12-31：blank_split_interactive 跟随 interactive（人工开始打印=true；云端自动/预约/追加/助手=false）；
+        // settings.BlankSplitAsk 单独决定「达到拆单条件先询问还是直接拆」（记住过 false 时仍交互拆单）。
+        var userInteractive = interactive ?? true;
+        var allowBlankInteractive = userInteractive;
         var isAutoDuplexPrinter = !IsManualDuplexPrinter()
             && jobs.All(j => j.Mode != PrintSequenceMode.ManualDuplex)
             && jobs.Any(j => j.Mode == PrintSequenceMode.AutoDuplex);
         var trayPath = TrayLedgerPath ?? Path.Combine(SprintDataDirectory, "tray_sheets.json");
-        var batch = new BlankSplitBatchCoordinator(async (job, token) =>
+        var bigJobInteractive = userInteractive
+            && (BigJobChunkGateHandler is not null || (IsVisible && !IsHeadlessInvocation()));
+        _splitFlowActive = false;
+        var batch = new BlankSplitBatchCoordinator(async (job, hooks, token) =>
         {
-            LastPrintSnapshot = await coordinator.RunAsync(job, gate, token).ConfigureAwait(true);
+            var runHooks = new PrintChunkHooks(
+                OnChunkStart: info =>
+                {
+                    if (!bigJobInteractive || _splitFlowActive) return;
+                    ShowBigJobPrintingStage(info);
+                },
+                ChunkGate: info =>
+                {
+                    // 无人值守 / 隐藏的自动化路径 / 空白页拆单进行中的子批次：保持旧行为自动继续。
+                    if (!bigJobInteractive || _splitFlowActive) return true;
+                    if (BigJobChunkGateHandler is not null) return BigJobChunkGateHandler(info);
+                    return WaitForBigJobChunkConfirmation(info, token);
+                },
+                OnProgress: hooks?.OnProgress);
+            LastPrintSnapshot = await coordinator.RunAsync(job, gate, token, runHooks).ConfigureAwait(true);
             var snapshot = LastPrintSnapshot;
+            if (bigJobInteractive && !_splitFlowActive)
+            {
+                RunOnUi(() =>
+                {
+                    if (_splitDialog is { CurrentMode: "big_job" } dialog) dialog.Finish();
+                });
+            }
             DispatchLog($"打印：{job.DisplayName} phase={snapshot.Phase} pages={snapshot.PagesSent} backend={(gate.IsPhysical ? "win-gdi": "record-only")}"
                     + (snapshot.Phase == PrintJobPhase.Queued ? $" queueId={snapshot.QueueId}（等待显式续打）": "")
                     + (snapshot.Error is null ? "": " error=" + snapshot.Error));
@@ -1411,27 +1478,40 @@ public partial class MainWindow : Window
 
             return snapshot;
         });
-        async Task<bool> ConfirmBlankAsync(BlankSplitPrompt prompt)
+        BlankSplitBatchResult splitResult;
+        try
         {
-            if (BlankSplitPromptHandler is not null) return await BlankSplitPromptHandler(prompt).ConfigureAwait(true);
-            if (!IsVisible) return false;
-            var result = MessageBox.Show(this, prompt.Message, prompt.Kind == "pickup"? "空白率拆单 · 确认取走单面纸": "空白率拆单", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            return result == MessageBoxResult.Yes;
+            splitResult = await batch.RunAsync(
+                jobs,
+                interactive: allowBlankInteractive,
+                confirm: null,
+                trayLedgerPath: trayPath,
+                cancellationToken: cancellationToken,
+                thresholdOverride: settings.BlankSplitThresholdManual,
+                isAutoDuplexPrinter: isAutoDuplexPrinter,
+                minBlanksOverride: settings.BlankSplitMinBlanks,
+                ask: settings.BlankSplitAsk,
+                decide: DecideBlankSplitAsync,
+                onStage: update => RunOnUi(() => HandleBlankSplitStage(update)),
+                onProgress: (sent, total) => RunOnUi(() =>
+                {
+                    if (_splitDialog is { IsVisible: true } dialog) dialog.SetProgress(sent, total);
+                })).ConfigureAwait(true);
+        }
+        finally
+        {
+            _splitFlowActive = false;
+            FinishSplitDialog();
         }
 
-        LastBlankSplitResult = await batch.RunAsync(
-            jobs,
-            allowInteractive,
-            ConfirmBlankAsync,
-            trayPath,
-            cancellationToken,
-            thresholdOverride: settings.BlankSplitThresholdManual,
-            isAutoDuplexPrinter: isAutoDuplexPrinter).ConfigureAwait(true);
+        LastBlankSplitResult = splitResult;
         if (LastBlankSplitResult.UntendedLog is { Length: > 0 } untended) DispatchLog(untended);
         if (LastBlankSplitResult.Error is { Length: > 0 } splitError) DispatchLog("空白拆单/批量打印：" + splitError);
         else if (LastBlankSplitResult.SplitApplied)
         {
-            DispatchLog($"空白拆单：单面块 {LastBlankSplitResult.SimplexBlockCount} 个先打，取走 {LastBlankSplitResult.SheetsTaken} 张；出纸槽台账 {LastBlankSplitResult.TrayBefore}→{LastBlankSplitResult.TrayAfter}；随后双面/整单块，共 {LastBlankSplitResult.PrintedCount} 个任务。");
+            DispatchLog(LastBlankSplitResult.SheetsTaken > 0
+                ? $"空白拆单：单面块 {LastBlankSplitResult.SimplexBlockCount} 个先打，取走 {LastBlankSplitResult.SheetsTaken} 张；出纸槽台账 {LastBlankSplitResult.TrayBefore}→{LastBlankSplitResult.TrayAfter}；随后双面/整单块，共 {LastBlankSplitResult.PrintedCount} 个任务。"
+                : $"空白拆单：单面块 {LastBlankSplitResult.SimplexBlockCount} 个先打（未取走，照打、不扣台账）；随后双面/整单块，共 {LastBlankSplitResult.PrintedCount} 个任务。");
         }
 
         if (LastBlankSplitResult.LastSnapshot is not null) LastPrintSnapshot = LastBlankSplitResult.LastSnapshot;
@@ -1465,6 +1545,14 @@ public partial class MainWindow : Window
 
     internal async Task<PrintSprintSnapshot?> ResumePrintQueueAsync(PrintSafetyGate gate, CancellationToken cancellationToken = default)
     {
+        if (BlockedByPendingPptReconvert(Files, "继续队列"))
+        {
+            var blocked = new PrintSprintSnapshot(PrintJobPhase.Failed, null, null, false, false, false, PptPendingGateMessage, null, 0, 0, null, null);
+            LastPrintSnapshot = blocked;
+            LastErrorText = PptPendingGateMessage;
+            return blocked;
+        }
+
         await _printOperationGate.WaitAsync(cancellationToken).ConfigureAwait(true);
         try
         {
@@ -1495,8 +1583,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ShowManualFlipAsync(PrintSprintCoordinator coordinator)
+    private Task ShowManualFlipAsync(PrintSprintCoordinator coordinator)
     {
+        if (Dispatcher.CheckAccess())
+        {
+            return ShowManualFlipCoreAsync(coordinator);
+        }
+
+        return Dispatcher.InvokeAsync(() => ShowManualFlipCoreAsync(coordinator)).Task.Unwrap();
+    }
+
+    private async Task ShowManualFlipCoreAsync(PrintSprintCoordinator coordinator)
+    {
+        // 空白页拆单第 2 批（双面组）进入手动双面流程后，交给「手动双面打印」常驻窗接手翻纸；
+        // 两个置顶常驻窗不能同时盖在屏幕上（2026-12-31 同步 Python 口径）。
+        HideSplitDialogForHandoff();
         if (ManualFlipHandler is not null)
         {
             await ManualFlipHandler(coordinator).ConfigureAwait(true);
@@ -1588,6 +1689,12 @@ public partial class MainWindow : Window
                 Paper = settings.PaperSize,
                 Orientation = "portrait",
                 Monochrome = true,
+                // 首页为本地生成的黑色文字单页：Python print_pdf 调用未传 color_mode（走默认灰度输出），
+                // 不继承用户文件彩色；首页计费走固定 cover_page_price，不按彩打单价。
+                ColorMode = ColorModes.Grayscale,
+                PagesPerSheet = 1,
+                Collate = true,
+                SourcePageCount = generated.PageCount,
                 ChunkSides = settings.BigJobChunkSides,
                 ChunkThreshold = settings.BigJobChunkThreshold,
                 ChunkPauseMs = settings.BigJobChunkPauseMs,
@@ -1612,6 +1719,12 @@ public partial class MainWindow : Window
     /// </summary>
     internal List<PrintSprintJob> SplitJobForSimplexPages(FileRow row, CloudPrintTask? cloudTask, PrintSprintJob job)
     {
+        // 每版多页（N-up>1）时封面单面页不适用：不拆分，整单按原任务由协调器拼版。
+        if (job.PagesPerSheet > 1)
+        {
+            return new List<PrintSprintJob> { job };
+        }
+
         var simplexSpec = cloudTask is not null ? cloudTask.SimplexPages : row.SimplexPages;
         if (string.IsNullOrWhiteSpace(simplexSpec) || job.Pages.Count == 0 || job.Mode == PrintSequenceMode.Simplex)
         {
@@ -1725,6 +1838,27 @@ public partial class MainWindow : Window
         var activeProfile = ReadActivePrinterProfile(gate.PrinterName);
         var manualPrinter = activeProfile?.AutoDuplex == false;
         var jobMode = ResolveRowPrintMode(row, cloudTask, modeOverride, manualPrinter);
+        var pagesPerSheet = cloudTask is not null
+            ? (row.NupApplies || NupLayout.Applies(row.Label) ? NupLayout.NormalizePagesPerSheet(cloudTask.PagesPerSheet) : 1)
+            : row.EffectivePagesPerSheet;
+        var physicalPages = pagesPerSheet > 1 ? NupLayout.PageCount(pages.Count, pagesPerSheet) : pages.Count;
+        if (physicalPages == 1)
+        {
+            // 单页硬闸门按物理页数判定（含 N-up 折叠后只有 1 版）：一律单面。
+            jobMode = PrintSequenceMode.Simplex;
+        }
+
+        var colorMode = cloudTask is not null ? ColorModes.Normalize(cloudTask.ColorMode) : row.EffectiveColorMode;
+        var collate = cloudTask is not null ? cloudTask.Collate : row.EffectiveCollate;
+        if (copies <= 1 || physicalPages <= 1)
+        {
+            // 多份对照仅在份数 > 1 且物理页数 > 1 时生效；否则强制按对照。
+            collate = true;
+        }
+
+        var simplexPages = pagesPerSheet > 1
+            ? ""
+            : (cloudTask is not null ? (cloudTask.SimplexPages ?? "") : (row.SimplexPages ?? ""));
         var orderNumber = cloudTask is not null && !string.IsNullOrWhiteSpace(cloudTask.OrderNumber)
             ? cloudTask.OrderNumber
             : (!string.IsNullOrWhiteSpace(_activeTab.OrderNumber)
@@ -1760,13 +1894,17 @@ public partial class MainWindow : Window
             Paper = settings.PaperSize,
             Orientation = "portrait",
             DuplexMode = duplexMode,
-            Monochrome = true,
+            Monochrome = !ColorModes.IsColor(colorMode), // 兼容旧字段：颜色真相以 ColorMode 为主
+            ColorMode = colorMode,
+            PagesPerSheet = pagesPerSheet,
+            Collate = collate,
+            SourcePageCount = pageCount,
             ChunkSides = settings.BigJobChunkSides,
             ChunkThreshold = settings.BigJobChunkThreshold,
             ChunkPauseMs = settings.BigJobChunkPauseMs,
             HealthGate = settings.PrinterHealthGate,
             BundleId = row.BundleId ?? "",
-            SimplexPages = cloudTask is not null ? (cloudTask.SimplexPages ?? "") : (row.SimplexPages ?? ""),
+            SimplexPages = simplexPages,
             RetentionHours = cloudTask?.RetentionHours > 0 ? cloudTask.RetentionHours : null,
             MdEngine = EffectiveMdEngine(row, cloudTask),
             ScaleMode = settings.ScaleMode,
@@ -1825,6 +1963,7 @@ public partial class MainWindow : Window
                 BlankSplitAsk = true,
                 BlankSplitThresholdManual = PrintConfigSettings.BlankThresholdManualDefault,
                 BlankSplitThresholdAuto = PrintConfigSettings.BlankThresholdAutoDefault,
+                BlankSplitMinBlanks = PrintConfigSettings.BlankSplitMinBlanksDefault,
                 BigJobChunkSides = PrintConfigSettings.ChunkSidesDefault,
                 BigJobChunkThreshold = PrintConfigSettings.ChunkThresholdDefault,
                 BigJobChunkPauseMs = PrintConfigSettings.ChunkPauseDefault,
@@ -1842,11 +1981,19 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(directory);
             var stem = FileStaging.SafeBaseName(Path.GetFileNameWithoutExtension(row.Label));
             var output = Path.Combine(directory, $"{index:D3}_{Guid.NewGuid():N}_{stem}.pdf");
-            var result = await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, BuildConversionOptions(row, cloudTask), cancellationToken: cancellationToken).ConfigureAwait(true);
+            var options = BuildConversionOptions(row, cloudTask);
+            var result = ConversionDelegate is not null
+                ? await ConversionDelegate(row, output, cloudTask, options, cancellationToken).ConfigureAwait(true)
+                : await DocumentConversionService.ConvertFileAsync(row.StagedPath, output, options, cancellationToken: cancellationToken).ConfigureAwait(true);
             if (!result.Ok)
             {
                 PushLog($"转换：{row.Label} 转 PDF 失败（{result.Code ?? "UNKNOWN"}）：{result.Error}");
                 return null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.Warning))
+            {
+                PushLog($"转换：{row.Label} 提示：{result.Warning}");
             }
 
             PushLog($"转换：{row.Label} 已转换 PDF（engine={result.Engine}, pages={result.PageCount}）");
@@ -1859,44 +2006,130 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>任务级 Markdown/Office 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options（缺省 auto）。</summary>
-    internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask) => new()
+    /// <summary>读取本机 print_config.json 的默认任务参数（损坏/缺失回退完整默认值）。</summary>
+    internal DefaultTaskOptions ReadDefaultTaskOptions()
     {
-        ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto": row.AgentImageOrientation,
-        FromCloud = cloudTask is not null,
-        AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
-        MarkdownEngine = EffectiveMdEngine(row, cloudTask),
-        OfficeEngine = row.AgentEngine ?? "",
-        XlsxLayout = ParseXlsxLayout(row),
-    };
-
-    /// <summary>解析右侧「表格版式」保存的 JSON（空对象/非表格/null）；格式不合法按不套用版式处理。</summary>
-    internal static XlsxLayoutOptions? ParseXlsxLayout(FileRow row)
-    {
-        if (!row.IsSpreadsheet) return null;
-        var json = (row.AgentXlsxOptionsJson ?? "").Trim();
-        if (json.Length == 0 || json == "{}") return null;
         try
         {
-            if (JsonNode.Parse(json) is not JsonObject obj || obj.Count == 0) return null;
-            string S(string key, string fallback) => obj[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : fallback;
-            bool B(string key) => obj[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-            return new XlsxLayoutOptions
+            return DefaultTaskOptions.Read(PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json")));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
+        {
+            return DefaultTaskOptions.Default;
+        }
+    }
+
+    /// <summary>任务级 Markdown/Office 引擎：cloudTask/Row 非空值优先，否则本机 default_task_options（缺省 auto）。</summary>
+    internal DocumentConversionOptions BuildConversionOptions(FileRow row, CloudPrintTask? cloudTask)
+    {
+        var defaults = ReadDefaultTaskOptions();
+        return new DocumentConversionOptions
+        {
+            ImageOrientation = string.IsNullOrWhiteSpace(row.AgentImageOrientation) ? "auto": row.AgentImageOrientation,
+            FromCloud = cloudTask is not null,
+            AllowCloudCom = CloudTaskSourcePolicy.ComAllowed(cloudTask),
+            MarkdownEngine = EffectiveMdEngine(row, cloudTask),
+            OfficeEngine = row.AgentEngine ?? "",
+            XlsxLayout = ParseXlsxLayout(row, defaults),
+            PptLayout = ParsePptLayout(row, defaults),
+            ConversionCacheDirectory = Path.Combine(SprintDataDirectory, "pdf_cache"),
+        };
+    }
+
+    /// <summary>解析右侧「演示文稿版式」+ 全局默认合并后的生效版式（仅演示文稿；两处都没配置返回 null）。</summary>
+    internal static PptLayoutOptions? ParsePptLayout(FileRow row, DefaultTaskOptions? defaults = null)
+    {
+        if (!row.IsPresentation) return null;
+        var resolved = PptTaskOptions.Resolve(defaults, row.AgentPptOptionsJson);
+        return resolved is null ? null : PptOptions.FromJson(resolved);
+    }
+
+    /// <summary>解析右侧「表格版式」保存的 JSON（空对象/非表格/null）；格式不合法按不套用版式处理。</summary>
+    internal static XlsxLayoutOptions? ParseXlsxLayout(FileRow row) => ParseXlsxLayout(row, null);
+
+    /// <summary>
+    /// 表格版式：每文件 own 覆盖优先，未覆盖项用全局 default_task_options 补齐（H-10）；
+    /// 仅当 own 存在或全局显式配置过表格版式时输出，避免给未配置任务强写版式。PPT 默认不参与本解析。
+    /// </summary>
+    internal static XlsxLayoutOptions? ParseXlsxLayout(FileRow row, DefaultTaskOptions? defaults)
+    {
+        if (!row.IsSpreadsheet) return null;
+        JsonObject? own = null;
+        var json = (row.AgentXlsxOptionsJson ?? "").Trim();
+        if (json.Length > 0 && json != "{}")
+        {
+            try
             {
-                PaperSize = S("paper_size", "A4"),
-                Orientation = S("orientation", ""),
-                Fit = S("fit", "none"),
-                PrintRange = S("print_range", "active"),
-                CenterH = B("center_h"),
-                Header = S("header", ""),
-                Footer = S("footer", ""),
-                Sheet = S("sheet", ""),
+                own = JsonNode.Parse(json) as JsonObject;
+                if (own is not null && own.Count == 0) own = null;
+            }
+            catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+            {
+                own = null;
+            }
+        }
+
+        var globalCustomized = defaults is not null && HasNonDefaultXlsxDefaults(defaults);
+        if (own is null && !globalCustomized) return null;
+
+        var layout = new XlsxLayoutOptions();
+        if (defaults is not null && globalCustomized)
+        {
+            layout = new XlsxLayoutOptions
+            {
+                PaperSize = defaults.Paper,
+                Orientation = defaults.Orientation,
+                Fit = defaults.Fit,
+                PrintRange = defaults.PrintRange,
+                CenterH = defaults.CenterH,
+                Sheet = defaults.Worksheet,
             };
         }
-        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+
+        if (own is not null)
         {
-            return null;
+            string S(string key, string fallback) =>
+                own.TryGetPropertyValue(key, out var node) && node is JsonValue v && v.TryGetValue<string>(out var s)
+                    ? s
+                    : fallback;
+            bool B(string key, bool fallback) =>
+                own.TryGetPropertyValue(key, out var node) && node is JsonValue v && v.TryGetValue<bool>(out var b)
+                    ? b
+                    : fallback;
+            layout = new XlsxLayoutOptions
+            {
+                PaperSize = S("paper_size", layout.PaperSize),
+                Orientation = S("orientation", layout.Orientation),
+                Fit = S("fit", layout.Fit),
+                PrintRange = S("print_range", layout.PrintRange),
+                CenterH = B("center_h", layout.CenterH),
+                Header = S("header", layout.Header),
+                Footer = S("footer", layout.Footer),
+                Sheet = S("sheet", layout.Sheet),
+            };
         }
+
+        return layout;
+    }
+
+    private static bool HasNonDefaultXlsxDefaults(DefaultTaskOptions options)
+    {
+        var d = DefaultTaskOptions.Default;
+        return options.Paper != d.Paper
+            || options.Orientation != d.Orientation
+            || options.Fit != d.Fit
+            || options.PrintRange != d.PrintRange
+            || options.CenterH != d.CenterH
+            || options.CenterV != d.CenterV
+            || options.Worksheet != d.Worksheet
+            || options.Selection != d.Selection
+            || options.MarginTopCm != d.MarginTopCm
+            || options.MarginBottomCm != d.MarginBottomCm
+            || options.MarginLeftCm != d.MarginLeftCm
+            || options.MarginRightCm != d.MarginRightCm
+            || options.HeaderCm != d.HeaderCm
+            || options.FooterCm != d.FooterCm
+            || options.Scale != d.Scale;
     }
 
     internal string EffectiveMdEngine(FileRow row, CloudPrintTask? cloudTask, string? taskOptionsMdEngine = null)
@@ -2148,7 +2381,7 @@ public partial class MainWindow : Window
             var restored = _undoClearFiles;
             _undoClearFiles = null;
             _undoClearTab = null;
-            ClearButton.Content = "✖ 清空列表";
+            SetClearButtonVisual(undoState: false);
             if (_tabs.Contains(tab))
             {
                 ActivateTab(tab);
@@ -2173,7 +2406,7 @@ public partial class MainWindow : Window
         _undoClearFiles = Files.ToList();
         _undoClearTab = _activeTab;
         _undoClearDeadline = DateTime.UtcNow.AddSeconds(5);
-        ClearButton.Content = "↩ 撤销清空（5s）";
+        SetClearButtonVisual(undoState: true, "5s");
         _undoTimer ??= CreateUndoTimer();
         _undoTimer.Start();
         foreach (var row in _undoClearFiles) _rowCloudTasks.Remove(row);
@@ -2208,10 +2441,17 @@ public partial class MainWindow : Window
 
     private void AdjustSelectedCopies(int delta)
     {
+        if (_activeTab.IsFrozen)
+        {
+            StatusBlock.Text = "当前标签页已锁定，份数不能改。";
+            PushLog("当前标签页已锁定，份数不能改（要改请右键「添加到新标签页」）");
+            return;
+        }
         var rows = FileList.SelectedItems.Cast<FileRow>().ToList();
         if (rows.Count == 0 && FileList.SelectedItem is FileRow single) rows.Add(single);
         if (rows.Count == 0)
         {
+            StatusBlock.Text = "请先在文件表格里选中要改份数的行。";
             return;
         }
 
@@ -2219,12 +2459,52 @@ public partial class MainWindow : Window
         {
             var current = int.TryParse(row.CopiesText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
                 ? value
-                : 1;
-            var next = Math.Clamp(current + delta, 1, 1000);
+                : FileRow.MinCopies;
+            var next = Math.Clamp(current + delta, FileRow.MinCopies, FileRow.MaxCopies);
             row.CopiesText = next.ToString(CultureInfo.InvariantCulture);
         }
 
         RefreshTotals();
+        // 份数变化会改变「多份对照」可用性（仅份数 > 1 且物理页数 > 1 可启用）。
+        UpdateRowDependentControls();
+        SaveWorkspaceState();
+    }
+
+    /// <summary>统一切换按钮内单色矢量图标 + 文案（图标来自 Themes/Icons.xaml，颜色随主题资源变化）。</summary>
+    internal void SetButtonGlyph(
+        System.Windows.Shapes.Path icon,
+        TextBlock text,
+        string iconKey,
+        string label,
+        string? strokeResourceKey = null)
+    {
+        if (icon.Data is null || !Equals(icon.Tag, iconKey))
+        {
+            icon.Data = (Geometry)FindResource(iconKey);
+            icon.Tag = iconKey;
+        }
+        if (!string.Equals(text.Text, label, StringComparison.Ordinal)) text.Text = label;
+        if (strokeResourceKey is null)
+        {
+            icon.ClearValue(System.Windows.Shapes.Shape.StrokeProperty);
+        }
+        else
+        {
+            icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, strokeResourceKey);
+        }
+    }
+
+    internal void SetClearButtonVisual(bool undoState, string? countdown = null)
+    {
+        if (undoState)
+        {
+            SetButtonGlyph(ClearButtonIcon, ClearButtonText, "IconUndo",
+                countdown is null ? "撤销清空" : $"撤销清空（{countdown}）", "IconWarningBrush");
+        }
+        else
+        {
+            SetButtonGlyph(ClearButtonIcon, ClearButtonText, "IconClear", "清空列表");
+        }
     }
 
     private void UpdateFileCount()
@@ -2585,7 +2865,7 @@ public partial class MainWindow : Window
         catch (System.Text.Json.JsonException) { return new JsonObject(); }
     }
 
-    private IReadOnlyList<AgentHostJob>? ReadAgentHostJobs(string tab)
+    internal IReadOnlyList<AgentHostJob>? ReadAgentHostJobs(string tab)
     {
         if (_agentMirroredTab is not null && _agentMirroredTab != tab) return null;
         IReadOnlyList<AgentHostJob> Read() => Files.Select(row =>
@@ -2603,10 +2883,14 @@ public partial class MainWindow : Window
                 InspectErrorCode = row.InspectErrorCode, InspectErrorMessage = row.InspectErrorMessage,
                 SimplexEnabled = row.SimplexPages.Length > 0,
                 SimplexPages = row.SimplexPages,
+                ColorMode = row.EffectiveColorMode,
+                Collate = row.EffectiveCollate,
+                PagesPerSheet = row.EffectivePagesPerSheet,
                 Remark = row.AgentRemark, Engine = row.AgentEngine, Dpi = row.AgentDpi,
                 ImageOrientation = row.AgentImageOrientation,
                 MdEngine = row.AgentMdEngine,
                 XlsxOptions = ParseAgentXlsx(row.AgentXlsxOptionsJson),
+                PptOptions = PptTaskOptions.NormalizeOverrideJson(row.AgentPptOptionsJson),
             };
         }).ToList();
         return Dispatcher.CheckAccess() ? Read() : Dispatcher.Invoke(Read);
@@ -2645,7 +2929,7 @@ public partial class MainWindow : Window
         await (await operation.Task.ConfigureAwait(false)).ConfigureAwait(false);
     }
 
-    private async Task ApplyAgentHostJobsOnUiAsync(string tab, IReadOnlyList<AgentHostJob> jobs, CancellationToken cancellationToken)
+    internal async Task ApplyAgentHostJobsOnUiAsync(string tab, IReadOnlyList<AgentHostJob> jobs, CancellationToken cancellationToken)
     {
         var wanted = jobs.Select(j => j.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (var i = Files.Count - 1; i >= 0; i--)
@@ -2663,13 +2947,30 @@ public partial class MainWindow : Window
                 row = new FileRow(job.Path, staged);
                 Files.Add(row); fresh.Add(row);
             }
+            var previousEngine = row.AgentEngine;
+            var previousPptJson = row.AgentPptOptionsJson;
             row.CopiesText = Math.Max(1, job.Copies).ToString(System.Globalization.CultureInfo.InvariantCulture);
             row.PageRange = job.PageRange;
-        row.SimplexPages = job.SimplexEnabled ? job.SimplexPages : "";
+            row.SimplexPages = job.SimplexEnabled ? job.SimplexPages : "";
+            row.PagesPerSheet = row.NupApplies ? NupLayout.NormalizePagesPerSheet(job.PagesPerSheet) : 1;
+            row.Collate = job.Collate;
+            row.ColorMode = ColorModes.Normalize(job.ColorMode);
             row.AgentDuplex = job.Duplex; row.AgentDuplexMode = job.DuplexMode; row.AgentRemark = job.Remark;
-            row.AgentEngine = job.Engine; row.AgentDpi = job.Dpi; row.AgentImageOrientation = job.ImageOrientation;
+            row.AgentEngine = job.Engine ?? ""; row.AgentDpi = job.Dpi; row.AgentImageOrientation = job.ImageOrientation;
             row.AgentMdEngine = job.MdEngine ?? "";
             row.AgentXlsxOptionsJson = job.XlsxOptions.ToJsonString();
+            var nextPptJson = job.PptOptions is null || job.PptOptions.Count == 0
+                ? "{}"
+                : PptTaskOptions.NormalizeOverrideJson(job.PptOptions).ToJsonString();
+            if (row.IsPresentation
+                && (!string.Equals(previousPptJson, nextPptJson, StringComparison.Ordinal)
+                    || !string.Equals(previousEngine ?? "", job.Engine ?? "", StringComparison.OrdinalIgnoreCase)
+                    || row.PptPendingReconvert))
+            {
+                _convertedPreview.Remove(row);
+            }
+            row.AgentPptOptionsJson = nextPptJson;
+            if (row.IsPresentation) InitializePptRowState(row);
             if (job.PagesKnown && job.PageCount > 0) row.ApplyInspect(job.PageCount, job.LandscapePages);
             else if (!string.IsNullOrEmpty(job.InspectErrorCode)) row.ApplyInspectError(job.InspectErrorCode, job.InspectErrorMessage);
         }
@@ -3058,6 +3359,12 @@ public partial class MainWindow : Window
         {
             _stackWindow = null;
             try { stackWindow.Close(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
+        }
+        FinishSplitDialog();
+        if (_splitDialog is { } splitDialog)
+        {
+            _splitDialog = null;
+            try { splitDialog.CloseForShutdown(); } catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
         }
         _printCoordinator?.Dispose();
         _printCoordinator = null;

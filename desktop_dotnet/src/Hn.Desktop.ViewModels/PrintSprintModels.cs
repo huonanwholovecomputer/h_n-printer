@@ -56,6 +56,16 @@ public sealed record PrintSprintJob
     public string Orientation { get; init; } = "portrait";
     public string DuplexMode { get; init; } = "";
     public bool Monochrome { get; init; } = true;
+    /// <summary>颜色模式：grayscale(默认)/bw/color；有效值见 <see cref="EffectiveColorMode"/>（兼容旧 Monochrome）。</summary>
+    public string ColorMode { get; init; } = Hn.Core.Printing.ColorModes.Default;
+    /// <summary>每版页数 N-up（1/2/4/6/8/16；仅 NupLayout.Applies 的格式生效）。</summary>
+    public int PagesPerSheet { get; init; } = 1;
+    /// <summary>多份对照（true=逐份 1,2 1,2；false=逐页/逐张连续）。</summary>
+    public bool Collate { get; init; } = true;
+    /// <summary>订单/文件原始总页数（云端回执 page_count 用；0=未知，由调用方回退 Pages.Count）。</summary>
+    public int SourcePageCount { get; init; }
+    /// <summary>有效颜色：显式 bw/color 优先；grayscale + Monochrome=false ⇒ color；否则 grayscale。</summary>
+    public string EffectiveColorMode => PrintColorResolver.Effective(ColorMode, Monochrome);
     public int ChunkSides { get; init; } = 40;
     public int ChunkThreshold { get; init; } = 60;
     public int ChunkPauseMs { get; init; } = 400;

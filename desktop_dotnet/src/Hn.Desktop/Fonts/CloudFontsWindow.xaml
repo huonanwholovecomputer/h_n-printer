@@ -54,15 +54,22 @@
             <CheckBox x:Name="OnlyInstallableCheck" Grid.Column="3" Content="只看可一键装"
                       VerticalAlignment="Center" Margin="0,0,10,0"
                       Checked="OnOnlyInstallableChanged" Unchecked="OnOnlyInstallableChanged" />
-            <Button x:Name="RefreshButton" Grid.Column="4" Content="刷新云端清单"
+            <Button x:Name="RefreshButton" Grid.Column="4"
                     Click="OnRefreshClick" Style="{StaticResource CompactButtonStyle}"
-                    ToolTip="从云端拉取字体清单（强制刷新）" />
+                    ToolTip="从云端拉取字体清单（强制刷新）">
+                <StackPanel Orientation="Horizontal">
+                    <Viewbox Width="14" Height="14" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <Path Style="{StaticResource ButtonIconGlyphStyle}" Data="{StaticResource IconRefresh}" />
+                    </Viewbox>
+                    <TextBlock Text="刷新云端清单" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
         </Grid>
 
         <!-- 字体表格：勾选 / 字体名 / 大小 / 状态说明 / 来源（最后一列自适应宽度） -->
         <Border Grid.Row="2" Padding="0"
                 Background="{DynamicResource TableBackgroundBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                BorderBrush="{DynamicResource TableBorderBrush}" BorderThickness="1"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
             <DataGrid x:Name="FontsGrid" AutoGenerateColumns="False" IsReadOnly="False"
                       SelectionMode="Single" SelectionUnit="FullRow"

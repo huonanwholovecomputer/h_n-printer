@@ -130,7 +130,7 @@ public sealed class UpdateCheckViewModel : INotifyPropertyChanged
             Error = "";
             State = UpdateUiState.Ready;
             RollbackHint = $"已通过验签与 SHA256 校验并落位 ready：{StagedPath}\n" +
-                           $"上一版安装包若存在已归档到 updates/previous（只保留一份）；回滚说明：{result.RollbackNotePath ?? "见 updates 目录"}。\n" +
+                           $"上一版安装包若存在已归档到 updates/previous（不删除、不覆盖已有回滚包）；回滚说明：{result.RollbackNotePath ?? "见 updates 目录"}。\n" +
                            $"手动回滚：退出程序后运行 previous 中的安装包（/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=\"{_installDirectory}\"）。\n" +
                            "本窗口不会自动安装；只有你点击「立即安装更新」才生成 update.cmd 并启动安装器，程序随后优雅退出。";
             StatusText = $"更新 {result.Version} 已下载、验签、哈希校验并准备就绪。";

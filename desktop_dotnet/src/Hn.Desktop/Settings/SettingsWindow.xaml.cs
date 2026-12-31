@@ -142,9 +142,11 @@ public partial class SettingsWindow : Window
             ScaleModeBox.SelectedValue = settings.ScaleMode;
             ScalePercentBox.Text = settings.ScalePercent.ToString(CultureInfo.InvariantCulture);
             ScalePercentBox.IsEnabled = settings.ScaleMode == PrintConfigSettings.ScalePercentMode;
+            ScalePercentLabel.IsEnabled = ScalePercentBox.IsEnabled;
             BlankSplitAskBox.IsChecked = settings.BlankSplitAsk;
             BlankManualBox.Text = settings.BlankSplitThresholdManual.ToString("0.####", CultureInfo.InvariantCulture);
             BlankAutoBox.Text = settings.BlankSplitThresholdAuto.ToString("0.####", CultureInfo.InvariantCulture);
+            BlankMinBlanksBox.Text = settings.BlankSplitMinBlanks.ToString(CultureInfo.InvariantCulture);
             ChunkSidesBox.Text = settings.BigJobChunkSides.ToString(CultureInfo.InvariantCulture);
             ChunkThresholdBox.Text = settings.BigJobChunkThreshold.ToString(CultureInfo.InvariantCulture);
             ChunkPauseBox.Text = settings.BigJobChunkPauseMs.ToString(CultureInfo.InvariantCulture);
@@ -206,7 +208,13 @@ public partial class SettingsWindow : Window
         try
         {
             var options = DefaultTaskOptions.Read(_document);
-            DefaultTaskSummaryText.Text = $"当前默认：单/双面 {options.Duplex} · 双面模式 {(options.DuplexMode.Length > 0 ? options.DuplexMode : "自动")} · Markdown 引擎 {options.MdEngine} · 图片方向 {options.ImageOrientation} · 表格缩放 {options.Fit}";
+            var colorLabel = Hn.Core.Printing.ColorModes.Normalize(options.ColorMode) switch
+            {
+                Hn.Core.Printing.ColorModes.Color => "彩色",
+                Hn.Core.Printing.ColorModes.Bw => "纯黑白",
+                _ => "灰度",
+            };
+            DefaultTaskSummaryText.Text = $"当前默认：单/双面 {options.Duplex} · 双面模式 {(options.DuplexMode.Length > 0 ? options.DuplexMode : "自动")} · 颜色 {colorLabel} · 每版 {options.PagesPerSheet} 页 · {(options.Collate ? "对照" : "非对照")} · Markdown 引擎 {options.MdEngine} · 图片方向 {options.ImageOrientation} · 表格缩放 {options.Fit}";
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException)
         {
@@ -229,14 +237,33 @@ public partial class SettingsWindow : Window
         }
 
         var navs = new[] { Nav0, Nav1, Nav2, Nav3, Nav4, Nav5, Nav6, Nav7 };
-        var accent = TryFindResource("AccentSubtleBrush") as Brush;
-        var normal = TryFindResource("ButtonBackgroundBrush") as Brush;
+        var accent = TryFindResource("SettingsNavSelectedBackgroundBrush") as Brush;
+        var accentForeground = TryFindResource("SettingsNavSelectedForegroundBrush") as Brush;
+        var normalForeground = TryFindResource("ForegroundBrush") as Brush;
         for (var i = 0; i < navs.Length; i++)
         {
-            navs[i].Background = i == _currentPage && accent is not null ? accent : normal;
-            navs[i].FontWeight = i == _currentPage ? FontWeights.Bold : FontWeights.Normal;
+            var selected = i == _currentPage;
+            navs[i].Background = selected && accent is not null ? accent : Brushes.Transparent;
+            navs[i].Foreground = selected && accentForeground is not null
+                ? accentForeground
+                : normalForeground ?? Brushes.Black;
+            navs[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            if (FindNavIcon(navs[i]) is { } icon)
+            {
+                icon.SetResourceReference(
+                    System.Windows.Shapes.Shape.StrokeProperty,
+                    selected ? "SettingsNavSelectedForegroundBrush" : "IconForegroundBrush");
+            }
         }
     }
+
+    private static System.Windows.Shapes.Path? FindNavIcon(Button button) =>
+        button.Content is StackPanel panel
+        && panel.Children.Count > 0
+        && panel.Children[0] is Viewbox box
+        && box.Child is System.Windows.Shapes.Path path
+            ? path
+            : null;
 
     /// <summary>诊断渲染用：切换到指定分类页后 Measure/Render。</summary>
     internal void ShowPageForRender(int page) => SelectPage(page);
@@ -443,6 +470,7 @@ public partial class SettingsWindow : Window
         MarkDirty(SettingKeys.ScaleMode);
         var mode = ScaleModeBox.SelectedValue as string;
         ScalePercentBox.IsEnabled = mode == PrintConfigSettings.ScalePercentMode;
+        ScalePercentLabel.IsEnabled = ScalePercentBox.IsEnabled;
         UpdateDirtyHint();
     }
 
@@ -461,6 +489,8 @@ public partial class SettingsWindow : Window
     private void OnBlankManualChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => MarkDirty(SettingKeys.BlankSplitThresholdManual);
 
     private void OnBlankAutoChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => MarkDirty(SettingKeys.BlankSplitThresholdAuto);
+
+    private void OnBlankMinBlanksChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => MarkDirty(SettingKeys.BlankSplitMinBlanks);
 
     private void OnChunkSidesChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => MarkDirty(SettingKeys.BigJobChunkSides);
 
@@ -537,6 +567,12 @@ public partial class SettingsWindow : Window
             return false;
         }
 
+        if (!int.TryParse(BlankMinBlanksBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minBlanks))
+        {
+            error = "空白页张数阈值必须是整数（0 到 999）。";
+            return false;
+        }
+
         if (!int.TryParse(ChunkSidesBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sides)
             || !int.TryParse(ChunkThresholdBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var threshold)
             || !int.TryParse(ChunkPauseBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pause))
@@ -557,6 +593,7 @@ public partial class SettingsWindow : Window
             BlankSplitAsk = BlankSplitAskBox.IsChecked == true,
             BlankSplitThresholdManual = PrintConfigNormalizer.NormalizeBlankSplitThreshold(JsonValue.Create(manual), autoDuplex: false),
             BlankSplitThresholdAuto = PrintConfigNormalizer.NormalizeBlankSplitThreshold(JsonValue.Create(auto), autoDuplex: true),
+            BlankSplitMinBlanks = PrintConfigNormalizer.NormalizeBlankSplitMinBlanks(JsonValue.Create(minBlanks)),
             BigJobChunkSides = normalizedSides,
             BigJobChunkThreshold = normalizedThreshold,
             BigJobChunkPauseMs = normalizedPause,
@@ -702,6 +739,7 @@ public partial class SettingsWindow : Window
         4 => new HashSet<string>(StringComparer.Ordinal)
         {
             SettingKeys.BlankSplitAsk, SettingKeys.BlankSplitThresholdManual, SettingKeys.BlankSplitThresholdAuto,
+            SettingKeys.BlankSplitMinBlanks,
         },
         5 => new HashSet<string>(StringComparer.Ordinal)
         {
@@ -755,6 +793,7 @@ public partial class SettingsWindow : Window
                 BlankSplitAskBox.IsChecked = true;
                 BlankManualBox.Text = PrintConfigSettings.BlankThresholdManualDefault.ToString("0.##", CultureInfo.InvariantCulture);
                 BlankAutoBox.Text = PrintConfigSettings.BlankThresholdAutoDefault.ToString("0.##", CultureInfo.InvariantCulture);
+                BlankMinBlanksBox.Text = PrintConfigSettings.BlankSplitMinBlanksDefault.ToString(CultureInfo.InvariantCulture);
                 break;
             case 5:
                 ChunkSidesBox.Text = PrintConfigSettings.ChunkSidesDefault.ToString(CultureInfo.InvariantCulture);

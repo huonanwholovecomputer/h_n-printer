@@ -153,6 +153,7 @@ public partial class PrinterCalibrationWizardDialog : Window
                 Paper = "A4",
                 Orientation = "portrait",
                 Copies = 1,
+                // 校准页为程序生成的黑白测试图：固定单色是校准专用约定，不来自用户任务颜色。
                 Monochrome = true,
                 SplitAllowed = false,
                 ChunkPauseMs = 400,

@@ -1,6 +1,11 @@
 using Hn.Cloud;
+using Hn.Core.Printing;
 using Hn.Desktop.ViewModels;
+using Hn.LocalServer;
+using Hn.Persistence;
 using System.IO;
+using System.Net.Http;
+using System.Text.Json.Nodes;
 using System.Windows.Media.Imaging;
 
 namespace Hn.Desktop.Cloud;
@@ -88,9 +93,13 @@ public sealed class DesktopPrintSink : IPrintSprintSink
                     Copies: job.Copies,
                     Duplex: duplex,
                     PageRange: job.PageRange,
-                    PageCount: job.Pages.Count,
+                    // 对齐 Python _report_job_result：page_count 报原始整份页数（未知时回退当前页列表）。
+                    PageCount: job.SourcePageCount > 0 ? job.SourcePageCount : job.Pages.Count,
                     OwnerName: string.IsNullOrWhiteSpace(job.OwnerName) ? null : job.OwnerName,
-                    IsAdminPrint: job.IsAdminPrint);
+                    IsAdminPrint: job.IsAdminPrint,
+                    ColorMode: job.EffectiveColorMode,
+                    Collate: job.Collate,
+                    PagesPerSheet: NupLayout.NormalizePagesPerSheet(job.PagesPerSheet));
                 var submission = await runtime.CompleteTaskAsync(taskId, data, cancellationToken).ConfigureAwait(false);
                 _log(submission is null
                     ? $"云端回执：任务 #{taskId} 已是终态，未重复提交。"
@@ -146,10 +155,8 @@ public sealed class DesktopPrintSink : IPrintSprintSink
         if (string.IsNullOrWhiteSpace(dataDir)) return;
         try
         {
-            var dir = Path.Combine(dataDir, "order_thumbs", key.OrderNumber);
-            Directory.CreateDirectory(dir);
-            var filePath = Path.Combine(dir, $"{key.FileNameMd5}_p1.jpg");
-            File.WriteAllBytes(filePath, jpegBytes);
+            // 走 LocalThumbStore 的唯一落盘实现（安全订单号净化 + 原子写 + 规范页文件名 `<key>.jpg`）。
+            LocalThumbStore.Save(dataDir, key.OrderNumber, key.FileName, jpegBytes, "jpeg", page: 1);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -197,8 +204,8 @@ public sealed class DesktopPrintSink : IPrintSprintSink
     {
         var record = printEvent.Remedy;
         if (record is null) return;
-        var item = record.Items.FirstOrDefault(entry => entry.TaskId > 0);
-        if (item is null)
+        var items = DistinctCloudItems(record);
+        if (items.Count == 0)
         {
             _log($"补救台账已作废：{record.Id}（无云端任务，不提交失败回执）。");
             return;
@@ -207,21 +214,29 @@ public sealed class DesktopPrintSink : IPrintSprintSink
         var runtime = _runtimeAccessor();
         if (runtime is null)
         {
-            _log($"补救台账已作废：{record.Id}；云端运行时未就绪，未发送任务 #{item.TaskId} 的失败回执。");
+            foreach (var item in items)
+            {
+                _log($"补救台账已作废：{record.Id}；云端运行时未就绪，未发送任务 #{item.TaskId} 的失败回执。");
+            }
+
             return;
         }
 
         var error = string.IsNullOrWhiteSpace(printEvent.Error) ? "补救台账显式作废" : "补救台账显式作废：" + printEvent.Error;
-        var submission = await runtime.ReportTaskFailureUncheckedAsync(item.TaskId, error, cancellationToken).ConfigureAwait(false);
-        _log($"补救台账 {record.Id} 作废：已提交任务 #{item.TaskId} 失败回执（{submission.Result}）。");
+        foreach (var item in items)
+        {
+            // 无内存 PrintSprintJob 的历史记录也按快照 task_id 补报；同一 task_id 只报一次。
+            var submission = await runtime.ReportTaskFailureUncheckedAsync(item.TaskId, error, cancellationToken).ConfigureAwait(false);
+            _log($"补救台账 {record.Id} 作废：已提交任务 #{item.TaskId} 失败回执（{submission.Result}）。");
+        }
     }
 
     private async Task HandleRemedyReprintCompletedAsync(PrintSprintEvent printEvent, CancellationToken cancellationToken)
     {
         var record = printEvent.Remedy;
         if (record is null) return;
-        var item = record.Items.FirstOrDefault(entry => entry.TaskId > 0);
-        if (item is null)
+        var items = DistinctCloudItems(record);
+        if (items.Count == 0)
         {
             _log($"补救台账补打第 2 趟成功：{record.Id}（无云端任务，不提交成功回执）。");
             return;
@@ -230,18 +245,122 @@ public sealed class DesktopPrintSink : IPrintSprintSink
         var runtime = _runtimeAccessor();
         if (runtime is null)
         {
-            _log($"补救台账 {record.Id} 补打第 2 趟成功，但云端运行时未就绪，未发送任务 #{item.TaskId} 的成功回执。");
+            foreach (var item in items)
+            {
+                _log($"补救台账 {record.Id} 补打第 2 趟成功，但云端运行时未就绪，未发送任务 #{item.TaskId} 的成功回执。");
+            }
+
             return;
         }
 
-        var data = new CloudTaskSuccessData(
-            Copies: Math.Max(1, item.Copies),
-            Duplex: "on",
-            PageRange: item.PageRange ?? "",
-            PageCount: item.PageCount > 0 ? item.PageCount : record.TotalSides,
-            OwnerName: string.IsNullOrWhiteSpace(item.OwnerName) ? null : item.OwnerName,
-            IsAdminPrint: item.IsAdminPrint);
-        var submission = await runtime.ReportTaskSuccessUncheckedAsync(item.TaskId, data, cancellationToken).ConfigureAwait(false);
-        _log($"补救台账 {record.Id} 补打第 2 趟成功：已提交任务 #{item.TaskId} 成功回执（{submission.Result}）。");
+        var restored = PrintSprintCoordinator.JobFromRemedy(record);
+        var collate = restored.Collate;
+        if (record.ExtensionData.TryGetValue("collate", out var collateEl) && collateEl.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+        {
+            collate = collateEl.GetBoolean();
+        }
+
+        var pagesPerSheet = restored.PagesPerSheet;
+        if (record.ExtensionData.TryGetValue("pages_per_sheet", out var ppsEl) && ppsEl.ValueKind == System.Text.Json.JsonValueKind.Number && ppsEl.TryGetInt32(out var ppsValue))
+        {
+            pagesPerSheet = NupLayout.NormalizePagesPerSheet(ppsValue);
+        }
+
+        foreach (var item in items)
+        {
+            var data = new CloudTaskSuccessData(
+                Copies: Math.Max(1, item.Copies),
+                Duplex: string.IsNullOrWhiteSpace(item.Duplex) ? "on" : item.Duplex,
+                PageRange: item.PageRange ?? "",
+                PageCount: item.PageCount > 0 ? item.PageCount : record.TotalSides,
+                OwnerName: string.IsNullOrWhiteSpace(item.OwnerName) ? null : item.OwnerName,
+                IsAdminPrint: item.IsAdminPrint,
+                ColorMode: restored.EffectiveColorMode,
+                Collate: collate,
+                PagesPerSheet: pagesPerSheet);
+            var submission = await runtime.ReportTaskSuccessUncheckedAsync(item.TaskId, data, cancellationToken).ConfigureAwait(false);
+            _log($"补救台账 {record.Id} 补打第 2 趟成功：已提交任务 #{item.TaskId} 成功回执（{submission.Result}）。");
+        }
+    }
+
+    /// <summary>按快照项的 task_id 去重（>0），每个云端任务只补报一次终态。</summary>
+    private static List<DuplexRemedyItem> DistinctCloudItems(DuplexRemedyRecord record)
+    {
+        var seen = new HashSet<int>();
+        var items = new List<DuplexRemedyItem>();
+        foreach (var item in record.Items)
+        {
+            if (item is null || item.TaskId <= 0 || !seen.Add(item.TaskId))
+            {
+                continue;
+            }
+
+            items.Add(item);
+        }
+
+        return items;
+    }
+}
+
+/// <summary>
+/// 本地单缩略图补传（离线补报/晚到成功共用）：按离线载荷里的文件展示名（order_files.file_name）读取
+/// LocalThumbStore 已落盘的页（默认前 6 页，对齐 order_thumbs.load_pages），逐页 POST /api/local/order_thumb。
+/// 硬规矩 16：键只能是 (订单号, 文件名)，不传 original_name/file_id；上传 404 的短退避重试在 CloudHttpClient 内。
+/// 失败只记日志，不影响补报结果。
+/// </summary>
+internal static class LocalOrderThumbUploader
+{
+    public const int DefaultPageLimit = 6;
+
+    public static IReadOnlyList<string> FileNamesFromPayload(JsonObject? payload)
+    {
+        var names = new List<string>();
+        if (payload?["files"] is not JsonArray files) return names;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in files)
+        {
+            if (node is not JsonObject file) continue;
+            var name = file["file_name"] is JsonValue fv && fv.TryGetValue<string>(out var text)
+                ? text
+                : "";
+            name = (name ?? "").Trim();
+            if (name.Length == 0) continue;
+            if (seen.Add(name)) names.Add(name);
+        }
+        return names;
+    }
+
+    public static async Task<int> UploadOrderThumbsAsync(
+        LocalThumbStore store,
+        string? orderNumber,
+        JsonObject? payload,
+        ICloudPrintRuntime? runtime,
+        Action<string>? log = null,
+        CancellationToken cancellationToken = default)
+    {
+        var number = (orderNumber ?? "").Trim();
+        if (store is null || number.Length == 0 || runtime is null) return 0;
+        var uploaded = 0;
+        foreach (var fileName in FileNamesFromPayload(payload))
+        {
+            var pages = store.LoadPages(number, fileName, DefaultPageLimit);
+            if (pages.Count == 0) continue;
+            foreach (var page in pages)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var result = await runtime.UploadLocalOrderThumbAsync(number, fileName, page.Page, page.Fmt, page.Data, cancellationToken).ConfigureAwait(false);
+                    if (result.Success) uploaded++;
+                    else log?.Invoke($"本地单缩略图补传未成功 {fileName} p{page.Page}：{result.Error}");
+                }
+                catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
+                {
+                    log?.Invoke($"本地单缩略图补传异常 {fileName} p{page.Page}：{exception.Message}");
+                }
+            }
+        }
+        if (uploaded > 0) log?.Invoke($"本地单缩略图已补传 {number}：{uploaded} 页");
+        return uploaded;
     }
 }

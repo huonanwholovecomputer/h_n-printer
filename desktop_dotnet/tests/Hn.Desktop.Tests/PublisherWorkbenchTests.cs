@@ -3,10 +3,13 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Hn.Desktop.Batch;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.ViewModels;
+using Hn.Persistence;
 using Xunit;
 
 namespace Hn.Desktop.Tests;
@@ -40,6 +43,21 @@ public class PublisherWorkbenchTests
         Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "PublisherWorkbench STA 测试超时");
         if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
     }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject? root) where T : DependencyObject
+    {
+        if (root is null) yield break;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in FindVisualChildren<T>(child)) yield return nested;
+        }
+    }
+
+    private static void PumpIdle() =>
+        Dispatcher.CurrentDispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
 
     [Fact]
     public void Workbench_host_standard_and_tracker_parity()
@@ -252,5 +270,459 @@ public class PublisherWorkbenchTests
         var (_, sh1, cost1) = PublisherWorkbenchLogic.EstimateFileCost(1, 3, "on", "", "", 0.30m, 0.40m);
         Assert.Equal(3, sh1);
         Assert.Equal(0.90m, cost1);
+
+        var pricing = new PublisherPricingConfig();
+        Assert.Equal(0.40m, pricing.ColorSimplexPrice);
+        Assert.Equal(0.60m, pricing.ColorDuplexPrice);
+        pricing.ApplyJson(new JsonObject
+        {
+            ["simplex_price"] = 0.30,
+            ["duplex_price"] = 0.40,
+            ["color_simplex_price"] = 0.50,
+            ["color_duplex_price"] = 0.80,
+        });
+        Assert.Equal(0.50m, pricing.ColorSimplexPrice);
+        Assert.Equal(0.80m, pricing.ColorDuplexPrice);
+    }
+
+    [Fact]
+    public void Color_pricing_nup_physical_pages_and_detail_labels_are_consistent()
+    {
+        // 彩色双面：8 页 × 2 份 = 4 张/份 × 2 份 × 0.60 = 4.80
+        var (epColor, shColor, costColor) = PublisherWorkbenchLogic.EstimateFileCost(
+            8, 2, "on", "", "", 0.30m, 0.40m, "color", 0.40m, 0.60m, 1);
+        Assert.Equal(16, epColor);
+        Assert.Equal(8, shColor);
+        Assert.Equal(4.80m, costColor);
+
+        // 彩色单面：5 页 × 1 份 × 0.40 = 2.00
+        var (_, _, costColorSimplex) = PublisherWorkbenchLogic.EstimateFileCost(
+            5, 1, "off", "", "", 0.30m, 0.40m, "color", 0.40m, 0.60m, 1);
+        Assert.Equal(2.00m, costColorSimplex);
+
+        // 纯黑白仍按黑白单价：4 页双面 = 2 张 × 0.40 = 0.80
+        var (_, _, costBw) = PublisherWorkbenchLogic.EstimateFileCost(
+            4, 1, "on", "", "", 0.30m, 0.40m, "bw", 0.40m, 0.60m, 1);
+        Assert.Equal(0.80m, costBw);
+
+        // N-up 4：8 页单面 => 物理 2 版 = 2 张
+        var (epNup, shNup, costNup) = PublisherWorkbenchLogic.EstimateFileCost(
+            8, 1, "off", "", "", 0.30m, 0.40m, pagesPerSheet: 4);
+        Assert.Equal(2, epNup);
+        Assert.Equal(2, shNup);
+        Assert.Equal(0.60m, costNup);
+
+        // N-up 4 + 双面：10 页 => 物理 3 版 => 1 双面张 + 1 单面张 = 0.40 + 0.30 = 0.70
+        var (epNupDup, shNupDup, costNupDup) = PublisherWorkbenchLogic.EstimateFileCost(
+            10, 1, "on", "", "", 0.30m, 0.40m, pagesPerSheet: 4);
+        Assert.Equal(3, epNupDup);
+        Assert.Equal(2, shNupDup);
+        Assert.Equal(0.70m, costNupDup);
+
+        // 彩色 + N-up 4 + 双面 + 2 份：物理 2 版 => 1 张/份 × 2 份 × 0.60 = 1.20
+        var (epCombo, shCombo, costCombo) = PublisherWorkbenchLogic.EstimateFileCost(
+            8, 2, "on", "", "", 0.30m, 0.40m, "color", 0.40m, 0.60m, 4);
+        Assert.Equal(4, epCombo);
+        Assert.Equal(2, shCombo);
+        Assert.Equal(1.20m, costCombo);
+
+        var pricing = new PublisherPricingConfig
+        {
+            SimplexPrice = 0.30m,
+            DuplexPrice = 0.40m,
+            ColorSimplexPrice = 0.40m,
+            ColorDuplexPrice = 0.60m,
+        };
+        var files = new[]
+        {
+            new Hn.Persistence.PublisherFileIntent(
+                "TEST-combo.pdf", "TEST-combo.pdf", 2, "on", "", "", false, "auto", 0, "", "", 8,
+                ColorMode: "color", Collate: false, PagesPerSheet: 4),
+        };
+        var est = PublisherWorkbenchLogic.EvaluateFee(files, pricing, false, false, "", "", false);
+        Assert.Equal(1.20m, est.Total);
+        Assert.Equal(4, est.TotalPages);
+        Assert.Equal(2, est.TotalSheets);
+        Assert.Equal(0, est.UnknownCount);
+        Assert.Equal("共 4 页 · 2 张纸", est.SummaryText);
+        Assert.Equal("¥1.20", est.PriceText);
+        Assert.Contains("彩色", est.DetailText);
+        Assert.Contains("每版 4 页", est.DetailText);
+        Assert.Contains("非对照", est.DetailText);
+        Assert.Contains("(1张×0.60)×2份 = ¥1.20", est.DetailText);
+
+        // 默认灰度 / 1-up / 对照：价格与物理口径与旧口径一致
+        var defaultEst = PublisherWorkbenchLogic.EvaluateFee(new[]
+        {
+            new Hn.Persistence.PublisherFileIntent(
+                "TEST-default.pdf", "TEST-default.pdf", 2, "on", "", "", false, "auto", 0, "", "", 8),
+        }, pricing, false, false, "", "", false);
+        Assert.Equal(3.20m, defaultEst.Total);
+        Assert.Equal(16, defaultEst.TotalPages);
+        Assert.Equal(8, defaultEst.TotalSheets);
+        Assert.Contains("(4张×0.40)×2份 = ¥3.20", defaultEst.DetailText);
+        Assert.Contains("灰度", defaultEst.DetailText);
+        Assert.Contains("每版 1 页", defaultEst.DetailText);
+        Assert.Contains("对照", defaultEst.DetailText);
+
+        // 未知页数：不计费但保留中文提示与设置说明
+        var pending = PublisherWorkbenchLogic.EvaluateFee(new[]
+        {
+            new Hn.Persistence.PublisherFileIntent(
+                "TEST-pending.pdf", "TEST-pending.pdf", 2, "on", "", "", false, "auto", 0, "", "", 0,
+                ColorMode: "color", Collate: true, PagesPerSheet: 2),
+        }, pricing, false, false, "", "", false);
+        Assert.Equal(0m, pending.Total);
+        Assert.Equal(0, pending.TotalPages);
+        Assert.Equal(0, pending.TotalSheets);
+        Assert.Equal(1, pending.UnknownCount);
+        Assert.Contains("待测页", pending.DetailText);
+        Assert.Contains("页数尚未确定，暂不计费", pending.DetailText);
+        Assert.Contains("彩色", pending.DetailText);
+        Assert.Contains("每版 2 页", pending.DetailText);
+        Assert.Contains("另有 1 份待目标端测页", pending.SummaryText);
+    }
+
+    [Fact]
+    public void File_row_nup_collate_adv_and_duplex_gates_and_intents()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-pub-row-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var pdf = Path.Combine(dir, "TEST-row.pdf");
+            File.WriteAllBytes(pdf, "%PDF-1.4"u8.ToArray());
+            var row = new PublisherFileRow(pdf, "TEST-row.pdf", 8, 2, "on", "", "", false);
+            Assert.Equal("grayscale", row.ColorMode);
+            Assert.Equal(1, row.PagesPerSheet);
+            Assert.True(row.Collate);
+            Assert.True(row.IsNupEditable);
+            Assert.True(row.IsCollateEditable);
+            Assert.True(row.IsAdvOptionEditable);
+            Assert.True(row.IsDuplexEditable);
+            Assert.Equal(8, row.PhysicalPages);
+
+            row.AdvOptionIndex = 1; // 封面单面
+            row.PagesPerSheet = 4;
+            Assert.Equal(2, row.PhysicalPages);
+            Assert.False(row.IsAdvOptionEditable);
+            Assert.True(row.IsCollateEditable);
+            Assert.Equal("on", row.Duplex);
+
+            row.PagesPerSheet = 8; // N-up 后仅 1 版：双面/对照都不适用
+            Assert.Equal(1, row.PhysicalPages);
+            Assert.False(row.IsDuplexEditable);
+            Assert.Equal("off", row.Duplex);
+            Assert.False(row.IsCollateEditable);
+            Assert.Contains("仅 1 版", row.CollateTooltip);
+
+            row.CopiesText = "1";
+            row.PagesPerSheet = 2; // 8 页 => 物理 4 版，但份数=1 仍禁用对照
+            Assert.True(row.IsDuplexEditable);
+            Assert.False(row.IsCollateEditable);
+            Assert.Contains("份数", row.CollateTooltip);
+
+            row.CopiesText = "3";
+            Assert.True(row.IsCollateEditable);
+            row.Collate = false;
+            row.ColorMode = "color";
+            var intent = row.ToIntent(0);
+            Assert.Equal("color", intent.ColorMode);
+            Assert.False(intent.Collate);
+            Assert.Equal(2, intent.PagesPerSheet);
+            Assert.Equal("on", intent.Duplex);
+            Assert.Equal("1", intent.SimplexPages); // 灰掉的控件不回写配置
+
+            // 图片不支持通用 N-up：保持 1
+            var imageRow = new PublisherFileRow(
+                Path.Combine(dir, "TEST-row.png"), "TEST-row.png", 3, 2, "on", "", "", false);
+            Assert.False(imageRow.IsNupEditable);
+            imageRow.PagesPerSheet = 4;
+            Assert.Equal(1, imageRow.PagesPerSheet);
+            Assert.True(imageRow.IsCollateEditable);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Window_copy_guard_tooltips_clicks_and_row_control_bindings()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-pub-copy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var unknownFile = Path.Combine(dir, "TEST-unknown.txt");
+            File.WriteAllText(unknownFile, "TEST");
+            RunSta(() =>
+            {
+                var sourceRow = new FileRow(unknownFile);
+                var dlg = new PublisherSubmitWindow(dir, new[] { sourceRow }, new BatchOptions(), initialPage: 0, suppressNetwork: true);
+                try
+                {
+                    dlg.Show();
+                    dlg.UpdateLayout();
+                    PumpIdle();
+
+                    // 无文件或页数未定：两个复制按钮禁用并带中文 ToolTip
+                    Assert.False(dlg.CopyPriceButton.IsEnabled);
+                    Assert.False(dlg.CopyDetailPriceButton.IsEnabled);
+                    Assert.Contains("页数未确认", dlg.CopyPriceButton.ToolTip?.ToString() ?? "");
+                    Assert.Contains("页数未确认", dlg.CopyDetailPriceButton.ToolTip?.ToString() ?? "");
+                    Assert.Contains("不能复制价格", dlg.CopyPriceButton.ToolTip?.ToString() ?? "");
+                    Assert.Contains("不能复制详细价格", dlg.CopyDetailPriceButton.ToolTip?.ToString() ?? "");
+
+                    // 即使绕过禁用态直接触发点击，处理函数也必须再判、不得写“已复制”
+                    dlg.CopyPriceButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.NotEqual("已复制", dlg.CopyPriceButton.Content?.ToString());
+                    Assert.Contains("页数未确认", dlg.NoteLabel.Text);
+                    dlg.CopyDetailPriceButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.NotEqual("已复制", dlg.CopyDetailPriceButton.Content?.ToString());
+
+                    // 页数确定后按钮恢复可用
+                    var model = dlg.FileRows[0];
+                    model.PageCount = 8;
+                    Assert.True(dlg.CopyPriceButton.IsEnabled);
+                    Assert.True(dlg.CopyDetailPriceButton.IsEnabled);
+                    Assert.DoesNotContain("页数未确认", dlg.CopyPriceButton.ToolTip?.ToString() ?? "");
+
+                    // 服务端新彩色单价可通过 ApplyServerLoaded 加载，并用于实时估价
+                    dlg.ApplyServerLoaded(
+                        new JsonObject { ["server_time"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), ["tz"] = "Asia/Shanghai" },
+                        Array.Empty<JsonObject>(),
+                        null,
+                        new JsonObject
+                        {
+                            ["simplex_price"] = 0.30,
+                            ["duplex_price"] = 0.40,
+                            ["color_simplex_price"] = 0.50,
+                            ["color_duplex_price"] = 0.80,
+                        });
+                    model.CopiesText = "2";
+                    model.Duplex = "on";
+                    model.ColorMode = "color";
+                    Assert.Equal(6.40m, dlg.ComputeCurrentFee().Total); // 4 张 × 0.80 × 2 份
+                    Assert.Contains("彩色", dlg.CurrentPriceDetailText());
+
+                    // DataGrid 行内控件：N-up>1 禁用附加选项；份数/N-up 门控禁用对照
+                    dlg.UpdateLayout();
+                    var gridRow = (DataGridRow?)dlg.FilesGrid.ItemContainerGenerator.ContainerFromItem(model);
+                    Assert.NotNull(gridRow);
+                    var combos = FindVisualChildren<ComboBox>(gridRow).ToList();
+                    var colorCombo = combos.Single(c => ReferenceEquals(c.ItemsSource, PublisherWorkbenchLogic.ColorOptions));
+                    var nupCombo = combos.Single(c => ReferenceEquals(c.ItemsSource, PublisherWorkbenchLogic.NupOptions));
+                    var collateCombo = combos.Single(c => ReferenceEquals(c.ItemsSource, PublisherWorkbenchLogic.CollateOptions));
+                    var advCombo = combos.Single(c => ReferenceEquals(c.ItemsSource, PublisherWorkbenchLogic.AdvOptions));
+                    Assert.Equal(new[] { "1页", "2页", "4页", "6页", "8页", "16页" },
+                        PublisherWorkbenchLogic.NupOptions.Select(option => option.Label).ToArray());
+                    Assert.Equal(new[] { "对照", "非对照" },
+                        PublisherWorkbenchLogic.CollateOptions.Select(option => option.Label).ToArray());
+                    Assert.Equal("每版 1 页（正常）", PublisherWorkbenchLogic.NupFullLabel(1));
+                    Assert.Equal("对照（1,2,3 1,2,3）", PublisherWorkbenchLogic.CollateFullLabel(true));
+                    Assert.Equal("非对照（1,1,1 2,2,2）", PublisherWorkbenchLogic.CollateFullLabel(false));
+                    Assert.All(combos, combo =>
+                    {
+                        Assert.Equal(HorizontalAlignment.Stretch, combo.HorizontalAlignment);
+                        Assert.Equal(new Thickness(6, 2, 6, 2), combo.Padding);
+                        Assert.Equal(new Thickness(2, 0, 2, 0), combo.Margin);
+                    });
+                    var gridWidths = dlg.FilesGrid.Columns.ToDictionary(
+                        column => column.Header?.ToString() ?? "",
+                        column => column.Width.DisplayValue);
+                    Assert.Equal(180, dlg.FilesGrid.Columns[0].MinWidth);
+                    Assert.Equal(52, gridWidths["页数"]);
+                    Assert.Equal(52, gridWidths["份数"]);
+                    Assert.Equal(74, gridWidths["单/双面"]);
+                    Assert.Equal(78, gridWidths["颜色"]);
+                    Assert.Equal(78, gridWidths["每版页数"]);
+                    Assert.Equal(82, gridWidths["多份对照"]);
+                    Assert.Equal(80, gridWidths["页码范围"]);
+                    Assert.Equal(88, gridWidths["版式选项"]);
+                    Assert.True(advCombo.IsEnabled);
+                    Assert.True(collateCombo.IsEnabled);
+
+                    colorCombo.SelectedIndex = 2; // 彩色
+                    PumpIdle();
+                    Assert.Equal("color", model.ColorMode);
+                    nupCombo.SelectedIndex = 2; // 每版 4 页（8 页 => 物理 2 版）
+                    PumpIdle();
+                    Assert.Equal(4, model.PagesPerSheet);
+                    Assert.False(advCombo.IsEnabled);
+                    Assert.True(collateCombo.IsEnabled);
+                    Assert.True(model.IsAdvOptionEditable == false);
+                    Assert.True(model.IsCollateEditable);
+
+                    collateCombo.SelectedIndex = 1; // 非对照
+                    PumpIdle();
+                    Assert.False(model.Collate);
+                    model.CopiesText = "1";
+                    PumpIdle();
+                    Assert.False(collateCombo.IsEnabled);
+
+                    // 未知页数重新出现 → 立即再次禁用复制
+                    model.PageCount = 0;
+                    PumpIdle();
+                    Assert.False(dlg.CopyPriceButton.IsEnabled);
+                    Assert.False(dlg.CopyDetailPriceButton.IsEnabled);
+                    Assert.Contains("页数未确认", dlg.CopyPriceButton.ToolTip?.ToString() ?? "");
+                }
+                finally
+                {
+                    dlg.Close();
+                }
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Ppt_options_flow_from_file_row_to_workbench_row_intent_and_submission_payload()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-m3-pub-ppt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var ppt = Path.Combine(dir, "TEST-deck.pptx");
+            var pdf = Path.Combine(dir, "TEST-doc.pdf");
+            File.WriteAllBytes(ppt, "PK"u8.ToArray());
+            File.WriteAllBytes(pdf, "%PDF-1.4"u8.ToArray());
+            const string pptJson = "{\"layout\":\"handouts\",\"slides_per_page\":6,\"handout_order\":\"vertical\",\"handout_orientation\":\"landscape\",\"frame_slides\":true,\"print_hidden\":false}";
+
+            // 旧构造（不传 pptOptionsJson）：默认 "{}"，ToolTip 为完整路径
+            var legacy = new PublisherFileRow(pdf, "TEST-doc.pdf", 8, 1, "on", "", "", false);
+            Assert.Equal("{}", legacy.PptOptionsJson);
+            Assert.Equal("{}", legacy.ToIntent(0).PptOptionsJson);
+            Assert.Equal(pdf, legacy.FileNameTooltip);
+            Assert.Equal("", legacy.PptSummary);
+
+            // 摘要 helper：空/坏 JSON 空串；四版式中文摘要，讲义带每页张数
+            Assert.Equal("", PublisherWorkbenchLogic.PptSummary(""));
+            Assert.Equal("", PublisherWorkbenchLogic.PptSummary("{}"));
+            Assert.Equal("", PublisherWorkbenchLogic.PptSummary("not json"));
+            Assert.Equal("", PublisherWorkbenchLogic.PptSummary("[]"));
+            Assert.Equal("幻灯片", PublisherWorkbenchLogic.PptSummary("{\"layout\":\"slides\"}"));
+            Assert.Equal("讲义（每页 6 张）", PublisherWorkbenchLogic.PptSummary(pptJson));
+            Assert.Equal("备注页", PublisherWorkbenchLogic.PptSummary("{\"layout\":\"notes\"}"));
+            Assert.Equal("大纲", PublisherWorkbenchLogic.PptSummary("{\"layout\":\"outline\"}"));
+
+            // 新构造参数落属性；空白回落 "{}"；演示文稿 ToolTip 保留路径 + 摘要
+            var withPpt = new PublisherFileRow(ppt, "TEST-deck.pptx", 12, 2, "on", "", "", false, pptOptionsJson: pptJson);
+            Assert.Equal(pptJson, withPpt.PptOptionsJson);
+            Assert.Equal(pptJson, withPpt.ToIntent(0).PptOptionsJson);
+            Assert.Contains(ppt, withPpt.FileNameTooltip);
+            Assert.Contains("讲义（每页 6 张）", withPpt.FileNameTooltip);
+            withPpt.PptOptionsJson = "   ";
+            Assert.Equal("{}", withPpt.PptOptionsJson);
+            Assert.Equal(ppt, withPpt.FileNameTooltip);
+            withPpt.PptOptionsJson = pptJson;
+
+            RunSta(() =>
+            {
+                var fileRow = new FileRow(ppt)
+                {
+                    PageCountText = "12",
+                    CopiesText = "2",
+                    AgentDuplex = "on",
+                    ColorMode = "color",
+                    PagesPerSheet = 4,
+                    Collate = false,
+                    AgentPptOptionsJson = pptJson,
+                };
+                var plainRow = new FileRow(pdf)
+                {
+                    PageCountText = "8",
+                    CopiesText = "1",
+                    AgentDuplex = "on",
+                    ColorMode = "grayscale",
+                    PagesPerSheet = 2,
+                };
+                Assert.Equal("{}", plainRow.AgentPptOptionsJson);
+
+                var dlg = new PublisherSubmitWindow(dir, new[] { fileRow, plainRow }, new BatchOptions(), initialPage: 0, suppressNetwork: true);
+                try
+                {
+                    Assert.Equal(2, dlg.FileRows.Count);
+                    var pptModel = dlg.FileRows[0];
+                    var pdfModel = dlg.FileRows[1];
+                    // AddInitialRows 从 FileRow.AgentPptOptionsJson 带入
+                    Assert.Equal(pptJson, pptModel.PptOptionsJson);
+                    Assert.Equal("{}", pdfModel.PptOptionsJson);
+                    // ToIntent 透传 PptOptionsJson，旧默认 "{}"
+                    Assert.Equal(pptJson, pptModel.ToIntent(0).PptOptionsJson);
+                    Assert.Equal("{}", pdfModel.ToIntent(1).PptOptionsJson);
+                    Assert.Contains(ppt, pptModel.FileNameTooltip);
+                    Assert.Contains("讲义（每页 6 张）", pptModel.FileNameTooltip);
+                    Assert.Equal(pdf, pdfModel.FileNameTooltip);
+
+                    var intents = dlg.CollectFiles();
+                    Assert.Equal(2, intents.Count);
+                    Assert.Equal(pptJson, intents[0].PptOptionsJson);
+                    Assert.Equal("{}", intents[1].PptOptionsJson);
+                    // M2 行设置（颜色 / N-up / 对照）仍原样透传
+                    Assert.Equal("color", intents[0].ColorMode);
+                    // PPT 不适用通用 N-up（版式由 ppt_options 控制），强制 1
+                    Assert.Equal(1, intents[0].PagesPerSheet);
+                    Assert.False(intents[0].Collate);
+                    Assert.Equal("grayscale", intents[1].ColorMode);
+                    Assert.Equal(2, intents[1].PagesPerSheet);
+
+                    // 不新增表格列，M2 表头/列宽/下拉样式不变
+                    dlg.Show();
+                    dlg.UpdateLayout();
+                    PumpIdle();
+                    Assert.Equal(9, dlg.FilesGrid.Columns.Count);
+                    Assert.Equal(
+                        new[] { "文件名", "页数", "份数", "单/双面", "颜色", "每版页数", "多份对照", "页码范围", "版式选项" },
+                        dlg.FilesGrid.Columns.Select(column => column.Header?.ToString() ?? "").ToArray());
+                    var gridWidths = dlg.FilesGrid.Columns.ToDictionary(
+                        column => column.Header?.ToString() ?? "",
+                        column => column.Width.DisplayValue);
+                    Assert.Equal(180, dlg.FilesGrid.Columns[0].MinWidth);
+                    Assert.Equal(52, gridWidths["页数"]);
+                    Assert.Equal(52, gridWidths["份数"]);
+                    Assert.Equal(74, gridWidths["单/双面"]);
+                    Assert.Equal(78, gridWidths["颜色"]);
+                    Assert.Equal(78, gridWidths["每版页数"]);
+                    Assert.Equal(82, gridWidths["多份对照"]);
+                    Assert.Equal(80, gridWidths["页码范围"]);
+                    Assert.Equal(88, gridWidths["版式选项"]);
+                }
+                finally
+                {
+                    dlg.Close();
+                }
+            });
+
+            // 提交 outbox payload：PublisherStore.CreateSubmission 已写 ppt_options（Client/Workers 负责后续上传与序列化）
+            var store = new PublisherStore(Path.Combine(dir, "publisher.db"));
+            var intentsForStore = new[]
+            {
+                new PublisherFileRow(ppt, "TEST-deck.pptx", 12, 2, "on", "", "", false, pptOptionsJson: pptJson).ToIntent(0),
+                new PublisherFileRow(pdf, "TEST-doc.pdf", 8, 1, "on", "", "", false).ToIntent(1),
+            };
+            var (sid, _) = store.CreateSubmission(intentsForStore, new PublisherSubmissionOptions(TargetClientId: "HOST-1"));
+            var submission = store.GetSubmission(sid);
+            Assert.NotNull(submission);
+            var payload = JsonNode.Parse(submission!.PayloadJson)!.AsObject();
+            var payloadFiles = payload["files"]!.AsArray();
+            Assert.Equal(2, payloadFiles.Count);
+            var pptOptions = payloadFiles[0]!["ppt_options"]!.AsObject();
+            Assert.Equal("handouts", pptOptions["layout"]!.GetValue<string>());
+            Assert.Equal(6, pptOptions["slides_per_page"]!.GetValue<int>());
+            Assert.Equal("vertical", pptOptions["handout_order"]!.GetValue<string>());
+            Assert.Equal("landscape", pptOptions["handout_orientation"]!.GetValue<string>());
+            Assert.True(pptOptions["frame_slides"]!.GetValue<bool>());
+            Assert.False(pptOptions["print_hidden"]!.GetValue<bool>());
+            Assert.Empty(payloadFiles[1]!["ppt_options"]!.AsObject());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
     }
 }

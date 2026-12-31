@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using Hn.Core.Printing;
 using Hn.Desktop.Cloud;
 using Hn.Desktop.Diagnostics;
 using Hn.Desktop.ViewModels;
@@ -207,6 +208,17 @@ public partial class DuplexRemedyDialog : Window
         var tail = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
         if (exitCode == 0)
         {
+            var resolved = Ledger.Get(id);
+            if (resolved is null || !string.Equals(resolved.State, DuplexRemedyLedger.StateResolved, StringComparison.Ordinal))
+            {
+                const string notResolved = "第 2 趟补打返回成功，但补救台账未转为 resolved（写入失败或记录丢失）；记录保留待补救，未清空任务标记。";
+                SetStatus(notResolved);
+                _window.PushLog($"补救补打第 2 趟台账状态校验失败：{id}");
+                MessageBox.Show(this, notResolved + "\n\n请检查磁盘空间/权限后重试。",
+                    "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
             _window.ClearRemedyPendingForRecord(id);
             SetStatus("第 2 趟补打成功：补救记录已 resolved" + (tail.Length > 0 ? $"（{tail}）": "。"));
             _window.PushLog($"补救补打第 2 趟成功：{DuplexRemedyLedger.OrderText(record)}（{id}）→ {printer}");
@@ -273,11 +285,20 @@ public partial class DuplexRemedyDialog : Window
             }
 
             // 第 1 趟已从头重新打出：记录阶段回到 pass1_done；若操作员稍后取消翻纸，仍可再用「仅补打第 2 趟」。
-            Ledger.Update(id, r =>
+            var updated = Ledger.Update(id, r =>
             {
                 r.Stage = DuplexRemedyLedger.StagePass1Done;
                 r.LastError = "";
             });
+            if (updated is null)
+            {
+                const string updateFailed = "第 1 趟已重新打出，但补救台账写入失败（记录保持原阶段）；未继续第 2 趟，请检查磁盘空间/权限后重试。";
+                SetStatus(updateFailed);
+                _window.PushLog($"补救整单重打第 1 趟后台账写回失败：{id}");
+                MessageBox.Show(this, updateFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
             RefreshRows(id);
             SetStatus("第 1 趟已重新打完：等待操作员翻纸确认后继续第 2 趟。");
             var flip = MessageBox.Show(
@@ -309,7 +330,10 @@ public partial class DuplexRemedyDialog : Window
             var saved = Ledger.Resolve(id, note: "C# 补救窗整单重打成功");
             if (saved is null)
             {
-                SetStatus("第 2 趟已发送，但台账状态写回失败。");
+                const string resolveFailed = "第 2 趟已重新打出，但补救台账状态写回失败（记录保持待补救，未向云端报成功，也未清空任务标记）；请检查磁盘空间/权限后重试。";
+                SetStatus(resolveFailed);
+                _window.PushLog($"补救整单重打第 2 趟后台账状态写回失败：{id}");
+                MessageBox.Show(this, resolveFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -362,14 +386,26 @@ public partial class DuplexRemedyDialog : Window
 
             var slots = secondPass ? build.Plan.SecondPass : build.Plan.FirstPass;
             var label = Path.GetFileName(record.Pdf);
-            var sides = slots.Select(slot => new PrintSide
+            // 补救重打必须保留原任务逐面颜色：优先读台账重建计划的 pass_color_modes，
+            // 缺省时回退记录级 color_mode（缺省 grayscale），不得把彩色任务强制灰度。
+            var restored = PrintSprintCoordinator.JobFromRemedy(record);
+            var fallbackColor = restored.EffectiveColorMode;
+            var slotColors = build.Plan.PassColorModes(secondPass ? 2 : 1);
+            var sides = slots.Select((slot, index) =>
             {
-                PageNumber = slot.Page,
-                SheetIndex = slot.SheetIndex,
-                Pass = secondPass ? 2 : 1,
-                Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
-                Label = string.IsNullOrWhiteSpace(slot.Label) ? label : slot.Label,
-                Monochrome = true,
+                var colorMode = index < slotColors.Count && !string.IsNullOrWhiteSpace(slotColors[index])
+                    ? ColorModes.Normalize(slotColors[index])
+                    : fallbackColor;
+                return new PrintSide
+                {
+                    PageNumber = slot.Page,
+                    SheetIndex = slot.SheetIndex,
+                    Pass = secondPass ? 2 : 1,
+                    Rotation = slot.Rotate ? PrintRotation.Rotate180 : PrintRotation.None,
+                    Label = string.IsNullOrWhiteSpace(slot.Label) ? label : slot.Label,
+                    Monochrome = !ColorModes.IsColor(colorMode),
+                    ColorMode = colorMode,
+                };
             }).ToList();
             if (sides.Count == 0)
             {
@@ -377,6 +413,8 @@ public partial class DuplexRemedyDialog : Window
                 return (false, writer.ToString());
             }
 
+            var jobColorMode = sides.Any(side => ColorModes.IsColor(side.ColorMode)) ? ColorModes.Color : fallbackColor;
+            var jobMonochrome = !ColorModes.IsColor(jobColorMode);
             var job = new PrintJobSpec
             {
                 JobName = $"HN|remedy whole: {id} pass{(secondPass ? 2 : 1)}",
@@ -385,7 +423,8 @@ public partial class DuplexRemedyDialog : Window
                 Paper = string.IsNullOrWhiteSpace(record.Paper) ? "A4": record.Paper,
                 Orientation = "portrait",
                 Copies = 1,
-                Monochrome = true,
+                Monochrome = jobMonochrome,
+                ColorMode = jobColorMode,
                 SplitAllowed = false,
                 ChunkPauseMs = 400,
                 DrainTimeoutSeconds = 180,
@@ -393,7 +432,7 @@ public partial class DuplexRemedyDialog : Window
             writer.WriteLine($"REPRINT WHOLE START pass={(secondPass ? 2 : 1)} record={id} printer=\"{record.Printer}\" sides={sides.Count}");
             writer.Flush();
             using var backendInterface = WinGdiPrintBackend.CreateReal();
-            using var deviceFrames = new DeviceFrameSource(backendInterface, record.Pdf, monochrome: true, record.Printer, writer);
+            using var deviceFrames = new DeviceFrameSource(backendInterface, record.Pdf, monochrome: jobMonochrome, record.Printer, writer, colorMode: jobColorMode);
             Func<PrintSide, RenderedPrintFrame?> frameProvider = side => deviceFrames.GetFrame(side);
             using var worker = PrintWorker.ForSinglePass(backendInterface, job, sides, frameProvider);
             worker.Run();
@@ -433,9 +472,16 @@ public partial class DuplexRemedyDialog : Window
         try
         {
             var saved = await RemedyCloudOutcome.AbandonAndReportAsync(_stateDir, record.Id, "操作员在补救窗显式作废").ConfigureAwait(true);
-            if (saved is null)
+            if (saved is null || !string.Equals(saved.State, DuplexRemedyLedger.StateAbandoned, StringComparison.Ordinal))
             {
-                SetStatus("作废失败：记录不存在或已被处理。");
+                var stillPending = Ledger.Get(record.Id) is { State: DuplexRemedyLedger.StatePending };
+                var message = saved is null && stillPending
+                    ? "作废失败：补救台账写入失败（记录仍保持待补救，未清空任务标记，也未上报云端失败）；请检查磁盘空间/权限后重试。"
+                    : saved is null
+                        ? "作废失败：记录不存在或已被处理。"
+                        : $"作废失败：记录状态为 {saved.State}，未转为 abandoned（未清空任务标记）。";
+                SetStatus(message);
+                _window.PushLog($"补救记录作废失败：{record.Id} → {message}");
             }
             else
             {
