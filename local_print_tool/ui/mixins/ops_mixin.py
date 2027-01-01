@@ -1131,8 +1131,14 @@ class OpsMixin:
         空启动路径（构造 → 直接收进托盘）从来没 show 过，那时只量得到 sizeHint；
         真显示之后在这里补一次，保证「静默启动 → 托盘恢复」与「直接启动」长得一样。
         首次显示时把键盘焦点落到打印列表（_table），避免默认落在顶栏打印机下拉框导致按空格误弹列表。
+        首次显示先透明显示、首帧画完再显形（2027-01-01 用户反馈：启动时界面先闪一下全白）。
         """
         super().showEvent(event)
+        try:
+            from startup_reveal import arm_first_show
+            arm_first_show(self)
+        except Exception as e:
+            _GUI.logger.debug(f"首帧显形守卫未启用（忽略）: {e}")
         try:
             _GUI.QTimer.singleShot(0, self._normalize_input_heights)
         except Exception:
