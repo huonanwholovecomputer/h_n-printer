@@ -39,6 +39,8 @@ const CUR_MONTH = `${CUR.getFullYear()}-${String(CUR.getMonth() + 1).padStart(2,
 const PURCHASE_DAY = `${CUR_MONTH}-01`;
 const DAY1 = `${CUR_MONTH}-06`;
 const DAY2 = `${CUR_MONTH}-07`;
+const DAY1_LABEL = DAY1.slice(5);   // 页面按 MM-DD 显示，月份取当前月而不是写死 12 月
+const DAY2_LABEL = DAY2.slice(5);
 
 /* 夹具：
    订单1（成员A，200 页，全采集）等效 10 页；订单2（成员B，200 页，未采集）估算 200 等效；
@@ -199,7 +201,8 @@ async function openPage(mutate) {
   chk('A4 按成员：成员A 等效 10 页 · 均覆盖率 0.25%', /成员A：等效 10 页 · 均覆盖率 0\.25%/.test(logic.text), logic.text.slice(0, 600));
   chk('A4b 按成员：成员B 等效 200 页 · 均覆盖率 5.00%', /成员B：等效 200 页 · 均覆盖率 5\.00%/.test(logic.text), logic.text.slice(0, 600));
   chk('A5 趋势：两个有打印的日期出现在逐日条形里，且带等效数',
-    /12-06/.test(logic.text) && /12-07/.test(logic.text) && /10\.0 等效/.test(logic.text), logic.text.slice(-400));
+    logic.text.includes(DAY1_LABEL) && logic.text.includes(DAY2_LABEL)
+    && /10\.0 等效/.test(logic.text), logic.text.slice(-400));
   chk('A6 估算占比 > 10% ⇒ 明确提示「按 5% 估算」', /按 5% 估算/.test(logic.text) && /没有真实覆盖率数据/.test(logic.text), logic.text.slice(-300));
   /* 周报（§6.3）：本周卡 + 一键导出 Markdown（固定四块、无表情符号） */
   const wk = await page.evaluate(() => {
@@ -249,8 +252,8 @@ async function openPage(mutate) {
     };
   });
   chk('A12a 逐日明细两天（12-06 全采集 / 12-07 全估算），页数 200 + 200，07 日失败单磨损 50',
-      !!daily && daily.n === 2 && /12-06/.test(daily.cells[0][0]) && daily.cells[0][1] === '200'
-      && /12-07/.test(daily.cells[1][0]) && daily.cells[1][1] === '200' && daily.cells[1][5] === '50',
+      !!daily && daily.n === 2 && daily.cells[0][0].includes(DAY1_LABEL) && daily.cells[0][1] === '200'
+      && daily.cells[1][0].includes(DAY2_LABEL) && daily.cells[1][1] === '200' && daily.cells[1][5] === '50',
       daily && daily.cells);
   chk('A12b 逐日明细：06 日均覆盖率 0.25%（10 等效）、07 日 5.00% 且估算占比 100.0%',
       !!daily && daily.cells[0][3] === '0.25%' && daily.cells[1][3] === '5.00%'
