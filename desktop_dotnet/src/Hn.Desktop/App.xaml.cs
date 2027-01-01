@@ -196,7 +196,8 @@ public partial class App : Application
             try
             {
             Environment.Exit(SettingsDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark"),
-                int.TryParse(ArgumentValue(args, "--settings-page"), out var settingsPage) ? settingsPage : 0));
+                int.TryParse(ArgumentValue(args, "--settings-page"), out var settingsPage) ? settingsPage : 0,
+                HasArgument(args, "--min-size")));
             }
             catch (Exception exception)
             {
@@ -318,7 +319,7 @@ public partial class App : Application
             var output = ArgumentValue(args, "--render-publisher") ?? Path.Combine("artifacts", "phase3", "publisher-window.png");
             try
             {
-                Environment.Exit(PublisherDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark")));
+                Environment.Exit(PublisherDiagnosticsCommand.RunRender(output, HasArgument(args, "--dark"), HasArgument(args, "--min-size")));
             }
             catch (Exception exception)
             {
@@ -412,7 +413,7 @@ public partial class App : Application
             var dialogOutput = ArgumentValue(args, "--out") ?? Path.Combine("artifacts", "phase4", kind + ".png");
             try
             {
-                Environment.Exit(Phase4DialogsDiagnosticsCommand.RunRender(kind, dialogOutput, HasArgument(args, "--dark")));
+                Environment.Exit(Phase4DialogsDiagnosticsCommand.RunRender(kind, dialogOutput, HasArgument(args, "--dark"), HasArgument(args, "--min-size")));
             }
             catch (Exception exception)
             {
@@ -614,7 +615,7 @@ public partial class App : Application
             ?? Path.Combine("docs", "overnight_cs", "ui-stack-window.png");
         try
         {
-            Environment.Exit(StackRenderCommand.Run(outputPath));
+            Environment.Exit(StackRenderCommand.Run(outputPath, HasArgument(args, "--min-size")));
         }
         catch (Exception exception)
         {
@@ -669,7 +670,7 @@ public partial class App : Application
             {
                 exitCode = readmeShowcase
                     ? await UiRenderCommand.RunReadmeAsync(outputPath, dark).ConfigureAwait(true)
-                    : await UiRenderCommand.RunAsync(outputPath, dark, runPreview, m2Showcase, m3Showcase).ConfigureAwait(true);
+                    : await UiRenderCommand.RunAsync(outputPath, dark, runPreview, m2Showcase, m3Showcase, HasArgument(args, "--min-size")).ConfigureAwait(true);
             }
             catch (Exception exception)
             {

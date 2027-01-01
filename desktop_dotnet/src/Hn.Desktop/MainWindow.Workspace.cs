@@ -69,6 +69,7 @@ public partial class MainWindow
         LogList.ItemsSource = Logs;
         LoadDeliveryOptionsFromConfig();
         LoadMembersFromConfig();
+        OwnerCombo.DropDownOpened += (_, _) => _ = RefreshCloudMembersAsync();
         foreach (var box in new[] { SheetPaperBox, SheetOrientationBox, SheetFitBox, SheetPrintRangeBox,
                                     RowDuplexCombo, RowDuplexModeCombo, RowEngineCombo, RowDpiCombo,
                                     RowImageOrientationCombo, PanelScaleModeBox,
@@ -88,7 +89,6 @@ public partial class MainWindow
             if (DeliveryLocationBox.Items.Count > 0) DeliveryLocationBox.SelectedIndex = 0;
             if (UrgencyBox.Items.Count > 0) UrgencyBox.SelectedIndex = 0;
             if (CoverPageBox.Items.Count > 0) CoverPageBox.SelectedIndex = 0;
-            if (OwnerCombo.Items.Count > 0) OwnerCombo.SelectedIndex = 0;
         }
         finally
         {
@@ -162,7 +162,7 @@ public partial class MainWindow
         var want = SaveConvertedCopyCombo.SelectedIndex == 1;
         if (want)
         {
-            var answer = MessageBox.Show(
+            var answer = AppMessageBox.Show(
                 this,
                 "开启「保存转换副本到桌面」后，转换出的 PDF 会额外复制到桌面。\n\n"
                 + "注意：桌面副本包含顾客文档全文，且不受本工具保留期清理保护（保留期只清理本工具缓存目录）；"
@@ -236,7 +236,14 @@ public partial class MainWindow
 
     private MainTab AddTabModel()
     {
-        var tab = new MainTab { TabId = ++_nextTabId, DeliveryLocation = _defaultDeliveryLocation };
+        // 新标签页默认归属本机所属人（未绑定/未下发时为空，由后续成员同步兜底到首位成员）。
+        var tab = new MainTab
+        {
+            TabId = ++_nextTabId,
+            DeliveryLocation = _defaultDeliveryLocation,
+            OwnerName = GetDeviceOwnerName(),
+            OwnerAutoAssigned = true,
+        };
         _tabs.Add(tab);
         return tab;
     }
@@ -344,7 +351,34 @@ public partial class MainWindow
         return false;
     }
 
-    /// <summary>从 print_config.json 读取缓存成员列表（cloud_members / cloud_owner_name）填充归属下拉。</summary>
+    private readonly List<string> _cloudMembers = new();
+    private string _cloudStateOwnerName = "";
+    private bool _membersRefreshInFlight;
+    private static readonly string[] PlaceholderOwnerNames = { "张三", "李四", "王五" };
+
+    private static bool IsPlaceholderOwnerName(string? name)
+    {
+        var trimmed = (name ?? "").Trim();
+        return trimmed.Length > 0 && PlaceholderOwnerNames.Contains(trimmed, StringComparer.Ordinal);
+    }
+
+    /// <summary>本机所属人（本设备绑定成员）：优先云端 printer_state 最新下发，回退配置 cloud_owner_name。</summary>
+    internal string GetDeviceOwnerName()
+    {
+        var stateOwner = (_cloudStateOwnerName ?? "").Trim();
+        if (stateOwner.Length > 0) return stateOwner;
+        try
+        {
+            var doc = PrintConfigStore.Read(Path.Combine(SprintDataDirectory, "print_config.json"));
+            return (doc.GetString("cloud_owner_name") ?? "").Trim();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            return "";
+        }
+    }
+
+    /// <summary>从 print_config.json 读取缓存成员列表（cloud_members）与本机所属人（cloud_owner_name）填充归属下拉。</summary>
     internal void LoadMembersFromConfig()
     {
         var members = new List<string>();
@@ -356,67 +390,42 @@ public partial class MainWindow
             {
                 foreach (var node in arr)
                 {
-                    if (node is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s))
+                    if (node is JsonValue v && v.TryGetValue<string>(out var s))
                     {
                         var trimmed = s.Trim();
-                        if (!members.Contains(trimmed, StringComparer.Ordinal)) members.Add(trimmed);
+                        if (trimmed.Length > 0 && !IsPlaceholderOwnerName(trimmed) && !members.Contains(trimmed, StringComparer.Ordinal))
+                        {
+                            members.Add(trimmed);
+                        }
                     }
                 }
             }
 
             defaultOwner = (doc.GetString("cloud_owner_name") ?? "").Trim();
-            if (defaultOwner.Length > 0 && !members.Contains(defaultOwner, StringComparer.Ordinal))
-            {
-                members.Insert(0, defaultOwner);
-            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
         }
 
-        if (members.Count == 0) members.Add("管理员");
         ApplyCloudMembers(members, saveToConfig: false, preferredOwner: defaultOwner);
     }
 
-    /// <summary>用云端或缓存成员列表动态刷新「归属」下拉（保持已选归属不丢失，并可选持久化缓存）。</summary>
+    /// <summary>
+    /// 用云端收支配置或缓存成员列表刷新「归属」下拉（与 Python _update_owner_combo_items 同口径）：
+    /// 可编辑页的归属为空/无效时默认取本机所属人（不在名单时退回首位成员），用户已明确选过的成员保持不变；
+    /// 冻结页/云端订单页只展示历史归属，不回写。
+    /// </summary>
     internal void ApplyCloudMembers(IReadOnlyList<string> members, bool saveToConfig = false, string? preferredOwner = null)
     {
         if (OwnerCombo is null) return;
         var clean = members
             .Where(m => !string.IsNullOrWhiteSpace(m))
             .Select(m => m.Trim())
+            .Where(m => !IsPlaceholderOwnerName(m))
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        if (clean.Count == 0) return;
-
-        var current = !string.IsNullOrWhiteSpace(_activeTab?.OwnerName)
-            ? _activeTab!.OwnerName
-            : (!string.IsNullOrWhiteSpace(preferredOwner) ? preferredOwner.Trim() : ComboTag(OwnerCombo));
-        if (!string.IsNullOrWhiteSpace(current) && !clean.Contains(current, StringComparer.Ordinal))
-        {
-            clean.Add(current);
-        }
-
-        _syncingTabUi = true;
-        try
-        {
-            OwnerCombo.Items.Clear();
-            OwnerCombo.Items.Add(new ComboBoxItem { Content = "（无成员）", Tag = "" });
-            foreach (var name in clean)
-            {
-                OwnerCombo.Items.Add(new ComboBoxItem { Content = name, Tag = name });
-            }
-
-            SelectComboByTag(OwnerCombo, current);
-            if (_activeTab is not null && string.IsNullOrWhiteSpace(_activeTab.OwnerName) && !string.IsNullOrWhiteSpace(current))
-            {
-                _activeTab.OwnerName = current;
-            }
-        }
-        finally
-        {
-            _syncingTabUi = false;
-        }
+        _cloudMembers.Clear();
+        _cloudMembers.AddRange(clean);
 
         if (saveToConfig)
         {
@@ -424,15 +433,159 @@ public partial class MainWindow
             {
                 var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
                 var doc = PrintConfigStore.Read(configPath);
-                var arr = new JsonArray();
-                foreach (var name in clean) arr.Add(name);
-                doc.Root["cloud_members"] = arr;
-                PrintConfigStore.Save(configPath, doc);
+                // 成员名单未变化（例如每次主窗激活/归属下拉刷新）时不重写 print_config.json，
+                // 避免每次激活都把 .bak 覆盖成当前配置、冲掉真正的上一版备份。
+                var existing = doc.Root["cloud_members"] as JsonArray;
+                var unchanged = existing is not null && existing.Count == clean.Count;
+                if (unchanged)
+                {
+                    for (var i = 0; i < clean.Count; i++)
+                    {
+                        if (existing![i] is not JsonValue value
+                            || !value.TryGetValue<string>(out var savedName)
+                            || !string.Equals(savedName, clean[i], StringComparison.Ordinal))
+                        {
+                            unchanged = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (!unchanged)
+                {
+                    var arr = new JsonArray();
+                    foreach (var name in clean) arr.Add(name);
+                    doc.Root["cloud_members"] = arr;
+                    PrintConfigStore.Save(configPath, doc);
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
             {
             }
         }
+
+        SyncOwnerComboForActiveTab(preferredOwner);
+        if (_activeTab is not null) ApplyTabEditability();
+    }
+
+    /// <summary>按当前成员名单与本机所属人重建归属下拉（保留有效已选归属；无成员时只显示「（无成员）」）。</summary>
+    private void SyncOwnerComboForActiveTab(string? preferredOwner = null)
+    {
+        if (OwnerCombo is null) return;
+        var candidates = _cloudMembers;
+        var preferred = !string.IsNullOrWhiteSpace(preferredOwner) ? preferredOwner!.Trim() : GetDeviceOwnerName();
+        var tab = _activeTab;
+
+        var comboItems = new List<string>();
+        var displayOwner = "";
+        var locked = false;
+        if (tab is null)
+        {
+            comboItems.AddRange(candidates);
+            displayOwner = preferred.Length > 0 && candidates.Contains(preferred, StringComparer.Ordinal) ? preferred : "";
+        }
+        else
+        {
+            locked = tab.IsFrozen || IsTabFromCloud(tab);
+            var tabOwner = (tab.OwnerName ?? "").Trim();
+            if (locked)
+            {
+                comboItems.AddRange(candidates);
+                displayOwner = tabOwner;
+                if (displayOwner.Length > 0 && !comboItems.Contains(displayOwner, StringComparer.Ordinal))
+                {
+                    comboItems.Insert(0, displayOwner);
+                }
+            }
+            else if (candidates.Count > 0)
+            {
+                comboItems.AddRange(candidates);
+                if (tabOwner.Length > 0 && !IsPlaceholderOwnerName(tabOwner) && candidates.Contains(tabOwner, StringComparer.Ordinal))
+                {
+                    displayOwner = tabOwner;
+                }
+                else
+                {
+                    displayOwner = preferred.Length > 0 && candidates.Contains(preferred, StringComparer.Ordinal) ? preferred : candidates[0];
+                    tab.OwnerAutoAssigned = true;
+                }
+            }
+            else
+            {
+                displayOwner = "";
+                tab.OwnerAutoAssigned = true;
+            }
+        }
+
+        _syncingTabUi = true;
+        try
+        {
+            OwnerCombo.Items.Clear();
+            OwnerCombo.Items.Add(new ComboBoxItem { Content = "（无成员）", Tag = "" });
+            foreach (var name in comboItems)
+            {
+                if (name.Length == 0) continue;
+                OwnerCombo.Items.Add(new ComboBoxItem { Content = name, Tag = name });
+            }
+
+            SelectComboByTag(OwnerCombo, displayOwner);
+            if (tab is not null && !locked && !string.Equals(tab.OwnerName, displayOwner, StringComparison.Ordinal))
+            {
+                tab.OwnerName = displayOwner;
+            }
+        }
+        finally
+        {
+            _syncingTabUi = false;
+        }
+    }
+
+    /// <summary>本地模式成员名单：读 print_data.json 的 config.members[].name（清洗占位名/去重）。文件缺失或损坏返回 null。</summary>
+    private IReadOnlyList<string>? ReadLocalFinanceMemberNames()
+    {
+        var path = Path.Combine(SprintDataDirectory, "print_data.json");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject root
+                || root["config"] is not JsonObject config
+                || config["members"] is not JsonArray members)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new List<string>();
+            foreach (var node in members)
+            {
+                if (node is JsonObject member
+                    && member["name"] is JsonValue nameValue
+                    && nameValue.TryGetValue<string>(out var name))
+                {
+                    var trimmed = name.Trim();
+                    if (trimmed.Length > 0 && !IsPlaceholderOwnerName(trimmed) && !names.Contains(trimmed, StringComparer.Ordinal))
+                    {
+                        names.Add(trimmed);
+                    }
+                }
+            }
+
+            return names;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 云端未连接/未启用时的本地成员刷新（对齐 Python _refresh_owner_names_from_local）：
+    /// 从 print_data.json 读取收支成员；文件不存在或名单为空时保留现有名单（云端离线缓存或初始空态），不清空。
+    /// </summary>
+    private void RefreshLocalMembersFromDataFile()
+    {
+        var members = ReadLocalFinanceMemberNames();
+        if (members is null || members.Count == 0) return;
+        ApplyCloudMembers(members, saveToConfig: true, preferredOwner: GetDeviceOwnerName());
     }
 
     /// <summary>云端启用且非「管理员自行打印」时校验归属成员非空（对齐 Python 成员闸门）。</summary>
@@ -949,6 +1102,7 @@ public partial class MainWindow
         tab.Files.Clear();
         tab.OrderNumber = "";
         tab.OwnerName = "";
+        tab.OwnerAutoAssigned = true;
         tab.IsAdminPrint = false;
         tab.Remark = "";
         tab.Title = "";
@@ -1068,7 +1222,6 @@ public partial class MainWindow
             SelectComboByTag(UrgencyBox, tab.Urgency);
             CoverPageBox.SelectedIndex = tab.CoverPageEnabled ? 1 : 0;
             AdminPrintCheck.IsChecked = tab.IsAdminPrint;
-            SelectComboByTag(OwnerCombo, tab.OwnerName);
             NotesBox.Text = tab.Remark;
         }
         finally
@@ -1076,6 +1229,7 @@ public partial class MainWindow
             _syncingTabUi = false;
         }
 
+        SyncOwnerComboForActiveTab();
         ApplyTabEditability();
         UpdateTabChrome();
         UpdateRowSelectionUi();
@@ -1091,7 +1245,7 @@ public partial class MainWindow
         DeliveryLocationBox.IsEnabled = orderMetaEditable && _activeTab.DeliveryEnabled;
         UrgencyBox.IsEnabled = orderMetaEditable;
         CoverPageBox.IsEnabled = orderMetaEditable;
-        AdminPrintCheck.IsEnabled = orderMetaEditable;
+        AdminPrintCheck.IsEnabled = orderMetaEditable && _cloudMembers.Count > 0;
         OwnerCombo.IsEnabled = orderMetaEditable;
         NotesBox.IsEnabled = orderMetaEditable;
         PrintButton.IsEnabled = editable;
@@ -1183,7 +1337,7 @@ public partial class MainWindow
 
         if (_activeTab.Files.Count > 0)
         {
-            var answer = MessageBox.Show(this, $"当前标签页还有 {_activeTab.Files.Count} 个文件，关闭将丢弃它们。确定关闭吗？", "关闭标签页", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            var answer = AppMessageBox.Show(this, $"当前标签页还有 {_activeTab.Files.Count} 个文件，关闭将丢弃它们。确定关闭吗？", "关闭标签页", MessageBoxButton.YesNo, MessageBoxImage.Warning);
             if (answer != MessageBoxResult.Yes) return;
         }
 
@@ -1480,8 +1634,10 @@ public partial class MainWindow
             // 页数未确认时禁用复制价格/计费明细，并把拦截原因放进 tooltip（新参数仍走同一计价/守卫）。
             var priceBlocked = PriceCopyBlockMessage("复制价格", tab.Files);
             var detailBlocked = PriceCopyBlockMessage("复制计费明细", tab.Files);
-            CopyPriceButton.ToolTip = priceBlocked.Length > 0 ? priceBlocked : "复制当前订单合计金额（页数未确认时禁止复制）";
-            CopyPriceButton.IsEnabled = priceBlocked.Length == 0 && _copyPriceFeedbackTimer?.IsEnabled != true;
+            CopyPriceButton.ToolTip = priceBlocked.Length > 0 ? priceBlocked
+                : total <= 0m ? "当前合计金额为 ¥0.00，不允许复制"
+                : "复制当前订单合计金额（页数未确认或合计为 ¥0.00 时禁止复制）";
+            CopyPriceButton.IsEnabled = priceBlocked.Length == 0 && total > 0m && _copyPriceFeedbackTimer?.IsEnabled != true;
             CopyDetailButton.ToolTip = detailBlocked.Length > 0 ? detailBlocked : "复制当前展开的计费明细到剪贴板（含订单号；无成员时禁止）";
             CopyDetailButton.IsEnabled = detailBlocked.Length == 0 && _copyDetailFeedbackTimer?.IsEnabled != true;
             UpdateTableColumnWidths(tab);
@@ -1559,18 +1715,25 @@ public partial class MainWindow
 
     private async void OnCopyPriceClick(object sender, RoutedEventArgs e)
     {
+        var summary = ComputeTabTotal(_activeTab);
+        if (summary.Total <= 0m)
+        {
+            StatusBlock.Text = "当前合计金额为 ¥0.00，不允许复制。";
+            PushLog("复制价格被拦截：当前合计金额为 ¥0.00，不允许复制。");
+            return;
+        }
+
         var blocked = PriceCopyBlockMessage("复制价格", _activeTab.Files);
         if (blocked.Length == 0) blocked = ValidateMemberGate(_activeTab, "复制价格");
         if (blocked.Length > 0)
         {
             StatusBlock.Text = blocked;
             PushLog("复制价格被拦截：" + blocked);
-            MessageBox.Show(this, blocked, "复制价格", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, blocked, "复制价格", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         var orderNumber = await EnsureTabOrderNumberAsync(_activeTab).ConfigureAwait(true);
-        var summary = ComputeTabTotal(_activeTab);
         var copyText = string.IsNullOrWhiteSpace(orderNumber)
             ? $"¥{summary.Total:0.00}"
             : $"订单号：{orderNumber}\n合计：¥{summary.Total:0.00}";
@@ -1588,7 +1751,9 @@ public partial class MainWindow
             {
                 timer.Stop();
                 SetButtonGlyph(CopyPriceIcon, CopyPriceText, "IconCopy", "复制");
-                CopyPriceButton.IsEnabled = _activeTab is not null && PriceCopyBlockMessage("复制价格", _activeTab.Files).Length == 0;
+                CopyPriceButton.IsEnabled = _activeTab is not null
+                    && PriceCopyBlockMessage("复制价格", _activeTab.Files).Length == 0
+                    && ComputeTabTotal(_activeTab).Total > 0m;
             };
             timer.Start();
         }
@@ -1661,6 +1826,7 @@ public partial class MainWindow
         {
             var tag = ComboTag(OwnerCombo);
             _activeTab.OwnerName = tag;
+            _activeTab.OwnerAutoAssigned = false;
         }
 
         RefreshTotals();
@@ -3330,7 +3496,7 @@ public partial class MainWindow
             {
                 StatusBlock.Text = memberError;
                 PushLog("开始打印被拦截：" + memberError);
-                MessageBox.Show(this, memberError, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, memberError, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
         }
@@ -3342,7 +3508,7 @@ public partial class MainWindow
             var names = string.Join("、", remedyRows.Select(r => $"{r.Label}({r.RemedyPending})"));
             StatusBlock.Text = "存在待补救半成品文件，请先在「选项 → 半成品补救…」处理。";
             PushLog($"打印被阻止（硬规矩 13）：以下文件有未结半成品补救记录：{names}");
-            MessageBox.Show(
+            AppMessageBox.Show(
                 this,
                 $"当前列表包含尚未处理的半成品补救文件：\n{names}\n\n请前往「选项 → 半成品补救…」补打第 2 趟、整单重打或作废后再继续。",
                 "存在待补救半成品",
@@ -3354,7 +3520,7 @@ public partial class MainWindow
         var printerName = SelectedPrinterName();
         if (string.IsNullOrWhiteSpace(printerName))
         {
-            MessageBox.Show(this, "未找到可用的打印机队列。请在顶栏选择打印队列，或在系统设置中添加打印机。", "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "未找到可用的打印机队列。请在顶栏选择打印队列，或在系统设置中添加打印机。", "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
             StatusBlock.Text = "未选择打印机";
             return;
         }
@@ -3516,7 +3682,7 @@ public partial class MainWindow
             PrintProgressBar.Value = 0;
             StatusBlock.Text = "打印异常：" + exception.Message;
             PushLog("打印异常：" + exception.Message);
-            MessageBox.Show(this, "打印异常：" + exception.Message, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "打印异常：" + exception.Message, "开始打印", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {

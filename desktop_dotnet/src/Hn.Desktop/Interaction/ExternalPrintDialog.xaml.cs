@@ -168,7 +168,7 @@ public partial class ExternalPrintDialog : Window
 
     private void OnClearLedgerClick(object sender, RoutedEventArgs e)
     {
-        var confirm = MessageBox.Show(this, "确定要清空全部外部打印账本记录吗？此操作不可撤销。", "清空外部打印账本", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        var confirm = AppMessageBox.Show(this, "确定要清空全部外部打印账本记录吗？此操作不可撤销。", "清空外部打印账本", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (confirm != MessageBoxResult.Yes) return;
         _store.Clear();
         RefreshRows();

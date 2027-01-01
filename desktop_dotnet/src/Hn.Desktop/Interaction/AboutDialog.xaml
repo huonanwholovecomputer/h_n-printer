@@ -1,0 +1,50 @@
+<Window x:Class="Hn.Desktop.Interaction.AboutDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="关于 HN 本地打印工具" Width="560" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource ForegroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="13">
+    <StackPanel Margin="{DynamicResource WindowPadding}">
+        <DockPanel Margin="0,0,0,10">
+            <Grid DockPanel.Dock="Left" Width="34" Height="34" VerticalAlignment="Top" Margin="0,2,12,0">
+                <Ellipse Fill="{DynamicResource PanelAltBackgroundBrush}"
+                         Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6" />
+                <TextBlock Text="i" FontSize="19" FontWeight="Bold"
+                           Foreground="{DynamicResource AccentBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" />
+            </Grid>
+            <StackPanel>
+                <TextBlock Text="关于 HN 本地打印工具" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock x:Name="ProductVersionText" Margin="0,4,0,0" FontWeight="SemiBold"
+                           Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" />
+            </StackPanel>
+        </DockPanel>
+
+        <TextBlock TextWrapping="Wrap" Text="本地文件一键打印工具，支持多种文件格式。" />
+        <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="支持拖放添加、自动计费、浅色/深色主题切换。" />
+
+        <Separator Margin="0,12,0,10" Background="{DynamicResource BorderBrush}" />
+
+        <TextBlock TextWrapping="Wrap" Text="核心流程：文件 → PDF → Windows 原生 GDI 静默打印" />
+        <TextBlock TextWrapping="Wrap" Margin="0,4,0,0"
+                   Text="外部工具（可选）：LibreOffice | Microsoft Office / WPS | wkhtmltopdf / Pandoc" />
+        <TextBlock TextWrapping="Wrap" Margin="0,4,0,0"
+                   Text="技术：.NET 10 + WPF + PDFium + SQLite" />
+
+        <Separator Margin="0,12,0,10" Background="{DynamicResource BorderBrush}" />
+
+        <TextBlock Text="⚠ 仅用于学习用途" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
+        <TextBlock Margin="0,6,0,0" TextWrapping="Wrap">
+            <Run Text="GitHub：" />
+            <Hyperlink NavigateUri="https://github.com/huonanwholovecomputer/h_n-printer"
+                       RequestNavigate="OnGitHubNavigate"
+                       Foreground="{DynamicResource AccentBrush}">github.com/huonanwholovecomputer/h_n-printer</Hyperlink>
+        </TextBlock>
+
+        <Button Content="确定" Click="OnCloseClick" IsDefault="True" IsCancel="True"
+                Style="{StaticResource AccentButtonStyle}" Padding="16,5" MinWidth="84"
+                HorizontalAlignment="Right" Margin="0,16,0,0" />
+    </StackPanel>
+</Window>

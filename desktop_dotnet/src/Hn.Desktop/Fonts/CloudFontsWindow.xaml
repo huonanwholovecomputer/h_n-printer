@@ -90,8 +90,18 @@
                     <DataGridTemplateColumn Header="字体名" Width="1.4*">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding Family}" Style="{StaticResource DataGridTextCellStyle}"
-                                           ToolTip="{Binding Detail}" />
+                                <TextBlock Text="{Binding Family}" ToolTip="{Binding StatusReason}">
+                                    <TextBlock.Style>
+                                        <!-- 对齐 Python：不可安装的行字体名为灰色（#9CA0B0），可安装行用主题正文色 -->
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridTextCellStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Installable}" Value="False">
+                                                    <Setter Property="Foreground" Value="#9CA0B0" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
@@ -100,8 +110,11 @@
                     <DataGridTemplateColumn Header="状态说明" Width="1.5*">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding StatusBadge}" Style="{StaticResource DataGridTextCellStyle}"
-                                           ToolTip="{Binding Detail}" />
+                                <!-- 对齐 Python cloud_font_dialog：图标 + 具体原因，按状态着色（蓝/琥珀/橙/灰/红/绿） -->
+                                <TextBlock Text="{Binding StatusDisplayText}"
+                                           Foreground="{Binding StatusBrush}"
+                                           Style="{StaticResource DataGridTextCellStyle}"
+                                           ToolTip="{Binding StatusReason}" />
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>

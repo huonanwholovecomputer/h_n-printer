@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,6 +14,7 @@ using Hn.Desktop.Batch;
 using Hn.Desktop.Interaction;
 using Hn.Desktop.Settings;
 using Hn.Desktop.Themes;
+using Hn.Persistence;
 using Xunit;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using ShapePath = System.Windows.Shapes.Path;
@@ -112,6 +114,18 @@ public class M1VisualInteractionTests
         }
         Assert.Contains("IconPlay", keys);
         Assert.Contains("IconPrinter", keys);
+
+        // 设置页侧栏 8 个分类图标：逐个校验几何边界（24×24 网格内居中、最小边 ≥12、最大边 ≤19），
+        // 防止近似端点圆弧把圆心算偏（常规/打印缩放）或图标只剩半高（打印速度）。
+        foreach (var key in new[] { "IconGeneral", "IconCloud", "IconTask", "IconZoom", "IconSplit", "IconShield", "IconGauge", "IconPrinter" })
+        {
+            var element = icons.Root!.Elements().Single(e => (string?)e.Attribute(x + "Key") == key);
+            var bounds = Geometry.Parse(element.Value.Trim()).Bounds;
+            Assert.InRange(bounds.Width, 12.0, 19.0);
+            Assert.InRange(bounds.Height, 12.0, 19.0);
+            Assert.InRange(bounds.X + bounds.Width / 2, 10.5, 13.5);
+            Assert.InRange(bounds.Y + bounds.Height / 2, 10.5, 13.5);
+        }
 
         var styles = File.ReadAllText(ThemePath("Styles.xaml"), Encoding.UTF8);
         Assert.Contains(@"x:Key=""IconGlyphStyle""", styles);
@@ -319,7 +333,10 @@ public class M1VisualInteractionTests
                         var path = Assert.IsType<ShapePath>(box.Child);
                         Assert.NotNull(path.Data);
                     }
-                    Assert.Same(window.FindResource("AccentButtonStyle"), window.SavePageButton.Style);
+                    Assert.Same(window.FindResource("AccentButtonStyle"), window.ConfirmButton.Style);
+                    Assert.Equal("确认", window.ConfirmButton.Content);
+                    Assert.Equal("取消", window.CancelButton.Content);
+                    Assert.Equal("应用", window.ApplyButton.Content);
                     Assert.False(window.ScalePercentBox.IsEnabled);
                     Assert.False(window.ScalePercentLabel.IsEnabled);
                     window.ScaleModeBox.SelectedValue = "percent";
@@ -338,6 +355,233 @@ public class M1VisualInteractionTests
             }
         });
     }
+
+    [Fact]
+    public void Settings_footer_has_four_buttons_and_reset_visibility_and_enabled_state_follow_defaults()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-m1-settings-footer-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        RunSta(() =>
+        {
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                EnsureWpfResources(app);
+                var configPath = Path.Combine(dir, "print_config.json");
+                File.WriteAllText(configPath, "{}", new UTF8Encoding(false));
+                var window = new SettingsWindow(configPath);
+                try
+                {
+                    // 底部按钮：恢复本页默认在左下角；确认（主按钮、回车默认）、取消（Esc）、应用在右下角。
+                    Assert.IsType<Grid>(window.ResetPageButton.Parent);
+                    Assert.Equal(0, Grid.GetColumn(window.ResetPageButton));
+                    var resetLabel = Assert.IsType<StackPanel>(window.ResetPageButton.Content);
+                    Assert.Equal("恢复本页默认", Assert.IsType<TextBlock>(resetLabel.Children[1]).Text);
+                    Assert.Equal("确认", window.ConfirmButton.Content);
+                    Assert.Equal("取消", window.CancelButton.Content);
+                    Assert.Equal("应用", window.ApplyButton.Content);
+                    Assert.Same(window.FindResource("AccentButtonStyle"), window.ConfirmButton.Style);
+                    Assert.True(window.ConfirmButton.IsDefault);
+                    Assert.True(window.CancelButton.IsCancel);
+                    var actions = Assert.IsType<StackPanel>(window.ConfirmButton.Parent);
+                    Assert.Equal(2, Grid.GetColumn(actions));
+                    Assert.Equal(new[] { window.ConfirmButton, window.CancelButton, window.ApplyButton }, actions.Children.Cast<Button>().ToArray());
+
+                    // ① 常规：从默认状态（未开机启动、未静默启动）出发，未开机自启时静默不可用；开启开机自启并勾选静默后可恢复，
+                    // 恢复后回默认（两框 False、静默重新禁用）并灰显。
+                    if (window.StartupCheckBox.IsChecked == true)
+                    {
+                        Assert.True(window.ResetPageButton.IsEnabled);
+                        ClickButton(window.ResetPageButton);
+                        PumpIdle();
+                    }
+                    Assert.True(window.StartupCheckBox.IsChecked != true);
+                    Assert.Equal(Visibility.Visible, window.ResetPageButton.Visibility);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    Assert.False(window.SilentStartCheckBox.IsEnabled);
+                    window.SilentStartCheckBox.IsChecked = true;
+                    PumpIdle();
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    window.SilentStartCheckBox.IsChecked = false;
+                    window.StartupCheckBox.IsChecked = true;
+                    PumpIdle();
+                    Assert.True(window.SilentStartCheckBox.IsEnabled);
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    window.SilentStartCheckBox.IsChecked = true;
+                    PumpIdle();
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.True(window.SilentStartCheckBox.IsChecked != true);
+                    Assert.True(window.StartupCheckBox.IsChecked != true);
+                    Assert.False(window.SilentStartCheckBox.IsEnabled);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+
+                    // ② 云端连接：无统一默认（保留已填写的地址/令牌），整页隐藏恢复按钮。
+                    window.ShowPageForRender(1);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Collapsed, window.ResetPageButton.Visibility);
+
+                    // ③ 默认任务参数：默认时灰显；改动后可用；恢复前必须确认，取消不丢已填内容，确认才回默认。
+                    window.ShowPageForRender(2);
+                    PumpIdle();
+                    var embedded = window.DefaultTaskForTest;
+                    Assert.NotNull(embedded);
+                    Assert.Equal(Visibility.Visible, window.ResetPageButton.Visibility);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    embedded!.DuplexBox.SelectedIndex = 1; // 默认双面(on) → 单面(off)
+                    PumpIdle();
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    string? prompt = null;
+                    window.ConfirmResetHandler = message => { prompt = message; return false; };
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.NotNull(prompt);
+                    Assert.Contains("已填写", prompt);
+                    Assert.Equal(1, embedded.DuplexBox.SelectedIndex);
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    window.ConfirmResetHandler = _ => true;
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.Equal(0, embedded.DuplexBox.SelectedIndex);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+
+                    // ④ 打印缩放：默认 A4/fit 时灰显；改成自定义缩放后可用，恢复后再次灰显。
+                    window.ShowPageForRender(3);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Visible, window.ResetPageButton.Visibility);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    window.ScaleModeBox.SelectedValue = "percent";
+                    PumpIdle();
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.Equal("fit", window.ScaleModeBox.SelectedValue as string);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+
+                    // ⑤ 空白页率拆单：默认值可恢复且恢复后灰显。
+                    window.ShowPageForRender(4);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Visible, window.ResetPageButton.Visibility);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    window.BlankManualBox.Text = "0.5";
+                    PumpIdle();
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.Equal("0.4", window.BlankManualBox.Text);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+
+                    // ⑥ 大作业保护：默认值可恢复且恢复后灰显。
+                    window.ShowPageForRender(5);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Visible, window.ResetPageButton.Visibility);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+                    window.HealthGateBox.IsChecked = false;
+                    PumpIdle();
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                    ClickButton(window.ResetPageButton);
+                    PumpIdle();
+                    Assert.True(window.HealthGateBox.IsChecked == true);
+                    Assert.False(window.ResetPageButton.IsEnabled);
+
+                    // ⑦ 打印速度 / 打印机双面能力：按队列的标定档案没有统一默认，整页隐藏恢复按钮。
+                    window.ShowPageForRender(6);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Collapsed, window.ResetPageButton.Visibility);
+                    Assert.Equal(Visibility.Visible, window.PageProfiles.Visibility);
+                    Assert.NotNull(window.ProfilesHost.Content);
+                    var profiles = window.ProfilesForTest;
+                    Assert.NotNull(profiles);
+                    // 「打印速度」页只显示速度/闸门与攒批行为，不显示双面能力卡片；按钮与标题也属于速度页。
+                    Assert.Equal("打印速度（按打印队列档案）", window.ProfilesPageTitle.Text);
+                    Assert.Equal(Visibility.Collapsed, profiles!.CapabilityCard.Visibility);
+                    Assert.Equal(Visibility.Visible, profiles.SpeedCard.Visibility);
+                    Assert.Equal(Visibility.Visible, profiles.BehaviorCard.Visibility);
+                    Assert.Equal(Visibility.Collapsed, window.CalibrationWizardButton.Visibility);
+                    window.ShowPageForRender(7);
+                    PumpIdle();
+                    Assert.Equal(Visibility.Collapsed, window.ResetPageButton.Visibility);
+                    Assert.Equal(Visibility.Visible, window.PageProfiles.Visibility);
+                    Assert.NotNull(window.ProfilesHost.Content);
+                    // 「打印机双面能力」页只显示能力/手动页序卡片，并保留实机校准/验证向导入口。
+                    Assert.Equal("打印机双面能力（按打印队列）", window.ProfilesPageTitle.Text);
+                    Assert.Equal(Visibility.Visible, profiles.CapabilityCard.Visibility);
+                    Assert.Equal(Visibility.Collapsed, profiles.SpeedCard.Visibility);
+                    Assert.Equal(Visibility.Collapsed, profiles.BehaviorCard.Visibility);
+                    Assert.Equal(Visibility.Visible, window.CalibrationWizardButton.Visibility);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        });
+    }
+
+    [Fact]
+    public void Settings_apply_saves_all_pages_without_closing()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hn-m1-settings-apply-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        RunSta(() =>
+        {
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                EnsureWpfResources(app);
+                var configPath = Path.Combine(dir, "print_config.json");
+                File.WriteAllText(configPath, "{}", new UTF8Encoding(false));
+                var window = new SettingsWindow(configPath)
+                {
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -20000,
+                    Top = -20000,
+                };
+                try
+                {
+                    window.Show();
+                    PumpIdle();
+                    // 改两个不同页面，点「应用」应一次性保存所有页、不弹框、不关闭设置窗。
+                    window.ShowPageForRender(3);
+                    PumpIdle();
+                    window.ScaleModeBox.SelectedValue = "actual";
+                    window.ShowPageForRender(4);
+                    PumpIdle();
+                    window.BlankManualBox.Text = "0.5";
+                    PumpIdle();
+                    ClickButton(window.ApplyButton);
+                    PumpIdle();
+
+                    var saved = PrintConfigStore.Read(configPath);
+                    Assert.Equal("actual", saved.GetString(SettingKeys.ScaleMode));
+                    Assert.Equal(0.5, saved.Root[SettingKeys.BlankSplitThresholdManual]!.GetValue<double>(), 6);
+                    Assert.True(window.IsVisible, "点「应用」后设置窗应保持打开");
+                    Assert.Contains("已应用 2 项", window.FooterHint.Text);
+                    // 已应用的 0.5 仍偏离默认 0.4：恢复按钮保持可用，可再恢复默认。
+                    Assert.True(window.ResetPageButton.IsEnabled);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        });
+    }
+
+    private static void ClickButton(Button button) =>
+        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 
     [Fact]
     public void Radio_indicator_is_18px_with_centered_10px_dot_and_keeps_ring_neutral_when_checked()

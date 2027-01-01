@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -54,6 +55,8 @@ internal static class SmoothScroll
     {
         if (e.Handled || e.Delta == 0) return;
         if (e.OriginalSource is not DependencyObject source) return;
+        // 多行文本框（日志正文等）用原生滚轮：即时、逐行、带焦点跟随，避免平滑动画在位移文本上迟滞/丢步。
+        if (IsInsideTextBox(source)) return;
         var target = FindScrollableAncestor(source);
         // 滚动面板内的下拉框/数值控件：鼠标滚轮只允许滚动外层，绝不改动控件当前值
         // （对齐 Python _disable_combo_wheel / verify_default_task_and_scroll_ux.py）。
@@ -109,6 +112,17 @@ internal static class SmoothScroll
         }
         return false;
     }
+
+    private static bool IsInsideTextBox(DependencyObject source)
+    {
+        for (var node = source; node is not null; node = ParentOf(node))
+        {
+            if (node is TextBoxBase) return true;
+        }
+        return false;
+    }
+
+    internal static bool DefersToNativeTextBox(DependencyObject source) => IsInsideTextBox(source);
 
     private static ScrollViewer? FindScrollableDescendant(DependencyObject root)
     {

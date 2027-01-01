@@ -1,4 +1,5 @@
 using System.IO;
+using Hn.Desktop.Themes;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
@@ -6,13 +7,15 @@ namespace Hn.Desktop.Preferences;
 
 /// <summary>
 /// W4a 系统托盘：托盘图标双击/菜单「显示主窗口」唤起主窗口；菜单「退出」真正关闭程序；
-/// 最小化或点关闭按钮默认隐藏到托盘（由 MainWindow 控制 _allowClose 时放行真正关闭）。
+/// 点关闭按钮默认隐藏到托盘（由 MainWindow 控制 _allowClose 时放行真正关闭）；
+/// 最小化（标题栏按钮 / Win+D / Win+M）始终保持普通最小化留在任务栏，不隐藏到托盘。
 /// 仅在真实窗口 Loaded 后创建（无头探针/渲染不会创建托盘图标）。
 /// </summary>
 public sealed class TrayIconService : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ContextMenuStrip _menu;
+    private readonly Drawing.Font _menuFont;
     private readonly Forms.ToolStripMenuItem _watchItem;
     private readonly Forms.ToolStripMenuItem? _pauseMenu;
     private readonly Forms.ToolStripMenuItem? _resumeItem;
@@ -22,7 +25,7 @@ public sealed class TrayIconService : IDisposable
         Action onShow,
         Action onExit,
         string tooltip = "HN 打印工具",
-        Action? onCloud = null,
+        Action? onSettings = null,
         Action? onSettlement = null,
         Action<bool>? onWatchToggle = null,
         Func<bool>? isWatchEnabled = null,
@@ -31,37 +34,54 @@ public sealed class TrayIconService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(onShow);
         ArgumentNullException.ThrowIfNull(onExit);
-        _menu = new Forms.ContextMenuStrip();
-        var showItem = new Forms.ToolStripMenuItem("显示应用");
+        _menuFont = CreateMenuFont();
+        var renderer = new TrayMenuRenderer(() => TrayMenuPalette.ForTheme(ThemeManager.IsDark));
+        _menu = new Forms.ContextMenuStrip
+        {
+            Renderer = renderer,
+            Font = _menuFont,
+            ShowImageMargin = true,
+            ShowCheckMargin = false,
+            Padding = new Forms.Padding(4),
+            AutoSize = true,
+        };
+        _menu.HandleCreated += (_, _) => TrayMenuCorners.Apply(_menu);
+        _menu.SizeChanged += (_, _) => TrayMenuCorners.Apply(_menu);
+        var showItem = CreateMenuItem("显示应用");
         showItem.Click += (_, _) => onShow();
         _menu.Items.Add(showItem);
 
-        var cloudItem = new Forms.ToolStripMenuItem("云端…");
-        if (onCloud is not null) cloudItem.Click += (_, _) => onCloud();
-        else cloudItem.Enabled = false;
-        _menu.Items.Add(cloudItem);
+        var settingsItem = CreateMenuItem("设置");
+        if (onSettings is not null) settingsItem.Click += (_, _) => onSettings();
+        else settingsItem.Enabled = false;
+        _menu.Items.Add(settingsItem);
 
         if (onPauseAction is not null)
         {
-            _pauseMenu = new Forms.ToolStripMenuItem("暂停接单（仅作转换）");
-            var pauseManual = new Forms.ToolStripMenuItem("暂停至手动恢复");
+            _pauseMenu = CreateMenuItem("暂停接单（仅作转换）");
+            var pauseManual = CreateMenuItem("暂停至手动恢复");
             pauseManual.Click += (_, _) => onPauseAction("manual");
-            var pause30 = new Forms.ToolStripMenuItem("暂停 30 分钟");
+            var pause30 = CreateMenuItem("暂停 30 分钟");
             pause30.Click += (_, _) => onPauseAction("30m");
-            var pause60 = new Forms.ToolStripMenuItem("暂停 1 小时");
+            var pause60 = CreateMenuItem("暂停 1 小时");
             pause60.Click += (_, _) => onPauseAction("60m");
-            _resumeItem = new Forms.ToolStripMenuItem("恢复接单");
+            _resumeItem = CreateMenuItem("恢复接单");
             _resumeItem.Click += (_, _) => onPauseAction("resume");
-            var scheduleItem = new Forms.ToolStripMenuItem("定时时间段设置…");
+            var scheduleItem = CreateMenuItem("定时时间段设置…");
             scheduleItem.Click += (_, _) => onPauseAction("schedule");
             _pauseMenu.DropDownItems.AddRange(new Forms.ToolStripItem[]
             {
                 pauseManual, pause30, pause60, new Forms.ToolStripSeparator(), _resumeItem, scheduleItem,
             });
+            _pauseMenu.DropDown.Renderer = renderer;
+            _pauseMenu.DropDown.Font = _menuFont;
+            _pauseMenu.DropDown.Padding = new Forms.Padding(4);
+            _pauseMenu.DropDown.HandleCreated += (_, _) => TrayMenuCorners.Apply(_pauseMenu.DropDown);
+            _pauseMenu.DropDown.SizeChanged += (_, _) => TrayMenuCorners.Apply(_pauseMenu.DropDown);
             _menu.Items.Add(_pauseMenu);
         }
 
-        _watchItem = new Forms.ToolStripMenuItem("本地监视");
+        _watchItem = CreateMenuItem("本地监视");
         _watchItem.Click += (_, _) =>
         {
             if (onWatchToggle is null) return;
@@ -72,7 +92,7 @@ public sealed class TrayIconService : IDisposable
         };
         _menu.Items.Add(_watchItem);
 
-        var settlementItem = new Forms.ToolStripMenuItem("收支清算");
+        var settlementItem = CreateMenuItem("收支清算");
         if (onSettlement is not null) settlementItem.Click += (_, _) => onSettlement();
         else settlementItem.Enabled = false;
         _menu.Items.Add(settlementItem);
@@ -90,7 +110,7 @@ public sealed class TrayIconService : IDisposable
         };
 
         _menu.Items.Add(new Forms.ToolStripSeparator());
-        var exitItem = new Forms.ToolStripMenuItem("退出");
+        var exitItem = CreateMenuItem("退出");
         exitItem.Click += (_, _) => onExit();
         _menu.Items.Add(exitItem);
 
@@ -109,6 +129,28 @@ public sealed class TrayIconService : IDisposable
     }
 
     public bool IsVisible => !_disposed && _icon.Visible;
+
+    /// <summary>测试用：读取托盘右键菜单以核对文案、字体与自定义渲染器。</summary>
+    internal Forms.ContextMenuStrip MenuForTest => _menu;
+
+    private static Forms.ToolStripMenuItem CreateMenuItem(string text) => new(text)
+    {
+        Padding = new Forms.Padding(2, 5, 8, 5),
+        ImageScaling = Forms.ToolStripItemImageScaling.None,
+    };
+
+    private static Drawing.Font CreateMenuFont()
+    {
+        try
+        {
+            return new Drawing.Font("Microsoft YaHei UI", 9.75f, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Point);
+        }
+        catch (ArgumentException)
+        {
+            var family = Drawing.SystemFonts.MenuFont?.FontFamily ?? Drawing.FontFamily.GenericSansSerif;
+            return new Drawing.Font(family, 9.75f, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Point);
+        }
+    }
 
     public void Show() => _icon.Visible = true;
 
@@ -146,6 +188,7 @@ public sealed class TrayIconService : IDisposable
             _icon.Visible = false;
             _icon.Dispose();
             _menu.Dispose();
+            _menuFont.Dispose();
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {

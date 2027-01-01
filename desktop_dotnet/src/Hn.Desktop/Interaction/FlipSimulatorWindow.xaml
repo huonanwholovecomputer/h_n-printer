@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="翻纸窗预演（状态机演示，不打印）"
         Height="430" Width="700" MinHeight="380" MinWidth="560"
-        WindowStartupLocation="CenterOwner"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource ForegroundBrush}"
         FontFamily="{DynamicResource AppFontFamily}"

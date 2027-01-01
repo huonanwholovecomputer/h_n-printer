@@ -528,8 +528,8 @@ public sealed class CloudDesktopRuntime : ICloudPrintRuntime, IAsyncDisposable
     /// <summary>实时/重连或手动重试时追加执行的离线本地订单补报回调（连接 SQLite OfflineOrderStore）。</summary>
     public Func<CancellationToken, Task>? OnOfflineOrdersFlushAsync { get; set; }
 
-    /// <summary>主动从云端拉取成员列表（GET /api/members）。</summary>
-    public Task<IReadOnlyList<string>> FetchMembersAsync(CancellationToken cancellationToken = default) =>
+    /// <summary>主动从云端拉取收支配置里记录的全部成员（GET /api/finance/config）；null=请求失败/未保存配置。</summary>
+    public Task<IReadOnlyList<string>?> FetchMembersAsync(CancellationToken cancellationToken = default) =>
         _httpApi.GetMembersAsync(cancellationToken);
 
     /// <summary>向云端预占正式订单号（POST /api/next_order_number）。</summary>

@@ -55,6 +55,8 @@ public partial class DefaultTaskOptionsWindow : Window
 
     public IReadOnlyList<string> WrittenKeys { get; private set; } = Array.Empty<string>();
     public bool SavedAny => WrittenKeys.Count > 0;
+    /// <summary>嵌入设置窗时：表单值/颜色覆盖发生变化后通知外部刷新「恢复本页默认」可用态。</summary>
+    internal event Action? FormStateChanged;
     internal IReadOnlyList<PrinterColorRow> PrinterColorRows => _printerColorRows;
     internal IReadOnlyDictionary<string, string> PrinterColorOverrides =>
         _printerColorRows.ToDictionary(row => row.QueueName, row => row.SelectedOverride, StringComparer.Ordinal);
@@ -472,6 +474,7 @@ public partial class DefaultTaskOptionsWindow : Window
         FooterHint.Text = count == 0
             ? "保存前会备份为 print_config.json.bak，再原子写入；未改动的项不写回。"
             : $"已修改 {count} 项；只保存这些修改项（保存前备份为 print_config.json.bak）。";
+        FormStateChanged?.Invoke();
     }
 
     private void OnTrackedSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -630,6 +633,9 @@ public partial class DefaultTaskOptionsWindow : Window
             foreach (var row in dirtyColorRows) UpdatePrinterCapabilityText(row);
         }
 
+        // 已落盘的键从脏集合移除：设置窗「应用」后继续停留，再点「确认」时不应把这些字段
+        // 当成新修改重复写盘/重复上报。
+        _dirty.ExceptWith(written);
         WrittenKeys = written;
         UpdateDirtyHint();
         return WrittenKeys;
@@ -660,6 +666,70 @@ public partial class DefaultTaskOptionsWindow : Window
         UpdateDirtyHint();
     }
 
+    /// <summary>嵌入设置窗用：当前表单的生效值是否偏离内置默认（非法数字也算偏离，便于用默认值恢复）。</summary>
+    internal bool DiffersFromDefaults()
+    {
+        if (!TryBuildEditedOptions(out var edited, out _)) return true;
+        if (!Equals(edited, DefaultTaskOptions.Default)) return true;
+        return _printerColorRows.Any(row => !string.IsNullOrEmpty(row.SelectedOverride));
+    }
+
+    /// <summary>嵌入设置窗用：当前表单是否存在未保存改动（相对上次读/存状态；改回原值不算脏，非法数字算脏）。</summary>
+    internal bool HasUnsavedChanges()
+    {
+        if (!TryBuildEditedOptions(out var edited, out _)) return true;
+        if (!Equals(edited, _loaded)) return true;
+        return _printerColorRows.Any(row =>
+            !string.Equals(row.SelectedOverride, _originalOverrides.GetValueOrDefault(row.QueueName, string.Empty), StringComparison.Ordinal));
+    }
+
+    /// <summary>嵌入设置窗用：未保存改动涉及的字段数（每个启用且改动的字段 +1，颜色覆盖按队列每项 +1）。</summary>
+    internal int CountUnsavedChanges()
+    {
+        var keys = EffectiveDirtyKeys();
+        var colorCount = DirtyColorRows().Count();
+        if (keys.Count == 0) return colorCount;
+        if (!TryBuildEditedOptions(out var edited, out _)) return keys.Count + colorCount;
+        return keys.Count(key => !SameEditableField(edited, _loaded, key)) + colorCount;
+    }
+
+    private static bool SameEditableField(DefaultTaskOptions a, DefaultTaskOptions b, string key) => key switch
+    {
+        "duplex" => string.Equals(a.Duplex, b.Duplex, StringComparison.Ordinal),
+        "duplex_mode" => string.Equals(a.DuplexMode, b.DuplexMode, StringComparison.Ordinal),
+        "color_mode" => string.Equals(a.ColorMode, b.ColorMode, StringComparison.Ordinal),
+        "collate" => a.Collate == b.Collate,
+        "pages_per_sheet" => a.PagesPerSheet == b.PagesPerSheet,
+        "paper" => string.Equals(a.Paper, b.Paper, StringComparison.Ordinal),
+        "orientation" => string.Equals(a.Orientation, b.Orientation, StringComparison.Ordinal),
+        "margin_top_cm" => a.MarginTopCm == b.MarginTopCm,
+        "margin_bottom_cm" => a.MarginBottomCm == b.MarginBottomCm,
+        "margin_left_cm" => a.MarginLeftCm == b.MarginLeftCm,
+        "margin_right_cm" => a.MarginRightCm == b.MarginRightCm,
+        "header_cm" => a.HeaderCm == b.HeaderCm,
+        "footer_cm" => a.FooterCm == b.FooterCm,
+        "center_h" => a.CenterH == b.CenterH,
+        "center_v" => a.CenterV == b.CenterV,
+        "fit" => string.Equals(a.Fit, b.Fit, StringComparison.Ordinal),
+        "scale" => a.Scale == b.Scale,
+        "print_range" => string.Equals(a.PrintRange, b.PrintRange, StringComparison.Ordinal),
+        "selection" => string.Equals(a.Selection, b.Selection, StringComparison.Ordinal),
+        "worksheet" => string.Equals(a.Worksheet, b.Worksheet, StringComparison.Ordinal),
+        "dpi" => a.Dpi == b.Dpi,
+        "image_orientation" => string.Equals(a.ImageOrientation, b.ImageOrientation, StringComparison.Ordinal),
+        "blank_tail" => a.BlankTail == b.BlankTail,
+        "simplex_enabled" => a.SimplexEnabled == b.SimplexEnabled,
+        "simplex_pages" => string.Equals(a.SimplexPages, b.SimplexPages, StringComparison.Ordinal),
+        "md_engine" => string.Equals(a.MdEngine, b.MdEngine, StringComparison.Ordinal),
+        "ppt_layout" => string.Equals(a.PptLayout, b.PptLayout, StringComparison.Ordinal),
+        "ppt_slides_per_page" => a.PptSlidesPerPage == b.PptSlidesPerPage,
+        "ppt_handout_order" => string.Equals(a.PptHandoutOrder, b.PptHandoutOrder, StringComparison.Ordinal),
+        "ppt_handout_orientation" => string.Equals(a.PptHandoutOrientation, b.PptHandoutOrientation, StringComparison.Ordinal),
+        "ppt_frame_slides" => a.PptFrameSlides == b.PptFrameSlides,
+        "ppt_print_hidden" => a.PptPrintHidden == b.PptPrintHidden,
+        _ => true,
+    };
+
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
         try
@@ -669,11 +739,11 @@ public partial class DefaultTaskOptionsWindow : Window
         }
         catch (InvalidOperationException exception)
         {
-            MessageBox.Show(this, exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            MessageBox.Show(this, "保存默认任务参数失败（原文件已保留）：" + exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "保存默认任务参数失败（原文件已保留）：" + exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 

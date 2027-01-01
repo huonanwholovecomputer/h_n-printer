@@ -19,7 +19,7 @@
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="3*" MinWidth="280" />
+                <ColumnDefinition Width="5*" MinWidth="280" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="4*" MinWidth="260" />
             </Grid.ColumnDefinitions>
@@ -42,11 +42,11 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="时间" Binding="{Binding CreatedAtShort}" Width="Auto" MinWidth="60" CanUserResize="False"
                                             ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                        <DataGridTextColumn Header="状态" Binding="{Binding StageText}" Width="Auto" MinWidth="60" CanUserResize="False"
+                        <DataGridTextColumn Header="状态" Binding="{Binding StageText}" Width="1.25*" MinWidth="90" CanUserResize="False"
                                             ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                        <DataGridTextColumn Header="张数" Binding="{Binding SheetsText}" Width="Auto" MinWidth="54" CanUserResize="False"
+                        <DataGridTextColumn Header="张数" Binding="{Binding SheetsText}" Width="Auto" MinWidth="48" CanUserResize="False"
                                             ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                        <DataGridTextColumn Header="订单" Binding="{Binding OrderText}" Width="*" MinWidth="90" CanUserResize="False"
+                        <DataGridTextColumn Header="订单" Binding="{Binding OrderText}" Width="*" MinWidth="88" CanUserResize="False"
                                             ElementStyle="{StaticResource DataGridTextCellStyle}" />
                     </DataGrid.Columns>
                 </DataGrid>

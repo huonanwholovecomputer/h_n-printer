@@ -190,9 +190,9 @@
         <!-- 主视图区：Page 0 新建提交 -->
         <Grid x:Name="ComposePage" Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="16*" MinWidth="520" />
+                <ColumnDefinition Width="16*" MinWidth="500" />
                 <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="8*" MinWidth="450" />
+                <ColumnDefinition Width="8*" MinWidth="400" />
             </Grid.ColumnDefinitions>
 
             <!-- 左栏：待提交文件 + 实时预估 -->
@@ -239,7 +239,7 @@
                                   DragLeave="OnWindowDragLeave"
                                   Drop="OnWindowDrop">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="文件名" Binding="{Binding FileName}" Width="*" MinWidth="180" IsReadOnly="True">
+                                <DataGridTextColumn Header="文件名" Binding="{Binding FileName}" Width="*" MinWidth="110" IsReadOnly="True">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="VerticalAlignment" Value="Center" />
@@ -249,7 +249,7 @@
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Header="页数" Binding="{Binding PageCountDisplay}" Width="52" IsReadOnly="True">
+                                <DataGridTextColumn Header="页数" Binding="{Binding PageCountDisplay}" Width="40" IsReadOnly="True">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="VerticalAlignment" Value="Center" />
@@ -257,7 +257,7 @@
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Header="份数" Binding="{Binding CopiesText, UpdateSourceTrigger=PropertyChanged}" Width="52">
+                                <DataGridTextColumn Header="份数" Binding="{Binding CopiesText, UpdateSourceTrigger=PropertyChanged}" Width="40">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="VerticalAlignment" Value="Center" />
@@ -265,7 +265,7 @@
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTemplateColumn Header="单/双面" Width="74">
+                                <DataGridTemplateColumn Header="单/双面" Width="68">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <ComboBox ItemsSource="{x:Static local:PublisherWorkbenchLogic.DuplexOptions}"
@@ -290,7 +290,7 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTemplateColumn Header="每版页数" Width="78">
+                                <DataGridTemplateColumn Header="每版页数" Width="70">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <ComboBox ItemsSource="{x:Static local:PublisherWorkbenchLogic.NupOptions}"
@@ -303,7 +303,7 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTemplateColumn Header="多份对照" Width="82">
+                                <DataGridTemplateColumn Header="多份对照" Width="76">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <ComboBox ItemsSource="{x:Static local:PublisherWorkbenchLogic.CollateOptions}"
@@ -316,7 +316,7 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTextColumn Header="页码范围" Binding="{Binding PageRange, UpdateSourceTrigger=PropertyChanged}" Width="80">
+                                <DataGridTextColumn Header="页码范围" Binding="{Binding PageRange, UpdateSourceTrigger=PropertyChanged}" Width="68">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="VerticalAlignment" Value="Center" />
@@ -325,7 +325,7 @@
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
-                                <DataGridTemplateColumn Header="版式选项" Width="88">
+                                <DataGridTemplateColumn Header="版式选项" Width="72">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <ComboBox ItemsSource="{x:Static local:PublisherWorkbenchLogic.AdvOptions}"

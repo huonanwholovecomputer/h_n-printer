@@ -82,7 +82,7 @@ public partial class PrinterCalibrationWizardDialog : Window
             return;
         }
 
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"将向打印机「{printer}」真实发送 2 页双面验证页（Duplex=on）。\n\n请确认打印机已开机、装纸且队列空闲。确定打印吗？",
             "打印双面验证页",
@@ -209,7 +209,7 @@ public partial class PrinterCalibrationWizardDialog : Window
             return;
         }
 
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"将把打印队列「{queue}」的人工验证结论写为：{(autoDuplex ? "支持自动双面": "不支持自动双面")}\n"
             + "同时记录 capability_source=manual、manual_duplex=true、验证时间与当前 Windows 用户，并备份原档案。\n\n确定写入吗？",

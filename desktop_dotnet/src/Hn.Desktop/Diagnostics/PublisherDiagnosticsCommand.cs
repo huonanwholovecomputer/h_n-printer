@@ -19,7 +19,7 @@ namespace Hn.Desktop.Diagnostics;
 /// </summary>
 internal static class PublisherDiagnosticsCommand
 {
-    public static int RunRender(string outputPath, bool dark)
+    public static int RunRender(string outputPath, bool dark, bool minSize = false)
     {
         var fullPath = Path.IsPathRooted(outputPath)
             ? outputPath
@@ -90,6 +90,12 @@ internal static class PublisherDiagnosticsCommand
                         ["color_duplex_price"] = 0.60,
                         ["cover_page_price"] = 0.10,
                     });
+
+                if (minSize)
+                {
+                    dialog.Width = dialog.MinWidth;
+                    dialog.Height = dialog.MinHeight;
+                }
 
                 dialog.WindowStartupLocation = WindowStartupLocation.Manual;
                 dialog.Left = -20000;

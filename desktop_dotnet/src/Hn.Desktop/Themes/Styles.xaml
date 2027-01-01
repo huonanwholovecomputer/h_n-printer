@@ -83,7 +83,7 @@
         </ControlTemplate.Triggers>
     </ControlTemplate>
 
-    <!-- 设置页「保存本页/保存」使用统一品牌蓝（Python QPushButton#settingsSave），深浅主题都走 Accent。 -->
+    <!-- 设置页「确认」等主操作使用统一品牌蓝（Python QPushButton#settingsSave），深浅主题都走 Accent。 -->
     <ControlTemplate x:Key="AccentButtonTemplate" TargetType="Button">
         <Border x:Name="bd"
                 Background="{TemplateBinding Background}"
@@ -133,6 +133,8 @@
         <Style.Triggers>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Cursor" Value="Arrow" />
+                <!-- 自定义内容（StackPanel+TextBlock 等）继承 Button.Foreground；禁用时同步置为灰阶，图标由 ButtonIconGlyphStyle 处理 -->
+                <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -260,6 +262,58 @@
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template" Value="{StaticResource TextBoxTemplate}" />
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- 密码框（例如云端访问令牌）：与 TextBox 同一套主题外观，避免深色模式下露出系统白底 -->
+    <ControlTemplate x:Key="PasswordBoxTemplate" TargetType="PasswordBox">
+        <Border x:Name="bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{DynamicResource InputCornerRadius}"
+                SnapsToDevicePixels="True">
+            <ScrollViewer x:Name="PART_ContentHost"
+                          Focusable="False"
+                          Margin="{TemplateBinding Padding}"
+                          Padding="0"
+                          Background="Transparent"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollBarVisibility="Hidden" />
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource ControlHoverBorderBrush}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource InputFocusBorderBrush}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource InputDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
+                <Setter TargetName="PART_ContentHost" Property="TextElement.Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style TargetType="PasswordBox">
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}" />
+        <Setter Property="BorderThickness" Value="{DynamicResource HairlineBorder}" />
+        <Setter Property="Padding" Value="8,4" />
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource ForegroundBrush}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template" Value="{StaticResource PasswordBoxTemplate}" />
         <Style.Triggers>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
@@ -552,6 +606,159 @@
         </ControlTemplate.Triggers>
     </ControlTemplate>
 
+    <!-- 可编辑下拉（IsEditable=True，如校准向导的队列选择）：左侧 PART_EditableTextBox 可输入/回显，
+         右侧 28px 箭头区点击展开；文本框盖住主体区域，避免点击输入时误触发下拉。 -->
+    <ControlTemplate x:Key="ComboBoxEditableToggleTemplate" TargetType="ToggleButton">
+        <Border x:Name="bd"
+                Background="{DynamicResource InputBackgroundBrush}"
+                BorderBrush="{DynamicResource InputBorderBrush}"
+                BorderThickness="{DynamicResource HairlineBorder}"
+                CornerRadius="{DynamicResource InputCornerRadius}"
+                SnapsToDevicePixels="True">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="28" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="1"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center"
+                      Data="M 0,0 L 4.5,4.5 L 9,0"
+                      Stroke="{DynamicResource SubtleForegroundBrush}"
+                      StrokeThickness="1.5"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      IsHitTestVisible="False"
+                      SnapsToDevicePixels="True" />
+            </Grid>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource ControlHoverBorderBrush}" />
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource ComboHoverBackgroundBrush}" />
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="{DynamicResource InputDisabledBackgroundBrush}" />
+                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource CheckBoxDisabledBorderBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="ComboBoxEditableTemplate" TargetType="ComboBox">
+        <Grid x:Name="root" SnapsToDevicePixels="True">
+            <ToggleButton x:Name="ToggleButton"
+                          Template="{StaticResource ComboBoxEditableToggleTemplate}"
+                          Focusable="False"
+                          ClickMode="Press"
+                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" />
+            <Border x:Name="FocusRing"
+                    BorderBrush="{DynamicResource InputFocusBorderBrush}"
+                    BorderThickness="{DynamicResource HairlineBorder}"
+                    CornerRadius="{DynamicResource InputCornerRadius}"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed" />
+            <TextBox x:Name="PART_EditableTextBox"
+                     Style="{x:Null}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     Foreground="{TemplateBinding Foreground}"
+                     FontFamily="{TemplateBinding FontFamily}"
+                     FontSize="{TemplateBinding FontSize}"
+                     IsReadOnly="{TemplateBinding IsReadOnly}"
+                     Padding="0"
+                     Margin="10,0,30,0"
+                     VerticalContentAlignment="Center"
+                     FocusVisualStyle="{x:Null}"
+                     CaretBrush="{DynamicResource ForegroundBrush}"
+                     SelectionBrush="{DynamicResource AccentBrush}" />
+            <Popup x:Name="PART_Popup"
+                   Placement="Bottom"
+                   HorizontalOffset="-16"
+                   VerticalOffset="-3"
+                   AllowsTransparency="True"
+                   Focusable="False"
+                   PopupAnimation="None"
+                   IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Grid Margin="16,6,16,22">
+                    <Grid x:Name="DropDownHost"
+                          HorizontalAlignment="Left"
+                          RenderTransformOrigin="0.5,0"
+                          Opacity="1">
+                        <Grid.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="DropDownScale" ScaleX="1" ScaleY="1" />
+                                <TranslateTransform x:Name="DropDownTranslate" Y="0" />
+                            </TransformGroup>
+                        </Grid.RenderTransform>
+                        <Border Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                CornerRadius="6"
+                                IsHitTestVisible="False"
+                                Effect="{DynamicResource MenuShadowEffect}" />
+                        <Border x:Name="DropDownBorder"
+                                MinWidth="{Binding ActualWidth, ElementName=root}"
+                                MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                Background="{DynamicResource MenuPopupBackgroundBrush}"
+                                BorderBrush="{DynamicResource MenuBorderBrush}"
+                                BorderThickness="{DynamicResource HairlineBorder}"
+                                CornerRadius="6"
+                                Padding="4"
+                                SnapsToDevicePixels="True">
+                            <ScrollViewer x:Name="DropDownScrollViewer"
+                                          Margin="0"
+                                          SnapsToDevicePixels="True"
+                                          CanContentScroll="False"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsDropDownOpen" Value="True">
+                <Trigger.EnterActions>
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="DropDownHost"
+                                             Storyboard.TargetProperty="Opacity"
+                                             From="0" To="1" Duration="0:0:0.13">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="DropDownScale"
+                                             Storyboard.TargetProperty="ScaleY"
+                                             From="0.90" To="1" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetName="DropDownTranslate"
+                                             Storyboard.TargetProperty="Y"
+                                             From="-6" To="0" Duration="0:0:0.15">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.EnterActions>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="PART_EditableTextBox" Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
     <Style TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
         <Setter Property="Background" Value="Transparent" />
@@ -614,6 +821,11 @@
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
         <Setter Property="MaxDropDownHeight" Value="280" />
         <Setter Property="Template" Value="{StaticResource ComboBoxTemplate}" />
+        <Style.Triggers>
+            <Trigger Property="IsEditable" Value="True">
+                <Setter Property="Template" Value="{StaticResource ComboBoxEditableTemplate}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- ============================================================ -->

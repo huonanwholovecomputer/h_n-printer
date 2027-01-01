@@ -60,6 +60,9 @@ public sealed class MainTab : INotifyPropertyChanged
         set { if (_ownerName == value) return; _ownerName = value ?? ""; OnPropertyChanged(); }
     }
 
+    /// <summary>归属是否仍是系统默认（本机所属人/首位成员自动填充），未被用户手动选过；用于本机所属人下发/换绑时只更新默认归属。</summary>
+    public bool OwnerAutoAssigned { get; set; } = true;
+
     public bool IsAdminPrint
     {
         get => _isAdminPrint;

@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Hn.Cloud;
 using Hn.Desktop.Preferences;
 
@@ -19,7 +20,20 @@ namespace Hn.Desktop.Fonts;
 /// </summary>
 public sealed class CloudFontRow : INotifyPropertyChanged
 {
+    // 与 Python cloud_font_dialog._STATUS_STYLE 同色：可用蓝 / 子集琥珀 / 冒充橙 / 缺或豁免灰 / 失败红 / 已装绿。
+    private static readonly SolidColorBrush AvailableBrush = FrozenBrush(0x2F, 0x6F, 0xD0);
+    private static readonly SolidColorBrush SubsetBrush = FrozenBrush(0xB7, 0x79, 0x1F);
+    private static readonly SolidColorBrush MismatchBrush = FrozenBrush(0xC0, 0x56, 0x21);
+    private static readonly SolidColorBrush MutedBrush = FrozenBrush(0x6B, 0x72, 0x80);
+    private static readonly SolidColorBrush DangerBrush = FrozenBrush(0xC5, 0x30, 0x30);
+    private static readonly SolidColorBrush InstalledBrush = FrozenBrush(0x2F, 0x85, 0x5A);
+
     private bool _isChecked;
+    private string _status;
+    private string _detail;
+    private bool _installed;
+    private bool _installable;
+    private bool _justInstalled;
 
     public CloudFontRow(
         string Id,
@@ -36,32 +50,32 @@ public sealed class CloudFontRow : INotifyPropertyChanged
     {
         this.Id = Id;
         this.Family = Family;
-        this.Status = Status;
-        this.Detail = Detail;
+        _status = Status;
+        _detail = Detail;
         this.Sha256 = Sha256;
         this.Ext = Ext;
         this.SizeBytes = SizeBytes;
         this.SourceKind = SourceKind;
         this.Glyphs = Glyphs;
-        this.Installed = Installed;
-        this.Installable = Installable ?? (Status is "available" or "ok" && !Installed);
-        _isChecked = this.Installable && !Installed;
+        _installed = Installed;
+        _installable = Installable ?? (Status is "available" or "ok" && !Installed);
+        _isChecked = _installable && !_installed;
     }
 
     public string Id { get; }
     public string Family { get; }
-    public string Status { get; }
-    public string Detail { get; }
+    public string Status => _status;
+    public string Detail => _detail;
     public string Sha256 { get; }
     public string Ext { get; }
     public long SizeBytes { get; }
     public string SourceKind { get; }
     public int Glyphs { get; }
-    public bool Installed { get; }
-    public bool Installable { get; }
+    public bool Installed => _installed;
+    public bool Installable => _installable;
 
     /// <summary>可立即下载安装：云端完整字体、本机未装、带 SHA-256。</summary>
-    public bool CanInstall => Installable && !Installed;
+    public bool CanInstall => _installable && !_installed;
 
     public bool IsChecked
     {
@@ -83,7 +97,68 @@ public sealed class CloudFontRow : INotifyPropertyChanged
         "missing" => "云端还没有",
         "exempt" => "Word 云字体",
         "unfixable" => "无法修复",
+        "failed" => "失败",
         _ => Installed ? "本机已装": Status,
+    };
+
+    private string EffectiveStatus => _status is "available" or "ok" && _installed ? "installed" : _status;
+
+    /// <summary>状态图标（对齐 Python _STATUS_STYLE：⬇ 可下载 / ◐ 只有子集 / ⚠ 名字对不上 / ⌛ 云端还没有 / ☁ Word 云字体 / ✗ 无法修复或失败 / ✅ 已装）。</summary>
+    public string StatusIcon => EffectiveStatus switch
+    {
+        "available" or "ok" => "⬇",
+        "subset" => "◐",
+        "mismatch" => "⚠",
+        "missing" => "⌛",
+        "exempt" => "☁",
+        "unfixable" => "✗",
+        "installed" => "✅",
+        "failed" => "✗",
+        _ => "•",
+    };
+
+    /// <summary>状态说明正文（对齐 Python build_rows / match_names 的 reason；子集带具体字形数）。</summary>
+    public string StatusReason => EffectiveStatus switch
+    {
+        "available" or "ok" => "名字对得上，可一键安装",
+        "installed" => _justInstalled ? "安装成功" : "本机已经装了这个字体，不用再下",
+        "subset" => Glyphs > 0
+            ? $"只有 {Glyphs} 个字形（从 PDF 抽的子集），装了可能仍缺字"
+            : "只有子集，装了可能仍缺字",
+        "mismatch" => $"名字对不上（实为 {(string.IsNullOrWhiteSpace(Family) ? "别的字体" : Family)}），装上也救不了",
+        "missing" => string.IsNullOrWhiteSpace(_detail) ? "云端还没有" : _detail,
+        "exempt" => "Word 云字体，不需要安装",
+        "unfixable" => "云端标记为无法修复",
+        "failed" => string.IsNullOrWhiteSpace(_detail) ? "失败" : _detail,
+        _ => string.IsNullOrWhiteSpace(_detail) ? StatusBadge : _detail,
+    };
+
+    /// <summary>表格「状态说明」列实际显示文字：与 Python reason_text 一致（图标 + 空格 + 原因；刚装好为「✅ 已装好」）。</summary>
+    public string StatusDisplayText => _justInstalled && EffectiveStatus == "installed"
+        ? "✅ 已装好"
+        : $"{StatusIcon} {StatusReason}";
+
+    /// <summary>状态说明颜色（与 Python _STATUS_STYLE 精确同色，浅/深主题一致）。</summary>
+    public string StatusColorHex => EffectiveStatus switch
+    {
+        "available" or "ok" => "#2F6FD0",
+        "subset" => "#B7791F",
+        "mismatch" => "#C05621",
+        "missing" or "exempt" => "#6B7280",
+        "unfixable" or "failed" => "#C53030",
+        "installed" => "#2F855A",
+        _ => "#6B7280",
+    };
+
+    public Brush StatusBrush => EffectiveStatus switch
+    {
+        "available" or "ok" => AvailableBrush,
+        "subset" => SubsetBrush,
+        "mismatch" => MismatchBrush,
+        "missing" or "exempt" => MutedBrush,
+        "unfixable" or "failed" => DangerBrush,
+        "installed" => InstalledBrush,
+        _ => MutedBrush,
     };
 
     public string SizeText
@@ -97,18 +172,51 @@ public sealed class CloudFontRow : INotifyPropertyChanged
         }
     }
 
-    public string SourceText => SourceKind switch
-    {
-        "seed" => "种子",
-        "user" or "upload" or "admin_upload" => "用户上传",
-        _ => "—",
-    };
+    // 对齐 Python build_rows："种子" 仅看 source_kind=="seed"；其余只要行对应云端确有字体对象即“用户上传”（旧接口缺 source_kind 也不显示 —）。
+    public string SourceText => SourceKind == "seed" ? "种子" : (!string.IsNullOrEmpty(Id) ? "用户上传" : "—");
 
-    public string CheckTooltip => CanInstall
-        ? "勾选后安装到当前用户"
-        : Installed
-            ? "本机已安装该字体，无需再下载"
-            : "该字体不可安装：" + (string.IsNullOrWhiteSpace(Detail) ? StatusBadge : Detail);
+    public string CheckTooltip => CanInstall ? "勾选后安装" : StatusReason;
+
+    /// <summary>安装成功（对齐 Python _on_row_done）：状态转已装、原因「安装成功」、显示「✅ 已装好」，取消勾选。</summary>
+    internal void MarkInstallSucceeded()
+    {
+        _status = "installed";
+        _detail = "安装成功";
+        _installed = true;
+        _installable = false;
+        _justInstalled = true;
+        IsChecked = false;
+        NotifyStatusChanged();
+    }
+
+    /// <summary>安装失败：状态转 failed，显示「✗ 原因」并用红色；保留可再次勾选重试。</summary>
+    internal void MarkInstallFailed(string reason)
+    {
+        _status = "failed";
+        _detail = string.IsNullOrWhiteSpace(reason) ? "失败" : reason;
+        _justInstalled = false;
+        NotifyStatusChanged();
+    }
+
+    private void NotifyStatusChanged()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(Status), nameof(Detail), nameof(Installed), nameof(Installable), nameof(CanInstall),
+                     nameof(StatusBadge), nameof(StatusIcon), nameof(StatusReason), nameof(StatusDisplayText),
+                     nameof(StatusColorHex), nameof(StatusBrush), nameof(CheckTooltip),
+                 })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    private static SolidColorBrush FrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -342,18 +450,24 @@ public partial class CloudFontsWindow : Window
                 var status = TextOf(font["status"]);
                 if (status.Length == 0) status = "ok";
                 var glyphs = IntOf(font["glyphs"]);
-                var detail = status switch
+                var normalizedStatus = (status is "available" or "ok") && installed ? "installed" : status;
+                var detail = normalizedStatus switch
                 {
-                    "subset" => "只有子集字体，仅含 " + (glyphs > 0 ? glyphs.ToString() : "少量") + " 个字形（不可安装）",
-                    "mismatch" => "名称与内容不符（不可安装）",
-                    "available" or "ok" => installed ? "本机已经装了这个字体，不用再下": "名字对得上，可一键安装",
+                    "subset" => glyphs > 0
+                        ? $"只有 {glyphs} 个字形（从 PDF 抽的子集），装了可能仍缺字"
+                        : "只有子集，装了可能仍缺字",
+                    "mismatch" => $"名字对不上（实为 {(family.Length > 0 ? family : "别的字体")}），装上也救不了",
+                    "installed" => "本机已经装了这个字体，不用再下",
+                    "available" or "ok" => "名字对得上，可一键安装",
                     "exempt" => "Word 云字体，不需要安装",
+                    "unfixable" => "云端标记为无法修复",
+                    "missing" => "云端还没有",
                     _ => status,
                 };
                 rows.Add(new CloudFontRow(
                     id,
                     family,
-                    status == "available" && installed ? "installed": status,
+                    normalizedStatus,
                     detail,
                     TextOf(font["sha256"]),
                     TextOf(font["ext"]),
@@ -560,7 +674,9 @@ public partial class CloudFontsWindow : Window
                 StatusText.Text = $"正在下载并安装（{index + 1}/{targets.Count}）「{row.Family}」…";
                 if (string.IsNullOrWhiteSpace(row.Sha256))
                 {
-                    failed.Add($"{row.Family}（缺少 sha256，已拒绝）");
+                    const string missingSha = "缺少 sha256，已拒绝";
+                    failed.Add($"{row.Family}（{missingSha}）");
+                    row.MarkInstallFailed(missingSha);
                     continue;
                 }
 
@@ -574,10 +690,19 @@ public partial class CloudFontsWindow : Window
                     }
 
                     var report = _installer.Install(new[] { path });
-                    if (report.Installed.Count > 0) installed.Add(row.Family);
-                    else if (report.Errors.Count > 0) failed.Add($"{row.Family}（{report.Errors[0].Reason}）");
-                    else if (report.Skipped.Count > 0) failed.Add($"{row.Family}（{report.Skipped[0].Reason}）");
-                    else failed.Add($"{row.Family}（安装未产生结果）");
+                    if (report.Installed.Count > 0)
+                    {
+                        installed.Add(row.Family);
+                        row.MarkInstallSucceeded();
+                    }
+                    else
+                    {
+                        var reason = report.Errors.Count > 0 ? report.Errors[0].Reason
+                            : report.Skipped.Count > 0 ? report.Skipped[0].Reason
+                            : "安装未产生结果";
+                        failed.Add($"{row.Family}（{reason}）");
+                        row.MarkInstallFailed(reason);
+                    }
                 }
                 catch (OperationCanceledException) when (_closed || token.IsCancellationRequested)
                 {
@@ -586,10 +711,12 @@ public partial class CloudFontsWindow : Window
                 catch (CloudFontException exception)
                 {
                     failed.Add($"{row.Family}（{exception.Message}）");
+                    row.MarkInstallFailed(exception.Message);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     failed.Add($"{row.Family}（{exception.Message}）");
+                    row.MarkInstallFailed(exception.Message);
                 }
             }
 

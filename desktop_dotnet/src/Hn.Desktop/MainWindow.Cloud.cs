@@ -19,7 +19,7 @@ namespace Hn.Desktop;
 /// <summary>
 /// 主窗口云端连接、任务接收、暂停接单、定价/能力同步闭环（对齐 Python cloud_sync_mixin.py）：
 ///   · 启动时只要 cloud_enabled 且配置完整即自动连接（不以 cloud_take_orders 为前提）；
-///   · 菜单/托盘「云端…」打开设置窗第 1 页（云端连接）；状态栏「连接云端 / 断开云端」直接切换连接状态，绝不误弹任务窗；
+///   · 文件菜单「云端…」打开设置窗第 1 页（云端连接）；托盘「设置」打开设置窗默认页；状态栏「连接云端 / 断开云端」直接切换连接状态，绝不误弹任务窗；
 ///   · 收到手动云单（auto_print=false）且未处于暂停态 → 后台自动下载 → 非模态弹出/刷新 CloudTasksWindow；
 ///   · 接单「添加到新标签页」调 POST /api/accept_order → 新建独立标签页并完整写入订单/文件元数据；打回走 POST /api/reject_order；
 ///   · 暂停接单每 5 秒评估规则并通过 device_mode_state + /api/printer/mode 同步；
@@ -467,11 +467,52 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// 云端 printer_state.owner_name 是本机所属人的权威来源（授权页绑定/换绑后后端下发）：
+    /// 缓存并落盘 cloud_owner_name；仍是默认归属的可编辑标签页跟随更新（用户手动选过成员的不覆盖）。
+    /// </summary>
+    private void HandleCloudDeviceOwnerFromState(JsonObject state)
+    {
+        var owner = state["owner_name"] is JsonValue ownerValue && ownerValue.TryGetValue<string>(out var rawOwner)
+            ? rawOwner.Trim()
+            : "";
+        if (owner.Length == 0) return;
+        var changed = !string.Equals(owner, _cloudStateOwnerName, StringComparison.Ordinal);
+        _cloudStateOwnerName = owner;
+        try
+        {
+            var configPath = Path.Combine(SprintDataDirectory, "print_config.json");
+            var document = PrintConfigStore.Read(configPath);
+            if (!string.Equals((document.GetString("cloud_owner_name") ?? "").Trim(), owner, StringComparison.Ordinal))
+            {
+                document.Root["cloud_owner_name"] = JsonValue.Create(owner);
+                PrintConfigStore.Save(configPath, document);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+
+        if (!changed) return;
+        foreach (var tab in _tabs)
+        {
+            if (tab.IsFrozen || IsTabFromCloud(tab)) continue;
+            if (tab.OwnerAutoAssigned || string.IsNullOrWhiteSpace(tab.OwnerName))
+            {
+                tab.OwnerName = owner;
+                tab.OwnerAutoAssigned = true;
+            }
+        }
+
+        ApplyCloudMembers(_cloudMembers.ToList(), saveToConfig: false, preferredOwner: owner);
+    }
+
     /// <summary>硬规矩 20：云端 printer_state 下发能力字典时，只把 source="manual" 的结论写回本地档案（且不覆盖本地更新的章）。</summary>
     internal void HandlePrinterStateFromCloud(JsonObject state)
     {
         try
         {
+            HandleCloudDeviceOwnerFromState(state);
             if (state["capabilities"] is not JsonObject caps || caps.Count == 0) return;
             var profilesPath = PrinterProfileStore.ProfilesPathFor(Path.Combine(SprintDataDirectory, "print_config.json"));
             var read = PrinterProfileStore.ReadFile(profilesPath);
@@ -656,22 +697,34 @@ public partial class MainWindow
         return (true, null);
     }
 
-    /// <summary>从云端 GET /api/members 动态同步活跃成员列表并刷新归属下拉。</summary>
+    /// <summary>从云端收支配置（GET /api/finance/config → data.config.members）同步全部成员并刷新归属下拉。</summary>
     internal async Task RefreshCloudMembersAsync()
     {
         var runtime = _ownedCloudRuntime;
-        if (runtime is null) return;
+        if (runtime is null || runtime.Session.State != RealtimeChannelState.Connected)
+        {
+            // 本地模式/云端尚未连上：按 Python 口径改读本地 print_data.json 的收支成员。
+            RefreshLocalMembersFromDataFile();
+            return;
+        }
+
+        if (_membersRefreshInFlight) return;
+        _membersRefreshInFlight = true;
         try
         {
             var members = await runtime.FetchMembersAsync().ConfigureAwait(true);
-            if (members.Count > 0)
+            if (members is not null)
             {
-                ApplyCloudMembers(members, saveToConfig: true);
+                ApplyCloudMembers(members, saveToConfig: true, preferredOwner: GetDeviceOwnerName());
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             DispatchLog("云端成员列表同步失败：" + exception.Message);
+        }
+        finally
+        {
+            _membersRefreshInFlight = false;
         }
     }
 

@@ -41,13 +41,13 @@ public partial class PrintConfirmWindow : Window
             var printer = (PrinterBox.Text ?? "").Trim();
             if (printer.Length == 0)
             {
-                MessageBox.Show(this, "真实打印必须填写打印队列名。", "受控打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, "真实打印必须填写打印队列名。", "受控打印", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             if (ConfirmCheck.IsChecked != true)
             {
-                MessageBox.Show(this, "真实打印前必须勾选确认（会导致实体打印机出纸）。", "受控打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, "真实打印前必须勾选确认（会导致实体打印机出纸）。", "受控打印", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 

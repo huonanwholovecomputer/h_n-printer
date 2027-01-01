@@ -10,6 +10,7 @@ public partial class UpdateWindow : Window
     private readonly UpdateCheckViewModel _viewModel;
     private readonly Func<string, bool> _launchCommand;
     private readonly string _executablePath;
+    private bool _closed;
 
     public UpdateWindow() : this(new UpdateCheckViewModel(
         _ => Task.FromResult(new Hn.Update.UpdateCheckResult(false, false, "3.0.0", null, null, "TEST 诊断：未接更新源")),
@@ -25,7 +26,11 @@ public partial class UpdateWindow : Window
         _launchCommand = launchCommand ?? throw new ArgumentNullException(nameof(launchCommand));
         _executablePath = executablePath ?? throw new ArgumentNullException(nameof(executablePath));
         _viewModel.PropertyChanged += OnViewModelChanged;
-        Closed += (_, _) => _viewModel.PropertyChanged -= OnViewModelChanged;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _viewModel.PropertyChanged -= OnViewModelChanged;
+        };
         Loaded += (_, _) => RefreshUi();
     }
 
@@ -36,7 +41,18 @@ public partial class UpdateWindow : Window
 
     internal void InitializeForDiagnostics() => RefreshUi();
 
-    private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e) => RefreshUi();
+    private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_closed) return;
+        // 检查/下载在线程池完成后 ViewModel 可能在后台线程发通知：统一切回 UI 线程刷新，避免跨线程访问控件。
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => { if (!_closed) RefreshUi(); }));
+            return;
+        }
+
+        RefreshUi();
+    }
 
     private void RefreshUi()
     {
@@ -44,8 +60,8 @@ public partial class UpdateWindow : Window
         StatusText.Text = _viewModel.StatusText;
         NotesText.Text = string.IsNullOrEmpty(_viewModel.Notes) ? "（暂无更新日志）" : _viewModel.Notes;
         Progress.Value = _viewModel.ProgressPercent;
+        Progress.Visibility = _viewModel.State == UpdateUiState.Downloading ? Visibility.Visible : Visibility.Collapsed;
         RollbackText.Text = _viewModel.RollbackHint;
-        CheckButton.IsEnabled = !_viewModel.IsBusy;
         DownloadButton.IsEnabled = _viewModel.CanDownload;
         InstallButton.IsEnabled = _viewModel.CanInstall;
         InstallHint.Text = _viewModel.State switch
@@ -56,16 +72,13 @@ public partial class UpdateWindow : Window
         };
     }
 
-    private async void OnCheckClick(object sender, RoutedEventArgs e)
-    {
-        try { await _viewModel.CheckAsync().ConfigureAwait(true); RefreshUi(); }
-        catch (Exception exception) when (exception is not OutOfMemoryException) { _viewModel.ReportProgress(0, null); StatusText.Text = "检查更新异常：" + exception.Message; }
-    }
-
     private async void OnDownloadClick(object sender, RoutedEventArgs e)
     {
         try { await _viewModel.DownloadAsync().ConfigureAwait(true); RefreshUi(); }
-        catch (Exception exception) when (exception is not OutOfMemoryException) { StatusText.Text = "下载更新异常：" + exception.Message; }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            if (!_closed) StatusText.Text = "下载更新异常：" + exception.Message;
+        }
     }
 
     private void OnInstallClick(object sender, RoutedEventArgs e)

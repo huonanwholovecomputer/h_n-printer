@@ -28,19 +28,19 @@
                       SelectionMode="Single" SelectionUnit="FullRow" RowHeight="30"
                       SelectionChanged="OnSelectionChanged">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="140"
+                    <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="160"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="打印机" Binding="{Binding PrinterText}" Width="138"
+                    <DataGridTextColumn Header="打印机" Binding="{Binding PrinterText}" Width="1.2*" MinWidth="104"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="文档" Binding="{Binding DocumentText}" Width="*"
+                    <DataGridTextColumn Header="文档" Binding="{Binding DocumentText}" Width="1.5*" MinWidth="112"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="页数" Binding="{Binding PagesText}" Width="104"
+                    <DataGridTextColumn Header="页数" Binding="{Binding PagesText}" Width="118"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="双面" Binding="{Binding DuplexText}" Width="62"
+                    <DataGridTextColumn Header="双面" Binding="{Binding DuplexText}" Width="58"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="54"
+                    <DataGridTextColumn Header="份数" Binding="{Binding CopiesText}" Width="50"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
-                    <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="104"
+                    <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="96"
                                         ElementStyle="{StaticResource DataGridTextCellStyle}" />
                 </DataGrid.Columns>
             </DataGrid>

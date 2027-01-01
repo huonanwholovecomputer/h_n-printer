@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -24,9 +25,15 @@ public partial class SettingsWindow : Window
     private readonly HashSet<string> _dirty = new(StringComparer.Ordinal);
     private bool _initializing = true;
     private bool _startupDirty;
+    private bool _startupInitialChecked;
+    private bool _closeConfirmed;
     private int _currentPage;
     private DefaultTaskOptionsWindow? _embeddedDefaultTask;
     private PrinterProfilesWindow? _embeddedProfiles;
+    private static readonly string[] NavTitles =
+    {
+        "常规", "云端连接", "默认任务参数", "打印缩放", "空白页率拆单", "大作业保护", "打印速度", "打印机双面能力",
+    };
 
     /// <summary>由主窗口注入：打开暂停接单时段窗（设置窗内按钮）。</summary>
     public Action? OpenPauseSchedule { get; set; }
@@ -37,7 +44,7 @@ public partial class SettingsWindow : Window
     /// <summary>由主窗口注入：打开双面能力/速度标定窗。</summary>
     public Action? OpenPrinterProfiles { get; set; }
 
-    /// <summary>由主窗口注入：设置保存（含「保存本页」和「保存」）后即时生效回调。</summary>
+    /// <summary>由主窗口注入：设置保存（含「应用」和「确认」）后即时生效回调。</summary>
     public Func<IReadOnlyList<string>, Task>? OnSettingsApplied { get; set; }
 
     /// <summary>由主窗口注入：查询当前云端实时连接状态（文案、是否正在运行）。</summary>
@@ -57,6 +64,18 @@ public partial class SettingsWindow : Window
 
     /// <summary>本次保存是否成功写入了开机启动项。</summary>
     public bool StartupChanged { get; private set; }
+
+    /// <summary>恢复默认前的确认（测试可注入；默认弹主题化确认框，默认按钮为「取消」）。</summary>
+    internal Func<string, bool>? ConfirmResetHandler { get; set; }
+
+    /// <summary>关闭/取消/Esc 时存在未保存修改的确认（测试可注入；默认弹「保存并关闭/不保存/取消」三选一）。</summary>
+    internal Func<IReadOnlyList<string>, SettingsUnsavedChoice>? ConfirmUnsavedCloseHandler { get; set; }
+
+    /// <summary>测试用：读取第 2 页内嵌的默认任务参数表单。</summary>
+    internal DefaultTaskOptionsWindow? DefaultTaskForTest => _embeddedDefaultTask;
+
+    /// <summary>测试用：读取第 6/7 页内嵌的打印队列档案表单。</summary>
+    internal PrinterProfilesWindow? ProfilesForTest => _embeddedProfiles;
 
     public SettingsWindow() : this(AppPaths.PrintConfigPath, 0)
     {
@@ -94,6 +113,7 @@ public partial class SettingsWindow : Window
             root.Margin = new Thickness(0);
             DefaultTaskHost.Content = root;
             _embeddedDefaultTask = embedded;
+            embedded.FormStateChanged += OnEmbeddedFormStateChanged;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
@@ -122,6 +142,9 @@ public partial class SettingsWindow : Window
             root.Margin = new Thickness(0);
             ProfilesHost.Content = root;
             _embeddedProfiles = embedded;
+            if (_currentPage == 6) embedded.ShowEmbeddedSections("speed");
+            else if (_currentPage == 7) embedded.ShowEmbeddedSections("capability");
+            embedded.FormStateChanged += OnEmbeddedFormStateChanged;
             ProfilesEmbedErrorText.Visibility = Visibility.Collapsed;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
@@ -152,7 +175,9 @@ public partial class SettingsWindow : Window
             ChunkPauseBox.Text = settings.BigJobChunkPauseMs.ToString(CultureInfo.InvariantCulture);
             HealthGateBox.IsChecked = settings.PrinterHealthGate;
             StartupCheckBox.IsChecked = StartupRegistration.IsEnabledFor(StartupRegistration.CurrentExecutablePath());
+            _startupInitialChecked = StartupCheckBox.IsChecked == true;
             SilentStartCheckBox.IsChecked = _document.Root["silent_start"] is JsonValue sv && sv.TryGetValue<bool>(out var silentOn) && silentOn;
+            UpdateSilentStartEnabled();
 
             // 云端连接页（print_config.json 顶层 cloud_* 键；设备令牌只读展示不回写）。
             string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
@@ -230,10 +255,32 @@ public partial class SettingsWindow : Window
         _currentPage = Math.Clamp(page, 0, 7);
         if (_currentPage is 6 or 7) RefreshProfileSummaries();
         // 6 打印速度与 7 打印机双面能力共用内嵌的「双面能力与速度标定」整页档案表单。
+        // 注意：两页引用同一个 PageProfiles，不能按索引逐个赋可见性（后一项会把前一项刚设的 Visible 覆盖成 Collapsed）；
+        // 必须先取出当前激活页，再按控件引用比较决定显隐。
         FrameworkElement[] pages = { PageGeneral, PageCloud, PageDefaultTask, PageScale, PageBlankSplit, PageBigJob, PageProfiles, PageProfiles };
+        var activePage = pages[_currentPage];
         for (var i = 0; i < pages.Length; i++)
         {
-            pages[i].Visibility = i == _currentPage ? Visibility.Visible : Visibility.Collapsed;
+            pages[i].Visibility = ReferenceEquals(pages[i], activePage) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // 6 打印速度与 7 打印机双面能力虽然共用同一份档案编辑器，但各自只展示/校验对应分区，
+        // 标题、说明与可用按钮也随页变化，避免「两个入口打开却是同一个界面」。
+        if (_currentPage == 6)
+        {
+            _embeddedProfiles?.ShowEmbeddedSections("speed");
+            ProfilesPageTitle.Text = "打印速度（按打印队列档案）";
+            ProfilesPageDescription.Text = "按打印队列维护速度 A / B、第 2 趟闸门比例、翻页准备秒，以及攒批容量、提醒与下一单前闸门等运行行为；只写改动项，档案存于同目录 printer_profiles.json。";
+            OpenProfilesWindowButton.Content = "打开完整档案窗口（速度与双面能力）…";
+            CalibrationWizardButton.Visibility = Visibility.Collapsed;
+        }
+        else if (_currentPage == 7)
+        {
+            _embeddedProfiles?.ShowEmbeddedSections("capability");
+            ProfilesPageTitle.Text = "打印机双面能力（按打印队列）";
+            ProfilesPageDescription.Text = "按打印队列维护自动双面人工结论、手动双面开关、第 1 趟页序与第 2 趟逆序 / 旋转补偿；只写改动项，档案存于同目录 printer_profiles.json。";
+            OpenProfilesWindowButton.Content = "打开完整档案窗口（速度与双面能力）…";
+            CalibrationWizardButton.Visibility = Visibility.Visible;
         }
 
         var navs = new[] { Nav0, Nav1, Nav2, Nav3, Nav4, Nav5, Nav6, Nav7 };
@@ -255,6 +302,75 @@ public partial class SettingsWindow : Window
                     selected ? "SettingsNavSelectedForegroundBrush" : "IconForegroundBrush");
             }
         }
+
+        UpdateResetPageState();
+        UpdateNavDirtyMarkers();
+    }
+
+    /// <summary>
+    /// 底栏「已修改 N 项」：逐个字段对照已保存值累计（含内嵌默认任务参数/打印队列档案），不按页粗略计 1；
+    /// 改回原值、灰控件不计，非法数字视为已修改。
+    /// </summary>
+    private int CountDirtyFields()
+    {
+        var count = 0;
+        var saved = PrintConfigSettings.Read(_document);
+
+        // 常规：开机启动（相对打开时注册表状态）+ 静默启动（仅开机自启开启时生效）
+        if ((StartupCheckBox.IsChecked == true) != _startupInitialChecked) count++;
+        var savedSilent = _document.Root["silent_start"] is JsonValue silentValue
+                          && silentValue.TryGetValue<bool>(out var silentOn)
+                          && silentOn;
+        if (SilentStartCheckBox.IsEnabled && (SilentStartCheckBox.IsChecked == true) != savedSilent) count++;
+
+        count += CountCloudDirtyFields();
+
+        // 打印缩放：纸张 / 缩放模式 /（自定义模式下的）百分比
+        var paper = PaperSizeBox.SelectedItem as string ?? saved.PaperSize;
+        if (paper != saved.PaperSize) count++;
+        var mode = ScaleModeBox.SelectedValue as string ?? saved.ScaleMode;
+        if (mode != saved.ScaleMode) count++;
+        if (mode == PrintConfigSettings.ScalePercentMode
+            && (!int.TryParse(ScalePercentBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var scalePercent)
+                || scalePercent != saved.ScalePercent))
+        {
+            count++;
+        }
+
+        // 空白页率拆单：4 个字段
+        if ((BlankSplitAskBox.IsChecked == true) != saved.BlankSplitAsk) count++;
+        if (!TryParseDouble(BlankManualBox.Text, out var manual) || Math.Abs(manual - saved.BlankSplitThresholdManual) > 1e-9) count++;
+        if (!TryParseDouble(BlankAutoBox.Text, out var auto) || Math.Abs(auto - saved.BlankSplitThresholdAuto) > 1e-9) count++;
+        if (!int.TryParse(BlankMinBlanksBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minBlanks)
+            || minBlanks != saved.BlankSplitMinBlanks) count++;
+
+        // 大作业保护：4 个字段
+        if (!int.TryParse(ChunkSidesBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkSides)
+            || chunkSides != saved.BigJobChunkSides) count++;
+        if (!int.TryParse(ChunkThresholdBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkThreshold)
+            || chunkThreshold != saved.BigJobChunkThreshold) count++;
+        if (!int.TryParse(ChunkPauseBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkPause)
+            || chunkPause != saved.BigJobChunkPauseMs) count++;
+        if ((HealthGateBox.IsChecked == true) != saved.PrinterHealthGate) count++;
+
+        count += _embeddedDefaultTask?.CountUnsavedChanges() ?? 0;
+        count += _embeddedProfiles?.CountUnsavedChanges() ?? 0;
+        return count;
+    }
+
+    private int CountCloudDirtyFields()
+    {
+        string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;
+        bool Bool(string key, bool fallback = false) => _document.Root[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fallback;
+        var count = 0;
+        if ((CloudEnabledCheck.IsChecked == true) != Bool("cloud_enabled")) count++;
+        if ((CloudApiUrlBox.Text ?? string.Empty).Trim().TrimEnd('/') != Str("cloud_api_url").Trim().TrimEnd('/')) count++;
+        if ((CloudWsUrlBox.Text ?? string.Empty).Trim().TrimEnd('/') != Str("cloud_ws_url").Trim().TrimEnd('/')) count++;
+        if ((CloudTokenBox.Text ?? string.Empty).Trim() != Str("cloud_token").Trim()) count++;
+        if ((CloudOwnerNameBox.Text ?? string.Empty).Trim() != Str("cloud_owner_name").Trim()) count++;
+        if ((CloudTakeOrdersCheck.IsChecked == true) != Bool("cloud_take_orders")) count++;
+        if ((CloudConvertWorkerCheck.IsChecked == true) != Bool("cloud_convert_worker", true)) count++;
+        return count;
     }
 
     private static System.Windows.Shapes.Path? FindNavIcon(Button button) =>
@@ -352,10 +468,10 @@ public partial class SettingsWindow : Window
     {
         if (OnReissueDeviceToken is null)
         {
-            MessageBox.Show(this, "请先保存有效的云端配置并连接后再重新签发。", "重新签发本机 token", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "请先保存有效的云端配置并连接后再重新签发。", "重新签发本机 token", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (MessageBox.Show(this, "重新签发本机设备 token 后，旧 token 将立即失效并重新建立云端连接。是否继续？",
+        if (AppMessageBox.Show(this, "重新签发本机设备 token 后，旧 token 将立即失效并重新建立云端连接。是否继续？",
                 "重新签发本机 token", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
@@ -367,7 +483,7 @@ public partial class SettingsWindow : Window
             _document = PrintConfigStore.Read(_configPath);
             RefreshDeviceTokenHint();
             RefreshCloudLiveStatus();
-            MessageBox.Show(this, message, "重新签发本机 token", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            AppMessageBox.Show(this, message, "重新签发本机 token", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
         finally
         {
@@ -379,7 +495,7 @@ public partial class SettingsWindow : Window
     {
         if (OpenPauseSchedule is null)
         {
-            MessageBox.Show(this, "请在主窗口 选项 → 暂停接单时段… 设置。", "暂停接单时段", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "请在主窗口 选项 → 暂停接单时段… 设置。", "暂停接单时段", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -391,7 +507,7 @@ public partial class SettingsWindow : Window
     {
         if (OpenDefaultTaskOptions is null)
         {
-            MessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 默认任务参数… 打开。", "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 默认任务参数… 打开。", "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -403,7 +519,7 @@ public partial class SettingsWindow : Window
     {
         if (OpenPrinterProfiles is null)
         {
-            MessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 双面能力与速度标定… 打开。", "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "请在主窗口 帮助 → 开发与预演 → 双面能力与速度标定… 打开。", "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -435,6 +551,12 @@ public partial class SettingsWindow : Window
             keys.Remove(SettingKeys.ScalePercent);
         }
 
+        if (!SilentStartCheckBox.IsEnabled)
+        {
+            // 未勾选开机自启时「静默启动」置灰不可用，灰控件不回写。
+            keys.Remove("silent_start");
+        }
+
         return keys;
     }
 
@@ -451,11 +573,12 @@ public partial class SettingsWindow : Window
 
     private void UpdateDirtyHint()
     {
-        var count = EffectiveDirtyKeys().Count;
-        var total = count + (_startupDirty ? 1 : 0);
+        var total = CountDirtyFields();
         FooterHint.Text = total == 0
             ? "保存前会备份为 print_config.json.bak，再原子写入；未改动的项不写回。"
             : $"已修改 {total} 项；只保存这些修改项（保存前备份为 print_config.json.bak）。";
+        UpdateResetPageState();
+        UpdateNavDirtyMarkers();
     }
 
     private void OnPaperSizeChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => MarkDirty(SettingKeys.PaperSize);
@@ -502,6 +625,7 @@ public partial class SettingsWindow : Window
 
     private void OnStartupChanged(object sender, RoutedEventArgs e)
     {
+        UpdateSilentStartEnabled();
         if (_initializing)
         {
             return;
@@ -513,8 +637,22 @@ public partial class SettingsWindow : Window
 
     private void OnSilentStartChanged(object sender, RoutedEventArgs e)
     {
-        if (_initializing) return;
+        if (_initializing || !SilentStartCheckBox.IsEnabled) return;
         MarkDirty("silent_start");
+    }
+
+    /// <summary>静默启动只在开机自启开启时有意义：未勾选开机自启时禁用复选框并灰显说明。</summary>
+    private void UpdateSilentStartEnabled()
+    {
+        var enabled = StartupCheckBox.IsChecked == true;
+        SilentStartCheckBox.IsEnabled = enabled;
+        if (SilentStartHint is not null)
+        {
+            SilentStartHint.IsEnabled = enabled;
+            SilentStartHint.SetResourceReference(
+                System.Windows.Controls.TextBlock.ForegroundProperty,
+                enabled ? "SubtleForegroundBrush" : "DisabledForegroundBrush");
+        }
     }
 
     private void ApplyStartupSetting()
@@ -528,6 +666,7 @@ public partial class SettingsWindow : Window
         {
             StartupRegistration.SetEnabled(StartupCheckBox.IsChecked == true, StartupRegistration.CurrentExecutablePath());
             _startupDirty = false;
+            _startupInitialChecked = StartupCheckBox.IsChecked == true;
             StartupChanged = true;
         }
         catch (Exception exception)
@@ -606,39 +745,50 @@ public partial class SettingsWindow : Window
         double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
         && !double.IsNaN(value) && !double.IsInfinity(value);
 
-    private void OnSaveClick(object sender, RoutedEventArgs e)
+    /// <summary>「确认」：保存所有页中改动过的设置项（含内嵌默认任务参数/打印队列档案与开机启动）并关闭设置窗。</summary>
+    private void OnConfirmClick(object sender, RoutedEventArgs e) => ConfirmAndSaveAndClose();
+
+    private void ConfirmAndSaveAndClose()
     {
         try
         {
-            SaveDirtySettings();
+            var written = new List<string>();
+            written.AddRange(SaveDirtySettings());
             if (_embeddedDefaultTask is not null)
             {
-                var embeddedWritten = _embeddedDefaultTask.SaveDirtyOptions();
-                if (embeddedWritten.Count > 0)
-                {
-                    WrittenKeys = WrittenKeys.Concat(embeddedWritten).ToList();
-                }
+                written.AddRange(_embeddedDefaultTask.SaveDirtyOptions());
             }
 
             if (_embeddedProfiles is not null)
             {
-                var profileWritten = _embeddedProfiles.SaveDirtyProfiles();
-                if (profileWritten.Count > 0)
-                {
-                    WrittenKeys = WrittenKeys.Concat(profileWritten.Select(k => "profiles:" + k)).ToList();
-                }
+                written.AddRange(_embeddedProfiles.SaveDirtyProfiles().Select(k => "profiles:" + k));
             }
 
+            WrittenKeys = written;
             ApplyStartupSetting();
-            DialogResult = true;
+            CloseWithResult(true);
         }
         catch (InvalidOperationException exception)
         {
-            MessageBox.Show(this, exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            MessageBox.Show(this, "保存设置失败（原文件已保留）：" + exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "保存设置失败（原文件已保留）：" + exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void CloseWithResult(bool result)
+    {
+        _closeConfirmed = true;
+        try
+        {
+            DialogResult = result;
+        }
+        catch (InvalidOperationException)
+        {
+            // 非模态/测试宿主没有 DialogResult：直接关闭。
+            Close();
         }
     }
 
@@ -724,31 +874,139 @@ public partial class SettingsWindow : Window
         return WrittenKeys;
     }
 
-    /// <summary>当前分类页对应的配置键（用于「保存本页」只写本页脏键）。</summary>
-    private static HashSet<string> KeysForPage(int page) => page switch
+    /// <summary>
+    /// 刷新「恢复本页默认」：常规/默认任务参数/打印缩放/空白页率拆单/大作业保护，以及已选中打印队列档案的
+    /// 打印速度/打印机双面能力页显示；云端连接（用户已填写的地址与令牌）没有出厂默认，隐藏该按钮。
+    /// 当前页表单已是默认值时按钮灰显禁用。
+    /// </summary>
+    private void UpdateResetPageState()
     {
-        0 => new HashSet<string>(StringComparer.Ordinal) { "silent_start" },
-        1 => new HashSet<string>(StringComparer.Ordinal)
-        {
-            "cloud_enabled", "cloud_api_url", "cloud_ws_url", "cloud_token", "cloud_take_orders", "cloud_convert_worker", "cloud_owner_name",
-        },
-        3 => new HashSet<string>(StringComparer.Ordinal)
-        {
-            SettingKeys.PaperSize, SettingKeys.ScaleMode, SettingKeys.ScalePercent,
-        },
-        4 => new HashSet<string>(StringComparer.Ordinal)
-        {
-            SettingKeys.BlankSplitAsk, SettingKeys.BlankSplitThresholdManual, SettingKeys.BlankSplitThresholdAuto,
-            SettingKeys.BlankSplitMinBlanks,
-        },
-        5 => new HashSet<string>(StringComparer.Ordinal)
-        {
-            SettingKeys.BigJobChunkSides, SettingKeys.BigJobChunkThreshold, SettingKeys.BigJobChunkPauseMs, SettingKeys.PrinterHealthGate,
-        },
-        _ => new HashSet<string>(StringComparer.Ordinal),
+        var hasReset = _currentPage is 0 or 3 or 4 or 5
+                       || (_currentPage == 2 && _embeddedDefaultTask is not null)
+                       || (_currentPage is 6 or 7 && _embeddedProfiles is { HasSelectedProfile: true });
+        ResetPageButton.Visibility = hasReset ? Visibility.Visible : Visibility.Collapsed;
+        ResetPageButton.IsEnabled = hasReset && PageDiffersFromDefaults(_currentPage);
+    }
+
+    /// <summary>当前页表单的生效值是否偏离该页默认值（用于「恢复本页默认」可用态；非法数字视为偏离，便于用默认值恢复）。</summary>
+    internal bool PageDiffersFromDefaults(int page) => page switch
+    {
+        0 => StartupCheckBox.IsChecked == true || (SilentStartCheckBox.IsEnabled && SilentStartCheckBox.IsChecked == true),
+        2 => _embeddedDefaultTask is not null && _embeddedDefaultTask.DiffersFromDefaults(),
+        3 => (PaperSizeBox.SelectedItem as string) != PrintConfigSettings.DefaultPaperSize
+             || (ScaleModeBox.SelectedValue as string) != PrintConfigSettings.ScaleFit
+             || ((ScaleModeBox.SelectedValue as string) == PrintConfigSettings.ScalePercentMode
+                 && (!int.TryParse(ScalePercentBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var scalePercent)
+                     || scalePercent != PrintConfigSettings.ScalePercentDefault)),
+        4 => BlankSplitAskBox.IsChecked != true
+             || !TryParseDouble(BlankManualBox.Text, out var manualThreshold)
+             || Math.Abs(manualThreshold - PrintConfigSettings.BlankThresholdManualDefault) > 1e-9
+             || !TryParseDouble(BlankAutoBox.Text, out var autoThreshold)
+             || Math.Abs(autoThreshold - PrintConfigSettings.BlankThresholdAutoDefault) > 1e-9
+             || !int.TryParse(BlankMinBlanksBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minBlanks)
+             || minBlanks != PrintConfigSettings.BlankSplitMinBlanksDefault,
+        5 => !int.TryParse(ChunkSidesBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkSides)
+             || chunkSides != PrintConfigSettings.ChunkSidesDefault
+             || !int.TryParse(ChunkThresholdBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkThreshold)
+             || chunkThreshold != PrintConfigSettings.ChunkThresholdDefault
+             || !int.TryParse(ChunkPauseBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkPause)
+             || chunkPause != PrintConfigSettings.ChunkPauseDefault
+             || HealthGateBox.IsChecked != true,
+        6 => _embeddedProfiles is not null && _embeddedProfiles.SectionDiffersFromDefaults("speed"),
+        7 => _embeddedProfiles is not null && _embeddedProfiles.SectionDiffersFromDefaults("capability"),
+        _ => false,
     };
 
-    /// <summary>「恢复本页默认」：只把当前内嵌页控件恢复默认值并标脏，不立即写盘。</summary>
+    private bool ConfirmReset(string message) =>
+        ConfirmResetHandler is not null
+            ? ConfirmResetHandler(message)
+            : AppMessageBox.Show(this, message, "恢复本页默认", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    private void OnEmbeddedFormStateChanged()
+    {
+        UpdateDirtyHint();
+    }
+
+    /// <summary>
+    /// 参照 Python 设置窗的“已修改”标记：某分类页当前值与已保存值不同时，在侧栏标题后点亮「●」；
+    /// 改回原值、恢复默认回到已保存值、点击确认/应用落盘后自动熄灭。
+    /// </summary>
+    private void UpdateNavDirtyMarkers()
+    {
+        var labels = new[] { Nav0Text, Nav1Text, Nav2Text, Nav3Text, Nav4Text, Nav5Text, Nav6Text, Nav7Text };
+        for (var i = 0; i < labels.Length; i++)
+        {
+            labels[i].Text = NavTitles[i] + (IsPageDirty(i) ? "  ●" : string.Empty);
+        }
+    }
+
+    /// <summary>指定分类页是否存在未保存的修改（相对磁盘上已保存的值；嵌入页同样按当前表单比较）。</summary>
+    internal bool IsPageDirty(int page)
+    {
+        if (page == 2) return _embeddedDefaultTask?.HasUnsavedChanges() ?? false;
+        if (page == 6) return _embeddedProfiles?.HasUnsavedChanges("speed") ?? false;
+        if (page == 7) return _embeddedProfiles?.HasUnsavedChanges("capability") ?? false;
+        if (page == 0)
+        {
+            var savedSilent = _document.Root["silent_start"] is JsonValue silentValue
+                              && silentValue.TryGetValue<bool>(out var silentOn)
+                              && silentOn;
+            return (StartupCheckBox.IsChecked == true) != _startupInitialChecked
+                   || (SilentStartCheckBox.IsEnabled && (SilentStartCheckBox.IsChecked == true) != savedSilent);
+        }
+
+        if (page == 1) return CloudFieldsDifferFromDocument();
+        var saved = PrintConfigSettings.Read(_document);
+        return page switch
+        {
+            3 => ScalePageDiffersFromSaved(saved),
+            4 => BlankSplitPageDiffersFromSaved(saved),
+            5 => BigJobPageDiffersFromSaved(saved),
+            _ => false,
+        };
+    }
+
+    private bool CloudFieldsDifferFromDocument()
+    {
+        string Str(string key) => _document.Root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;
+        bool Bool(string key, bool fallback = false) => _document.Root[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fallback;
+        return (CloudEnabledCheck.IsChecked == true) != Bool("cloud_enabled")
+               || (CloudApiUrlBox.Text ?? string.Empty).Trim().TrimEnd('/') != Str("cloud_api_url").Trim().TrimEnd('/')
+               || (CloudWsUrlBox.Text ?? string.Empty).Trim().TrimEnd('/') != Str("cloud_ws_url").Trim().TrimEnd('/')
+               || (CloudTokenBox.Text ?? string.Empty).Trim() != Str("cloud_token").Trim()
+               || (CloudOwnerNameBox.Text ?? string.Empty).Trim() != Str("cloud_owner_name").Trim()
+               || (CloudTakeOrdersCheck.IsChecked == true) != Bool("cloud_take_orders")
+               || (CloudConvertWorkerCheck.IsChecked == true) != Bool("cloud_convert_worker", true);
+    }
+
+    private bool ScalePageDiffersFromSaved(PrintConfigSettings saved)
+    {
+        var paper = PaperSizeBox.SelectedItem as string ?? saved.PaperSize;
+        var mode = ScaleModeBox.SelectedValue as string ?? saved.ScaleMode;
+        if (paper != saved.PaperSize || mode != saved.ScaleMode) return true;
+        if (mode != PrintConfigSettings.ScalePercentMode) return false;
+        return !int.TryParse(ScalePercentBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var percent)
+               || percent != saved.ScalePercent;
+    }
+
+    private bool BlankSplitPageDiffersFromSaved(PrintConfigSettings saved) =>
+        (BlankSplitAskBox.IsChecked == true) != saved.BlankSplitAsk
+        || !TryParseDouble(BlankManualBox.Text, out var manual) || Math.Abs(manual - saved.BlankSplitThresholdManual) > 1e-9
+        || !TryParseDouble(BlankAutoBox.Text, out var auto) || Math.Abs(auto - saved.BlankSplitThresholdAuto) > 1e-9
+        || !int.TryParse(BlankMinBlanksBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minBlanks)
+        || minBlanks != saved.BlankSplitMinBlanks;
+
+    private bool BigJobPageDiffersFromSaved(PrintConfigSettings saved) =>
+        !int.TryParse(ChunkSidesBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sides) || sides != saved.BigJobChunkSides
+        || !int.TryParse(ChunkThresholdBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var threshold) || threshold != saved.BigJobChunkThreshold
+        || !int.TryParse(ChunkPauseBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pause) || pause != saved.BigJobChunkPauseMs
+        || (HealthGateBox.IsChecked == true) != saved.PrinterHealthGate;
+
+    /// <summary>
+     /// 「恢复本页默认」：只把当前分类页的控件恢复为默认值并标脏，不立即写盘。
+    /// 云端连接不显示该按钮（涉及用户已填写的凭据，无统一默认）。
+    /// 默认任务参数、打印速度、打印机双面能力涉及大量已填写/标定内容，恢复前必须二次确认。
+    /// </summary>
     private void OnResetPageClick(object sender, RoutedEventArgs e)
     {
         switch (_currentPage)
@@ -757,32 +1015,14 @@ public partial class SettingsWindow : Window
                 StartupCheckBox.IsChecked = false;
                 SilentStartCheckBox.IsChecked = false;
                 break;
-            case 1:
-                // 云端页恢复为已保存的配置（绝不清空已填服务器地址和令牌，对齐 Python settings_pages.py）。
-                _document = PrintConfigStore.Read(_configPath);
-                _initializing = true;
-                try
+            case 2:
+                if (_embeddedDefaultTask is null) return;
+                if (!ConfirmReset("恢复本页默认会把「默认任务参数」里已填写的页边距、缩放、打印范围、打印队列颜色覆盖等内容替换为内置默认值。\n\n这些改动尚未写盘，恢复后仍需点「确认」或「应用」才会保存。是否继续？"))
                 {
-                    string Str1(string k) => _document.Root[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
-                    bool Bool1(string k, bool fb = false) => _document.Root[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fb;
-                    var on1 = Bool1("cloud_enabled");
-                    CloudEnabledCheck.IsChecked = on1;
-                    CloudApiUrlBox.Text = Str1("cloud_api_url");
-                    CloudWsUrlBox.Text = Str1("cloud_ws_url");
-                    var tok1 = Str1("cloud_token");
-                    CloudTokenBox.Text = tok1;
-                    CloudTokenPasswordBox.Password = tok1;
-                    CloudOwnerNameBox.Text = Str1("cloud_owner_name");
-                    CloudTakeOrdersCheck.IsChecked = Bool1("cloud_take_orders");
-                    CloudConvertWorkerCheck.IsChecked = Bool1("cloud_convert_worker", true);
-                    CloudTakeOrdersCheck.IsEnabled = on1;
-                    CloudConvertWorkerCheck.IsEnabled = on1;
-                    _dirty.ExceptWith(KeysForPage(1));
+                    return;
                 }
-                finally
-                {
-                    _initializing = false;
-                }
+
+                _embeddedDefaultTask.ResetDefaultsToDirty();
                 break;
             case 3:
                 ScaleModeBox.SelectedValue = PrintConfigSettings.ScaleFit;
@@ -801,123 +1041,69 @@ public partial class SettingsWindow : Window
                 ChunkPauseBox.Text = PrintConfigSettings.ChunkPauseDefault.ToString(CultureInfo.InvariantCulture);
                 HealthGateBox.IsChecked = true;
                 break;
-            case 2:
-                if (_embeddedDefaultTask is not null)
-                {
-                    _embeddedDefaultTask.ResetDefaultsToDirty();
-                    MessageBox.Show(this, "已把默认任务参数恢复为内置默认值（尚未写盘）；点「保存本页」或「保存」才会生效。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
-                    return;
-                }
-
-                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中恢复默认并保存。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
             case 6:
             case 7:
-                if (_embeddedProfiles is not null)
+                if (_embeddedProfiles is null || !_embeddedProfiles.HasSelectedProfile) return;
+                var pageTitle = _currentPage == 6 ? "打印速度" : "打印机双面能力";
+                var queue = _embeddedProfiles.CurrentQueue ?? "";
+                if (!ConfirmReset($"恢复本页默认会把打印队列「{queue}」在「{pageTitle}」页填写/标定的内容替换为模型默认值（自动双面人工结论保留不变）。\n\n这些改动尚未写盘，恢复后仍需点「确认」或「应用」才会保存。是否继续？"))
                 {
-                    if (_embeddedProfiles.ResetSelectedProfileToDefaults())
-                    {
-                        MessageBox.Show(this, "已把当前选中打印队列的档案字段恢复为默认值（自动双面人工结论保持原值，尚未写盘）；点「保存本页」或「保存」才会生效。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
-                    }
-                    else
-                    {
-                        MessageBox.Show(this, "当前没有选中的打印队列档案；请先在上方表单中选择队列。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
-                    }
-
                     return;
                 }
 
-                MessageBox.Show(this, "打印队列档案按机型/队列各不相同，没有统一默认值；请直接在下方内嵌表单中修改或保持原值（不会自动覆盖已有档案）。", "恢复本页默认", MessageBoxButton.OK, MessageBoxImage.Information);
+                _embeddedProfiles.ResetSelectedProfileToDefaults(_currentPage == 6 ? "speed" : "capability");
+                break;
+            default:
                 return;
         }
 
         UpdateDirtyHint();
     }
 
-    /// <summary>「保存本页」：只保存当前内嵌页中改动过的键（不关闭设置窗），并触发实时应用回调。</summary>
-    private async void OnSavePageClick(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 「应用」：保存所有页中改动过的设置项（含内嵌默认任务参数、打印队列档案与开机启动），
+    /// 触发即时生效回调，但不关闭设置窗；成功时不弹模态框，结果写在底部提示行。
+    /// </summary>
+    private async void OnApplyClick(object sender, RoutedEventArgs e)
     {
         try
         {
-            if (_currentPage == 0)
+            var written = new List<string>();
+            written.AddRange(SaveDirtySettings());
+            if (_embeddedDefaultTask is not null)
             {
-                var saved = SaveDirtySettings(KeysForPage(0));
-                if (_startupDirty)
-                {
-                    ApplyStartupSetting();
-                    UpdateDirtyHint();
-                }
-
-                if (saved.Count > 0 && OnSettingsApplied is not null)
-                {
-                    await OnSettingsApplied(saved).ConfigureAwait(true);
-                }
-                MessageBox.Show(this, saved.Count > 0 || StartupChanged ? "已保存本页（开机启动设置不写 print_config.json）。" : "本页没有修改项。",
-                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+                written.AddRange(_embeddedDefaultTask.SaveDirtyOptions());
             }
 
-            var pageKeys = KeysForPage(_currentPage);
-            if (_currentPage == 2 && _embeddedDefaultTask is not null)
+            if (_embeddedProfiles is not null)
             {
-                var taskWritten = _embeddedDefaultTask.SaveDirtyOptions();
-                UpdateSummaryTexts();
-                if (taskWritten.Count > 0 && OnSettingsApplied is not null)
-                {
-                    await OnSettingsApplied(taskWritten).ConfigureAwait(true);
-                }
-                MessageBox.Show(this, taskWritten.Count == 0
-                    ? "本页没有修改项，未写盘。"
-                    : $"已保存本页默认任务参数 {taskWritten.Count} 项（{string.Join("、", taskWritten)}）；旧配置已备份为 .bak。",
-                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+                written.AddRange(_embeddedProfiles.SaveDirtyProfiles().Select(k => "profiles:" + k));
             }
 
-            if (_currentPage is 6 or 7 && _embeddedProfiles is not null)
-            {
-                var profileWritten = _embeddedProfiles.SaveDirtyProfiles();
-                if (profileWritten.Count > 0 && OnSettingsApplied is not null)
-                {
-                    await OnSettingsApplied(new[] { "printer_profiles" }).ConfigureAwait(true);
-                }
-                MessageBox.Show(this, profileWritten.Count == 0
-                    ? "本页没有修改项，未写盘。"
-                    : $"已保存打印队列档案 {profileWritten.Count} 项（{string.Join("、", profileWritten)}）；旧档案已备份为 .bak。",
-                    "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
-            if (pageKeys.Count == 0)
-            {
-                MessageBox.Show(this, "本页的完整表单在独立配置窗口（点上方按钮打开），请在该窗口中保存。", "保存本页",
-                    MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
-            var written = SaveDirtySettings(pageKeys);
-            if (written.Count == 0)
-            {
-                MessageBox.Show(this, "本页没有修改项，未写盘。", "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
-            if (OnSettingsApplied is not null)
+            var startupApplied = _startupDirty;
+            ApplyStartupSetting();
+            WrittenKeys = written;
+            if (written.Count > 0 && OnSettingsApplied is not null)
             {
                 await OnSettingsApplied(written).ConfigureAwait(true);
             }
+
             RefreshDeviceTokenHint();
             RefreshCloudLiveStatus();
             UpdateSummaryTexts();
-            MessageBox.Show(this, $"已保存本页并即时生效 {written.Count} 项（{string.Join("、", written)}）；旧配置已备份为 .bak。",
-                "保存本页", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (_currentPage is 6 or 7) RefreshProfileSummaries();
+            UpdateDirtyHint();
+            FooterHint.Text = written.Count > 0
+                ? $"已应用 {written.Count} 项{(startupApplied ? "（含开机启动）" : "")}并即时生效；旧配置已备份为 .bak。"
+                : startupApplied ? "已应用开机启动设置（不写 print_config.json）。" : "没有需要应用的修改。";
         }
         catch (InvalidOperationException exception)
         {
-            MessageBox.Show(this, exception.Message, "保存本页", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "应用", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            MessageBox.Show(this, "保存本页失败（原文件已保留）：" + exception.Message, "保存本页", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "应用设置失败（原文件已保留）：" + exception.Message, "应用", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -970,9 +1156,79 @@ public partial class SettingsWindow : Window
         }
     }
 
+    /// <summary>当前有未保存修改的分类页标题（用于关闭前确认）。</summary>
+    private List<string> UnsavedPageTitles()
+    {
+        var dirty = new List<string>();
+        for (var i = 0; i < NavTitles.Length; i++)
+        {
+            if (IsPageDirty(i)) dirty.Add(NavTitles[i]);
+        }
+
+        return dirty;
+    }
+
+    private SettingsUnsavedChoice AskUnsavedClose(IReadOnlyList<string> dirtyPages)
+    {
+        if (ConfirmUnsavedCloseHandler is not null) return ConfirmUnsavedCloseHandler(dirtyPages);
+        var dialog = new UnsavedSettingsDialog(dirtyPages) { Owner = IsVisible ? this : null };
+        dialog.ShowDialog();
+        return dialog.Choice;
+    }
+
+    /// <summary>
+    /// 取消 / Esc / 右上角关闭：有未保存修改时先确认「保存并关闭 / 不保存 / 取消」，
+    /// 隐藏的测试/诊断窗口不弹框直接关闭。
+    /// </summary>
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_closeConfirmed)
+        {
+            var dirty = UnsavedPageTitles();
+            if (dirty.Count > 0 && IsVisible)
+            {
+                var choice = AskUnsavedClose(dirty);
+                if (choice == SettingsUnsavedChoice.Cancel)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+
+                if (choice == SettingsUnsavedChoice.Save)
+                {
+                    e.Cancel = true;
+                    Dispatcher.BeginInvoke(new Action(ConfirmAndSaveAndClose));
+                    return;
+                }
+            }
+
+            _closeConfirmed = true;
+        }
+
+        base.OnClosing(e);
+    }
+
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
-        DialogResult = false;
+        if (_closeConfirmed)
+        {
+            CloseWithResult(false);
+            return;
+        }
+
+        var dirty = UnsavedPageTitles();
+        if (dirty.Count > 0 && IsVisible)
+        {
+            var choice = AskUnsavedClose(dirty);
+            if (choice == SettingsUnsavedChoice.Cancel) return;
+            if (choice == SettingsUnsavedChoice.Save)
+            {
+                ConfirmAndSaveAndClose();
+                return;
+            }
+        }
+
+        CloseWithResult(false);
     }
 }
 

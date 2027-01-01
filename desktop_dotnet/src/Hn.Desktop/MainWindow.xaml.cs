@@ -64,6 +64,7 @@ public partial class MainWindow : Window
     private AgentOpsService? _agentOpsService;
     internal AgentApiServer? AgentApiServerForTest => _agentApiServer;
     internal bool AgentApiEnabled { get; set; } = true;
+    internal bool HasVisibleTrayForTest => _tray is { IsVisible: true };
     internal Func<AgentOpsOptions?>? AgentOpsOptionsFactory { get; set; }
     internal string? AgentApiStateFile { get; set; }
     private string? _agentMirroredTab;
@@ -111,7 +112,7 @@ public partial class MainWindow : Window
     private string _sprintDataDirectory = AppPaths.DataDirectory;
 
     /// <summary>冲刺 A 测试钩子：数据目录（含 file_cache/print_config.json/补救台账）；默认 AppPaths.DataDirectory。
-    /// 目录变更时重新读取该目录的单价（测试/多店铺隔离不串用真实配置）。</summary>
+    /// 目录变更时重新读取该目录的单价与归属成员/本机所属人缓存（测试/多店铺隔离不串用真实配置）。</summary>
     internal string SprintDataDirectory
     {
         get => _sprintDataDirectory;
@@ -124,6 +125,7 @@ public partial class MainWindow : Window
                 LoadPricesFromConfig();
                 RefreshTotals();
             }
+            LoadMembersFromConfig();
         }
     }
 
@@ -163,13 +165,14 @@ public partial class MainWindow : Window
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         InitializeComponent();
+        Title = $"HN 打印工具 v{BuildVersion.Current}";
         LogList.ItemsSource = Logs;
         // 日志区显式接入平滑滚轮（不依赖事件源父链/根窗口路由；文件表格仍由全局挂载覆盖）。
         SmoothScroll.Attach(this);
         SmoothScroll.Enable(LogList);
         InitializeWorkspace();
+        Activated += (_, _) => _ = RefreshCloudMembersAsync();
         Loaded += OnMainWindowLoaded;
-        StateChanged += OnMainWindowStateChanged;
         if (loadPreferences)
         {
             _preferencesLoaded = true;
@@ -485,7 +488,13 @@ public partial class MainWindow : Window
         return LastPrintWorkerSnapshot;
     }
 
-    private void OnPrintWorkerSelfCheckClick(object sender, RoutedEventArgs e) => RunPrintWorkerRecordOnlySelfCheck();
+    private void OnPrintWorkerSelfCheckClick(object sender, RoutedEventArgs e)
+    {
+        // 保留既有 PrintWorker 只录单接线自检（写日志/状态栏），并像 Python 一样弹出只读自检窗口。
+        RunPrintWorkerRecordOnlySelfCheck();
+        var dialog = new Hn.Desktop.Interaction.SelfCheckDialog { Owner = IsVisible ? this : null };
+        dialog.ShowDialog();
+    }
 
     // ============================================================
     // 文件列表操作（UI 与 selftest 共用）
@@ -1234,7 +1243,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             PushLog("设置：读取配置失败（原文件已保留）：" + exception.Message);
-            MessageBox.Show(this, "读取设置失败（原文件已保留）：" + exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "读取设置失败（原文件已保留）：" + exception.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -1253,7 +1262,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             PushLog("云端任务：读取配置失败（原文件已保留）：" + exception.Message);
-            MessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端任务", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端任务", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -1319,7 +1328,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             PushLog("打印流程异常：" + exception.Message);
-            MessageBox.Show(this, "打印流程异常：" + exception.Message, "打印", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "打印流程异常：" + exception.Message, "打印", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -2165,26 +2174,70 @@ public partial class MainWindow : Window
         dialog.ShowDialog();
     }
 
-    /// <summary>W5「检查更新…」：只打开窗口；检查/下载需窗口内按钮显式点击，安装仅「立即安装更新」显式点击后写 update.cmd + 受控启动 + 优雅退出。</summary>
-    private void OnUpdateClick(object sender, RoutedEventArgs e)
+    /// <summary>构造更新检查状态机：后台线程的结果统一切回 UI 线程（Dispatcher.Invoke），避免跨线程访问控件。</summary>
+    private UpdateCheckViewModel CreateUpdateViewModel(string updatesRoot)
+    {
+        if (UpdateViewModelFactory is not null) return UpdateViewModelFactory();
+        var version = BuildVersion.Current;
+        var service = new UpdateService(UpdateManifestFetcher.CreateHttpClient(), updatesRoot, currentVersion: version, installDirectory: UpdateStager.DefaultInstallDirectory);
+        UpdateCheckViewModel? created = null;
+        service.DownloadProgress = (done, total) => created?.ReportProgress(done, total);
+        created = new UpdateCheckViewModel(
+            ct => service.CheckAsync(cancellationToken: ct),
+            (manifest, ct) => service.PrepareAsync(manifest, cancellationToken: ct),
+            service.WriteCommandForExplicitUserAction,
+            version,
+            UpdateStager.DefaultInstallDirectory,
+            dispatch: action =>
+            {
+                if (Dispatcher.CheckAccess()) action();
+                else Dispatcher.Invoke(action);
+            });
+        return created;
+    }
+
+    /// <summary>
+    /// W5「检查更新…」：对齐 Python 版——菜单点击后立即检查：
+    /// 已是最新 / 检查失败直接弹主题化结果框；只有发现新版本才打开「发现新版本」窗口，
+    /// 下载和安装仍需操作员在窗口内显式点击。
+    /// </summary>
+    private async void OnUpdateClick(object sender, RoutedEventArgs e)
     {
         var updatesRoot = DefaultUpdatesRoot;
-        UpdateCheckViewModel vm;
-        if (UpdateViewModelFactory is not null) vm = UpdateViewModelFactory();
-        else
+        var vm = CreateUpdateViewModel(updatesRoot);
+        try
         {
-            var version = BuildVersion.Current;
-            var service = new UpdateService(UpdateManifestFetcher.CreateHttpClient(), updatesRoot, currentVersion: version, installDirectory: UpdateStager.DefaultInstallDirectory);
-            UpdateCheckViewModel? created = null;
-            service.DownloadProgress = (done, total) => created?.ReportProgress(done, total);
-            created = new UpdateCheckViewModel(
-                ct => service.CheckAsync(cancellationToken: ct),
-                (manifest, ct) => service.PrepareAsync(manifest, cancellationToken: ct),
-                service.WriteCommandForExplicitUserAction,
-                version,
-                UpdateStager.DefaultInstallDirectory);
-            vm = created;
+            await vm.CheckAsync().ConfigureAwait(true);
         }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            AppMessageBox.Show(this, "检查更新失败，请检查网络连接后重试\n\n" + exception.Message, "检查更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (vm.State == UpdateUiState.UpToDate)
+        {
+            AppMessageBox.Show(this, $"当前已是最新版本 v{vm.CurrentVersion}", "检查更新", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (vm.State == UpdateUiState.Failed)
+        {
+            var detail = (vm.Error ?? "").Trim();
+            var message = detail.Length == 0
+                ? "检查更新失败，请检查网络连接后重试"
+                : detail.StartsWith("检查更新失败", StringComparison.Ordinal)
+                    ? detail + "\n\n请检查网络连接后重试。"
+                    : "检查更新失败，请检查网络连接后重试\n\n" + detail;
+            AppMessageBox.Show(this, message, "检查更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (vm.State != UpdateUiState.Available)
+        {
+            return;
+        }
+
         var launcher = UpdateCmdLauncher ?? ((cmd, root) => ControlledProcessLauncher.TryStartUpdateCommand(cmd, root));
         var currentExe = Environment.ProcessPath is { Length: > 0 } procPath && File.Exists(procPath)
             ? procPath
@@ -2223,7 +2276,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             PushLog("云端字体库：读取配置失败（原文件已保留）：" + exception.Message);
-            MessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端字体库", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "读取云端配置失败（原文件已保留）：" + exception.Message, "云端字体库", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -2253,7 +2306,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             PushLog("默认任务参数：读取配置失败（原文件已保留）：" + exception.Message);
-            MessageBox.Show(this, "读取默认任务参数失败（原文件已保留）：" + exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "读取默认任务参数失败（原文件已保留）：" + exception.Message, "默认任务参数", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -2283,7 +2336,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             PushLog("打印队列档案：读取配置失败（原文件已保留）：" + exception.Message);
-            MessageBox.Show(this, "读取打印队列档案失败（原文件已保留）：" + exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "读取打印队列档案失败（原文件已保留）：" + exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -2306,23 +2359,26 @@ public partial class MainWindow : Window
 
         try
         {
-            var placement = UiPreferences.LoadWindowPlacement(AppPaths.DataDirectory);
+            var placement = UiPreferences.LoadWindowPlacement(SprintDataDirectory);
             if (placement is not null)
             {
-                var clamped = UiPreferences.ClampToVirtualScreen(
-                    placement,
-                    SystemParameters.VirtualScreenLeft,
-                    SystemParameters.VirtualScreenTop,
-                    SystemParameters.VirtualScreenWidth,
-                    SystemParameters.VirtualScreenHeight);
-                WindowStartupLocation = WindowStartupLocation.Manual;
-                Left = clamped.Left;
-                Top = clamped.Top;
-                Width = clamped.Width;
-                Height = clamped.Height;
-                if (clamped.Maximized)
+                var screenLeft = SystemParameters.VirtualScreenLeft;
+                var screenTop = SystemParameters.VirtualScreenTop;
+                var screenWidth = SystemParameters.VirtualScreenWidth;
+                var screenHeight = SystemParameters.VirtualScreenHeight;
+                // 完全离屏的旧记录（如诊断/测试留下的 -20000,-20000）不夹到左上角，直接忽略并保持 XAML 默认 CenterScreen。
+                if (UiPreferences.PlacementIntersectsScreen(placement, screenLeft, screenTop, screenWidth, screenHeight))
                 {
-                    WindowState = WindowState.Maximized;
+                    var clamped = UiPreferences.ClampToVirtualScreen(placement, screenLeft, screenTop, screenWidth, screenHeight);
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Left = clamped.Left;
+                    Top = clamped.Top;
+                    Width = clamped.Width;
+                    Height = clamped.Height;
+                    if (clamped.Maximized)
+                    {
+                        WindowState = WindowState.Maximized;
+                    }
                 }
             }
         }
@@ -2424,15 +2480,8 @@ public partial class MainWindow : Window
 
     private void OnAboutClick(object sender, RoutedEventArgs e)
     {
-        MessageBox.Show(
-            this,
-            "HN 打印工具（C# 桌面端）\n\n"
-            + "支持文件添加/页数读取、页序规划（plan.duplex）、受控打印与云端任务。\n"
-            + "主题选择与窗口位置会保存到本地用户数据目录。\n"
-            + "界面布局对齐 Python 版本地打印工具。",
-            "关于",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+        var dialog = new AboutDialog { Owner = this };
+        dialog.ShowDialog();
     }
 
     private void OnCopiesMinusClick(object sender, RoutedEventArgs e) => AdjustSelectedCopies(-1);
@@ -3143,7 +3192,7 @@ public partial class MainWindow : Window
                 ShowFromTray,
                 ExitFromTray,
                 tooltip: $"HN 打印工具 v{BuildVersion.Current}",
-                onCloud: () => Dispatcher.BeginInvoke(new Action(() => OpenSettingsDialog(initialPage: 1))),
+                onSettings: () => Dispatcher.BeginInvoke(new Action(() => OpenSettingsDialog(initialPage: 0))),
                 onSettlement: () => Dispatcher.BeginInvoke(new Action(() => OnSettlementPageClick(this, new RoutedEventArgs()))),
                 onWatchToggle: enabled => Dispatcher.BeginInvoke(new Action(() =>
                 {
@@ -3187,15 +3236,6 @@ public partial class MainWindow : Window
             _allowClose = true;
             Close();
         }));
-    }
-
-    private void OnMainWindowStateChanged(object? sender, EventArgs e)
-    {
-        if (WindowState == WindowState.Minimized && !_allowClose && _tray is { IsVisible: true })
-        {
-            Hide();
-            ShowTrayHint();
-        }
     }
 
     private void ShowTrayHint()
@@ -3252,7 +3292,7 @@ public partial class MainWindow : Window
                     Activate();
                 }
 
-                var answer = MessageBox.Show(
+                var answer = AppMessageBox.Show(
                     this,
                     "退出前检测到以下未完成项：\n"
                     + string.Join("\n", issues)
@@ -3297,7 +3337,8 @@ public partial class MainWindow : Window
     /// <summary>关闭时保存窗口普通态位置/大小/是否最大化；损坏的 window_state.json 不覆盖。</summary>
     private void SaveUiPreferences()
     {
-        if (_windowStateCorrupt)
+        // 只保存真实用户窗口（loadPreferences:false 的测试/诊断窗口、无头调用不写用户窗口位置）。
+        if (!_preferencesLoaded || _windowStateCorrupt || IsHeadlessInvocation())
         {
             return;
         }
@@ -3319,8 +3360,19 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (!UiPreferences.PlacementIntersectsScreen(
+                    new WindowPlacement((int)Math.Round(bounds.Left), (int)Math.Round(bounds.Top), (int)Math.Round(bounds.Width), (int)Math.Round(bounds.Height), maximized),
+                    SystemParameters.VirtualScreenLeft,
+                    SystemParameters.VirtualScreenTop,
+                    SystemParameters.VirtualScreenWidth,
+                    SystemParameters.VirtualScreenHeight))
+            {
+                // 离屏诊断/测试窗口不把 -20000 之类的位置写进用户 window_state.json。
+                return;
+            }
+
             UiPreferences.SaveWindowPlacement(
-                AppPaths.DataDirectory,
+                SprintDataDirectory,
                 new WindowPlacement(
                     (int)Math.Round(bounds.Left),
                     (int)Math.Round(bounds.Top),

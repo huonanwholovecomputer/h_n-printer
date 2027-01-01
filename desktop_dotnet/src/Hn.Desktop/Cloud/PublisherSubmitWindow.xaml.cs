@@ -661,7 +661,7 @@ public partial class PublisherSubmitWindow : Window
             if (overflow > 0) notes.Add($"一次最多 {PublisherWorkbenchLogic.MaxFiles} 个文件：{overflow} 个没有加入。");
             if (notes.Count > 0)
             {
-                MessageBox.Show(this, string.Join("\n", notes), "添加文件", MessageBoxButton.OK, MessageBoxImage.Information);
+                AppMessageBox.Show(this, string.Join("\n", notes), "添加文件", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
 
@@ -820,6 +820,10 @@ public partial class PublisherSubmitWindow : Window
 
         var priceBlock = CopyPriceBlockMessage(false);
         var detailBlock = CopyPriceBlockMessage(true);
+        if (priceBlock.Length == 0 && est.Total <= 0m)
+        {
+            priceBlock = "当前合计金额为 ¥0.00，不允许复制";
+        }
         if (CopyPriceButton is not null)
         {
             if (priceBlock.Length > 0)
@@ -850,15 +854,19 @@ public partial class PublisherSubmitWindow : Window
 
     private void OnCopyPriceClick(object sender, RoutedEventArgs e)
     {
+        var est = ComputeCurrentFee();
+        _lastFeeEstimate = est;
         var block = CopyPriceBlockMessage(false);
+        if (block.Length == 0 && est.Total <= 0m)
+        {
+            block = "当前合计金额为 ¥0.00，不允许复制";
+        }
         if (block.Length > 0)
         {
             NoteLabel.Text = block;
             RefreshFee();
             return;
         }
-        var est = ComputeCurrentFee();
-        _lastFeeEstimate = est;
         try
         {
             Clipboard.SetText(est.PriceText);
@@ -1301,13 +1309,13 @@ public partial class PublisherSubmitWindow : Window
         var errors = ValidateSubmission();
         if (errors.Count > 0)
         {
-            MessageBox.Show(this, string.Join("\n", errors), "无法提交", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, string.Join("\n", errors), "无法提交", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         if (_submitting || _session.Client is null)
         {
-            MessageBox.Show(this, "上一次提交还在进行，请稍候。", "提交中", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "上一次提交还在进行，请稍候。", "提交中", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -1321,7 +1329,7 @@ public partial class PublisherSubmitWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
         {
             NoteLabel.Text = "提交失败：" + exception.Message;
-            MessageBox.Show(this, exception.Message, "提交失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "提交失败", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -1350,7 +1358,7 @@ public partial class PublisherSubmitWindow : Window
             else
             {
                 NoteLabel.Text = "提交失败：" + result.Error;
-                MessageBox.Show(this, result.Error ?? "提交失败", "提交失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, result.Error ?? "提交失败", "提交失败", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
         catch (OperationCanceledException)
@@ -1474,7 +1482,7 @@ public partial class PublisherSubmitWindow : Window
             question += "\n\n目标主机可能已经开始打印：取消不一定能阻止出纸。";
         }
 
-        if (MessageBox.Show(this, question, "取消订单", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (AppMessageBox.Show(this, question, "取消订单", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -1486,7 +1494,7 @@ public partial class PublisherSubmitWindow : Window
         }
         catch (PublisherException exception)
         {
-            MessageBox.Show(this, exception.Message, "取消失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "取消失败", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (OperationCanceledException)
         {

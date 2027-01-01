@@ -22,7 +22,7 @@ namespace Hn.Desktop.Diagnostics;
 /// </summary>
 internal static class UiRenderCommand
 {
-    public static async Task<int> RunAsync(string outputPath, bool dark = false, bool runPreview = true, bool m2Showcase = false, bool m3Showcase = false)
+    public static async Task<int> RunAsync(string outputPath, bool dark = false, bool runPreview = true, bool m2Showcase = false, bool m3Showcase = false, bool minSize = false)
     {
         var repositoryRoot = Directory.GetCurrentDirectory();
         var fullPath = Path.IsPathRooted(outputPath)
@@ -149,6 +149,12 @@ internal static class UiRenderCommand
             // 与 MainWindow 默认窗口（1220×900）一致。星号列宽要等窗口真实 Loaded /
             // 调度器跑过布局后才分配，否则无头测量会把 * 列压成 20px；这里移屏 Show 一次再截图。
             window.SuppressLoadedSideEffects = true;
+            if (minSize)
+            {
+                window.Width = window.MinWidth;
+                window.Height = window.MinHeight;
+            }
+
             window.WindowStartupLocation = WindowStartupLocation.Manual;
             window.Left = -20000;
             window.Top = -20000;

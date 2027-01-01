@@ -531,15 +531,15 @@ public class PublisherWorkbenchTests
                     var gridWidths = dlg.FilesGrid.Columns.ToDictionary(
                         column => column.Header?.ToString() ?? "",
                         column => column.Width.DisplayValue);
-                    Assert.Equal(180, dlg.FilesGrid.Columns[0].MinWidth);
-                    Assert.Equal(52, gridWidths["页数"]);
-                    Assert.Equal(52, gridWidths["份数"]);
-                    Assert.Equal(74, gridWidths["单/双面"]);
+                    Assert.Equal(110, dlg.FilesGrid.Columns[0].MinWidth);
+                    Assert.Equal(40, gridWidths["页数"]);
+                    Assert.Equal(40, gridWidths["份数"]);
+                    Assert.Equal(68, gridWidths["单/双面"]);
                     Assert.Equal(78, gridWidths["颜色"]);
-                    Assert.Equal(78, gridWidths["每版页数"]);
-                    Assert.Equal(82, gridWidths["多份对照"]);
-                    Assert.Equal(80, gridWidths["页码范围"]);
-                    Assert.Equal(88, gridWidths["版式选项"]);
+                    Assert.Equal(70, gridWidths["每版页数"]);
+                    Assert.Equal(76, gridWidths["多份对照"]);
+                    Assert.Equal(68, gridWidths["页码范围"]);
+                    Assert.Equal(72, gridWidths["版式选项"]);
                     Assert.True(advCombo.IsEnabled);
                     Assert.True(collateCombo.IsEnabled);
 
@@ -682,15 +682,15 @@ public class PublisherWorkbenchTests
                     var gridWidths = dlg.FilesGrid.Columns.ToDictionary(
                         column => column.Header?.ToString() ?? "",
                         column => column.Width.DisplayValue);
-                    Assert.Equal(180, dlg.FilesGrid.Columns[0].MinWidth);
-                    Assert.Equal(52, gridWidths["页数"]);
-                    Assert.Equal(52, gridWidths["份数"]);
-                    Assert.Equal(74, gridWidths["单/双面"]);
+                    Assert.Equal(110, dlg.FilesGrid.Columns[0].MinWidth);
+                    Assert.Equal(40, gridWidths["页数"]);
+                    Assert.Equal(40, gridWidths["份数"]);
+                    Assert.Equal(68, gridWidths["单/双面"]);
                     Assert.Equal(78, gridWidths["颜色"]);
-                    Assert.Equal(78, gridWidths["每版页数"]);
-                    Assert.Equal(82, gridWidths["多份对照"]);
-                    Assert.Equal(80, gridWidths["页码范围"]);
-                    Assert.Equal(88, gridWidths["版式选项"]);
+                    Assert.Equal(70, gridWidths["每版页数"]);
+                    Assert.Equal(76, gridWidths["多份对照"]);
+                    Assert.Equal(68, gridWidths["页码范围"]);
+                    Assert.Equal(72, gridWidths["版式选项"]);
                 }
                 finally
                 {

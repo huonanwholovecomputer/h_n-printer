@@ -316,23 +316,35 @@ public sealed class CloudHttpClient
         return PostTakeOrdersAsync("capability", copy, cancellationToken);
     }
 
-    /// <summary>获取云端活跃成员列表（GET /api/members），供主窗口「归属」下拉动态同步。</summary>
-    public async Task<IReadOnlyList<string>> GetMembersAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 获取云端收支配置里记录的全部成员（GET /api/finance/config → data.config.members[].name），
+    /// 供主窗口「归属」下拉动态同步（与 Python _refresh_owner_names_from_cloud_net 同源）。
+    /// 返回 null 表示请求失败或云端尚未保存收支配置（保留现有名单）；返回空列表表示云端配置已存在但没有成员。
+    /// </summary>
+    public async Task<IReadOnlyList<string>?> GetMembersAsync(CancellationToken cancellationToken = default)
     {
-        var (httpOk, _, json, _) = await CallAuthorizedJsonAsync(HttpMethod.Get, "/api/members", null, cancellationToken).ConfigureAwait(false);
-        if (!httpOk || json is null) return Array.Empty<string>();
-        var array = json["members"] as JsonArray ?? json["data"] as JsonArray;
-        if (array is null) return Array.Empty<string>();
+        var (httpOk, _, json, _) = await CallAuthorizedJsonAsync(HttpMethod.Get, "/api/finance/config", null, cancellationToken).ConfigureAwait(false);
+        if (!httpOk || json is null) return null;
+        if (json["success"] is not JsonValue successValue || !successValue.TryGetValue<bool>(out var success) || !success)
+        {
+            return null;
+        }
+        if (json["data"] is null)
+        {
+            return null;
+        }
+
+        // data 存在但缺少 config/members：云端配置已存在但没有成员（不是请求失败），返回空列表。
+        var array = json["data"] is JsonObject data && data["config"] is JsonObject config
+            ? config["members"] as JsonArray ?? new JsonArray()
+            : new JsonArray();
         var result = new List<string>();
         foreach (var node in array)
         {
-            string? name = null;
-            if (node is JsonValue v && v.TryGetValue<string>(out var s)) name = s;
-            else if (node is JsonObject obj && obj["name"] is JsonValue nv && nv.TryGetValue<string>(out var ns)) name = ns;
-            else if (node is JsonObject obj2 && obj2["owner_name"] is JsonValue ov && ov.TryGetValue<string>(out var os)) name = os;
-            if (!string.IsNullOrWhiteSpace(name))
+            if (node is JsonObject member && member["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var name))
             {
                 var trimmed = name.Trim();
+                if (trimmed.Length == 0 || trimmed is "张三" or "李四" or "王五") continue;
                 if (!result.Contains(trimmed, StringComparer.Ordinal)) result.Add(trimmed);
             }
         }

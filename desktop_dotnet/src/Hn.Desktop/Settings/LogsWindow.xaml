@@ -11,6 +11,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -23,7 +24,29 @@
                        Text="每日桌面日志（自动脱敏 token 等敏感值）；默认保留 30 天。" />
         </StackPanel>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
+        <!-- 设备选择：本机或云端设备（对齐 Python 日志管理窗的设备行） -->
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="设备：" VerticalAlignment="Center" Margin="0,0,6,0"
+                       Foreground="{DynamicResource SubtleForegroundBrush}" />
+            <ComboBox x:Name="DeviceBox" Grid.Column="1" DisplayMemberPath="Display"
+                      SelectionChanged="OnDeviceChanged" MinWidth="180"
+                      ToolTip="选择要查看日志的设备（本机或云端在线设备）" />
+            <Button x:Name="RefreshDevicesButton" Grid.Column="2" Content="刷新设备"
+                    Click="OnRefreshDevicesClick" Style="{StaticResource CompactButtonStyle}" Margin="8,0,0,0"
+                    ToolTip="从云端拉取设备列表（含在线/离线状态）" />
+            <TextBlock x:Name="DeviceStateText" Grid.Column="3" Text="本机" Margin="10,0,0,0"
+                       VerticalAlignment="Center" Foreground="{DynamicResource SubtleForegroundBrush}"
+                       TextTrimming="CharacterEllipsis" MaxWidth="220"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </Grid>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
             <Button x:Name="RefreshButton" Content="刷新" Click="OnRefreshClick"
                     Style="{StaticResource CompactButtonStyle}" Margin="0,0,8,0" />
             <TextBlock Text="读取范围：" VerticalAlignment="Center" Margin="0,0,4,0" Foreground="{DynamicResource SubtleForegroundBrush}" />
@@ -45,7 +68,7 @@
             <Button Content="关闭" Click="OnCloseClick" Style="{StaticResource CompactButtonStyle}" />
         </StackPanel>
 
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="280" />
                 <ColumnDefinition Width="8" />
@@ -76,7 +99,7 @@
                 <TextBox x:Name="LogContentBox" IsReadOnly="True"
                          BorderThickness="0" Background="Transparent"
                          VerticalContentAlignment="Top"
-                         FontFamily="Consolas" FontSize="12"
+                         FontFamily="{DynamicResource MonoFontFamily}" FontSize="12"
                          TextWrapping="NoWrap"
                          AcceptsReturn="True"
                          VerticalScrollBarVisibility="Auto"
@@ -84,7 +107,7 @@
             </Border>
         </Grid>
 
-        <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,8,0,0"
+        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,8,0,0"
                    Foreground="{DynamicResource SubtleForegroundBrush}"
                    TextWrapping="Wrap"
                    Text="日志仅保存在本机；不会上传到云端。" />

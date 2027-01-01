@@ -143,7 +143,7 @@ internal static class SettingsDiagnosticsCommand
         return failures.Count == 0 ? 0 : 1;
     }
 
-    public static int RunRender(string outputPath, bool dark, int page = 0)
+    public static int RunRender(string outputPath, bool dark, int page = 0, bool minSize = false)
     {
         var fullPath = Path.GetFullPath(outputPath);
         var directory = Path.GetDirectoryName(fullPath);
@@ -165,6 +165,12 @@ internal static class SettingsDiagnosticsCommand
 
             var window = new SettingsWindow(configPath);
             window.ShowPageForRender(page);
+            if (minSize)
+            {
+                window.Width = window.MinWidth;
+                window.Height = window.MinHeight;
+            }
+
             // 真实窗口/真实调度器排版后截图，避免固定小尺寸导致 ScrollViewer 与底部按钮裁切。
             window.WindowStartupLocation = WindowStartupLocation.Manual;
             window.Left = -20000;

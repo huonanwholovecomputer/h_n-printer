@@ -39,7 +39,7 @@
                     </StackPanel>
                 </Border>
 
-                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                <Border x:Name="CapabilityCard" Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                         CornerRadius="{DynamicResource ControlCornerRadius}">
                     <StackPanel>
@@ -73,7 +73,7 @@
                     </StackPanel>
                 </Border>
 
-                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                <Border x:Name="SpeedCard" Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                         CornerRadius="{DynamicResource ControlCornerRadius}">
                     <StackPanel>
@@ -101,7 +101,7 @@
                     </StackPanel>
                 </Border>
 
-                <Border Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
+                <Border x:Name="BehaviorCard" Padding="12" Margin="0,0,0,10" Background="{DynamicResource PanelBackgroundBrush}"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                         CornerRadius="{DynamicResource ControlCornerRadius}">
                     <StackPanel>

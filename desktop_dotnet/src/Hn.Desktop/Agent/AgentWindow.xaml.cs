@@ -1329,7 +1329,7 @@ public partial class AgentWindow : Window
     /// <summary>写前确认：默认按钮必须是「取消」（回车/空格不能替人 confirm）。</summary>
     private bool ConfirmWrite(string action, string detail)
     {
-        var answer = MessageBox.Show(
+        var answer = AppMessageBox.Show(
             this,
             $"确认{action}？\n\n{detail}\n\n只改主程序里的列表/设置，不会打印。",
             "请确认写操作",
@@ -1442,7 +1442,7 @@ public partial class AgentWindow : Window
     /// <summary>打印二次确认：默认按钮必须是「取消」；文案写清标签页/文件/页数与不可撤销。</summary>
     private bool ConfirmPrint(string tab, int files, int pages)
     {
-        var answer = MessageBox.Show(
+        var answer = AppMessageBox.Show(
             this,
             "确认开始打印？\n\n"
             + $"标签页 {tab} / {files} 个文件 / {pages} 页\n\n"
@@ -1656,7 +1656,7 @@ public partial class AgentWindow : Window
         }
         catch (Exception exception)
         {
-            MessageBox.Show(
+            AppMessageBox.Show(
                 this,
                 "打开攒批/队列窗失败：" + exception.Message,
                 "攒批/队列（只读）",

@@ -103,4 +103,26 @@ public static class UiPreferences
         var top = Math.Max(minTop, Math.Min(placement.Top, maxTop));
         return new WindowPlacement(left, top, width, height, placement.Maximized);
     }
+
+    /// <summary>保存的窗口矩形是否与屏幕工作区有交集（完全在屏幕外的离屏测试/拔掉显示器记录应忽略，回到默认居中）。</summary>
+    public static bool PlacementIntersectsScreen(
+        WindowPlacement placement,
+        double screenLeft,
+        double screenTop,
+        double screenWidth,
+        double screenHeight)
+    {
+        if (double.IsNaN(screenWidth) || double.IsNaN(screenHeight) || double.IsNaN(screenLeft) || double.IsNaN(screenTop)
+            || screenWidth <= 0 || screenHeight <= 0)
+        {
+            return false;
+        }
+
+        var right = placement.Left + (double)placement.Width;
+        var bottom = placement.Top + (double)placement.Height;
+        return placement.Left < screenLeft + screenWidth
+               && right > screenLeft
+               && placement.Top < screenTop + screenHeight
+               && bottom > screenTop;
+    }
 }

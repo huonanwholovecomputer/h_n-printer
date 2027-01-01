@@ -36,6 +36,7 @@ public partial class StackWindow : Window
         EntryList.ItemsSource = Entries;
         PlanList.ItemsSource = Plans;
         QueueList.ItemsSource = QueueItems;
+        HookAdaptiveColumns();
         Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
     }
 
@@ -62,12 +63,86 @@ public partial class StackWindow : Window
         EntryList.ItemsSource = Entries;
         PlanList.ItemsSource = Plans;
         QueueList.ItemsSource = QueueItems;
+        HookAdaptiveColumns();
         if (_configPath is not null && _resumeQueue is not null)
         {
             QueueActionsPanel.Visibility = Visibility.Visible;
         }
         Closing += OnStackWindowClosing;
         Loaded += async (_, _) => await RefreshStackAsync().ConfigureAwait(true);
+    }
+
+    // 三张 GridView 列表的列宽按可用宽度自适应：默认/最小窗口都不出现横向滚动条，列头与内容不被裁切。
+    private static readonly (double Weight, double Min)[] EntryColumnSpecs =
+    {
+        (0.75, 44), (2.2, 128), (2.0, 50), (1.5, 92), (1.1, 70),
+    };
+
+    private static readonly (double Weight, double Min)[] PlanColumnSpecs =
+    {
+        (1.7, 60), (1.0, 55), (0.75, 42), (1.5, 85),
+    };
+
+    private static readonly (double Weight, double Min)[] QueueColumnSpecs =
+    {
+        (0.6, 44), (1.8, 70), (3.1, 150), (0.75, 55), (2.4, 150),
+    };
+
+    private void HookAdaptiveColumns()
+    {
+        Hook(EntryList, EntryColumnSpecs);
+        Hook(PlanList, PlanColumnSpecs);
+        Hook(QueueList, QueueColumnSpecs);
+
+        void Hook(ListView list, (double Weight, double Min)[] specs)
+        {
+            list.SizeChanged += (_, _) => FitColumns(list, specs);
+            list.Loaded += (_, _) => FitColumns(list, specs);
+        }
+    }
+
+    /// <summary>把 GridView 列宽按权重分配到列表实际宽度：优先满足最小列宽，剩余空间按权重放大。</summary>
+    private static void FitColumns(ListView list, (double Weight, double Min)[] specs)
+    {
+        if (list.View is not GridView grid || grid.Columns.Count != specs.Length) return;
+        // 预留列表边框与可能出现的纵向滚动条，避免刚好贴边触发横向滚动条。
+        var available = list.ActualWidth - 20;
+        if (available <= 0) return;
+
+        double totalMin = 0;
+        double totalWeight = 0;
+        foreach (var spec in specs)
+        {
+            totalMin += spec.Min;
+            totalWeight += spec.Weight;
+        }
+
+        var extra = Math.Max(0, available - totalMin);
+        var widths = new double[specs.Length];
+        double assigned = 0;
+        for (var i = 0; i < specs.Length; i++)
+        {
+            var weightShare = totalWeight > 0 ? extra * specs[i].Weight / totalWeight : 0;
+            widths[i] = Math.Floor(specs[i].Min + weightShare);
+            assigned += widths[i];
+        }
+
+        // 取整剩下的零头补给最宽的列，尽量占满视口。
+        if (extra > 0 && widths.Length > 0)
+        {
+            var widest = 0;
+            for (var i = 1; i < widths.Length; i++)
+            {
+                if (widths[i] > widths[widest]) widest = i;
+            }
+
+            widths[widest] += Math.Max(0, Math.Floor(available - assigned));
+        }
+
+        for (var i = 0; i < widths.Length; i++)
+        {
+            grid.Columns[i].Width = widths[i];
+        }
     }
 
     public StackRunPhase StackPhase => _snapshot?.Phase ?? StackRunPhase.Empty;
@@ -202,7 +277,7 @@ public partial class StackWindow : Window
         var gate = _gateProvider?.Invoke() ?? new PrintSafetyGate();
         if (gate.IsPhysical && gate.PhysicalAllowed)
         {
-            var answer = MessageBox.Show(
+            var answer = AppMessageBox.Show(
                 this,
                 $"将按排队顺序向打印机「{gate.PrinterName}」继续打印本机打印列表（真实出纸）。\n\n只续打 resume=true 且不含待补救任务的批次；确定继续吗？",
                 "确认继续打印队列",
@@ -407,7 +482,7 @@ public partial class StackWindow : Window
             var gate = _gateProvider?.Invoke() ?? new PrintSafetyGate();
             if (gate.IsPhysical && gate.PhysicalAllowed)
             {
-                var confirm = MessageBox.Show(
+                var confirm = AppMessageBox.Show(
                     this,
                     $"将向打印机「{gate.PrinterName}」发送整叠第 2 趟（真实出纸）。\n\n请确认第 1 趟纸张已按翻纸要求放回纸盒并确认出纸槽可用。确定继续吗？",
                     "确认攒批第 2 趟",
@@ -449,7 +524,7 @@ public partial class StackWindow : Window
     private async void OnAbandonStackClick(object sender, RoutedEventArgs e)
     {
         if (_coordinator is null) return;
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             "确定要放弃当前整叠纸吗？\n\n放弃将清空纸叠清单、释放出纸槽锁，并对未完成对账的云端任务上报打印失败。此操作不可撤销。",
             "确认放弃整叠",
@@ -473,7 +548,7 @@ public partial class StackWindow : Window
     private void OnStackWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_coordinator is null || _snapshot?.Phase != StackRunPhase.AwaitingFlip) return;
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"当前纸叠还有 {_snapshot.PresentSheets} 张第 1 趟纸在等待翻纸打第 2 趟。\n\n关闭窗口不会丢弃纸叠清单，可随时点「攒批列表」重新打开继续第 2 趟。\n确定先隐藏关闭攒批窗吗？",
             "纸叠仍在等待第 2 趟",

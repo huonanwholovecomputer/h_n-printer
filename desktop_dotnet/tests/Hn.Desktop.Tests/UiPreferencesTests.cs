@@ -138,6 +138,23 @@ public class UiPreferencesTests
     }
 
     [Fact]
+    public void PlacementIntersectsScreen_rejects_offscreen_sentinel_and_accepts_visible_rectangles()
+    {
+        // 诊断/测试写下的 -20000,-20000 不曾在任何屏幕上，必须忽略（窗口回默认居中）。
+        Assert.False(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(-20000, -20000, 1220, 900, false), 0, 0, 1920, 1080));
+        // 完全在主屏右侧/上方的旧位置也不相交。
+        Assert.False(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(3000, 100, 800, 600, false), 0, 0, 1920, 1080));
+        Assert.False(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(100, -900, 800, 600, false), 0, 0, 1920, 1080));
+        // 正常屏幕内 / 跨屏右下角部分可见 → 保留（再交给 ClampToVirtualScreen 夹回）。
+        Assert.True(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(50, 60, 1220, 900, false), 0, 0, 1920, 1080));
+        Assert.True(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(-2600, 100, 1000, 800, false), -1920, 0, 3840, 1080));
+        Assert.True(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(1800, 1000, 800, 600, false), 0, 0, 1920, 1080));
+        // 非法屏幕尺寸视为不可用。
+        Assert.False(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(50, 60, 800, 600, false), 0, 0, 0, 0));
+        Assert.False(UiPreferences.PlacementIntersectsScreen(new WindowPlacement(50, 60, 800, 600, false), 0, 0, double.NaN, 1080));
+    }
+
+    [Fact]
     public void AppPaths_reads_explicit_env_override_without_touching_real_appdata()
     {
         var old = Environment.GetEnvironmentVariable(AppPaths.DataDirOverrideEnv);

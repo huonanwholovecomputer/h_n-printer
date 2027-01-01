@@ -132,7 +132,8 @@
 
     <!-- 字体 -->
     <FontFamily x:Key="AppFontFamily">Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="MonoFontFamily">Consolas</FontFamily>
+    <!-- 等宽拉丁/数字用 Consolas，中文等缺失字形显式回退到 Microsoft YaHei UI（避免 WPF 首字回退到宋体类字形） -->
+    <FontFamily x:Key="MonoFontFamily">Consolas, Microsoft YaHei UI</FontFamily>
     <sys:Double x:Key="PrimaryButtonFontSize">13</sys:Double>
 
     <!-- 间距 / 圆角 -->

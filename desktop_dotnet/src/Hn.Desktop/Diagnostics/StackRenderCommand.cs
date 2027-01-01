@@ -13,7 +13,7 @@ namespace Hn.Desktop.Diagnostics;
 /// </summary>
 internal static class StackRenderCommand
 {
-    public static int Run(string outputPath)
+    public static int Run(string outputPath, bool minSize = false)
     {
         var fullPath = Path.GetFullPath(outputPath);
         var directory = Path.GetDirectoryName(fullPath);
@@ -35,8 +35,8 @@ internal static class StackRenderCommand
                 throw new InvalidOperationException("攒批窗没有可渲染的内容树");
             }
 
-            const int width = 980;
-            const int height = 680;
+            var width = minSize ? 760 : 980;
+            var height = minSize ? 460 : 680;
             content.Measure(new Size(width, height));
             content.Arrange(new Rect(0, 0, width, height));
             content.UpdateLayout();

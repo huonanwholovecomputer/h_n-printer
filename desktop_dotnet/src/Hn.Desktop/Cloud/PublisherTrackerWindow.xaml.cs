@@ -84,7 +84,7 @@ public partial class PublisherTrackerWindow : Window
         {
             question += "\n\n目标主机可能已经开始打印：取消不一定能阻止出纸。";
         }
-        if (MessageBox.Show(this, question, "取消订单", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (AppMessageBox.Show(this, question, "取消订单", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         _busy = true;
         try
         {

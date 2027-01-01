@@ -161,7 +161,7 @@ public partial class DuplexRemedyDialog : Window
 
         var plan = DuplexRemedyLedger.BuildPlan(record);
         var slots = plan.Plan?.SecondPass.Count ?? 0;
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"将向打印机「{record.Printer}」真实发送补救第 2 趟：\n\n订单：{DuplexRemedyLedger.OrderText(record)}\n"
             + $"槽位（面）：{slots}\n\n请确认打印机已装好第 1 趟取出的纸张且队列空闲。确定补打吗？",
@@ -214,7 +214,7 @@ public partial class DuplexRemedyDialog : Window
                 const string notResolved = "第 2 趟补打返回成功，但补救台账未转为 resolved（写入失败或记录丢失）；记录保留待补救，未清空任务标记。";
                 SetStatus(notResolved);
                 _window.PushLog($"补救补打第 2 趟台账状态校验失败：{id}");
-                MessageBox.Show(this, notResolved + "\n\n请检查磁盘空间/权限后重试。",
+                AppMessageBox.Show(this, notResolved + "\n\n请检查磁盘空间/权限后重试。",
                     "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -227,7 +227,7 @@ public partial class DuplexRemedyDialog : Window
         {
             SetStatus("第 2 趟补打失败（记录保留待补救）：" + (tail.Length > 0 ? tail : output));
             _window.PushLog($"补救补打第 2 趟失败：{id} → {tail}");
-            MessageBox.Show(this, "补打失败，记录仍保持待补救状态：\n\n" + (output.Length > 3000 ? output[..3000] : output),
+            AppMessageBox.Show(this, "补打失败，记录仍保持待补救状态：\n\n" + (output.Length > 3000 ? output[..3000] : output),
                 "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -257,7 +257,7 @@ public partial class DuplexRemedyDialog : Window
             return;
         }
 
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"将从头重打这一整单（第 1 趟 + 操作员翻纸 + 第 2 趟），向打印机「{record.Printer}」真实出纸：\n\n"
             + $"订单：{DuplexRemedyLedger.OrderText(record)}\n"
@@ -280,7 +280,7 @@ public partial class DuplexRemedyDialog : Window
             {
                 SetStatus("整单重打第 1 趟失败（记录保持待补救）。");
                 _window.PushLog($"补救整单重打第 1 趟失败：{id}");
-                MessageBox.Show(this, "整单重打第 1 趟失败：\n\n" + first.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, "整单重打第 1 趟失败：\n\n" + first.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -295,17 +295,17 @@ public partial class DuplexRemedyDialog : Window
                 const string updateFailed = "第 1 趟已重新打出，但补救台账写入失败（记录保持原阶段）；未继续第 2 趟，请检查磁盘空间/权限后重试。";
                 SetStatus(updateFailed);
                 _window.PushLog($"补救整单重打第 1 趟后台账写回失败：{id}");
-                MessageBox.Show(this, updateFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, updateFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             RefreshRows(id);
             SetStatus("第 1 趟已重新打完：等待操作员翻纸确认后继续第 2 趟。");
-            var flip = MessageBox.Show(
+            var flip = AppMessageBox.Show(
                 this,
                 $"第 1 趟已重新打完（{build.Plan.FirstPass.Count} 面，打印机「{record.Printer}」）。\n\n"
-                + "请等纸出完，按手动双面要求把纸翻面/调序后放回纸盒，然后点「是」继续第 2 趟。\n"
-                + "点「否」暂停：记录保持待补救（已回到第 1 趟已出纸，可稍后点「仅补打第 2 趟」）。",
+            + "请等纸出完，按手动双面要求把纸翻面/调序后放回纸盒，然后点「确定」继续第 2 趟。\n"
+            + "点「取消」暂停：记录保持待补救（已回到第 1 趟已出纸，可稍后点「仅补打第 2 趟」）。",
                 "确认整单重打（第 2 趟）",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
@@ -323,7 +323,7 @@ public partial class DuplexRemedyDialog : Window
             {
                 SetStatus("整单重打第 2 趟失败（记录保持待补救）。");
                 _window.PushLog($"补救整单重打第 2 趟失败：{id}");
-                MessageBox.Show(this, "整单重打第 2 趟失败：\n\n" + second.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, "整单重打第 2 趟失败：\n\n" + second.Output, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -333,7 +333,7 @@ public partial class DuplexRemedyDialog : Window
                 const string resolveFailed = "第 2 趟已重新打出，但补救台账状态写回失败（记录保持待补救，未向云端报成功，也未清空任务标记）；请检查磁盘空间/权限后重试。";
                 SetStatus(resolveFailed);
                 _window.PushLog($"补救整单重打第 2 趟后台账状态写回失败：{id}");
-                MessageBox.Show(this, resolveFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppMessageBox.Show(this, resolveFailed, "半成品补救", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -457,7 +457,7 @@ public partial class DuplexRemedyDialog : Window
     {
         if (RemedyGrid.SelectedItem is not RemedyRow row || _busy) return;
         var record = row.Record;
-        var confirm = MessageBox.Show(
+        var confirm = AppMessageBox.Show(
             this,
             $"确定作废这条补救记录吗？\n\n订单：{DuplexRemedyLedger.OrderText(record)}\n记录：{record.Id}\n\n"
             + "作废会把记录标为 abandoned 并删除台账内半成品快照 PDF；若记录关联云端任务，将按规则上报 print_fail。此操作不可撤销。",

@@ -676,7 +676,7 @@ public partial class CloudTasksWindow : Window
         if (targets.Count > 1)
         {
             var totalFiles = targets.Sum(o => o.Tasks.Count);
-            if (MessageBox.Show(this, $"确认将全部 {targets.Count} 个订单（共 {totalFiles} 个文件）分别添加到新标签页？",
+            if (AppMessageBox.Show(this, $"确认将全部 {targets.Count} 个订单（共 {totalFiles} 个文件）分别添加到新标签页？",
                     "全部添加到新标签页", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             {
                 return;
@@ -752,7 +752,7 @@ public partial class CloudTasksWindow : Window
         }
 
         var totalFiles = targets.Sum(o => o.Tasks.Count);
-        var confirm = MessageBox.Show(this,
+        var confirm = AppMessageBox.Show(this,
             $"将打回 {targets.Count} 个待确认订单（共 {totalFiles} 个文件），确定吗？",
             "全部打回", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes) return;
@@ -823,9 +823,9 @@ public partial class CloudTasksWindow : Window
         var pendingOrders = _orders.Where(o => o.CanOperate).ToList();
         if (pendingOrders.Count == 0) return;
 
-        var res = MessageBox.Show(
+        var res = AppMessageBox.Show(
             this,
-            $"还有 {pendingOrders.Count} 个待确认订单未处理。\n\n关闭窗口将把这些订单打回云端；点「否」留在窗口继续处理。",
+            $"还有 {pendingOrders.Count} 个待确认订单未处理。\n\n关闭窗口将把这些订单打回云端；点「取消」留在窗口继续处理。",
             "关闭云端任务列表",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);

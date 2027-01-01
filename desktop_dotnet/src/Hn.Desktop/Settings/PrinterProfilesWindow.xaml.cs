@@ -30,6 +30,8 @@ public partial class PrinterProfilesWindow : Window
     public IReadOnlyList<string> WrittenKeys { get; private set; } = Array.Empty<string>();
     public bool SavedAny => WrittenKeys.Count > 0;
     public string? CurrentQueue => _currentQueue;
+    /// <summary>嵌入设置窗时：表单值/选中队列变化后通知外部刷新「已修改」标记。</summary>
+    internal event Action? FormStateChanged;
 
     public PrinterProfilesWindow() : this(AppPaths.PrintConfigPath)
     {
@@ -231,6 +233,7 @@ public partial class PrinterProfilesWindow : Window
         FooterHint.Text = count == 0
             ? "保存前会备份为 printer_profiles.json.bak，再原子写入；未改动的项不写回。"
             : $"已修改 {count} 项；只保存这些修改项（保存前备份为 printer_profiles.json.bak）。";
+        FormStateChanged?.Invoke();
     }
 
     private void OnTrackedSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -272,7 +275,7 @@ public partial class PrinterProfilesWindow : Window
 
         if (_dirty.Count > 0 && !string.IsNullOrEmpty(_currentQueue) && ProfileBox.SelectedItem as string != _currentQueue)
         {
-            var answer = MessageBox.Show(
+            var answer = AppMessageBox.Show(
                 this,
                 $"当前队列「{_currentQueue}」有未保存修改，切换后将放弃这些修改。是否继续切换？",
                 "双面能力与速度标定",
@@ -414,27 +417,165 @@ public partial class PrinterProfilesWindow : Window
         return WrittenKeys;
     }
 
+    internal bool HasSelectedProfile => _originalCurrent is not null;
+
+    /// <summary>当前页表单是否偏离模型默认值（用于「恢复本页默认」可用态；非法数字算偏离，便于用默认值恢复）。</summary>
+    internal bool SectionDiffersFromDefaults(string section)
+    {
+        if (_originalCurrent is null) return false;
+        var def = new PrinterProfile();
+        if (string.Equals(section, "capability", StringComparison.Ordinal))
+        {
+            return (ManualDuplexBox.IsChecked == true) != def.ManualDuplex
+                   || SelectedTag(FirstBox) != def.First
+                   || (ReverseSecondBox.IsChecked == true) != def.ReverseSecond
+                   || (SecondRotateBox.IsChecked == true) != def.SecondRotate180;
+        }
+
+        return !TryParseDouble(SpeedManualABox.Text, out var speedA) || speedA != def.SpeedManualA
+               || !TryParseDouble(SpeedManualBBox.Text, out var speedB) || speedB != def.SpeedManualB
+               || !TryParseDouble(GateRatioBox.Text, out var gate) || gate != def.GateRatio
+               || !TryParseDouble(FlipReadySecBox.Text, out var flip) || flip != def.FlipReadySec
+               || !int.TryParse(StackCapacityBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var capacity) || capacity != def.StackCapacity
+               || !int.TryParse(StackWarnAfterSecBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var warn) || warn != def.StackWarnAfterSec
+               || (LandscapeFillBox.IsChecked == true) != def.LandscapeFill
+               || (NextOrderGateBox.IsChecked == true) != def.NextOrderGate
+               || !string.Equals(NoteBox.Text ?? string.Empty, def.Note, StringComparison.Ordinal);
+    }
+
     /// <summary>
-    /// 嵌入设置窗用：把当前选中队列的可编辑档案字段恢复为模型默认值并标脏（不写盘）；自动双面人工结论保持原值。
-    /// 没有选中任何队列时返回 false。
+    /// 嵌入设置窗用：把当前选中队列在本页的可编辑字段恢复为模型默认值并标脏（不写盘）。
+    /// section="capability" 只重置双面能力/手动页序；section="speed" 只重置速度/闸门/攒批行为；null=全部。
+    /// 自动双面人工结论（含显示选择）保持原值。没有选中任何队列时返回 false。
     /// </summary>
-    internal bool ResetSelectedProfileToDefaults()
+    internal bool ResetSelectedProfileToDefaults(string? section = null)
     {
         if (_originalCurrent is null || string.IsNullOrEmpty(_currentQueue)) return false;
-        PopulateFrom(new PrinterProfile());
-        foreach (var key in new[]
-                 {
-                     "manual_duplex", "first", "reverse_second", "second_rotate_180",
-                     "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
-                     "stack_capacity", "stack_warn_after_sec", "landscape_fill", "next_order_gate", "note",
-                 })
+        var def = new PrinterProfile();
+        var resetAll = string.IsNullOrEmpty(section);
+        var resetCapability = resetAll || string.Equals(section, "capability", StringComparison.Ordinal);
+        var resetSpeed = resetAll || string.Equals(section, "speed", StringComparison.Ordinal);
+        var keepAutoCapability = SelectedTag(AutoCapabilityBox);
+        _initializing = true;
+        try
         {
-            _dirty.Add(key);
+            if (resetCapability)
+            {
+                ManualDuplexBox.IsChecked = def.ManualDuplex;
+                SelectTag(FirstBox, def.First);
+                ReverseSecondBox.IsChecked = def.ReverseSecond;
+                SecondRotateBox.IsChecked = def.SecondRotate180;
+                // 已盖的人工双面结论不会被“恢复默认”改写：保存时不把 auto_capability 计入 dirty，显示也保持原选择。
+                SelectTag(AutoCapabilityBox, keepAutoCapability);
+            }
+
+            if (resetSpeed)
+            {
+                SpeedManualABox.Text = def.SpeedManualA.ToString("0.####", CultureInfo.InvariantCulture);
+                SpeedManualBBox.Text = def.SpeedManualB.ToString("0.####", CultureInfo.InvariantCulture);
+                GateRatioBox.Text = def.GateRatio.ToString("0.####", CultureInfo.InvariantCulture);
+                FlipReadySecBox.Text = def.FlipReadySec.ToString("0.####", CultureInfo.InvariantCulture);
+                StackCapacityBox.Text = def.StackCapacity.ToString(CultureInfo.InvariantCulture);
+                StackWarnAfterSecBox.Text = def.StackWarnAfterSec.ToString(CultureInfo.InvariantCulture);
+                LandscapeFillBox.IsChecked = def.LandscapeFill;
+                NextOrderGateBox.IsChecked = def.NextOrderGate;
+                NoteBox.Text = def.Note;
+            }
+        }
+        finally
+        {
+            _initializing = false;
+        }
+
+        if (resetCapability)
+        {
+            foreach (var key in new[] { "manual_duplex", "first", "reverse_second", "second_rotate_180" }) _dirty.Add(key);
+        }
+
+        if (resetSpeed)
+        {
+            foreach (var key in new[]
+                     {
+                         "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
+                         "stack_capacity", "stack_warn_after_sec", "landscape_fill", "next_order_gate", "note",
+                     })
+            {
+                _dirty.Add(key);
+            }
         }
 
         UpdateDirtyHint();
         return true;
     }
+
+    private static readonly HashSet<string> CapabilitySectionKeys = new(StringComparer.Ordinal)
+    {
+        "manual_duplex", "auto_capability", "first", "reverse_second", "second_rotate_180",
+    };
+
+    private static readonly HashSet<string> SpeedSectionKeys = new(StringComparer.Ordinal)
+    {
+        "speed_manual_a", "speed_manual_b", "gate_ratio", "flip_ready_sec",
+        "stack_capacity", "stack_warn_after_sec", "landscape_fill", "next_order_gate", "note",
+    };
+
+    /// <summary>
+    /// 嵌入设置窗用：按分类页只显示对应卡片（打印速度页=速度/闸门+攒批行为；打印机双面能力页=能力/手动页序）。
+    /// 独立打开完整窗口时不调用（全部显示）。
+    /// </summary>
+    internal void ShowEmbeddedSections(string section)
+    {
+        var showCapability = !string.Equals(section, "speed", StringComparison.Ordinal);
+        var showSpeed = !string.Equals(section, "capability", StringComparison.Ordinal);
+        CapabilityCard.Visibility = showCapability ? Visibility.Visible : Visibility.Collapsed;
+        SpeedCard.Visibility = showSpeed ? Visibility.Visible : Visibility.Collapsed;
+        BehaviorCard.Visibility = showSpeed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 嵌入设置窗用：当前选中队列的表单是否存在未保存改动（相对上次读入/保存的档案；改回原值不算脏，非法数字算脏）。
+    /// section 为 "speed"/"capability" 时只统计该页对应字段；null=全部。
+    /// </summary>
+    internal bool HasUnsavedChanges(string? section = null)
+    {
+        if (_originalCurrent is null) return false;
+        var keys = EffectiveDirtyKeys();
+        if (string.Equals(section, "speed", StringComparison.Ordinal)) keys = keys.Where(SpeedSectionKeys.Contains).ToList();
+        else if (string.Equals(section, "capability", StringComparison.Ordinal)) keys = keys.Where(CapabilitySectionKeys.Contains).ToList();
+        if (keys.Count == 0) return false;
+        if (!TryBuildUpdatedProfile(out var updated, out _)) return true;
+        return keys.Any(key => !SameEditableField(updated, _originalCurrent, key));
+    }
+
+    /// <summary>嵌入设置窗用：未保存改动涉及的字段数（按实际偏离原档案的字段累计，改回原值不计）。</summary>
+    internal int CountUnsavedChanges()
+    {
+        if (_originalCurrent is null) return 0;
+        var keys = EffectiveDirtyKeys();
+        if (keys.Count == 0) return 0;
+        if (!TryBuildUpdatedProfile(out var updated, out _)) return keys.Count;
+        return keys.Count(key => !SameEditableField(updated, _originalCurrent, key));
+    }
+
+    private static bool SameEditableField(PrinterProfile a, PrinterProfile b, string key) => key switch
+    {
+        "manual_duplex" => a.ManualDuplex == b.ManualDuplex,
+        "auto_capability" => a.AutoDuplex == b.AutoDuplex
+                             && string.Equals(a.CapabilitySource ?? string.Empty, b.CapabilitySource ?? string.Empty, StringComparison.Ordinal),
+        "first" => string.Equals(a.First ?? string.Empty, b.First ?? string.Empty, StringComparison.Ordinal),
+        "reverse_second" => a.ReverseSecond == b.ReverseSecond,
+        "second_rotate_180" => a.SecondRotate180 == b.SecondRotate180,
+        "speed_manual_a" => a.SpeedManualA == b.SpeedManualA,
+        "speed_manual_b" => a.SpeedManualB == b.SpeedManualB,
+        "gate_ratio" => a.GateRatio == b.GateRatio,
+        "flip_ready_sec" => a.FlipReadySec == b.FlipReadySec,
+        "stack_capacity" => a.StackCapacity == b.StackCapacity,
+        "stack_warn_after_sec" => a.StackWarnAfterSec == b.StackWarnAfterSec,
+        "landscape_fill" => a.LandscapeFill == b.LandscapeFill,
+        "next_order_gate" => a.NextOrderGate == b.NextOrderGate,
+        "note" => string.Equals(a.Note ?? string.Empty, b.Note ?? string.Empty, StringComparison.Ordinal),
+        _ => true,
+    };
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
@@ -445,11 +586,11 @@ public partial class PrinterProfilesWindow : Window
         }
         catch (InvalidOperationException exception)
         {
-            MessageBox.Show(this, exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            MessageBox.Show(this, "保存打印队列档案失败（原文件已保留）：" + exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "保存打印队列档案失败（原文件已保留）：" + exception.Message, "双面能力与速度标定", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 

@@ -504,4 +504,39 @@ public class CloudHttpClientTests
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task GetMembers_reads_all_recorded_members_from_cloud_finance_config()
+    {
+        var handler = new ScriptedHandler();
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK,
+            "{\"success\":true,\"data\":{\"config\":{\"members\":[{\"id\":\"m1\",\"name\":\"成员甲\"},{\"id\":\"m2\",\"name\":\" 成员乙 \"},{\"id\":\"m3\",\"name\":\"成员甲\"},{\"id\":\"m4\",\"name\":\"张三\"},{\"id\":\"m5\",\"name\":\"\"},{\"id\":\"m6\"}]}}}"));
+        var recovery = new CloudDeviceTokenRecovery(new CloudCredentials("dev", "legacy", "client-1"), new StubIssuer());
+        var members = await Create(handler, recovery).GetMembersAsync();
+        Assert.NotNull(members);
+        Assert.Equal(new[] { "成员甲", "成员乙" }, members!.ToArray());
+        Assert.Equal("GET", handler.Requests[0].Method);
+        Assert.EndsWith("/api/finance/config", handler.Requests[0].Url, StringComparison.Ordinal);
+
+        // 云端尚未保存收支配置 / 请求失败：返回 null（调用方保留现有名单，不清空）。
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"data\":null}"));
+        Assert.Null(await Create(handler, recovery).GetMembersAsync());
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.InternalServerError, "{\"success\":false}"));
+        Assert.Null(await Create(handler, recovery).GetMembersAsync());
+
+        // 云端配置已存在但没有成员：返回空列表（调用方按「（无成员）」刷新）。
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"config\":{\"members\":[]}}}"));
+        var empty = await Create(handler, recovery).GetMembersAsync();
+        Assert.NotNull(empty);
+        Assert.Empty(empty!);
+        // data 存在但缺 config/members 字段：同样是「配置存在但无成员」→ 空列表，而不是请求失败(null)。
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"data\":{}}"));
+        var missing = await Create(handler, recovery).GetMembersAsync();
+        Assert.NotNull(missing);
+        Assert.Empty(missing!);
+        handler.Responses.Enqueue(_ => Json(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"config\":{}}}"));
+        var noMembersKey = await Create(handler, recovery).GetMembersAsync();
+        Assert.NotNull(noMembersKey);
+        Assert.Empty(noMembersKey!);
+    }
 }

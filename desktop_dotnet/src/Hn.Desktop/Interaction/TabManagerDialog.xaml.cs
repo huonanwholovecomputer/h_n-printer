@@ -104,12 +104,12 @@ public partial class TabManagerDialog : Window
         if (Selected is not { } row) return;
         if (_window.Tabs.Count <= 1)
         {
-            MessageBox.Show(this, "至少保留一个标签页。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppMessageBox.Show(this, "至少保留一个标签页。", "无法删除", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (row.Tab.Files.Count > 0)
         {
-            var answer = MessageBox.Show(
+            var answer = AppMessageBox.Show(
                 this,
                 $"标签页 {row.TabId} 中有 {row.Tab.Files.Count} 个文件，删除后无法恢复。\n确定删除吗？",
                 "确认删除",
@@ -138,10 +138,10 @@ public partial class TabManagerDialog : Window
         var frozenCount = _window.Tabs.Count(t => t.IsFrozen);
         if (frozenCount == 0)
         {
-            MessageBox.Show(this, "没有已完成的订单。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppMessageBox.Show(this, "没有已完成的订单。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var answer = MessageBox.Show(
+        var answer = AppMessageBox.Show(
             this,
             $"将删除 {frozenCount} 个已完成订单的标签页，删除后无法恢复。\n确定删除吗？",
             "确认删除",
@@ -157,7 +157,7 @@ public partial class TabManagerDialog : Window
         var totalFiles = _window.Tabs.Sum(t => t.Files.Count);
         if (totalFiles > 0)
         {
-            var answer = MessageBox.Show(
+            var answer = AppMessageBox.Show(
                 this,
                 $"将删除全部 {_window.Tabs.Count} 个标签页（共 {totalFiles} 个文件），重置为单个空标签页。\n\n确定清空吗？",
                 "确认清空全部",

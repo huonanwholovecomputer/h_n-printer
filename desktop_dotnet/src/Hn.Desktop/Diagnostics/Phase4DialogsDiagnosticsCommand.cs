@@ -17,7 +17,7 @@ namespace Hn.Desktop.Diagnostics;
 /// </summary>
 internal static class Phase4DialogsDiagnosticsCommand
 {
-    public static int RunRender(string kind, string outputPath, bool dark)
+    public static int RunRender(string kind, string outputPath, bool dark, bool minSize = false)
     {
         var fullPath = Path.GetFullPath(outputPath);
         var directory = Path.GetDirectoryName(fullPath);
@@ -147,6 +147,31 @@ internal static class Phase4DialogsDiagnosticsCommand
                 {
                     dialog = new PagePickerDialog(12, "1,3-5,8", "选择页码范围");
                 }
+                else if (string.Equals(kind, "message-about", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new AppMessageDialog(
+                        "HN 打印工具（C# 桌面端）\n\n"
+                        + "支持文件添加/页数读取、页序规划（plan.duplex）、受控打印与云端任务。\n"
+                        + "主题选择与窗口位置会保存到本地用户数据目录。\n"
+                        + "界面布局对齐 Python 版本地打印工具。",
+                        "关于",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information,
+                        MessageBoxResult.None);
+                }
+                else if (string.Equals(kind, "message-confirm", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new AppMessageDialog(
+                        "确定要放弃当前整叠纸吗？\n\n放弃将清空纸叠清单、释放出纸槽锁，并对未完成对账的云端任务上报打印失败。此操作不可撤销。",
+                        "确认放弃整叠",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning,
+                        MessageBoxResult.No);
+                }
+                else if (string.Equals(kind, "about", StringComparison.OrdinalIgnoreCase))
+                {
+                    dialog = new AboutDialog();
+                }
                 else if (string.Equals(kind, "publisher", StringComparison.OrdinalIgnoreCase)
                          || string.Equals(kind, "publisher-std", StringComparison.OrdinalIgnoreCase)
                          || string.Equals(kind, "publisher-track", StringComparison.OrdinalIgnoreCase))
@@ -215,6 +240,12 @@ internal static class Phase4DialogsDiagnosticsCommand
                     window.AddPaths(new[] { Path.Combine(tempDir, "TEST-另一单.pdf") });
                     window.CreateAndActivateTab();
                     dialog = new TabManagerDialog(window);
+                }
+
+                if (minSize)
+                {
+                    if (dialog.MinWidth > 0) dialog.Width = dialog.MinWidth;
+                    if (dialog.MinHeight > 0) dialog.Height = dialog.MinHeight;
                 }
 
                 dialog.WindowStartupLocation = WindowStartupLocation.Manual;
