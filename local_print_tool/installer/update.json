@@ -1,8 +1,8 @@
 {
-  "version": "4.9.3",
-  "md5": "856af62b84dcf8346d2bb3e5b12b5eea",
-  "sha256": "122012472eb196591f2fd8c78109e6dfa75406afff440be6b1497b064dcb99bc",
-  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。v4.9.3：Windows 本地工具新增灰度/纯黑白/彩色模式与独立彩色单价，支持每版 2/4/6/8/16 页拼版、多份对照/非对照和演示文稿引擎选择；常驻打印主机新增电脑端与手机端同级控制台、CPU/内存监视、手动双面确认与浅深主题；移动端新增主机控制台及颜色/拼版/对照下单选项。Windows 覆盖安装不丢配置。",
+  "version": "4.9.4",
+  "md5": "fa9135c94c370365db578a7f2c828091",
+  "sha256": "54d008051e15338647abfd2ab45b9ec41cf553804b2df4eff321739efd9729b1",
+  "notes": "重要公告：Python 版（master 分支）将于 2027-01-29 终止维护；此后桌面端发布版本切换为 C# 版，C# 分支（refactor/csharp-desktop）将设为默认分支。v4.9.4：空白页拆单新增「空白页张数 ≥30 张」触发条件并改用拆单常驻窗口，大作业分块逐块确认；设置窗改版、打印速度与双面能力分页、日志管理与下载码窗口升级，大窗口支持最大化、小弹窗固定尺寸；修复启动白屏与移动端分段滑块错位，移动端移除捆绑集合与排序按钮。Windows 覆盖安装不丢配置。",
   "sig_algo": "ed25519",
-  "sig": "wmtIlV1Sz6m8W9KAfI9ZEC14U2FZQR2N/BZP17ZEZ9K6KI0MvkXkTopxP63dVrmawsXmIk9M4uZ8RqJwsu9hCQ=="
+  "sig": "y2aYmxZ2MjG0jf5iShSHdABdyn3+m76Fu1u2KKpLf+JeMid9/kJtXt2ie00wDDnH3m+X0QANV58FPDnOjvJlDQ=="
 }
