@@ -2836,8 +2836,15 @@ public partial class MainWindow : Window
         RefreshAgentApiMenuItem();
         if (SuppressLoadedSideEffects) return;
         TryEnsureTray();
-        if (_preferencesLoaded && AgentApiEnabled) _ = EnsureAgentApiAsync();
-        if (_preferencesLoaded && !IsHeadlessInvocation()) _ = AutoStartCloudRuntimeAsync();
+        if (!_preferencesLoaded) return;
+        // 首帧渲染完成后（ContextIdle 优先级低于 Render）再启动助手/云端接入：它们进入时同步读配置、
+        // 建运行时与监听，放在 Loaded 里会卡住首帧，让窗口以白屏/空白状态停留更久（启动闪白诱因）。
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            if (SuppressLoadedSideEffects) return;
+            if (AgentApiEnabled) _ = EnsureAgentApiAsync();
+            if (!IsHeadlessInvocation()) _ = AutoStartCloudRuntimeAsync();
+        }));
     }
 
     /// <summary>静默启动（print_config.json silent_start=true）：创建托盘后隐藏主窗口，仅托盘待命。</summary>

@@ -497,7 +497,7 @@ public partial class App : Application
         var window = new MainWindow();
         MainWindow = window;
         SessionEnding += (_, _) => window.AllowCloseForShutdown();
-        window.Show();
+        ShowMainWindowWhenFirstFrameReady(window);
         try
         {
             var config = Hn.Persistence.PrintConfigStore.Read(AppPaths.PrintConfigPath);
@@ -512,6 +512,34 @@ public partial class App : Application
         {
             DesktopLog.Append(AppPaths.DataDirectory, "静默启动读取配置失败（按正常显示处理）：" + exception.Message);
         }
+    }
+
+    /// <summary>
+    /// 启动时不把 WPF 首帧渲染前的系统白底露给用户（深色主题下就是「启动闪白」）：
+    /// 在 SourceInitialized（HWND 刚创建、尚未显示）时给窗口披上 DWM 披风，
+    /// 等 ContentRendered（首帧真正画完）再揭开，窗口一出现就是画好的界面；
+    /// ApplicationIdle 兜底保证极端情况下窗口不会一直隐藏。
+    /// 注意：不能在这里做启动耗时操作，首帧越快出来窗口越快可见。
+    /// </summary>
+    internal static void ShowMainWindowWhenFirstFrameReady(Window window)
+    {
+        var cloaked = false;
+        var revealed = false;
+        void Reveal()
+        {
+            if (revealed) return;
+            revealed = true;
+            if (cloaked)
+            {
+                Hn.Desktop.Themes.WindowCloak.Set(window, false);
+            }
+        }
+
+        window.SourceInitialized += (_, _) => cloaked = Hn.Desktop.Themes.WindowCloak.Set(window, true);
+        window.ContentRendered += (_, _) => Reveal();
+        // ApplicationIdle 优先级低于 Render：首帧先画完，兜底才不会揭开白底。
+        window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(Reveal));
+        window.Show();
     }
 
     /// <summary>启动时幂等迁移绿色版/程序目录旧数据到新数据目录；新数据优先，已存在文件跳过，源不删。</summary>
