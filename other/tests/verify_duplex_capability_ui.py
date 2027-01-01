@@ -119,7 +119,8 @@ warn = "\n".join(logs)
 check("提示里点明能力未确认", "双面能力" in warn and "未确认" in warn, warn[:160])
 check("提示里说明会走驱动程序自带的手动双面向导", "双面打印说明" in warn)
 check("提示里说明单页文件可能先吐一张空白页", "空白页" in warn)
-check("提示里给出盖章入口（帮助 → 打印机双面能力…）", "打印机双面能力" in warn)
+check("提示里给出盖章入口（选项 → 设置… → 打印机双面能力）",
+      "选项 → 设置… → 打印机双面能力" in warn)
 
 print("\n②b 同一队列同一状态只说一次（防刷日志）；force 可强制再说")
 logs.clear()

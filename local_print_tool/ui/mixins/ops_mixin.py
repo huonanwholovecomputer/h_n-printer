@@ -398,6 +398,8 @@ class OpsMixin:
         # 下载进度弹窗（可取消）
         from PySide6.QtWidgets import QProgressDialog
         dlg = QProgressDialog("正在连接服务器...", "取消", 0, 100, self)
+        from window_state_guard import lock_resize
+        lock_resize(dlg)
         dlg.setWindowTitle("正在下载更新")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
@@ -675,44 +677,26 @@ class OpsMixin:
         本机只负责「把码抄到另一台机器上去更新」。取不到就照实说，不弹错误框 ——
         这条菜单项不该因为服务器没配 COS、或本机 token 没有 admin scope 而变红。
         """
+        try:
+            dlg = _GUI.DownloadCodeDialog(
+                self,
+                fetch_callback=self._fetch_download_code_result,
+                log_callback=lambda: self._log("☁ 安装包下载码已复制到剪贴板"))
+            dlg.exec()
+        except Exception as e:  # noqa: BLE001
+            _GUI.logger.exception("打开安装包下载码窗口失败")
+            _GUI.QMessageBox.warning(self, "安装包下载码", f"打开窗口失败：{type(e).__name__}: {e}")
+
+    def _fetch_download_code_result(self) -> dict:
+        """给下载码只读窗的读取/刷新按钮：取一次云端结果，失败一律返回 dict。"""
         client = getattr(self, "_cloud_client", None)
         if client is None:
-            _GUI.QMessageBox.information(self, "安装包下载码", "云端未连接，暂时取不到下载码。")
-            return
+            return {"success": False, "message": "云端未连接，暂时取不到下载码。"}
         try:
             res = client.fetch_download_code() or {}
+            return res if isinstance(res, dict) else {"success": False, "message": "响应格式不正确"}
         except Exception as e:  # noqa: BLE001
-            res = {"success": False, "message": str(e)}
-        if not res.get("success"):
-            _GUI.QMessageBox.information(
-                self, "安装包下载码",
-                "暂时取不到下载码：" + str(res.get("message") or "未知原因")
-                + "\n\n（这一项只有超级管理员在管理端可见；"
-                "普通用户请直接从 GitHub Release 下载安装包。）")
-            return
-        code = str(res.get("code") or "")
-        mode = str(res.get("mode") or "")
-        expires = str(res.get("expires_at") or "")
-        if mode == "permanent":
-            valid = "永不过期"
-        elif expires:
-            valid = "有效期至 " + expires
-        else:
-            valid = "定期更换"
-        text = (f"当前安装包下载码：{code}\n{valid}\n\n"
-                "更新时点「帮助 → 检查更新」，在「发现新版本」窗口左栏（本站加速通道）\n"
-                "填这串码即可（不分大小写）；右栏是 GitHub 免费下载。\n"
-                "公开用户请直接从 GitHub Release 下载安装包（免费、不限量）。")
-        box = _GUI.QMessageBox(self)
-        box.setIcon(_GUI.QMessageBox.Information)
-        box.setWindowTitle("安装包下载码")
-        box.setText(text)
-        btn_copy = box.addButton("复制下载码", _GUI.QMessageBox.ActionRole)
-        box.addButton("关闭", _GUI.QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is btn_copy:
-            _GUI.QApplication.clipboard().setText(code)
-            self._log("☁ 安装包下载码已复制到剪贴板")
+            return {"success": False, "message": str(e)}
 
     def _prompt_update_channel(self, manifest: dict, needs_code=None, error: str = ""):
         """发现新版本 → 弹「左 COS / 右 GitHub」窗口，并按用户点的那一栏分派。

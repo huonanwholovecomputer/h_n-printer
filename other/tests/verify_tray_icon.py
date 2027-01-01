@@ -53,7 +53,7 @@ _gui.QMessageBox.information = staticmethod(lambda *a, **k: _gui.QMessageBox.Ok)
 ok_all = True
 
 # 用户 2026-11 指定的五项 + 顺序（托盘右键菜单）
-_MENU_WANT = ["显示应用", "云端…", "暂停接单（仅作转换）", "本地监视", "收支清算", "退出"]
+_MENU_WANT = ["显示应用", "设置", "暂停接单（仅作转换）", "本地监视", "收支清算", "退出"]
 
 
 def check(name, cond, detail=""):
@@ -91,16 +91,16 @@ check("安装包真的带这张 png（否则打包后托盘图标是空白）",
       "('HN_printer.png', '.')" in _spec_src,
       "HN打印工具.spec datas")
 check("托盘模块只做界面：动作全部回调主窗口已有入口，不自己写业务",
-      'getattr(self._window, "_on_cloud_settings", None)' in _tray_src
+      'getattr(self._window, "_open_settings", None)' in _tray_src
       and 'getattr(self._window, "_on_open_finance", None)' in _tray_src
       and 'getattr(self._window, "_quit_app", None)' in _tray_src)
 
 # 子弹窗：主窗口在托盘里时不许弹主窗口，也**不许**把对话框挂在不可见的父窗口上
-_tray_cloud_body = (_tray_src.split("def _on_cloud_settings(self) -> None:", 1)[1]
-                    .split("def _on_watch_toggled", 1)[0]
-                    if "def _on_cloud_settings(self) -> None:" in _tray_src else "")
-check("托盘「云端…」不再 show_window（改个 token 不必把整个主窗口弹起来）",
-      bool(_tray_cloud_body.strip()) and "show_window()" not in _tray_cloud_body)
+_tray_settings_body = (_tray_src.split("def _on_settings(self) -> None:", 1)[1]
+                       .split("def _on_watch_toggled", 1)[0]
+                       if "def _on_settings(self) -> None:" in _tray_src else "")
+check("托盘「设置」不再 show_window（改个设置不必把整个主窗口弹起来）",
+      bool(_tray_settings_body.strip()) and "show_window()" not in _tray_settings_body)
 check("主窗口不可见/最小化 ⇒ 对话框做成独立窗口（parent=None）",
       "standalone = (not win.isVisible()) or win.isMinimized()" in _gui_src
       and "super().__init__(None if standalone else win)" in _gui_src,
@@ -109,8 +109,8 @@ check("独立对话框补回了窗口图标（任务栏/Alt+Tab 里还认得出�
       "self.setWindowIcon(win.windowIcon())" in _gui_src)
 check("主窗口正常显示时仍用 QDialog(self)（模态把主窗口一起锁住，关掉就回到主窗口）",
       "super().__init__(None if standalone else win)" in _gui_src)
-check("_on_cloud_settings 的签名没变（verify_offline_sync_target.py 按它切函数体）",
-      "def _on_cloud_settings(self):" in _gui_src)
+check("_apply_cloud_settings 的签名没变（verify_offline_sync_target.py 按它切函数体）",
+      "def _apply_cloud_settings(self, page) -> bool:" in _gui_src)
 
 # closeEvent：托盘可用时**先**早退（hide + ignore），再谈收尾
 _ce_start = _gui_src.index("    def closeEvent(self, event):\n        \"\"\"关闭窗口时检查未完成任务，确认后保存并退出。\"\"\"")
@@ -183,8 +183,8 @@ class _StubWindow(QWidget):
     def _restore_from_tray(self):
         self.calls.append("restore")
 
-    def _on_cloud_settings(self):
-        self.calls.append("cloud")
+    def _open_settings(self):
+        self.calls.append("settings")
 
     def _on_open_finance(self):
         self.calls.append("finance")
@@ -226,9 +226,9 @@ ctrl._act_show.trigger()
 check("显示应用 → _restore_from_tray", _stub.calls == ["restore"], f"{_stub.calls}")
 
 _stub.calls.clear()
-ctrl._act_cloud.trigger()
-check("云端… → 直接开设置，**不**把主窗口整块弹起来（弹窗自己解决父窗口问题）",
-      _stub.calls == ["cloud"], f"{_stub.calls}")
+ctrl._act_settings.trigger()
+check("设置 → 直接开设置窗口，**不**把主窗口整块弹起来（弹窗自己解决父窗口问题）",
+      _stub.calls == ["settings"], f"{_stub.calls}")
 
 _stub.calls.clear()
 ctrl._act_finance.trigger()

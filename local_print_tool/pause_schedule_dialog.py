@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 import order_schedule as _os
 from theme_widgets import ThemedCheckBox
+from window_state_guard import allow_maximize, lock_resize
 
 
 def _days_text(days) -> str:
@@ -39,6 +40,7 @@ class _RuleDialog(QDialog):
     def __init__(self, parent, rule: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("编辑暂停时段" if rule else "添加暂停时段")
+        lock_resize(self)
         self.setMinimumWidth(420)
         box = QVBoxLayout(self)
         form = QGridLayout()
@@ -119,7 +121,9 @@ class PauseScheduleDialog(QDialog):
         self._win = win
         self._tm = getattr(win, "_theme_manager", None)
         self.setWindowTitle("暂停接单时间段设置（仅作 COM 转换）")
-        self.setMinimumSize(720, 520)
+        self.resize(800, 640)
+        self.setMinimumSize(680, 520)
+        allow_maximize(self)
         self._schedule = _os.normalize_schedule(schedule_cfg)
         self._take_orders = bool(take_orders)
 

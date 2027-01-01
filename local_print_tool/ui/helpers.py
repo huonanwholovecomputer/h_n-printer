@@ -342,6 +342,10 @@ def _fit_resident_window_on_screen(dlg: "QDialog", margin: int = 8) -> bool:
     够得着就一律不动 —— 操作员故意把窗口停在屏幕边缘是常态，别每次弹窗都给人拽回来。
     """
     try:
+        # 已最大化/全屏的窗口 frameGeometry 会越出可用区（标题栏顶到 -7 之类），若继续
+        # move() 会把 Qt 窗口状态打回普通并破坏最大化 —— 必须直接放行，不动几何。
+        if dlg.isMaximized() or dlg.isFullScreen():
+            return False
         fg = dlg.frameGeometry()
         if fg.width() <= 0 or fg.height() <= 0:      # 还没显示过，没有真实几何
             return False
@@ -439,6 +443,12 @@ def _adopt_dialog_body(dlg: QDialog) -> QWidget:
     seen: set = set()
     for attr in ("_btn_save", "_btn_cancel", "_btn_reset"):
         btn = getattr(dlg, attr, None)
+        # `_btn_reset` 在不同对话框里语义不同：设置页自己的「恢复默认」按钮由设置窗底栏
+        # 统一提供，要丢弃；但打印速度窗的「恢复自动学习」是页面内专属动作（只清手动 A/B），
+        # 不是底栏的「恢复本页默认」，必须保留。
+        if (attr == "_btn_reset" and isinstance(btn, QPushButton)
+                and btn.text().strip() not in ("恢复默认", "恢复本页默认")):
+            continue
         if isinstance(btn, QPushButton) and id(btn) not in seen:
             seen.add(id(btn))
             doomed.append(btn)

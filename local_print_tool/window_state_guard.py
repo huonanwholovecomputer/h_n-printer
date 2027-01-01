@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""弹窗窗口状态守卫：QDialog 不允许被强制最小化 / 最大化。
+"""弹窗窗口状态守卫：默认不允许被强制最小化 / 最大化，大尺寸功能窗按需放行最大化。
 
 现场（2026-12-02）：
   操作员把「自检」提示框（QMessageBox，父窗口是主界面）强制最小化后，它缩成屏幕底部
@@ -17,12 +17,20 @@
   外部 ShowWindow 强行塞进来的 —— 在应用层统一挡住即可。
 
 做法：
-  在 QApplication 上装一个事件过滤器，只处理 **QDialog** 的 WindowStateChange / Show：
-  一旦发现 WindowMinimized 或 WindowMaximized，就在下一个事件循环 tick（QTimer 0ms）
-  里 showNormal() 还原到进入该状态前的普通几何（Qt 会保留 normalGeometry），必要时
-  再激活窗口。QMainWindow（主窗口）与原生文件对话框不在此列，主窗口的最小化/最大化
-  行为完全不变 —— other/tests/verify_tab_jump_brings_front.py:177 还在测
-  `win.showMinimized()`，守卫绝不能把它一起拦掉。
+   在 QApplication 上装一个事件过滤器，只处理 **QDialog** 的 WindowStateChange / Show：
+   一旦发现 WindowMinimized（以及未被放行的 WindowMaximized），就在下一个事件循环
+   tick（QTimer 0ms）里 showNormal() 还原到进入该状态前的普通几何（Qt 会保留
+   normalGeometry），必要时再激活窗口。QMainWindow（主窗口）与原生文件对话框不在此列，
+   主窗口的最小化/最大化行为完全不变 —— other/tests/verify_tab_jump_brings_front.py:177
+   还在测 `win.showMinimized()`，守卫绝不能把它一起拦掉。
+
+   2027-01-01 用户口径：**大尺寸功能窗需要支持最大化**（设置、攒批列表、云端任务、
+   字体库、日志管理、下单工作台、离线单、半成品补救、外部打印账本、暂停接单时段等），
+   不能像以前那样一律强制收回窗口大小；而双面打印指示器（手动双面翻纸窗）、大订单/空白页
+   拆单与大作业分块指示窗、页数选择、字体详情、更新提示等**小弹窗仍然不允许放大**。
+   逐窗在构造期调 ``allow_maximize(self)``：给窗口加上原生最大化按钮（
+   WindowMaximizeButtonHint）并打上放行标记；守卫只对这些窗口放行 WindowMaximized。
+   最小化仍然对所有 QDialog 禁止（弹窗缩成小标题条没有还原入口）。
 
 已知边界：
   - Windows 的「贴边分屏」（Aero Snap 左右半屏）不是窗口状态位，只是普通 resize，
@@ -44,8 +52,49 @@ logger = logging.getLogger(__name__)
 
 # 装在 QApplication 上的守卫对象（用 Python 动态属性挂，避免 QVariant 包装 QObject）
 _GUARD_ATTR = "_hn_dialog_window_state_guard"
+_ALLOW_MAXIMIZE_PROP = "_hn_allow_maximize"
+_FIXED_SIZE_PROP = "_hn_fixed_size_dialog"
 
 _BAD_STATES = Qt.WindowMinimized.value | Qt.WindowMaximized.value
+_MAXIMIZED = Qt.WindowMaximized.value
+
+
+def allow_maximize(window) -> None:
+    """标记该对话框属于大尺寸功能窗：允许最大化，并加上原生最大化按钮。"""
+    try:
+        window.setProperty(_ALLOW_MAXIMIZE_PROP, True)
+        window.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+    except Exception:
+        pass
+
+
+def allows_maximize(window) -> bool:
+    """该对话框是否被显式放行最大化（只有调过 allow_maximize 的窗口才为真）。"""
+    try:
+        return bool(window.property(_ALLOW_MAXIMIZE_PROP))
+    except Exception:
+        return False
+
+
+def lock_resize(window) -> None:
+    """小弹窗禁止操作员拖边/贴边/纵向最大化放大：去掉原生可缩放边框。
+
+    Qt 的 MSWindowsFixedSizeDialogHint 会让 Windows 去掉 WS_THICKFRAME（没有可拖拽的
+    缩放边框），但程序自身仍可 resize/adjustSize —— 动态内容的翻纸窗/拆单窗按内容
+    变化重设尺寸不受影响；WindowStateChange 守卫继续兜住热键强制最大化。
+    """
+    try:
+        window.setProperty(_FIXED_SIZE_PROP, True)
+        window.setWindowFlag(Qt.MSWindowsFixedSizeDialogHint, True)
+    except Exception:
+        pass
+
+
+def _blocked_mask(dlg: QDialog) -> int:
+    mask = _BAD_STATES
+    if allows_maximize(dlg):
+        mask &= ~_MAXIMIZED
+    return mask
 
 
 class _DialogWindowStateGuard(QObject):
@@ -78,7 +127,7 @@ class _DialogWindowStateGuard(QObject):
             state = dlg.windowState().value
         except RuntimeError:  # 窗口在事件派发途中被销毁
             return
-        if not (state & _BAD_STATES):
+        if not (state & _blocked_mask(dlg)):
             return
 
         key = id(dlg)
@@ -98,12 +147,13 @@ class _DialogWindowStateGuard(QObject):
             if not dlg.isVisible():
                 return
             state = dlg.windowState().value
-            if not (state & _BAD_STATES):
+            mask = _blocked_mask(dlg)
+            if not (state & mask):
                 return          # 已经自己恢复了（或用户又点回来了），不抢
 
             was_active = dlg.isActiveWindow()
             dlg.showNormal()    # 回到进入最小化/最大化之前的 normalGeometry
-            if dlg.windowState().value & _BAD_STATES:
+            if dlg.windowState().value & mask:
                 # 极少数平台 showNormal() 不落地：直接清状态位再试一次
                 dlg.setWindowState(Qt.WindowNoState)
 

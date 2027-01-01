@@ -11,6 +11,7 @@ import os
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget, QTreeWidgetItem, QHeaderView, QGroupBox, QLabel, QPushButton, QDialog, QAbstractItemView
+from window_state_guard import allow_maximize
 
 
 import sys as _sys
@@ -226,6 +227,7 @@ class StackQueueDialog(QDialog):
         self.setWindowTitle("🖐 攒批列表")
         _GUI._make_resident_tool_window(self)
         self.setMinimumSize(1180, 520)
+        allow_maximize(self)
         self._stack = None
         self._busy = False
         self._sel = None
@@ -242,6 +244,7 @@ class StackQueueDialog(QDialog):
         self._present = 0
         self._original = 0
         self._shape_sig = None
+        self._hn_auto_size = None   # 上一次由「形状自适应」设定的尺寸；操作员拖过后不再自动缩
         # 左右两栏「内容指纹」（2026-11-12）：2 秒心跳会反复调 render()，内容没变时
         # 必须**不重建**树 —— 重建会清掉操作员的拖框/多选与滚动位置（用户反馈「选中
         # 的项 3-5 秒就被刷掉」）。见 `_fill_sig_for()`。
@@ -714,11 +717,24 @@ class StackQueueDialog(QDialog):
         if has_empty:
             h += 30
         cap = self._screen_cap_height()
-        if has_local and cap:
+        if cap:
             h = min(h, cap)
+        cur_before = (self.width(), self.height())
         self.setMinimumSize(w, h)
-        if self.isVisible() and (self.width() > w + 40 or self.height() > h + 40):
-            self.resize(w, h)
+        # 已最大化的窗口只更新最小尺寸，绝不 resize 收回。非最大化时也只缩「上次由本函数
+        # 自动摆出来的尺寸」：操作员手动拖大过的窗口不再被内容形状变化拽回名义尺寸。
+        if self.isVisible() and not self.isMaximized():
+            last = self._hn_auto_size
+            auto_owned = (last is None
+                          or (abs(cur_before[0] - last[0]) <= 8
+                              and abs(cur_before[1] - last[1]) <= 8))
+            if auto_owned:
+                cur = (self.width(), self.height())
+                if cur[0] > w + 40 or cur[1] > h + 40:
+                    self._hn_auto_size = (w, h)
+                    self.resize(w, h)
+                else:
+                    self._hn_auto_size = cur
 
     # ── 两栏重建闸门：内容没变就不重建（2 秒心跳会反复调 render）──
 
@@ -1026,6 +1042,10 @@ class StackQueueDialog(QDialog):
     def showEvent(self, ev):
         """窗口真正显示出来之后，才拿得到真实的可用高度 —— 这里再按 40% 分一次。"""
         super().showEvent(ev)
+        if self._hn_auto_size is None and not self.isMaximized() and not self.isFullScreen():
+            # 记录首次显示时的基准尺寸：之后只有仍等于这个「自动尺寸」的窗口才允许被
+            # 形状变化自动收缩；操作员手动拖大过的一律不再抢尺寸。
+            self._hn_auto_size = (self.width(), self.height())
         if self._has_local() and not self._vsplit_user_moved:
             _GUI.QTimer.singleShot(0, self._reset_queue_ratio)
         # ★ 2026-11-16：焦点落窗口本身、不落按钮 —— 空格也不会替操作员点「我已取走」。

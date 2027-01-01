@@ -294,6 +294,7 @@ globals().update({_n: getattr(_ui_common_widgets, _n) for _n in _ui_common_widge
 
 # ==================== 纯 UI 辅助函数：滚轮拦截 / 截断文件名 / 平滑滚动 / 窗口贴屏 / client_id / 对话框 body 接管等。（迁至 ui.helpers） ====================
 from ui import helpers as _ui_helpers
+from window_state_guard import lock_resize as _lock_dialog_resize
 globals().update({_n: getattr(_ui_helpers, _n) for _n in _ui_helpers._EXPORT_NAMES})
 
 
@@ -1262,8 +1263,9 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
         icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "HN_printer.png")
         if os.path.isfile(icon_path):
             self.setWindowIcon(QIcon(icon_path))
-        self.setMinimumSize(900, 650)
-        self.resize(1100, 720)
+        # 首次打开的主窗口尺寸与 C# 版 MainWindow.xaml 对齐：1220×900，最小 1060×700。
+        self.setMinimumSize(1060, 700)
+        self.resize(1220, 900)
 
         self._setup_ui()
         # 系统托盘（4.6.0 后台常驻）：必须建在 _setup_ui 之后 —— 右键菜单要镜像
@@ -1290,11 +1292,11 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
         # ── 启动日志：让日志区启动即有内容 ──
         # （打包版默认不内置服务器地址/令牌，未配云端时也明确提示用户，避免误以为日志功能异常）
         if not self._config.cloud_enabled:
-            self._log("ℹ 云端功能未启用：以本地模式运行，打印订单一律记入本地数据库。如需云端，请在「文件 → 云端连接设置」勾选「启用云端功能」。")
+            self._log("ℹ 云端功能未启用：以本地模式运行，打印订单一律记入本地数据库。如需云端，请在「文件 → 云端…」勾选「启用云端功能」。")
         elif self._config.cloud_token:
             self._log(f"☁ 云端已配置 {self._config.cloud_api_url}，正在连接...")
         else:
-            self._log("ℹ 云端已启用但未配置令牌。请通过「文件 → 云端连接设置」填写服务器地址/令牌。")
+            self._log("ℹ 云端已启用但未配置令牌。请通过「文件 → 云端…」填写服务器地址/令牌。")
         self._log("✅ HN 本地打印工具已启动")
 
         # ── 启动恢复：上次退出时还没开打的打印队列（2026-11-23）──
@@ -1585,6 +1587,7 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
         dlg = QDialog(self)
         self._tab_manager_dialog = dlg
         dlg.setWindowTitle("📑 标签页管理")
+        _lock_dialog_resize(dlg)
         dlg.setMinimumWidth(500)
         dlg.setMinimumHeight(350)
         dlg.setModal(True)
@@ -1900,6 +1903,7 @@ class MainWindow(OpsMixin, FontMixin, TabsMixin, TableViewMixin, TableOrderMixin
         single = len(info) == 1
         dlg = QDialog(self)
         dlg.setWindowTitle("存在未完成的任务")
+        _lock_dialog_resize(dlg)
         dlg.setMinimumWidth(460)
         dlg.setModal(True)
 

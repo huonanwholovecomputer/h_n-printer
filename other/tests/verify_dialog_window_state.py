@@ -169,6 +169,30 @@ check("showMaximized() 的对话框仍可见", dlg_max.isVisible())
 dlg_max.close()
 pump(20)
 
+# ─────────────────────── ⑤b 显式放行的大功能窗可以最大化 ───────────────────────
+print("=== ⑤b 显式放行的大功能窗 ===")
+allowed = make_dialog("大功能窗")
+check("未调 allow_maximize 前不算放行", wsg.allows_maximize(allowed) is False)
+wsg.allow_maximize(allowed)
+check("allow_maximize 打上放行标记", wsg.allows_maximize(allowed) is True)
+check("allow_maximize 加上原生最大化按钮",
+      bool(allowed.windowFlags() & Qt.WindowMaximizeButtonHint))
+allowed.show()
+pump(80)
+allowed.showMaximized()
+pump(80)
+check("放行的大功能窗最大化后保持最大化（不再被强制收回）",
+      allowed.isMaximized(), f"state={allowed.windowState().value}")
+allowed.showNormal()
+pump(60)
+allowed.setWindowState(Qt.WindowMinimized)
+pump(80)
+check("放行最大化不等于放行最小化：最小化仍被还原为普通窗口",
+      not allowed.isMinimized() and bad_state(allowed) == 0,
+      f"state={allowed.windowState().value}")
+allowed.close()
+pump(20)
+
 # ─────────────────────── ⑥ 主窗口不受影响 ───────────────────────
 print("=== ⑥ QMainWindow 不受影响 ===")
 win = QMainWindow()

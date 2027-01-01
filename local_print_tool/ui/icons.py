@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+import math
+import re
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
@@ -57,15 +60,107 @@ def make_icon(name: str, color: str, size: int = 15) -> QIcon:
     return ic
 
 
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?")
+
+
+def _draw_svg_path(p: QPainter, d: str) -> None:
+    """把绝对坐标 SVG/WPF 路径数据画成 QPainterPath。
+
+    只支持本项目图标几何用到的 M/L/H/V/C/Q/A/Z（大写绝对命令；与
+    ``Themes/Icons.xaml`` 的 Geometry 字符串逐字同源，方便两端保持一致）。
+    """
+    tokens = _PATH_TOKEN_RE.findall(d)
+    path = QPainterPath()
+    i = 0
+    cmd = ""
+
+    def _num() -> float:
+        nonlocal i
+        v = float(tokens[i])
+        i += 1
+        return v
+
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.isalpha():
+            cmd = tok
+            i += 1
+            if cmd in ("Z", "z"):
+                path.closeSubpath()
+                continue
+        if cmd == "M":
+            path.moveTo(_num(), _num())
+            cmd = "L"
+        elif cmd == "L":
+            path.lineTo(_num(), _num())
+        elif cmd == "H":
+            cur = path.currentPosition()
+            path.lineTo(_num(), cur.y())
+        elif cmd == "V":
+            cur = path.currentPosition()
+            path.lineTo(cur.x(), _num())
+        elif cmd == "C":
+            c1x, c1y, c2x, c2y, ex, ey = (_num() for _ in range(6))
+            path.cubicTo(c1x, c1y, c2x, c2y, ex, ey)
+        elif cmd == "Q":
+            cx, cy, ex, ey = (_num() for _ in range(4))
+            path.quadTo(cx, cy, ex, ey)
+        elif cmd == "A":
+            rx, ry, rot, large, sweep, ex, ey = (_num() for _ in range(7))
+            x1, y1 = path.currentPosition().x(), path.currentPosition().y()
+            if rx == 0 or ry == 0:
+                path.lineTo(ex, ey)
+                continue
+            # 端点参数化 → 圆心参数化（rot 恒为 0，本项目全是圆弧/椭圆弧）
+            dx, dy = (x1 - ex) / 2.0, (y1 - ey) / 2.0
+            lam = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+            if lam > 1.0:
+                s = math.sqrt(lam)
+                rx *= s
+                ry *= s
+            den = rx * rx * dy * dy + ry * ry * dx * dx
+            num = rx * rx * ry * ry - rx * rx * dy * dy - ry * ry * dx * dx
+            coef = math.sqrt(max(0.0, num / den)) if den > 0 else 0.0
+            if bool(large) == bool(sweep):
+                coef = -coef
+            cxp = coef * (rx * dy / ry)
+            cyp = coef * (-ry * dx / rx)
+            cx = cxp + (x1 + ex) / 2.0
+            cy = cyp + (y1 + ey) / 2.0
+            ux, uy = (dx - cxp) / rx, (dy - cyp) / ry
+            vx, vy = (-dx - cxp) / rx, (-dy - cyp) / ry
+            theta = math.atan2(uy, ux)
+            delta = math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+            if not sweep and delta > 0:
+                delta -= 2 * math.pi
+            elif sweep and delta < 0:
+                delta += 2 * math.pi
+            rect = QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry)
+            # Qt 角度逆时针为正、屏幕 y 向下 ⇒ SVG 的数学角取负
+            path.arcTo(rect, -math.degrees(theta), -math.degrees(delta))
+        else:
+            i += 1
+    p.drawPath(path)
+
+
 def _draw_glyph(p: QPainter, name: str) -> None:
     """在 24×24 虚拟坐标系中绘制单色线性图标。"""
     if name == "refresh":
+        # 与 WPF Themes/Icons.xaml 的 IconRefresh 同一套几何：
+        # 顺时针 270° 圆环（从 3 点钟经底部绕到 12 点钟）+ 右上方转角箭头。
+        #   M 20,12 A 8,8 0 1 1 12,4 C 14.24,4 16.38,4.89 17.99,6.44 L 20,8.44
+        #   M 20,4 L 20,8.44 L 15.56,8.44
+        # Qt 角度逆时针为正，屏幕坐标 y 向下 ⇒ 顺时针 270° 写作 sweep=-270。
+        ring = QRectF(4, 4, 16, 16)
         path = QPainterPath()
-        path.arcMoveTo(QRectF(4, 4, 16, 16), 35)
-        path.arcTo(QRectF(4, 4, 16, 16), 35, 295)
+        path.arcMoveTo(ring, 0)
+        path.arcTo(ring, 0, -270)
+        path.cubicTo(QPointF(14.24, 4), QPointF(16.38, 4.89), QPointF(17.99, 6.44))
+        path.lineTo(20, 8.44)
+        path.moveTo(20, 4)
+        path.lineTo(20, 8.44)
+        path.lineTo(15.56, 8.44)
         p.drawPath(path)
-        p.drawLine(QPointF(16.5, 4.5), QPointF(19.6, 5.2))
-        p.drawLine(QPointF(19.6, 5.2), QPointF(18.8, 8.3))
     elif name == "trash":
         p.drawLine(QPointF(4, 6.5), QPointF(20, 6.5))
         p.drawLine(QPointF(9, 4), QPointF(15, 4))
@@ -144,3 +239,34 @@ def _draw_glyph(p: QPainter, name: str) -> None:
         p.drawLine(QPointF(4, 17), QPointF(20, 17))
         p.drawEllipse(QPointF(9, 7), 2.2, 2.2)
         p.drawEllipse(QPointF(15, 17), 2.2, 2.2)
+    # ── 设置窗口侧栏 8 个分类（与 Themes/Icons.xaml 同一套几何）──
+    elif name == "general":
+        _draw_svg_path(p, "M 12,6 A 6,6 0 1 0 12,18 A 6,6 0 1 0 12,6 Z "
+                          "M 12,9.4 A 2.6,2.6 0 1 0 12,14.6 A 2.6,2.6 0 1 0 12,9.4 Z "
+                          "M 18,12 L 20.3,12 M 16.24,16.24 L 17.87,17.87 "
+                          "M 12,18 L 12,20.3 M 7.76,16.24 L 6.13,17.87 "
+                          "M 6,12 L 3.7,12 M 7.76,7.76 L 6.13,6.13 "
+                          "M 12,6 L 12,3.7 M 16.24,7.76 L 17.87,6.13")
+    elif name == "cloud":
+        _draw_svg_path(p, "M 16.4,19.2 L 10,19.2 A 6.6,6.6 0 1 1 16.22,10.4 "
+                          "L 16.4,10.4 A 4.4,4.4 0 1 1 16.4,19.2 Z")
+    elif name == "task":
+        _draw_svg_path(p, "M 7,3.8 H 17 Q 19,3.8 19,5.8 V 18.2 Q 19,20.2 17,20.2 "
+                          "H 7 Q 5,20.2 5,18.2 V 5.8 Q 5,3.8 7,3.8 Z "
+                          "M 8.5,8.5 H 15.5 M 8.5,12 H 15.5 M 8.5,15.5 H 13")
+    elif name == "zoom":
+        _draw_svg_path(p, "M 10.6,4.3 A 6.3,6.3 0 1 0 10.6,16.9 A 6.3,6.3 0 1 0 10.6,4.3 Z "
+                          "M 15.05,15.05 L 20.2,20.2 M 7.9,10.6 H 13.3 M 10.6,7.9 V 13.3")
+    elif name == "split":
+        _draw_svg_path(p, "M 10,4 H 6.5 Q 4,4 4,6.5 V 17.5 Q 4,20 6.5,20 H 10 "
+                          "M 14,4 H 17.5 Q 20,4 20,6.5 V 17.5 Q 20,20 17.5,20 H 14 "
+                          "M 12,6 V 8.2 M 12,10.8 V 13.2 M 12,15.8 V 18")
+    elif name == "shield":
+        _draw_svg_path(p, "M 12,3 L 20,6 L 20,12 C 20,16.5 16.5,20 12,21 "
+                          "C 7.5,20 4,16.5 4,12 L 4,6 Z M 8.5,12 L 11,14.5 L 15.5,9.5")
+    elif name == "gauge":
+        _draw_svg_path(p, "M 4.38,17.8 A 8.8,8.8 0 1 1 19.62,17.8 M 12,13.4 L 16.1,9.3")
+    elif name == "printer":
+        _draw_svg_path(p, "M 7,8 L 7,4 L 17,4 L 17,8 M 7,17 L 5,17 Q 3,17 3,15 "
+                          "L 3,10 Q 3,8 5,8 L 19,8 Q 21,8 21,10 L 21,15 Q 21,17 19,17 "
+                          "L 17,17 M 7,14 L 17,14 L 17,20 L 7,20 Z")

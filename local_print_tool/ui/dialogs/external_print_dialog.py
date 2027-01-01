@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from PySide6.QtCore import Signal, Qt, QObject
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QComboBox, QSpinBox, QSizePolicy, QPushButton, QDialog, QAbstractItemView
+from window_state_guard import allow_maximize, lock_resize
 
 
 import sys as _sys
@@ -55,6 +56,7 @@ class ExternalPagesPromptDialog(QDialog):
 
         self.setWindowTitle("外部打印：补录页数")
         self.setWindowModality(Qt.NonModal)
+        lock_resize(self)
         self.setMinimumWidth(460)
 
         lay = QVBoxLayout(self)
@@ -130,7 +132,7 @@ class ExternalPagesPromptDialog(QDialog):
 
 
 class ExternalPrintDialog(QDialog):
-    """「文件 → 外部打印账本…」：外部打印清单 + 补录页数 / 标记已处理 / 导出 CSV / 清空。"""
+    """「选项 → 外部打印账本…」：外部打印清单 + 补录页数 / 标记已处理 / 导出 CSV / 清空。"""
 
     COLUMNS = ["时间", "打印机", "文档", "用户", "页数", "单双面", "彩色", "金额", "来源", "状态"]
 
@@ -142,7 +144,9 @@ class ExternalPrintDialog(QDialog):
         self._row_index: list[int] = []        # 表格行 → 账本下标（账本按时间正序，表格新在上）
 
         self.setWindowTitle("🧾 外部打印账本")
-        self.setMinimumSize(980, 520)
+        self.resize(960, 580)
+        self.setMinimumSize(780, 460)
+        allow_maximize(self)
 
         root = QVBoxLayout(self)
         tip = QLabel("下列作业是「绕过本工具」直接发到打印机的（Word 等任意软件）。"
@@ -154,7 +158,7 @@ class ExternalPrintDialog(QDialog):
         # 空态：占住表格那片空间并**居中**（旧写法把标签顶在上沿，表格一隐藏就剩一大块空白，
         # 汇总行还被顶到窗口中间 —— 2026-10-28 用户截图）。只有它可见时才吃掉拉伸空间。
         self._empty = QLabel("🧾\n\n还没有检测到外部打印\n"
-                             "勾选「文件 → 外部打印监视」后，绕过本工具的作业会出现在这里")
+                             "勾选「选项 → 外部打印监视」后，绕过本工具的作业会出现在这里")
         self._empty.setWordWrap(True)
         self._empty.setAlignment(Qt.AlignCenter)
         self._empty.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -288,9 +292,16 @@ class ExternalPrintDialog(QDialog):
         if item is None or idx is None:
             return
         from PySide6.QtWidgets import QInputDialog
-        value, ok = QInputDialog.getInt(self, "补录页数",
-                                        f"「{item.document or item.printer}」实际印了几页？",
-                                        max(int(item.pages or 1), 1), 1, 9999, 1)
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("补录页数")
+        dlg.setLabelText(f"「{item.document or item.printer}」实际印了几页？")
+        dlg.setInputMode(QInputDialog.InputMode.IntInput)
+        dlg.setIntRange(1, 9999)
+        dlg.setIntValue(max(int(item.pages or 1), 1))
+        dlg.setIntStep(1)
+        lock_resize(dlg)
+        ok = dlg.exec() == QInputDialog.DialogCode.Accepted
+        value = int(dlg.intValue())
         if not ok or value <= 0:
             return
         self._store.set_pages(idx, value)

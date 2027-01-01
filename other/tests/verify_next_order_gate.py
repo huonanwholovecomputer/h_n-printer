@@ -377,8 +377,9 @@ check("自动双面机型：重置仍然禁用（速度区只读，灰掉的控�
       _page_auto.can_reset() is False, "")
 _use_profile(MANUAL_GATE)
 _page_manual = _gui.PrintSpeedPage(win)
-check("手动机型：整页可保存、也可重置", _page_manual.can_save() is True
-      and _page_manual.can_reset() is True, "")
+check("手动机型：整页可保存，也支持恢复本页默认",
+      _page_manual.can_save() is True and _page_manual.can_reset() is True,
+      f"save={_page_manual.can_save()} reset={_page_manual.can_reset()}")
 
 _applied = []
 win._apply_next_order_gate = lambda enabled: (_applied.append(bool(enabled)) or True)

@@ -1124,6 +1124,8 @@ class AgentOps:
             "密码只用于这一次调整，不会保存。"
         )
         dlg = QInputDialog(self.win)
+        from window_state_guard import lock_resize
+        lock_resize(dlg)
         dlg.setWindowTitle("智能助手：调整订单归属")
         dlg.setLabelText(label)
         dlg.setTextEchoMode(QLineEdit.Password)

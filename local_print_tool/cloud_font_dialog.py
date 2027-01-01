@@ -29,6 +29,7 @@ import font_check
 import font_cloud
 import font_install
 from theme_widgets import ThemedCheckBox
+from window_state_guard import allow_maximize
 
 logger = logging.getLogger(__name__)
 
@@ -417,7 +418,9 @@ class CloudFontDialog(_TrackedDialog):
                  theme_manager=None, download_dir="", installer=None, downloader=None):
         super().__init__(parent)
         self.setWindowTitle("☁ 云端字体库")
-        self.resize(960, 640)
+        self.resize(1020, 660)
+        self.setMinimumSize(760, 480)
+        allow_maximize(self)
         self._names = list(names) if names is not None else None
         self._client = client or font_cloud.FontCloud("", "")
         self._theme_manager = theme_manager
@@ -489,7 +492,7 @@ class CloudFontDialog(_TrackedDialog):
         self.empty_label.setWordWrap(True)
         self.empty_label.setAlignment(Qt.AlignCenter)
         self.empty_label.setStyleSheet("color:#6b7280;padding:18px;")
-        lay.addWidget(self.empty_label)
+        lay.addWidget(self.empty_label, 1)
 
         row = QHBoxLayout()
         self.btn_check_all = QPushButton("全选可装")
@@ -647,6 +650,7 @@ class CloudFontDialog(_TrackedDialog):
         finally:
             self._updating = False
         self.empty_label.setVisible(not rows)
+        self.table.setVisible(bool(rows))
         if not rows and self._rows:
             self.empty_label.setText("当前筛选下没有字体。清除搜索或切回「全部」。")
         elif not rows and not self._rows:
@@ -835,6 +839,7 @@ class UploadFontsDialog(_TrackedDialog):
         super().__init__(parent)
         self.setWindowTitle("☁ 上传字体（仅自己设备之间同步）")
         self.resize(820, 560)
+        allow_maximize(self)
         self._client = client or font_cloud.FontCloud("", "")
         self._catalog = catalog or {}
         self._theme_manager = theme_manager

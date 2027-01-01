@@ -738,7 +738,7 @@ class TableViewMixin:
             cond += " 或 空白页 ≥%d 张" % mb
         label.setToolTip(
             "按当前列表估算：一共要出 %d 张纸，其中 %d 张只有一面有内容（背面空白）。\n"
-            "拆单条件：%s（「选项 → 设置 → 空白页率拆单」可改）。\n"
+                                      "拆单条件：%s（「选项 → 设置… → 空白页率拆单」可改）。\n"
             "%s"
             % (stat.sheets, stat.blanks, cond,
                # 自动双面机型没有"翻纸"这回事（2026-12-01 Phase 3）：它的收益是"单面那叠先

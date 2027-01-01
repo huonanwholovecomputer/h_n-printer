@@ -25,10 +25,22 @@ if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
             return getattr(mod, name)
     _GUI = _GuiProxy()
 
+def _count_changed(cur, initial) -> int:
+    """逐字段统计改动数：dict 递归按键，list/tuple 逐元素，其余值不同记 1。"""
+    if isinstance(cur, dict) and isinstance(initial, dict):
+        return sum(_count_changed(cur.get(k), initial.get(k))
+                   for k in set(cur) | set(initial))
+    if (isinstance(cur, (list, tuple)) and isinstance(initial, (list, tuple))
+            and len(cur) == len(initial)):
+        return sum(_count_changed(a, b) for a, b in zip(cur, initial))
+    return 0 if cur == initial else 1
+
+
 class SettingsPage(QWidget):
     """设置窗口里的一页。子类只需给出 title + values()/save()/reset()。"""
 
     title = ""
+    edited = Signal()      # 非控件信号触发的值变化（如弹窗返回）→ 通知设置窗刷新脏点/底栏
 
     def __init__(self, win, parent: QWidget | None = None):
         super().__init__(parent)
@@ -54,6 +66,14 @@ class SettingsPage(QWidget):
     def can_save(self) -> bool:
         return True
 
+    def is_default(self) -> bool:
+        """当前表单是否已等于「恢复本页默认」会恢复成的默认值。
+
+        默认 False（保守：只要本页支持恢复就允许点）；有明确默认值的页必须覆盖，
+        这样没有偏离默认设置时底栏的恢复按钮才能置灰。
+        """
+        return False
+
     # ── 通用 ──
     def mark_saved(self) -> None:
         try:
@@ -69,6 +89,17 @@ class SettingsPage(QWidget):
             return self.values() != self._initial
         except Exception:
             return False
+
+    def dirty_item_count(self) -> int:
+        """已修改的设置项数量（底栏「已修改 N 项」用；递归逐字段累加每处小改动）。"""
+        if not self.is_dirty():
+            return 0
+        try:
+            cur, init = self.values(), self._initial
+            return max(1, _count_changed(cur, init))
+        except Exception:
+            pass
+        return 1
 
 
 class _DialogSettingsPage(SettingsPage):
@@ -152,9 +183,30 @@ class DefaultTaskOptionsPage(_DialogSettingsPage):
         return vals
 
     def save(self) -> bool:
-        return self._win._apply_default_task_options(
+        ok = self._win._apply_default_task_options(
             self._dlg.values(), self._layout_before, self._ppt_layout_before,
             printer_color_overrides=self._dlg.printer_color_overrides())
+        if ok:
+            # 基线必须推进到本次落盘后的版式：同一设置窗里 A→B 应用后再 B→A 应用，
+            # 若还拿建页时的 A 当基线会判「没改过版式」，旧缓存 PDF 永远不会失效。
+            try:
+                self._layout_before = _GUI.task_options_to_print_options(
+                    self._win._config.task_options())
+                self._ppt_layout_before = _GUI.task_options_to_ppt_options(
+                    self._win._config.task_options())
+            except Exception:
+                _GUI.logger.debug("刷新默认任务参数版式基线失败（忽略）", exc_info=True)
+        return ok
+
+    def is_default(self) -> bool:
+        try:
+            cur = self.values()
+            base = _GUI.normalize_task_options(dict(_GUI.DEFAULT_TASK_OPTIONS))
+            overrides = {q: "" for q in self._dlg._printer_color_overrides}
+            cur_opts = {k: v for k, v in cur.items() if k != "__printer_color_overrides__"}
+            return cur_opts == base and cur.get("__printer_color_overrides__") == overrides
+        except Exception:
+            return False
 
 
 class PrintScalePage(_DialogSettingsPage):
@@ -169,7 +221,33 @@ class PrintScalePage(_DialogSettingsPage):
 
     def save(self) -> bool:
         mode, percent = self._dlg.values()
+        if mode != _GUI.SCALE_PERCENT:
+            # 非自定义百分比模式下百分比输入框是灰的（硬规矩 8：灰控件不回写），
+            # 保留已保存的百分比，不动它。
+            try:
+                percent = int(getattr(self._win._config, "scale_percent",
+                                       _GUI.SCALE_PERCENT_DEFAULT))
+            except Exception:
+                percent = int(_GUI.SCALE_PERCENT_DEFAULT)
         return self._win._apply_print_scale(mode, percent)
+
+    def values(self):
+        mode, percent = self._dlg.values()
+        if mode != _GUI.SCALE_PERCENT:
+            try:
+                percent = int(getattr(self._win._config, "scale_percent",
+                                       _GUI.SCALE_PERCENT_DEFAULT))
+            except Exception:
+                percent = int(_GUI.SCALE_PERCENT_DEFAULT)
+        return (mode, percent)
+
+    def is_default(self) -> bool:
+        try:
+            # 非自定义百分比模式下百分比控件是灰的（灰控件不写回），不参与「是否默认」判断。
+            mode, _percent = self.values()
+            return mode == _GUI.SCALE_FIT
+        except Exception:
+            return False
 
 
 class BlankSplitPage(_DialogSettingsPage):
@@ -190,6 +268,17 @@ class BlankSplitPage(_DialogSettingsPage):
         ask, th_manual, th_auto, min_blanks = self._dlg.values()
         return self._win._apply_blank_split(ask, th_manual, th_auto, min_blanks)
 
+    def is_default(self) -> bool:
+        try:
+            return self.values() == (
+                True,
+                float(_GUI.blank_split.THRESHOLD_MANUAL),
+                float(_GUI.blank_split.THRESHOLD_AUTO),
+                int(_GUI.blank_split.THRESHOLD_BLANKS),
+            )
+        except Exception:
+            return False
+
 
 class BigJobGuardPage(_DialogSettingsPage):
     title = "大作业保护"
@@ -209,6 +298,12 @@ class BigJobGuardPage(_DialogSettingsPage):
         enabled, threshold, chunk_sides, pause_ms, gate = self._dlg.values()
         return self._win._apply_big_job_guard(
             0 if not enabled else int(chunk_sides), int(threshold), int(pause_ms), bool(gate))
+
+    def is_default(self) -> bool:
+        try:
+            return self.values() == (True, 60, 40, 400, True)
+        except Exception:
+            return False
 
 
 class PrintSpeedPage(_DialogSettingsPage):
@@ -238,7 +333,36 @@ class PrintSpeedPage(_DialogSettingsPage):
         return True
 
     def can_reset(self) -> bool:
+        # 自动双面机型的速度段整段置灰、不参与保存，重置它没有意义；其余机型支持恢复本页默认。
         return not self._readonly
+
+    def reset(self) -> None:
+        """把本页可编辑项恢复为模型默认（只改控件，不落盘）；不等于对话框的「恢复自动学习」。"""
+        if self._readonly:
+            return
+        dlg = self._dlg
+        dlg._next_gate.setChecked(False)
+        dlg._a.setValue(0.0)
+        dlg._b.setValue(0.0)
+        dlg._ratio.setValue(50)
+        dlg._ready.setValue(0.0)
+        try:
+            dlg._sync_result()
+        except Exception:
+            _GUI.logger.debug("刷新打印速度结果区失败（忽略）", exc_info=True)
+
+    def is_default(self) -> bool:
+        if self._readonly:
+            return True
+        try:
+            vals = self._dlg.values()
+            return (vals.get("next_order_gate") is False
+                    and float(vals.get("speed_manual_a", 0.0)) == 0.0
+                    and float(vals.get("speed_manual_b", 0.0)) == 0.0
+                    and abs(float(vals.get("gate_ratio", 0.5)) - 0.5) < 1e-9
+                    and float(vals.get("flip_ready_sec", 0.0)) == 0.0)
+        except Exception:
+            return False
 
     def save(self) -> bool:
         vals = self._dlg.values()
@@ -246,7 +370,6 @@ class PrintSpeedPage(_DialogSettingsPage):
             # 速度那两段在这台机器上没人消费（灰掉的控件不回写配置），只写闸门开关。
             return self._win._apply_next_order_gate(bool(vals.get("next_order_gate")))
         return self._win._apply_print_speed(vals)
-
 
 class DuplexCapabilityPage(_DialogSettingsPage):
     title = "打印机双面能力"
@@ -259,10 +382,13 @@ class DuplexCapabilityPage(_DialogSettingsPage):
             verified_by=(win._config.cloud_owner_name or ""),
             parent=None)
         super().__init__(win, dialog, parent)
+        self._form = self.layout().itemAt(0).widget() if self.layout().count() else None
         if not self._queue:
             hint = QLabel("先在顶栏选一台打印机，才能给它的双面能力盖章。")
             hint.setStyleSheet("color: #d68910; font-size: 12px;")
             self.layout().insertWidget(0, hint)
+            if self._form is not None:
+                self._form.setEnabled(False)
 
     def _control_state(self) -> tuple:
         # 不能拿 values() 比脏：它每次都带 verified_at=now，永远"有改动"
@@ -276,13 +402,38 @@ class DuplexCapabilityPage(_DialogSettingsPage):
         self._state = self._control_state()
 
     def is_dirty(self) -> bool:
+        if not self._queue:
+            return False
         return self._control_state() != getattr(self, "_state", self._control_state())
+
+    def dirty_item_count(self) -> int:
+        cur = self._control_state()
+        init = getattr(self, "_state", cur)
+        if not self.is_dirty() or cur == init:
+            return 0
+        return max(1, sum(1 for a, b in zip(cur, init) if a != b))
 
     def can_save(self) -> bool:
         return bool(self._queue)
 
     def can_reset(self) -> bool:
-        return False
+        return bool(self._queue)
+
+    def is_default(self) -> bool:
+        # 与 C# 对齐：只比较本页可恢复的手动页序/旋转字段；自动双面人工结论与校准人保持原值。
+        dlg = self._dlg
+        return (dlg._first.currentIndex() == 0
+                and dlg._reverse.currentIndex() == 0
+                and bool(dlg._rotate.isChecked()) is True)
+
+    def reset(self) -> None:
+        """恢复手动页序 / 第 2 趟逆序 / 180° 旋转的模型默认；保留能力三态与校准人。"""
+        if not self._queue:
+            return
+        dlg = self._dlg
+        dlg._first.setCurrentIndex(0)       # 奇数页先打
+        dlg._reverse.setCurrentIndex(0)     # 逆序
+        dlg._rotate.setChecked(True)
 
     def save(self) -> bool:
         if not self._queue:
@@ -346,23 +497,27 @@ class StartupSettingsPage(SettingsPage):
 
     # ── 表单 ──
     def values(self) -> dict:
+        enabled = bool(self._chk.isChecked())
         return {"enabled": bool(self._chk.isChecked()),
-                "silent": bool(self._silent.isChecked())}
+                "silent": bool(self._silent.isChecked()) and enabled}
 
     def _sync_from_registry(self) -> None:
         try:
             st = _GUI.startup.status()
         except Exception as e:
             _GUI.logger.debug(f"读取开机自启状态失败（忽略）: {e}")
-            st = {"enabled": False, "silent": True, "command": "", "expected": "",
+            st = {"enabled": False, "silent": False, "command": "", "expected": "",
                   "current": False}
         self._chk.setChecked(bool(st.get("enabled")))
-        self._silent.setChecked(bool(st.get("silent")) if st.get("enabled") else True)
+        self._silent.setChecked(bool(st.get("silent")) if st.get("enabled") else False)
         self._sync_enabled()
         self._refresh_detail(st)
 
     def _sync_enabled(self, *_args) -> None:
-        self._silent.setEnabled(bool(self._chk.isChecked()))
+        enabled = bool(self._chk.isChecked())
+        self._silent.setEnabled(enabled)
+        if not enabled:
+            self._silent.setChecked(False)
 
     def _refresh_detail(self, st: dict | None = None) -> None:
         if st is None:
@@ -385,7 +540,10 @@ class StartupSettingsPage(SettingsPage):
 
     def reset(self) -> None:
         self._chk.setChecked(False)
-        self._silent.setChecked(True)
+        self._silent.setChecked(False)
+
+    def is_default(self) -> bool:
+        return self.values() == {"enabled": False, "silent": False}
 
     def save(self) -> bool:
         want = bool(self._chk.isChecked())
@@ -468,6 +626,8 @@ class CloudSettingsPage(SettingsPage):
         self.pause_hint.setWordWrap(True)
         self.pause_hint.setStyleSheet("color: #8a8f98; font-size: 12px;")
         box.addWidget(self.pause_hint)
+        self.cloud_switch.toggled.connect(self._refresh_pause_hint)
+        self.take_orders_switch.toggled.connect(self._refresh_pause_hint)
         self._refresh_pause_hint()
 
         self.claim_hint = QLabel("")
@@ -580,14 +740,17 @@ class CloudSettingsPage(SettingsPage):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.order_schedule = dlg.result_config()
             self._refresh_pause_hint()
+            self.edited.emit()
 
     def _refresh_pause_hint(self) -> None:
         try:
             state = _GUI._order_schedule.evaluate_pause_state(self.order_schedule)
             txt = "当前：" + _GUI._order_schedule.describe_state(self.order_schedule)
-            if state.paused and not self.take_orders_switch.isChecked():
+            effective_take = (self.take_orders_switch.isChecked()
+                              and self.cloud_switch.isChecked())
+            if state.paused and not effective_take:
                 txt += "（未启用接单）"
-            elif self.take_orders_switch.isChecked() is False:
+            elif not effective_take:
                 txt += "（未启用接单）"
             self.pause_hint.setText(txt)
         except Exception as e:  # noqa: BLE001
@@ -625,7 +788,9 @@ class CloudSettingsPage(SettingsPage):
         self.font_auto_install.setChecked(bool(getattr(cfg, "cloud_font_auto_install", False)))
 
     def can_reset(self) -> bool:
-        return True
+        # 云端地址 / Token / 接单开关没有出厂默认值可回（reset 只是撤销未保存的编辑）。
+        # 设置窗口据此隐藏「恢复本页默认」，需要撤销时用底栏「取消」即可。
+        return False
 
     # ── 交互 ──
     def _on_disconnect(self) -> None:
@@ -633,6 +798,41 @@ class CloudSettingsPage(SettingsPage):
         if client is not None:
             client.stop()
         self.status_label.setText("🔴 未连接")
+        if self.disconnect_btn is not None:
+            self.disconnect_btn.setVisible(False)
+
+    def refresh_connection_state(self) -> None:
+        """按主窗口当前云端客户端刷新连接状态文字与「断开连接」按钮。"""
+        try:
+            client = getattr(self._win, "_cloud_client", None)
+            connected = bool(client and client.is_connected())
+            self.status_label.setText("🟢 已连接" if connected else "🔴 未连接")
+            if connected:
+                if self.disconnect_btn is None:
+                    btn = QPushButton("断开连接")
+                    btn.setObjectName("cloudDisconnected")
+                    btn.clicked.connect(self._on_disconnect)
+                    # 放在最底部弹簧之前（与 __init__ 里的控件顺序一致）
+                    self.layout().insertWidget(max(0, self.layout().count() - 1), btn)
+                    self.disconnect_btn = btn
+                else:
+                    self.disconnect_btn.setVisible(True)
+            elif self.disconnect_btn is not None:
+                self.disconnect_btn.setVisible(False)
+        except Exception:
+            _GUI.logger.debug("刷新云端连接状态失败（忽略）", exc_info=True)
+
+    def refresh_after_apply(self) -> None:
+        """保存成功后刷新页内派生文案（设备 token 提示 / 暂停提示 / 连接状态）。"""
+        try:
+            self._fill_device_token_hint()
+        except Exception:
+            _GUI.logger.debug("刷新设备 token 提示失败（忽略）", exc_info=True)
+        try:
+            self._refresh_pause_hint()
+        except Exception:
+            pass
+        self.refresh_connection_state()
 
     def _fill_device_token_hint(self) -> None:
         if self._win._config.cloud_device_token:

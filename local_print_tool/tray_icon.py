@@ -9,7 +9,7 @@
 
 右键菜单（2026-11 用户指定，顺序即下面 addAction 的顺序）：
   · 显示应用   —— 把主窗口从托盘叫回来（双击托盘图标同效）
-  · 云端…      —— 云端连接设置（= 文件 → 云端…）
+  · 设置       —— 打开统一设置窗口（= 选项 → 设置…）
   · √本地监视  —— 外部打印监视开关（= 文件 → 外部打印监视，勾选态共用同一个 QAction）
   · 收支清算   —— 打开收支清算/收支统计页（= 文件 → 收支清算）
   · 退出       —— 真正的退出（关窗口只是收回托盘）
@@ -90,11 +90,11 @@ class TrayController(QObject):
         self._act_show.triggered.connect(self.show_window)
         menu.addAction(self._act_show)
 
-        # ② 云端… —— 复用主窗口的云端连接设置对话框
-        self._act_cloud = QAction("云端…", menu)
-        self._act_cloud.setToolTip("云端服务器地址 / 令牌 / 是否接收云端订单")
-        self._act_cloud.triggered.connect(self._on_cloud_settings)
-        menu.addAction(self._act_cloud)
+        # ② 设置 —— 复用主窗口的统一设置窗口入口
+        self._act_settings = QAction("设置", menu)
+        self._act_settings.setToolTip("打开设置窗口（常规、云端连接、默认任务参数等）")
+        self._act_settings.triggered.connect(self._on_settings)
+        menu.addAction(self._act_settings)
 
         # ②b 暂停接单（仅作转换）—— 不退出后台，只停止接收打印任务；托盘可一键切换
         self._pause_menu = QMenu("暂停接单（仅作转换）", menu)
@@ -201,10 +201,11 @@ class TrayController(QObject):
                       QSystemTrayIcon.ActivationReason.DoubleClick):
             self.show_window()
 
-    def _on_cloud_settings(self) -> None:
-        # 不强行把主窗口整块弹起来：主窗口在托盘里时 gui._on_cloud_settings 会自己开
-        # 独立对话框（父窗口隐藏的模态框没有任务栏按钮，抢不到前台就成了看不见的死锁）。
-        open_settings = getattr(self._window, "_on_cloud_settings", None)
+    def _on_settings(self) -> None:
+        # 不强行把主窗口整块弹起来：主窗口在托盘里时 SettingsWindow.__init__ 会按
+        # standalone 规则做成独立窗口（父窗口隐藏的模态框没有任务栏按钮，抢不到前台
+        # 就成了看不见的死锁）。
+        open_settings = getattr(self._window, "_open_settings", None)
         if callable(open_settings):
             open_settings()
 

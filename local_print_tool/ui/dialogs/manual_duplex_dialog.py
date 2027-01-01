@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from PySide6.QtCore import Signal, Qt, QObject, QEvent, QElapsedTimer
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog
+from window_state_guard import lock_resize
 
 
 import sys as _sys
@@ -55,6 +56,7 @@ class ManualDuplexDialog(QDialog):
         self.setWindowTitle("手动双面打印")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         _GUI._make_resident_tool_window(self)
+        lock_resize(self)
         self.setMinimumWidth(600)
         self._mode = "idle"
         self._left = 0
@@ -1131,6 +1133,7 @@ class PrevOrderDialog(QDialog):
         super().__init__(parent)
         snap = dict(snapshot or {})
         self.setWindowTitle("上一单还在出纸")
+        lock_resize(self)
         self.setMinimumWidth(460)
         self._sheets = int(snap.get("sheets", 0) or 0)
         self._estimate = float(snap.get("estimate", 0.0) or 0.0)

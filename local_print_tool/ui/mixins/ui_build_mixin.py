@@ -1225,7 +1225,7 @@ class UiBuildMixin:
         _xl.addWidget(self._xlsx_reconvert_btn)
 
         self._xlsx_follow_btn = QPushButton("跟随默认")
-        self._xlsx_follow_btn.setToolTip("清掉这个任务自己的版式设置，改用「选项 → 默认任务参数」里那套")
+        self._xlsx_follow_btn.setToolTip("清掉这个任务自己的版式设置，改用「选项 → 设置… → 默认任务参数」里那套")
         self._xlsx_follow_btn.clicked.connect(self._on_xlsx_follow_default)
         _xl.addWidget(self._xlsx_follow_btn)
 
@@ -1337,7 +1337,7 @@ class UiBuildMixin:
 
         self._ppt_follow_btn = QPushButton("跟随默认")
         self._ppt_follow_btn.setToolTip(
-            "清掉这个任务自己的演示文稿版式，改用「设置 → 默认任务参数 → 演示文稿」里那套")
+                    "清掉这个任务自己的演示文稿版式，改用「选项 → 设置… → 默认任务参数 → 演示文稿」里那套")
         self._ppt_follow_btn.clicked.connect(self._on_ppt_follow_default)
         _pl.addWidget(self._ppt_follow_btn)
 
@@ -1630,7 +1630,7 @@ class UiBuildMixin:
         self._blank_rate_label.setToolTip(
             "按当前列表估算：一共要出多少张纸，其中多少张只有一面有内容（背面空白）。\n"
             "空白页率达到比例阈值，或空白页张数达到张数阈值（默认 30 张），就建议拆单\n"
-            "（阈值可在「选项 → 设置 → 空白页率拆单」改）。")
+                    "（阈值可在「选项 → 设置… → 空白页率拆单」改）。")
         layout.addWidget(self._blank_rate_label)
 
         # 「单面文件优先打印」（2026-12-01 Phase 3）：把整份单面的文件排到最前、捆成一块。

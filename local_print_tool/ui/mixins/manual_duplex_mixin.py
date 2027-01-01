@@ -818,7 +818,7 @@ class ManualDuplexMixin:
                       f"若本机没有自动双面器（HP LaserJet 1018/1020/1022 这类驱动会虚报支持），"
                       f"实际走的是驱动程序自带的「双面打印说明」向导（偶数页先打 → 提示翻纸 → "
                       f"再打奇数页），单页文件还可能先吐一张空白页。"
-                      f"请用「选项 → 打印机双面能力…」盖章，改用程序自己的两趟控制器"
+                      f"请用「选项 → 设置… → 打印机双面能力」盖章，改用程序自己的两趟控制器"
                       f"（全程单面、只翻一次纸、第 2 趟自动 180° 补偿）。")
         except Exception as e:      # 启动早期/半初始化的验收环境都要能安全调用
             _GUI.logger.debug(f"双面能力提示失败（忽略）: {e}")
@@ -1286,6 +1286,9 @@ class ManualDuplexMixin:
             return
         try:
             if not self.isVisible():
+                return
+            if dlg.isMaximized() or dlg.isFullScreen():
+                dlg._hn_placed = True
                 return
             owner_geo = self.frameGeometry()
             fg = dlg.frameGeometry()

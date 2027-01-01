@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+from window_state_guard import allow_maximize
 
 import daily_log
 
@@ -80,9 +81,11 @@ class LogManagerDialog(QDialog):
         self._total_bytes = 0
         self._files: list[dict] = []
 
-        self.setWindowTitle("📋 日志管理")
+        self.setWindowTitle("日志管理")
         self.setModal(True)
-        self.resize(980, 720)
+        self.resize(900, 580)
+        self.setMinimumSize(700, 460)
+        allow_maximize(self)
         self._build_ui()
 
         self._timer = QTimer(self)
@@ -96,14 +99,21 @@ class LogManagerDialog(QDialog):
     def _build_ui(self):
         root = QVBoxLayout(self)
         root.setSpacing(8)
-        root.setContentsMargins(12, 10, 12, 10)
+        root.setContentsMargins(12, 12, 12, 12)
 
-        hint = QLabel(
+        # 页头（对齐 C# LogsWindow：大标题 + 摘要说明）
+        header = QVBoxLayout()
+        header.setSpacing(4)
+        title = QLabel("日志管理")
+        title.setStyleSheet("font-size: 18px; font-weight: 600;")
+        header.addWidget(title)
+        self._summary = QLabel(
             "设备日志按天分文件（一个文件可能十几 MB）。先刷新文件列表，选中一个文件再拉取；"
             "「最后 N KB」只取尾部，排查打印问题通常够用。本机日志直接读本地，不走网络。")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#8a8a8a;")
-        root.addWidget(hint)
+        self._summary.setWordWrap(True)
+        self._summary.setStyleSheet("color:#8a8a8a;")
+        header.addWidget(self._summary)
+        root.addLayout(header)
 
         # 设备行
         dev_row = QHBoxLayout()
@@ -120,58 +130,73 @@ class LogManagerDialog(QDialog):
         dev_row.addWidget(self._dev_state)
         root.addLayout(dev_row)
 
-        # 文件表
-        from ui.helpers import _enable_smooth_scroll
-        self._table = QTableWidget(0, 3)
-        _enable_smooth_scroll(self._table)
-        self._table.setHorizontalHeaderLabels(["日志文件", "大小", "最后修改"])
-        self._table.verticalHeader().setVisible(False)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self._table.itemSelectionChanged.connect(self._on_selection_changed)
-        root.addWidget(self._table, 1)
-
-        # 拉取控制行
+        # 拉取控制行（左：刷新/范围/拉取/停止；云端与本机后端日志保留原入口）
         pull_row = QHBoxLayout()
-        self._btn_files = QPushButton("📂 刷新文件列表")
+        self._btn_files = QPushButton("刷新文件列表")
         self._btn_files.clicked.connect(self._refresh_files)
         pull_row.addWidget(self._btn_files)
-        pull_row.addWidget(QLabel("范围："))
+        pull_row.addWidget(QLabel("读取范围："))
         self._range = QComboBox()
         self._range.addItems(["最后 64 KB", "最后 512 KB", "最后 4 MB", "全部（从开头）"])
         self._range.setCurrentIndex(1)
         pull_row.addWidget(self._range)
-        self._btn_pull = QPushButton("📥 拉取选中文件")
+        self._btn_pull = QPushButton("拉取选中文件")
         self._btn_pull.clicked.connect(self._pull_selected)
         pull_row.addWidget(self._btn_pull)
         self._btn_stop = QPushButton("⏹ 停止")
         self._btn_stop.setEnabled(False)
         self._btn_stop.clicked.connect(self._stop_pull)
         pull_row.addWidget(self._btn_stop)
-        pull_row.addStretch()
+        pull_row.addStretch(1)
         root.addLayout(pull_row)
 
-        # 进度 + 状态
-        self._progress = QProgressBar()
-        self._progress.setRange(0, 100)
-        self._progress.setTextVisible(True)
-        self._progress.setFormat("%p%")
-        root.addWidget(self._progress)
-        self._status = QLabel("就绪")
-        self._status.setWordWrap(True)
-        root.addWidget(self._status)
+        # 主体：左右布局（左＝日志文件列表，右＝日志正文预览；借鉴 C# LogsWindow）
+        from ui.helpers import _enable_smooth_scroll
+        content = QHBoxLayout()
+        content.setSpacing(8)
 
-        # 预览
+        left_panel = QWidget()
+        left_panel.setObjectName("logFilesPanel")
+        left_panel.setFixedWidth(300)
+        left_lay = QVBoxLayout(left_panel)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(0)
+        # 左栏仿 C# ListBox：每项两行显示（文件名 + 时间/大小），不截断文件名
+        self._table = QTableWidget(0, 1)
+        _enable_smooth_scroll(self._table)
+        self._table.setHorizontalHeaderLabels(["日志文件"])
+        self._table.horizontalHeader().setVisible(False)
+        self._table.verticalHeader().setVisible(False)
+        self._table.verticalHeader().setDefaultSectionSize(48)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self._table.itemSelectionChanged.connect(self._on_selection_changed)
+        left_lay.addWidget(self._table, 1)
+        content.addWidget(left_panel)
+
+        right_panel = QWidget()
+        right_panel.setObjectName("logPreviewPanel")
+        right_lay = QVBoxLayout(right_panel)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
         self._preview = QPlainTextEdit()
         _enable_smooth_scroll(self._preview)
         self._preview.setReadOnly(True)
         self._preview.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._preview.setStyleSheet("font-family:Consolas,'Cascadia Mono',monospace;")
-        root.addWidget(self._preview, 2)
+        right_lay.addWidget(self._preview, 1)
+        content.addWidget(right_panel, 1)
+        root.addLayout(content, 1)
+
+        # 进度条（细条，放在内容区与操作区之间）
+        self._progress = QProgressBar()
+        self._progress.setRange(0, 100)
+        self._progress.setTextVisible(True)
+        self._progress.setFormat("%p%")
+        self._progress.setMaximumHeight(16)
+        root.addWidget(self._progress)
 
         # 预览操作
         prev_row = QHBoxLayout()
@@ -211,6 +236,12 @@ class LogManagerDialog(QDialog):
         self._btn_close.clicked.connect(self.accept)
         bottom.addWidget(self._btn_close)
         root.addLayout(bottom)
+
+        # 最底部状态行
+        self._status = QLabel("就绪")
+        self._status.setWordWrap(True)
+        self._status.setStyleSheet("color:#8a8a8a;")
+        root.addWidget(self._status)
 
     # ── 通用：后台任务 + 队列 ───────────────────────────────────────────
     def _emit(self, kind: str, **payload):
@@ -395,12 +426,23 @@ class LogManagerDialog(QDialog):
         self._files = sorted(files, key=lambda f: (f.get("mtime") or 0), reverse=True)
         self._table.setRowCount(len(self._files))
         for i, f in enumerate(self._files):
-            name_item = QTableWidgetItem(str(f.get("name") or ""))
-            size_item = QTableWidgetItem(_human(f.get("size", 0)))
-            size_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            time_item = QTableWidgetItem(_fmt_time(f.get("mtime")))
-            for c, it in enumerate((name_item, size_item, time_item)):
-                self._table.setItem(i, c, it)
+            name = str(f.get("name") or "")
+            detail = f"{_fmt_time(f.get('mtime'))}  {_human(f.get('size', 0))}"
+            item = QTableWidgetItem(f"{name}\n{detail}")
+            item.setToolTip(name)
+            self._table.setItem(i, 0, item)
+        try:
+            kind, _cid = self._selected()
+            total = sum(int(f.get("size") or 0) for f in self._files)
+            if kind == "self":
+                self._summary.setText(
+                    f"日志目录：{self._log_dir}（共 {len(self._files)} 个文件，{_human(total)}）")
+            else:
+                self._summary.setText(
+                    f"设备：{self._dev_combo.currentText()}（共 {len(self._files)} 个文件，"
+                    f"{_human(total)}）")
+        except Exception:
+            pass
         if self._files:
             self._table.selectRow(0)
             if err:

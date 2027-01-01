@@ -33,6 +33,7 @@ import sys as _sys
 from PySide6.QtCore import Signal, Qt, QElapsedTimer, QTimer
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar,
                                QDialog, QWidget)
+from window_state_guard import lock_resize
 
 _GUI = _sys.modules.get("gui")
 if _GUI is None or not hasattr(_GUI, "APP_VERSION"):
@@ -64,6 +65,7 @@ class SplitPrintDialog(QDialog):
         self.setWindowTitle("拆单打印")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         _GUI._make_resident_tool_window(self)
+        lock_resize(self)
         self.setFixedWidth(640)
         self._theme_manager = theme_manager
 

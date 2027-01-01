@@ -11,6 +11,7 @@ import time
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QSpinBox, QPushButton, QDialog, QAbstractItemView
+from window_state_guard import allow_maximize
 
 
 import sys as _sys
@@ -36,9 +37,10 @@ class CloudTaskListWindow(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("☁ 云端任务列表")
-        self.setMinimumWidth(820)
-        self.setMinimumHeight(380)
+        self.resize(1020, 660)
+        self.setMinimumSize(940, 480)
         self.setModal(False)
+        allow_maximize(self)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
 
         # order_id → {"order_number": str, "tasks": [CloudTask], "status": str, "canceled_at": float|None}
@@ -428,7 +430,9 @@ class OfflineOrdersDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("📴 离线未同步订单")
+        self.resize(880, 540)
         self.setMinimumSize(720, 420)
+        allow_maximize(self)
         self._rows: list[dict] = []
 
         root = QVBoxLayout(self)

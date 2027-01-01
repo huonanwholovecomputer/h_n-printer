@@ -28,10 +28,11 @@ from PySide6.QtWidgets import (
 from publisher_client import PublisherClient, PublisherError
 from publisher_worker import DeviceLoadWorker, PollWorker, SubmitWorker
 from theme_widgets import ThemedCheckBox, ThemedRadioButton
+from window_state_guard import allow_maximize
 
 ERROR_TEXT = {
     "OWNER_NOT_BOUND": "本机尚未绑定所有者：请在 收支清算 → 授权 页面绑定后再提交。",
-    "DEVICE_TOKEN_REQUIRED": "本机没有独立设备令牌：请先在 云端连接设置 重新签发本机 token。",
+    "DEVICE_TOKEN_REQUIRED": "本机没有独立设备令牌：请先在「选项 → 设置… → 云端连接」重新签发本机 token。",
     "TARGET_REQUIRED": "定时打印必须选择一台目标设备。",
     "TARGET_NOT_CLAIMING": "目标设备未启用接单，不能作为下单目标。",
     "TARGET_NO_SCHEDULE": "目标设备版本不支持定时打印，请升级目标设备或改选其他设备。",
@@ -272,8 +273,9 @@ class PublisherDialog(QDialog):
     def __init__(self, parent, config, client_id, store, initial_files=None):
         super().__init__(parent)
         self.setWindowTitle("☁ 云端下单工作台")
-        self.resize(1260, 720)
-        self.setMinimumSize(1100, 620)
+        self.resize(1380, 880)
+        self.setMinimumSize(1120, 640)
+        allow_maximize(self)
         self.config = config
         self.client_id = client_id
         self.store = store
@@ -1606,7 +1608,7 @@ class PublisherDialog(QDialog):
         """返回错误文案列表（空 = 可提交）。不发网络请求，纯本地判据。"""
         errors = []
         if not getattr(self.config, "cloud_enabled", False):
-            errors.append("云端未连接：请先在 文件 → 云端设置 连接服务器。")
+            errors.append("云端未连接：请先在 文件 → 云端… 连接服务器。")
         if not (self.client.token and self.client.client_id):
             errors.append("本机没有设备令牌：请重新签发本机 token。")
         if getattr(self, "_owner_checked", False) and not self._owner_name:

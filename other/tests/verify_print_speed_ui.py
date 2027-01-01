@@ -185,8 +185,9 @@ d2.close()
 
 un = pc.PrinterProfile(auto_duplex=None)
 d3 = gui.PrintSpeedDialog(None, un, "HP LaserJet MFP M232-M237")
-check("未确认 ⇒ 横幅提示先去「帮助 → 打印机双面能力…」盖章",
-      "未确认" in d3._banner.text() and "打印机双面能力…" in d3._banner.text(),
+check("未确认 ⇒ 横幅提示先去「选项 → 设置… → 打印机双面能力」盖章",
+      "未确认" in d3._banner.text()
+      and "选项 → 设置… → 打印机双面能力" in d3._banner.text(),
       d3._banner.text())
 check("未确认 ⇒ 控件仍可调（盖章后可能就是要人工翻纸的机型）",
       d3._g_gate.isEnabled() and d3._btn_cal.isEnabled()

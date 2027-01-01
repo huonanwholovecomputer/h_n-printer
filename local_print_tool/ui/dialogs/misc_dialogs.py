@@ -10,7 +10,9 @@ from __future__ import annotations
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QPlainTextEdit, QDialog
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit,
+                               QPushButton, QPlainTextEdit, QDialog, QFrame)
+from window_state_guard import lock_resize
 
 import startup
 import paths
@@ -205,7 +207,9 @@ class FontHelpDialog(QDialog):
                  theme_manager=None):
         super().__init__(parent)
         self.setWindowTitle("🖋 字体缺失详情")
-        self.resize(780, 600)
+        lock_resize(self)
+        self.resize(680, 470)
+        self.setMinimumSize(560, 380)
         self._jobs = list(jobs or [])
         self._cloud = cloud
         self._theme_manager = theme_manager
@@ -436,6 +440,170 @@ class FontHelpDialog(QDialog):
         self.accept()
 
 
+class DownloadCodeDialog(QDialog):
+    """安装包下载码只读窗（对齐 C# DownloadCodeDialog 的「大号下载码」展示）。
+
+    下载码单独用 30px 加粗等宽字体居中显示在一张卡片里，下面给出有效期；
+    右侧「读取下载码」只读刷新、「复制下载码」一键复制；取不到时如实显示原因。
+    """
+
+    def __init__(self, parent=None, fetch_callback=None, log_callback=None):
+        super().__init__(parent)
+        self._fetch_callback = fetch_callback
+        self._log_callback = log_callback
+        self._code = ""
+        self.setWindowTitle("安装包下载码")
+        lock_resize(self)
+        self.resize(640, 430)
+        self.setMinimumSize(560, 390)
+        self.setStyleSheet(
+            "QFrame#downloadCodeCard { background: rgba(127,127,127,0.06);"
+            " border: 1px solid rgba(127,127,127,0.20); border-radius: 6px; }"
+            " QLabel#downloadCodeHint { color: #8b909e; }")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        header = QVBoxLayout()
+        header.setSpacing(4)
+        title = QLabel("安装包下载码")
+        title.setStyleSheet("font-size: 18px; font-weight: 600;")
+        header.addWidget(title)
+        subtitle = QLabel(
+            "只读展示当前内部下载码（仅超级管理员可用）：本机不创建、不轮换；"
+            "创建/轮换/永不过期开关请在管理端（小程序「我」页 → COS 下载码）操作。")
+        subtitle.setObjectName("downloadCodeHint")
+        subtitle.setWordWrap(True)
+        header.addWidget(subtitle)
+        root.addLayout(header)
+
+        card = QFrame()
+        card.setObjectName("downloadCodeCard")
+        card_lay = QHBoxLayout(card)
+        card_lay.setContentsMargins(12, 12, 12, 12)
+        card_lay.setSpacing(10)
+
+        left = QVBoxLayout()
+        left.setSpacing(6)
+        left.addStretch(1)
+        self.code_label = QLabel("尚未读取")
+        self.code_label.setObjectName("downloadCodeValue")
+        self.code_label.setAlignment(Qt.AlignCenter)
+        self.code_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        code_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        code_font.setPixelSize(30)
+        code_font.setBold(True)
+        self.code_label.setFont(code_font)
+        left.addWidget(self.code_label)
+        self.validity_label = QLabel("")
+        self.validity_label.setObjectName("downloadCodeHint")
+        self.validity_label.setAlignment(Qt.AlignCenter)
+        left.addWidget(self.validity_label)
+        left.addStretch(1)
+        card_lay.addLayout(left, 1)
+
+        actions = QVBoxLayout()
+        actions.setSpacing(6)
+        actions.addStretch(1)
+        self.btn_refresh = QPushButton("读取下载码")
+        self.btn_refresh.setMinimumWidth(112)
+        self.btn_refresh.clicked.connect(self._load)
+        actions.addWidget(self.btn_refresh)
+        self.btn_copy = QPushButton("复制下载码")
+        self.btn_copy.setMinimumWidth(112)
+        self.btn_copy.setEnabled(False)
+        self.btn_copy.clicked.connect(self._on_copy)
+        actions.addWidget(self.btn_copy)
+        actions.addStretch(1)
+        card_lay.addLayout(actions)
+        root.addWidget(card)
+
+        self.status_label = QLabel("点击「读取下载码」从云端只读获取。")
+        self.status_label.setObjectName("downloadCodeStatus")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+        self.availability_label = QLabel(
+            "提示：读取下载码需要云端已连接且令牌具备管理员 scope；"
+            "取不到时可直接到 GitHub Release 下载安装包。")
+        self.availability_label.setObjectName("downloadCodeHint")
+        self.availability_label.setWordWrap(True)
+        root.addWidget(self.availability_label)
+        root.addStretch(1)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        btn_close = QPushButton("关闭")
+        btn_close.setMinimumWidth(92)
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_close)
+        root.addLayout(foot)
+
+        if callable(self._fetch_callback):
+            self._load()
+
+    def _load(self) -> None:
+        if not callable(self._fetch_callback):
+            self.status_label.setText("点击「读取下载码」从云端只读获取。")
+            return
+        self.btn_refresh.setEnabled(False)
+        self.status_label.setText("正在从云端只读读取下载码…")
+        try:
+            res = self._fetch_callback() or {}
+        except Exception as e:  # noqa: BLE001
+            res = {"success": False, "message": str(e)}
+        self._apply_result(res if isinstance(res, dict) else {})
+        self.btn_refresh.setEnabled(True)
+
+    def _apply_result(self, res: dict) -> None:
+        code = str(res.get("code") or "")
+        if res.get("success") and code:
+            self._code = code
+            self.code_label.setText(code)
+            mode = str(res.get("mode") or "")
+            expires = str(res.get("expires_at") or "")
+            if mode == "permanent":
+                valid = "永不过期"
+            elif expires:
+                valid = "有效期至 " + expires
+            else:
+                valid = "定期更换"
+            self.validity_label.setText(valid)
+            self.btn_copy.setEnabled(True)
+            self.status_label.setText(
+                "已读取当前安装包下载码（只读）；可在需要更新的机器上填入。")
+            github_url = str(res.get("github_url") or "")
+            if github_url:
+                self.availability_label.setText("公开安装包地址：" + github_url)
+            else:
+                self.availability_label.setText(
+                    "更新时点「帮助 → 检查更新」，在「发现新版本」窗口左栏（本站加速通道）"
+                    "填这串码即可（不分大小写）；右栏是 GitHub 免费下载。\n"
+                    "公开用户请直接从 GitHub Release 下载安装包（免费、不限量）。")
+        else:
+            self._code = ""
+            self.code_label.setText("取不到下载码")
+            self.validity_label.setText("")
+            self.btn_copy.setEnabled(False)
+            msg = str(res.get("message") or "未知原因")
+            self.status_label.setText("暂时取不到下载码：" + msg)
+            self.availability_label.setText(
+                "（这一项只有超级管理员在管理端可见；"
+                "普通用户请直接从 GitHub Release 下载安装包。）")
+
+    def _on_copy(self) -> None:
+        if not self._code:
+            self.status_label.setText("当前没有可复制的下载码。")
+            return
+        try:
+            _GUI.QApplication.clipboard().setText(self._code)
+            self.status_label.setText(f"已复制下载码：{self._code}")
+            if callable(self._log_callback):
+                self._log_callback()
+        except Exception as e:  # noqa: BLE001
+            self.status_label.setText("复制失败（剪贴板被占用）：" + str(e))
+
+
 class UpdateChannelDialog(QDialog):
     """「发现新版本」窗口：左边本站加速通道（要下载码），右边 GitHub Release。
 
@@ -458,7 +626,9 @@ class UpdateChannelDialog(QDialog):
                  startup: bool = False):
         super().__init__(parent)
         self.setWindowTitle("发现新版本")
-        self.setMinimumWidth(720)
+        lock_resize(self)
+        self.resize(680, 500)
+        self.setMinimumSize(560, 420)
         self.choice = ""
         self.code = ""
         self._needs_code = bool(needs_code)
@@ -590,6 +760,7 @@ class UpdateChannelDialog(QDialog):
 
 
 _EXPORT_NAMES = (
+    "DownloadCodeDialog",
     "FontHelpDialog",
     "UpdateChannelDialog",
     "font_help_text",

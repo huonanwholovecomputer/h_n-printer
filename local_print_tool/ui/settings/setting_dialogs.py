@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPushButton, QDialog, QFormLayout
+from window_state_guard import lock_resize
 
 
 import sys as _sys
@@ -37,6 +38,7 @@ class PrinterDuplexCapabilityDialog(QDialog):
         self._printer_name = printer_name or "(系统默认打印机)"
         prof = profile or _GUI.PrinterProfile()
         self.setWindowTitle("打印机双面能力")
+        lock_resize(self)
         self.setMinimumWidth(620)
 
         lay = QVBoxLayout(self)
@@ -182,6 +184,7 @@ class PrintSpeedDialog(QDialog):
     def __init__(self, parent=None, profile=None, queue_name: str = ""):
         super().__init__(parent)
         self.setWindowTitle("打印速度")
+        lock_resize(self)
         self.setMinimumWidth(520)
         prof = profile or _GUI.PrinterProfile()
         self._prof = prof          # 结果区（_sync_result）要按档案里的实测样本现算
@@ -210,7 +213,7 @@ class PrintSpeedDialog(QDialog):
         elif cap is None:
             banner_txt = ("双面能力未确认：这套「第 1 趟耗时 / 翻纸放行」只对没有自动双面器、"
                           "必须人工翻纸的机型有效。若本机没有自动双面器，请先到"
-                          "「选项 → 打印机双面能力…」盖章，否则双面会交给驱动程序自带的"
+                          "「选项 → 设置… → 打印机双面能力」盖章，否则双面会交给驱动程序自带的"
                           "「双面打印说明」向导。")
         else:
             banner_txt = ("本机按「人工翻纸」口径打双面（程序自己分两趟）："
@@ -488,6 +491,7 @@ class DefaultTaskOptionsDialog(QDialog):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("默认任务参数")
+        lock_resize(self)
         self.setMinimumWidth(560)
         opts = _GUI.resolve_task_options(options or {})
         if paper_size:
@@ -991,6 +995,7 @@ class PrintScaleDialog(QDialog):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("打印缩放")
+        lock_resize(self)
         self.setMinimumWidth(480)
         mode, percent = _GUI.normalize_scale(scale_mode, scale_percent)
         lay = QVBoxLayout(self)
@@ -1109,6 +1114,7 @@ class BlankSplitDialog(QDialog):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("空白页率拆单")
+        lock_resize(self)
         self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
 
@@ -1264,6 +1270,7 @@ class BigJobGuardDialog(QDialog):
         super().__init__(parent)
         self._theme_manager = theme_manager
         self.setWindowTitle("大作业保护")
+        lock_resize(self)
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView, QLabel, QPushButton, QTextEdit, QDialog, QAbstractItemView
+from window_state_guard import allow_maximize
 
 
 import sys as _sys
@@ -47,6 +48,8 @@ class DuplexRemedyDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("⚠ 半成品补救")
         self.resize(900, 580)
+        self.setMinimumSize(720, 420)
+        allow_maximize(self)
         self._records: dict[str, dict] = {}
 
         root = QVBoxLayout(self)

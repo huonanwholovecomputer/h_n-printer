@@ -261,7 +261,7 @@ class CloudSyncMixin:
             win.open_page("cloud")
             win.exec()
         except Exception:
-            _GUI.logger.exception("打开云端连接设置失败")
+            _GUI.logger.exception("打开设置窗口（云端连接）失败")
             _GUI.QMessageBox.warning(self, "云端连接", "打开设置窗口失败，详见日志。")
 
     def _open_publisher_dialog(self):
@@ -269,7 +269,7 @@ class CloudSyncMixin:
         if not self._config.cloud_enabled or not self._cloud_client:
             _GUI.QMessageBox.information(
                 self, "云端下单工作台",
-                "云端未连接：请先在 文件 → 云端 启用并连接服务器。")
+                    "云端未连接：请先在 文件 → 云端… 启用并连接服务器。")
             return
         try:
             from publisher_dialog import PublisherDialog
@@ -334,6 +334,13 @@ class CloudSyncMixin:
                     "WebSocket 地址为空，且无法由 API 地址推导 —— 云端连接会一直失败。\n\n"
                     "请填 wss://hn-space.cn 这种地址，或把 API 地址填好后留空这里（自动推导）。")
                 return False
+            # 关闭云端的确认/冲刷/清缓存必须发生在任何字段赋值与落盘之前：
+            # 否则用户点「否」时 token/设备 token/地址/字体开关/排程已经被改写并写进磁盘，
+            # 只把 cloud_enabled 翻回去并不等于「未做任何改动」。
+            if old_enabled and not enabled:
+                if not self._confirm_cloud_off_and_wipe():
+                    self._log("❌ 已取消「关闭云端」：云端保持开启，未做任何改动")
+                    return False
             # 规范后的地址回填到输入框（补 https://、去掉 ws 写成 https、空值自动推导），
             # 让用户看得见"实际要连哪个地址"。
             if page.api_input.text().strip() != api_url or page.ws_input.text().strip() != ws_url:
@@ -372,19 +379,17 @@ class CloudSyncMixin:
             # 开关状态发生变化 → 云端 UI 与机制差异巨大，需重启应用重新装配界面
             if old_enabled != self._config.cloud_enabled:
                 if not self._config.cloud_enabled:
-                    # 关闭云端：确认 → 冲刷未同步订单（此时云端仍连接，可换号/上报）→ 清空缓存数据
-                    if not self._confirm_cloud_off_and_wipe():
-                        # 用户取消关闭：恢复旧开关状态（配置已写盘，这里改回内存+写盘）
-                        self._config.cloud_enabled = True
-                        try:
-                            self._save_config(sync_ui=False)
-                        except Exception:
-                            pass
-                        self._log("❌ 已取消「关闭云端」：云端保持开启，配置已回滚，未做任何改动")
-                        return False
+                    # 关闭云端的确认/清理已在写任何配置字段之前完成（见上方）。
+                    pass
                 if self._cloud_client:
                     self._cloud_client.stop()
                 self._restart_for_cloud_switch(self._config.cloud_enabled)
+                try:
+                    refresh_page = getattr(page, "refresh_after_apply", None)
+                    if callable(refresh_page):
+                        refresh_page()
+                except Exception:
+                    _GUI.logger.debug("刷新云端设置页状态失败（忽略）", exc_info=True)
                 return True
 
             # 开关未变化：仅更新连接（用户可能只是改了地址/token）
@@ -449,6 +454,12 @@ class CloudSyncMixin:
                     self._cloud_client.auth_token if self._cloud_client else self._config.cloud_token)
             self._log("☁ 云端配置已保存并写入磁盘"
                       + ("，正在连接..." if self._config.cloud_enabled else "，云端已关闭"))
+            try:
+                refresh_page = getattr(page, "refresh_after_apply", None)
+                if callable(refresh_page):
+                    refresh_page()
+            except Exception:
+                _GUI.logger.debug("刷新云端设置页状态失败（忽略）", exc_info=True)
             return True
         except Exception as e:
             _GUI.logger.exception("保存云端配置失败")

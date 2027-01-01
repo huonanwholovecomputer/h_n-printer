@@ -100,7 +100,7 @@ dlg._pages_per_sheet.setCurrentIndex(2)     # 4-up
 dlg._collate.setCurrentIndex(1)             # uncollated
 check("changing per-printer color / N-up / collate marks page dirty", page.is_dirty() is True)
 
-sw._on_save_page()
+sw._on_apply()
 check("saving writes per-printer default_color_mode and global N-up / collate",
       win._config.get_profile("QueueColor").default_color_mode == "color"
       and win._config.default_task_options.get("pages_per_sheet") == 4

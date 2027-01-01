@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from publisher_client import PublisherError
 from publisher_worker import PollWorker
+from window_state_guard import allow_maximize
 
 STATUS_TEXT = {
     "scheduled": "等待下发文件",
@@ -54,8 +55,10 @@ class PublisherTrackerWindow(QDialog):
     def __init__(self, parent, client, store):
         super().__init__(parent)
         self.setWindowTitle("☁ 我提交的云端订单")
-        self.resize(980, 520)
+        self.resize(1060, 520)
+        self.setMinimumSize(820, 380)
         self.setModal(False)
+        allow_maximize(self)
         self.client = client
         self.store = store
         self._orders = []
