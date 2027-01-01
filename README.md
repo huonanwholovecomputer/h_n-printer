@@ -64,6 +64,14 @@ Windows 原生 WPF 桌面应用（.NET 10）：拖放文件 / `Ctrl+V` 粘贴，
 
 ![本地打印工具主界面](docs/screenshots/local-print-tool.png)
 
+拆单打印与大作业分块常驻窗（深色主题，模拟数据离屏渲染；浅色主题同名 6 张见 `docs/screenshots/split_print_window/light/`）：
+
+| 空白页拆单 · 询问 | 空白页拆单 · 打印单面组 | 空白页拆单 · 取走确认 |
+|---|---|---|
+| ![空白页拆单询问](docs/screenshots/split_print_window/01_空白页拆单_询问.png) | ![空白页拆单打印单面组](docs/screenshots/split_print_window/02_空白页拆单_打印单面组.png) | ![空白页拆单取走确认](docs/screenshots/split_print_window/03_空白页拆单_取走确认.png) |
+| **空白页拆单 · 打印双面组** | **大作业分块 · 第 1 块打印中** | **大作业分块 · 第 1 块出完待确认第 2 块** |
+| ![空白页拆单打印双面组](docs/screenshots/split_print_window/04_空白页拆单_打印双面组.png) | ![大作业分块第1块打印中](docs/screenshots/split_print_window/05_大作业分块_第1块打印中.png) | ![大作业分块第1块出完待确认第2块](docs/screenshots/split_print_window/06_大作业分块_第1块出完_待确认第2块.png) |
+
 ### 打印与格式转换管线
 
 ```text
@@ -183,6 +191,8 @@ dotnet run --project desktop_dotnet/src/Hn.Station.Console/Hn.Station.Console.cs
 # 4. 一键统一门禁（构建 0 警告 + 全量桌面/后端测试 + 架构守卫 + 独立自检宿主 + Parity 对账）
 pwsh -NoLogo -NoProfile -File desktop_dotnet/tools/parity.ps1
 ```
+
+Windows 上也可直接双击仓库根目录的 `启动 C# 源码版.cmd`，它会加载 `desktop_dotnet/tools/env.ps1` 后以源码运行桌面端。
 
 ### 移动端开发
 
